@@ -230,12 +230,9 @@ pub(super) fn read_delivery(
     // Completion controls merge readiness, not the separate idle/build/CI
     // wait signal. An unfinished checkpoint still has its own pushed tip.
     if !marked_ready { return (None, read_worker_wait(event, data, &cas_dir, repo, supervisor)); }
-    if crate::store::open_task_store_local(&cas_dir).ok()
-        .and_then(|store| store.get(&task).ok())
-        .is_some_and(|task| crate::ui::factory::director::hold_decision_after_park(&task.notes)
-            // cas-066ae: the crown holder merges it, not this supervisor.
-            || crate::factory_delivery_wake::crown_merger(&cas_dir, &task, supervisor).is_some())
-    {
+    let record = crate::store::open_task_store_local(&cas_dir).ok()
+        .and_then(|store| store.get(&task).ok());
+    if record.as_ref().is_some_and(|task| crate::ui::factory::director::hold_decision_after_park(&task.notes)) {
         return (None, None);
     }
     if cas_store::project_hold::is_held(&cas_dir)
@@ -243,7 +240,27 @@ pub(super) fn read_delivery(
     {
         return (None, None);
     }
-    if let Some(ready) = prior_ready(&cas_dir, &task, &tip) {
+    let crown_route = if let Some(holder) = record.as_ref()
+        .and_then(|task| crate::factory_delivery_wake::crown_holder_for_delivery(&cas_dir, task))
+    {
+        let sender = crate::store::open_agent_store(&cas_dir).ok()
+            .and_then(|store| store.list(None).ok())
+            .and_then(|agents| agents.into_iter().filter(crate::supervisor_notices::is_live)
+                .filter(|agent| agent.id == supervisor || agent.name == supervisor)
+                .max_by_key(|agent| agent.registered_at));
+        let Some(sender) = sender else { return (None, None) };
+        (sender.id != holder.agent_id).then_some((sender.id, holder))
+    } else { None };
+    let route = |ready: Option<Ready>, wait| {
+        let Some((sender, holder)) = &crown_route else { return (ready, wait) };
+        if let Some(ready) = ready.filter(|ready| ready.ci == "success")
+            && let Err(error) = relay_crown_readiness(&cas_dir, sender, holder, &ready)
+        {
+            tracing::warn!(task_id = %task, %error, "crown delivery readiness not queued");
+        }
+        (None, None)
+    };
+    if crown_route.is_none() && let Some(ready) = prior_ready(&cas_dir, &task, &tip) {
         return (Some(ready), None);
     }
     let previous = cache.reads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&task).cloned();
@@ -260,7 +277,7 @@ pub(super) fn read_delivery(
             read.completion = crate::factory_worker_runs::snapshot(&cas_dir, worker, Some(&read.task), now)
                 .ok().and_then(|snapshot| snapshot.completion);
         }
-        return (previous.ready.clone(), wait);
+        return route(previous.ready.clone(), wait);
     }
     let wait = read_worker_wait(event, data, &cas_dir, repo, supervisor);
     let mut ci = wait.as_ref().map(|(_, wait)| wait.ci).unwrap_or("unknown");
@@ -274,9 +291,34 @@ pub(super) fn read_delivery(
     let mut reads = cache.reads.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // An older in-flight observation cannot overwrite a newer request's read.
     if reads.get(&task).is_none_or(|previous| previous.checked_at <= now) {
-        reads.insert(task, ProbeRead { fingerprint: refs, checked_at: now, ready: ready.clone(), wait: wait.clone(), ci });
+        reads.insert(task.clone(), ProbeRead { fingerprint: refs, checked_at: now, ready: ready.clone(), wait: wait.clone(), ci });
     }
-    (ready, wait)
+    drop(reads);
+    route(ready, wait)
+}
+
+fn relay_crown_readiness(
+    root: &Path, sender: &str, holder: &crate::cloud::crown::Holder, ready: &Ready,
+) -> anyhow::Result<()> {
+    use crate::cloud::peer_mailbox::{PeerScope, PeerSend, attach_message_intent, enqueue_feedback};
+    let project_id = crate::cloud::resolve_canonical_id(root)
+        .ok_or_else(|| anyhow::anyhow!("delivery project identity is unavailable"))?;
+    let task = &ready.evidence.task_id;
+    let tip = &ready.tip;
+    let branch = &ready.evidence.factory_branch;
+    let body = format!("READY TO MERGE — lane CI passed for {task} on {branch} at {tip}. Recheck the live delivery and apply the repository's merge gates.");
+    enqueue_feedback(root, PeerSend {
+        project_id,
+        sender_agent_id: sender.into(),
+        recipient_agent_id: holder.agent_id.clone(),
+        body: attach_message_intent(&body, Some("ready"), false).map_err(anyhow::Error::msg)?,
+        summary: Some(format!("Delivery ready for {task}")),
+        in_reply_to: None,
+        dedupe_key: format!("crown-ready:{}:{}:{task}:{tip}", holder.agent_id, holder.epoch),
+        scope: PeerScope::Project,
+        recipient_project_id: None,
+    }, &format!("{}@{}", holder.name, holder.machine)).map_err(|error| anyhow::anyhow!("{error}"))?;
+    Ok(())
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
