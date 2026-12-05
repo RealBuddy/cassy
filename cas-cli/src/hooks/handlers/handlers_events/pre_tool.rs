@@ -6356,9 +6356,32 @@ pub(crate) fn shell_command_invocations(command: &str) -> Vec<(String, Vec<Strin
     scan.commands
 }
 
-/// Every statement's raw words, assignment prefixes included, that [`shell_invocations`] reads.
-pub(super) fn shell_invocation_statements(command: &str) -> Vec<Vec<String>> {
-    scan_shell_invocations(command).statements
+/// cas-1d65: one scan's [`shell_invocations`] and every `NAME=value` word its statements
+/// assign: the words before the unwrapped command (leading assignments, `env` and `sudo`
+/// operands), and the operands of `export`, `declare`, `typeset`, `local` and `readonly`.
+/// Any other program's `NAME=value` argument is data.
+pub(super) fn shell_invocations_and_assignments(command: &str) -> (Vec<(String, Vec<String>)>, Vec<String>) {
+    let scan = scan_shell_invocations(command);
+    let assignments = scan
+        .statements
+        .into_iter()
+        .flat_map(|words| {
+            let end = match unwrapped_command_index(&words) {
+                Some(index)
+                    if !matches!(
+                        shell_word_basename(&words[index]),
+                        "export" | "declare" | "typeset" | "local" | "readonly"
+                    ) =>
+                {
+                    index
+                }
+                _ => words.len(),
+            };
+            words.into_iter().take(end)
+        })
+        .filter(|word| word.split_once('=').is_some_and(|(name, _)| is_shell_variable_name(name)))
+        .collect();
+    (scan.commands, assignments)
 }
 
 /// What one scan of a shell command line reaches. `commands` are the
