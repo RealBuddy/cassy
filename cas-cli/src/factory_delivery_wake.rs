@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use cas_store::{ReminderStatus, ReminderTriggerType, TaskStore};
-use cas_types::{Agent, Task, TaskStatus};
+use cas_types::{Agent, Task, TaskStatus, WorkTarget};
 use fs2::FileExt;
 use serde_json::{Value, json};
 
@@ -81,30 +81,39 @@ pub(crate) fn plan_task(root: &Path, task: &Task, actor: &str) -> Result<Option<
     let sha = task.deliverables.factory_branch_anchor.as_deref()
         .filter(|sha| full_sha(sha)).context("parked delivery has no full commit SHA")?;
     let tasks = crate::store::open_task_store_local(root)?;
-    let (project, target) = delivery_context(root, tasks.as_ref(), task)?;
+    let (target, _) = delivery_target(root, tasks.as_ref(), task)?;
+    let target = ci_watch::normalize_external_target_branch(&target).to_string();
     // cas-be96: a CI watch on a commit already in its target, or for a
     // workflow the repository does not define, polls GitHub forever. The
     // containment watch still reports the landing.
-    let ci = !contained(&project, sha, &target) && ci_watch::local_workflow_defined(&project, "CI");
+    let project = root.parent().unwrap_or(root);
+    let ci = !contained(project, sha, &target) && ci_watch::local_workflow_defined(project, "CI");
     Ok(Some(ArmPlan { supervisor, task: task.id.clone(), sha: sha.to_string(), target, ci }))
 }
 
-/// The repository and target a delivery closes against.
-fn delivery_context(root: &Path, tasks: &dyn TaskStore, task: &Task) -> Result<(PathBuf, String)> {
+fn delivery_target(root: &Path, tasks: &dyn TaskStore, task: &Task) -> Result<(String, Option<WorkTarget>)> {
     let epic = tasks.get_parent_epic(&task.id)?;
-    let (project, target) = if let Some(target) = close_ops::effective_close_work_target(task, epic.as_ref()) {
-        let context = repo_context::resolve_repo_context(root, &target).map_err(anyhow::Error::msg)?;
-        (context.repo_root, context.target_branch)
-    } else {
-        let project = root.parent().unwrap_or(root);
-        let worktree_parent = task.worktree_id.as_deref().and_then(|id|
-            crate::store::open_worktree_store(root).ok()?.get(id).ok().map(|worktree| worktree.parent_branch));
-        let target = close_ops::resolve_close_parent_branch(
-            worktree_parent, epic.as_ref().and_then(|parent| parent.branch.clone()),
-            epic.as_ref().and_then(|parent| parent.deliverables.work_target.as_ref().map(|target| target.target_branch.clone())),
-            project,
-        ).map_err(anyhow::Error::msg)?;
-        (project.to_path_buf(), target)
+    if let Some(target) = close_ops::effective_close_work_target(task, epic.as_ref()) {
+        return Ok((target.target_branch.clone(), Some(target)));
+    }
+    let worktree_parent = task.worktree_id.as_deref().and_then(|id|
+        crate::store::open_worktree_store(root).ok()?.get(id).ok().map(|worktree| worktree.parent_branch));
+    let target = close_ops::resolve_close_parent_branch(
+        worktree_parent, epic.as_ref().and_then(|parent| parent.branch.clone()),
+        epic.as_ref().and_then(|parent| parent.deliverables.work_target.as_ref().map(|target| target.target_branch.clone())),
+        root.parent().unwrap_or(root),
+    ).map_err(anyhow::Error::msg)?;
+    Ok((target, None))
+}
+
+fn delivery_context(root: &Path, tasks: &dyn TaskStore, task: &Task) -> Result<(PathBuf, String)> {
+    let (target, declared) = delivery_target(root, tasks, task)?;
+    let (project, target) = match declared {
+        Some(declared) => {
+            let context = repo_context::resolve_repo_context(root, &declared).map_err(anyhow::Error::msg)?;
+            (context.repo_root, context.target_branch)
+        }
+        None => (root.parent().unwrap_or(root).to_path_buf(), target),
     };
     Ok((project, ci_watch::normalize_external_target_branch(&target).to_string()))
 }
@@ -205,7 +214,7 @@ fn contained_tip(project: &Path, sha: &str, target: &str) -> Option<String> {
 /// Automatic post-merge verifiers the reconcile pass keeps running at once.
 const RECONCILE_IN_FLIGHT: usize = 4;
 
-/// GH #2282: close deliveries that already landed on their recorded
+/// GH #2282: close parked deliveries that already landed on their recorded
 /// target outside `worktree_merge`: a PR into any branch, a manual merge or a
 /// promotion. The ordinary close reuses an approval; with no verdict it
 /// dispatches the post-merge verifier, at most [`RECONCILE_IN_FLIGHT`] at
