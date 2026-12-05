@@ -228,6 +228,14 @@ fn reconcile_context(
                 .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
         });
         if checkpointed && clean {
+            // A live detached run refuses the recycle, and every refusal used to
+            // queue the next request from here. Hold until its process exits,
+            // then queue once.
+            if crate::factory_worker_runs::snapshot(root, &worker.name, None, chrono::Utc::now())
+                .is_ok_and(|runs| runs.running)
+            {
+                return Ok(());
+            }
             let spec = crate::mcp::tools::service::factory_ops::resolve_worker_relaunch_spec(worker)
                 .map_err(|error| crate::error::CasError::Other(error.to_string()))?;
             let recipe = serde_json::to_string(&spec)?;
@@ -585,5 +593,48 @@ mod tests {
             );
             assert!(handoff.is_file());
         }
+    }
+
+    #[test]
+    fn a_live_detached_run_holds_the_checkpoint_recycle_until_it_exits_cas_4e18() {
+        let mut env = TestEnvGuard::temp_home();
+        let (root, worker, task) = fixture(&mut env, "claude");
+        let project = root.parent().unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["-c", "user.name=Test", "-c", "user.email=test@example.test",
+                 "commit", "--allow-empty", "-qm", "seed"],
+        ] {
+            assert!(std::process::Command::new("git").current_dir(project).args(args).status().unwrap().success());
+        }
+        std::fs::write(project.join(".git/info/exclude"), ".cas/\nartifacts/\n").unwrap();
+        let agents = crate::store::open_agent_store(&root).unwrap();
+        let mut owner = agents.get(&worker.id).unwrap();
+        owner.machine_id = Some(Agent::get_or_generate_machine_id());
+        agents.update(&owner).unwrap();
+        let transcript = root.join("usage.jsonl");
+        std::fs::write(&transcript, format!("{}\n", serde_json::json!({"type":"assistant", "message":{"usage":{
+            "input_tokens":100, "cache_creation_input_tokens":100, "cache_read_input_tokens":INPUT_LIMIT - 200}}}))).unwrap();
+        reconcile_context(&root, &worker, &task, Some(&transcript)).unwrap();
+        let config = crate::config::Config::load(&root).unwrap();
+        let artifacts = crate::config::resolved_factory_artifacts_root(config.factory().artifacts_root.as_deref());
+        let handoff = crate::config::factory_task_artifact_dirs(&root, &artifacts, &task.id)[0].join("HANDOFF.md");
+        std::fs::create_dir_all(handoff.parent().unwrap()).unwrap();
+        std::fs::write(&handoff, "Checkpoint saved; resume the same task.").unwrap();
+
+        let run = crate::factory_worker_runs::attend(&root, project, None, std::process::id(), chrono::Utc::now())
+            .unwrap().expect("the run belongs to the worker");
+        let spawns = crate::store::open_spawn_queue_store(&root).unwrap();
+        for _ in 0..3 {
+            reconcile_context(&root, &worker, &task, Some(&transcript)).unwrap();
+            assert!(spawns.peek(100).unwrap().is_empty(), "no recycle while the run owns the build");
+        }
+        crate::factory_worker_runs::finish(&root, &run, 0, chrono::Utc::now()).unwrap();
+        for _ in 0..3 {
+            reconcile_context(&root, &worker, &task, Some(&transcript)).unwrap();
+        }
+        let requests = spawns.peek(100).unwrap();
+        assert_eq!(requests.len(), 1, "one recycle once the run has exited");
+        assert_eq!(requests[0].action, cas_store::SpawnAction::Recycle);
     }
 }
