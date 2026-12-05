@@ -200,8 +200,9 @@ pub struct Created {
 
 /// Create an item in `workspace` from `fields` (`projectId`, `title`,
 /// `description`, ...). With `task`, the task's title and description fill
-/// what `fields` leaves out and the task's `external_ref` links the item, so
-/// `cas fixy sync` updates that task instead of adding one. POST is not
+/// what `fields` leaves out, the key's owner is the default assignee and the
+/// task's `external_ref` links the item, so `cas fixy sync` keeps updating
+/// that task instead of adding one or reporting it unassigned. POST is not
 /// idempotent: a create whose outcome is unknown is recorded, and the next
 /// create of that title in that project links the item it made, if Fixy
 /// has it, instead of making a second.
@@ -220,6 +221,9 @@ pub fn create_item(
         }
         fields.entry("title").or_insert_with(|| json!(task.title));
         fields.entry("description").or_insert_with(|| json!(task.description));
+        if !fields.contains_key("assignee") {
+            fields.insert("assignee".to_owned(), json!(client.me()?.uid));
+        }
     }
     let project = fields.get("projectId").and_then(Value::as_str).context("name the Fixy project: projectId")?.to_owned();
     let title = fields.get("title").and_then(Value::as_str).context("an item needs a title")?.to_owned();

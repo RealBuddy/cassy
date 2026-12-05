@@ -1,13 +1,13 @@
 ---
 name: cas-fixy
-description: Use when connecting a project to Fixy, syncing Fixy tickets assigned to you into tasks, attaching a SOW report to a Fixy ticket, or fixing a Fixy 401, 403, 409 or 429; not for writing the report (cas-sow-delivery-report).
+description: Use when connecting a project to Fixy, syncing Fixy tickets assigned to you into tasks, creating, editing, moving or deleting a Fixy ticket, reading or changing its notes, attachments, assets or chats, attaching a SOW report, or fixing a Fixy 401, 403, 409 or 429; not for writing the report (cas-sow-delivery-report).
 metadata:
   managed_by: cas
 ---
 
 # Fixy
 
-`cas fixy` turns the Fixy tickets assigned to the key's owner, in the one Fixy project this project maps to, into tasks. It writes each linked task's status, close note and SOW report back to its ticket. Run it in the project; it reads the saved key itself.
+`cas fixy` turns the Fixy tickets assigned to the key's owner, in the one Fixy project this project maps to, into tasks. It writes each linked task's status, close note and SOW report back to its ticket, and reads and writes any ticket and its records. Run it in the project; it reads the saved key itself.
 
 ## Save the key once
 
@@ -69,6 +69,28 @@ A failed write leaves one note on the task with the marker `fixy-writeback-faile
 
 Done when it prints `Wrote to Fixy: <task>: attached <file name>`. A failed attach exits with an error, keeps the PDF queued and retries on the next sync.
 
+## Tickets and their records
+
+ITEM is a task linked to a ticket, `fixy:<workspace>/<ticket>`, `<workspace>/<ticket>`, or a ticket id in the mapped workspace. `--json` prints the raw records.
+
+| Do | Run |
+| --- | --- |
+| List tickets | `cas fixy item list [--filter NAME=VALUE]`: projectId, status, assignee, search or updatedAfter |
+| Read one with its notes, attachments, assets and chats | `cas fixy item show ITEM` |
+| Create one for a task | `cas fixy item create --task <task>`: the task's title and description in the mapped project, assigned to the key's owner and linked, so sync updates that task |
+| Create one | `cas fixy item create --set title=... --set description=...`; projectId defaults to the mapped project |
+| Edit | `cas fixy item edit ITEM --set status=<status id> --set baseHours:=4` |
+| Move in a queue | `cas fixy item move ITEM --position first\|last\|before\|after [--anchor <ticket>] [--assignee <uid>\|none]` |
+| Notes, assets, chats | `cas fixy note\|asset\|chat list\|show\|create\|edit\|delete ITEM [<id>] [--set ...]`; a note is `--set message=...` |
+| Attachments | the same five, plus `upload ITEM <file> [--name] [--mime]`, `download ITEM <id> [-o <path>]`, `replace ITEM <id> <file>`, `rename ITEM <id> <name>` |
+| Delete a ticket or record | `delete` asks first; `--yes` skips it. A ticket goes with its notes and attachments, permanently |
+
+`--set FIELD=VALUE` sends text; `FIELD:=JSON` sends a number, list or `null`. A ticket takes projectId, title, description, status, assignee, dueDate, baseHours, clarity, complexity, confidence, shortcode, google_drive_folder_url, dropbox_folder_url, intent and outputRef; Fixy refuses any other field. Status ids are on `cas fixy workspaces`' `statuses:` line.
+
+- Edits and moves send the version of your last read or write. Your own note or upload changes the version too, so read again before the next edit.
+- A synced ticket's files: `cas fixy attachment list <task>`, then `cas fixy attachment download <task> <id>`. A link outside Fixy prints its URL: fetch it without the Fixy key.
+- Everyone on the ticket sees a write, and a delete cannot be undone: get the operator's go before deleting or writing someone else's ticket.
+
 ## Failures
 
 | Message | Cause | Do |
@@ -77,5 +99,6 @@ Done when it prints `Wrote to Fixy: <task>: attached <file name>`. A failed atta
 | `Fixy denied access to this workspace (403)` | the key's owner is not a member of that workspace | Run `cas fixy workspaces` to see what the key reaches. Ask the operator to have the owner added in Fixy, or point `fixy.workspace` and `fixy.project` at a reachable one. |
 | `the Fixy item changed (version … ) before the update; it was not overwritten` (Fixy's 409) | someone changed the ticket between Cassy's read and its write | Nothing: the write is noted on the task and the next sync writes again against the new version. |
 | `Fixy is still throttling after retries (429)` | Fixy allows 200 requests a minute; Cassy stays under 190, honours `Retry-After` and tries four times | Wait a minute and run the command once more. |
-| `outcome is unknown` | a write got a server error or lost its connection and was not resent | Run `cas fixy sync`: it checks the ticket, notes and attachments before writing again. |
+| `changed since you read it` (409 on `item edit` or `move`) | the ticket changed after your last read | Run `cas fixy item show ITEM`, check the change, then repeat the edit. |
+| `outcome is unknown` | a write got a server error or lost its connection and was not resent | After `item create`, repeat that create: it links the ticket if Fixy made it and creates only if not. After another command, `list` or `show` before repeating it. After write-back, run `cas fixy sync`: it checks the ticket, notes and attachments before writing again. |
 | `no Fixy project is named like this project` or `several Fixy projects match` | the name did not pick one project | Pin `fixy.project` as above. |

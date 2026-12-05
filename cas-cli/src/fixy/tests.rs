@@ -267,6 +267,10 @@ struct Board {
     /// Fields other than status written to the item.
     fields: serde_json::Map<String, Value>,
     deleted: bool,
+    /// Items created beside `a1`.
+    made: Vec<Value>,
+    /// The next item create is stored but answered 500.
+    create_lands_with_500: bool,
     notes: Vec<String>,
     /// A note POST is stored but answered 500.
     notes_land_with_500: bool,
@@ -310,7 +314,21 @@ fn board_fake(board: &Arc<Mutex<Board>>) -> Fake {
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/me") => (200, me()),
             ("GET", "/workspaces") => (200, json!([{"uid": "w1", "name": "Agency", "projects": [], "workspaceStatuses": b.statuses}])),
-            ("GET", "/workspaces/w1/items") => (200, json!({"data": [b.item()], "nextOffset": null})),
+            ("GET", "/workspaces/w1/items") => {
+                let assigned = |item: &Value| request.query.get("assignee").is_none_or(|uid| item["assignee"] == uid.as_str());
+                (200, json!({"data": [vec![b.item()], b.made.clone()].concat().into_iter().filter(assigned).collect::<Vec<_>>(), "nextOffset": null}))
+            }
+            ("POST", "/workspaces/w1/items") => {
+                let mut made = body.clone();
+                made.as_object_mut().unwrap().extend([
+                    ("id".to_owned(), json!(format!("i{}", b.made.len() + 1))),
+                    ("status".to_owned(), json!("todo")),
+                    ("version".to_owned(), json!(1)),
+                    ("createdAt".to_owned(), json!(chrono::Utc::now().to_rfc3339())),
+                ]);
+                b.made.push(made.clone());
+                if std::mem::take(&mut b.create_lands_with_500) { (500, json!({"error": "storage"})) } else { (201, made) }
+            }
             _ if b.deleted && request.path.starts_with(item) => (404, json!({"error": "not found"})),
             ("GET", path) if path == item => (200, b.item()),
             ("PATCH", path) if path == item => {
@@ -605,6 +623,59 @@ fn a_ticket_reopened_after_its_task_closed_is_reported_and_noted_once_and_the_ta
     assert_eq!(desk.board.lock().unwrap().status, "in_progress", "write-back never undoes the reopening");
 }
 
+#[test]
+fn an_item_created_from_a_task_links_it_so_sync_updates_it_and_an_uncertain_create_links_instead_of_repeating() {
+    let desk = Desk::new(Board { status: "todo".into(), version: 1, ..Board::default() });
+    let client = desk.client().unwrap();
+    let titled = |title: &str| {
+        let id = desk.task(false);
+        desk.edit(&id, |task| task.title = title.into());
+        id
+    };
+    let create = |task: &str| create_item(&client, &desk.store, desk.root.path(), "w1", Some(task), json!({"projectId": "p1"}).as_object().unwrap().clone());
+    let link = |task: &str| desk.store.get(task).unwrap().external_ref;
+
+    let export = titled("Add export");
+    let created = create(&export).unwrap();
+    assert_eq!((link(&export), created.found), (Some("fixy:w1/i1".to_owned()), false));
+    assert_eq!(desk.board.lock().unwrap().made[0]["title"], "Add export");
+    assert!(create(&export).is_err(), "a linked task is not created again");
+
+    // Fixy stores the create but answers 500: the repeat links what it made.
+    let search = titled("Add search");
+    desk.board.lock().unwrap().create_lands_with_500 = true;
+    let uncertain = create(&search).unwrap_err();
+    assert!(matches!(uncertain.downcast_ref::<FixyError>(), Some(FixyError::Uncertain { .. })), "{uncertain:#}");
+    assert_eq!(link(&search), None);
+    let found = create(&search).unwrap();
+    assert_eq!((link(&search), found.found), (Some("fixy:w1/i2".to_owned()), true));
+    assert_eq!(desk.fake.requests("POST /workspaces/w1/items"), 2, "never resent");
+
+    let pulled = sync(&client, &desk.store, desk.root.path(), &Mapping { workspace: "w1".into(), project: "p1".into() }).unwrap();
+    assert_eq!((pulled.created.len(), pulled.unassigned.len()), (1, 0), "only a1 is new, and the created items stay assigned: {pulled:?}");
+    assert_eq!(desk.store.list(None).unwrap().len(), 3);
+}
+
+#[test]
+fn an_edit_sends_the_version_last_read_and_a_rival_change_is_refused_until_read_again() {
+    let desk = Desk::new(Board { status: "todo".into(), version: 1, ..Board::default() });
+    let client = desk.client().unwrap();
+    let item = ItemRef::parse("fixy:w1/a1").unwrap();
+    let edit = |title: &str| edit_item(&client, desk.root.path(), &item, json!({"title": title}).as_object().unwrap().clone());
+
+    show_item(&client, desk.root.path(), &item).unwrap();
+    desk.board.lock().unwrap().version += 1;
+    let stale = edit("Fix login on Safari").unwrap_err();
+    assert!(matches!(stale.downcast_ref::<FixyError>(), Some(FixyError::Conflict)), "{stale:#}");
+    assert!(desk.board.lock().unwrap().fields.is_empty(), "the rival change stands");
+
+    show_item(&client, desk.root.path(), &item).unwrap();
+    edit("Fix login on Safari").unwrap();
+    edit("Fix login everywhere").unwrap();
+    let board = desk.board.lock().unwrap();
+    assert_eq!((board.fields["title"].as_str(), board.version), (Some("Fix login everywhere"), 4));
+}
+
 #[tokio::test]
 async fn closing_through_the_core_close_path_writes_the_ticket_back() {
     use crate::mcp::CasCore;
@@ -660,4 +731,58 @@ async fn closing_through_the_core_close_path_writes_the_ticket_back() {
     }
     assert_eq!(written(), ("done".to_owned(), 1));
     assert!(board.lock().unwrap().notes[0].contains("Shipped the login fix"));
+}
+
+#[test]
+fn a_worker_reaches_its_tickets_attachments_by_task_id_and_a_delete_asks_first() {
+    #[derive(clap::Parser)]
+    struct Fixy {
+        #[command(subcommand)]
+        command: crate::cli::fixy_cmd::FixyCommands,
+    }
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    let board = Arc::new(Mutex::new(Board { status: "todo".into(), version: 1, ..Board::default() }));
+    let fake = board_fake(&board);
+    let root = env.home().join("work");
+    let cas_dir = project(&root, "alpha", &fake);
+    env.set("GIT_CEILING_DIRECTORIES", &root);
+    connect(&cas_dir, &Config::load(&cas_dir).unwrap(), || Ok("good-key".into())).unwrap();
+    let store = crate::store::open_task_store(&cas_dir).unwrap();
+    store.init().unwrap();
+    let mut task = Task::new(store.generate_id().unwrap(), "Fix login".into());
+    task.external_ref = Some("fixy:w1/a1".into());
+    store.add(&task).unwrap();
+
+    let files = tempfile::tempdir().unwrap();
+    let file = |name: &str, text: &str| {
+        let path = files.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let (brief, sheet, saved) = (file("brief.txt", "first draft"), file("sheet.csv", "a,b\n1,2\n"), file("saved.csv", ""));
+    let cas = |args: &[&str], confirm: &dyn Fn(&str) -> anyhow::Result<bool>| {
+        let parsed = <Fixy as clap::Parser>::try_parse_from(std::iter::once("fixy").chain(args.iter().copied())).unwrap();
+        crate::cli::fixy_cmd::run(&parsed.command, &cas_dir, false, confirm)
+    };
+    let unasked = |_: &str| -> anyhow::Result<bool> { panic!("--yes deletes without asking") };
+    let refuse = |_: &str| -> anyhow::Result<bool> { Ok(false) };
+    let id = task.id.as_str();
+
+    cas(&["attachment", "upload", id, brief.as_str()], &unasked).unwrap();
+    cas(&["attachment", "replace", id, "r1", sheet.as_str()], &unasked).unwrap();
+    cas(&["attachment", "rename", id, "r1", "data.csv"], &unasked).unwrap();
+    cas(&["attachment", "download", id, "r1", "--output", saved.as_str()], &unasked).unwrap();
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "a,b\n1,2\n");
+    {
+        let board = board.lock().unwrap();
+        assert_eq!(board.attachments.len(), 1);
+        assert_eq!(board.attachments[0]["fileName"], "data.csv");
+        assert_eq!(board.attachments[0]["mimeType"], "text/csv");
+        assert!(!board.key_leaked_to_storage);
+    }
+
+    cas(&["attachment", "delete", id, "r1"], &refuse).unwrap();
+    assert_eq!((board.lock().unwrap().attachments.len(), fake.requests("DELETE /workspaces/w1/items/a1/attachments/r1")), (1, 0));
+    cas(&["attachment", "delete", id, "r1", "--yes"], &unasked).unwrap();
+    assert!(board.lock().unwrap().attachments.is_empty());
 }

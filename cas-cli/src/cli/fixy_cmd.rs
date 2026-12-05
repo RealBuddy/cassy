@@ -198,7 +198,7 @@ pub enum AttachmentCommands {
 }
 
 pub fn execute(command: &FixyCommands, cas_root: &Path, json: bool) -> anyhow::Result<()> {
-    run(command, cas_root, json, &|question| {
+    run(command, cas_root, json, &|question: &str| {
         anyhow::ensure!(std::io::stdin().is_terminal(), "pass --yes to delete without a prompt");
         Ok(inquire::Confirm::new(question).with_default(false).prompt()?)
     })
@@ -368,10 +368,10 @@ fn line(row: &Value) -> String {
 fn fields(pairs: &[String]) -> anyhow::Result<Map<String, Value>> {
     pairs
         .iter()
-        .map(|pair| {
+        .map(|pair| -> anyhow::Result<(String, Value)> {
             let (name, value) = pair.split_once('=').with_context(|| format!("{pair}: expected FIELD=VALUE or FIELD:=JSON"))?;
             Ok(match name.strip_suffix(':') {
-                Some(name) => (name.to_owned(), serde_json::from_str(value).with_context(|| format!("{pair}: the value is not JSON"))?),
+                Some(name) => (name.to_owned(), serde_json::from_str::<Value>(value).with_context(|| format!("{pair}: the value is not JSON"))?),
                 None => (name.to_owned(), Value::String(value.to_owned())),
             })
         })
