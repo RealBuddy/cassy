@@ -4623,7 +4623,7 @@ async fn test_worker_status_reports_scope_for_empty_summary_and_owned_roster() {
         "summary must not imply ownership of a foreign worker: {summary}"
     );
 
-    env.register_worker_in_session("owned-a", "session-a");
+    let owned = env.register_worker_in_session("owned-a", "session-a");
     let full = get_text(
         &env.service
             .factory_request(Parameters(factory_req("worker_status")))
@@ -4669,6 +4669,33 @@ async fn test_worker_status_reports_scope_for_empty_summary_and_owned_roster() {
         !summary.contains("foreign-b"),
         "foreign worker must stay out of summary: {summary}"
     );
+
+    let dead = env.register_worker_in_session("dead-worker", "session-a");
+    env.backdate_worker_heartbeat("dead-worker", 7200);
+    env.agent_store().mark_stale(&dead).unwrap();
+    let recent = env.register_worker_in_session("recent-worker", "session-a");
+    env.backdate_worker_heartbeat("recent-worker", 120);
+    env.agent_store().mark_stale(&recent).unwrap();
+
+    for (id, summary_mode, full, expected) in [
+        (None, false, false, [true, true, false]),
+        (None, true, false, [true, true, false]),
+        (None, false, true, [true, true, true]),
+        (Some(owned.as_str()), false, false, [true, false, false]),
+        (Some("owned-a"), true, false, [true, false, false]),
+        (Some(dead.as_str()), true, true, [false, false, true]),
+    ] {
+        let mut request = coord_req("worker_status");
+        request.id = id.map(str::to_owned);
+        request.summary_mode = Some(summary_mode);
+        request.full = Some(full);
+        let reply = env.service.factory(Parameters(request)).await.unwrap();
+        let status = get_text(&reply);
+        for (name, present) in ["owned-a", "recent-worker", "dead-worker"].into_iter().zip(expected) {
+            assert_eq!(status.contains(name), present, "{status}");
+        }
+        assert!(!status.contains("foreign-b"), "{status}");
+    }
 }
 
 #[tokio::test]
