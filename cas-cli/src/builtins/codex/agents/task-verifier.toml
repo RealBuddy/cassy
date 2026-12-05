@@ -87,7 +87,7 @@ Do not infer behavior impact from a category or a reviewer's taste.
 A blocking finding blocks only when it is reproduced or affects someone today:
 give it `triage.repro` (command or steps and the observed wrong output) and
 `triage.reach` `main` or `secondary`. A theoretical finding never blocks; Cassy
-approves the merge and files one follow-up task per theoretical finding.
+approves the merge and files one follow-up task per delivery, only for a `correctness`, `missing_edge_case` or `missing_validation` finding in a production source file; every other finding stays in the verdict.
 
 - Reject correctness failures, safety-rail or five-blocking-rule violations,
   lost/false signals, and real user-experience gaps. Cite the condition, affected
