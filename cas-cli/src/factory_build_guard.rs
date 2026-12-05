@@ -8,7 +8,6 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::time::Duration;
 
 use crate::config::{BuildGuardConfig, FactoryConfig};
 use crate::factory_target_cache::{FilesystemCapacity, TargetCachePolicy};
@@ -16,7 +15,6 @@ use crate::factory_target_cache::{FilesystemCapacity, TargetCachePolicy};
 // The largest observed first-run target was 8.6 GiB (cas-94ed). Reserve growth
 // per live/requested lane; the configurable target-cache watermark stays free.
 const ESTIMATED_LANE_GROWTH_BYTES: u64 = 10 * 1024 * 1024 * 1024;
-const MEMORY_PSI_RESAMPLE_DELAY: Duration = Duration::from_millis(2100);
 
 /// cas-f8a6: a scratch GC that reclaimed nothing is not repeated by every
 /// spawn and capped check (each a separate process) until this cooldown
@@ -99,11 +97,7 @@ pub(crate) struct HostPressure {
 }
 
 impl HostPressure {
-    fn read(
-        proc_root: &Path,
-        memory_limit: f64,
-        wait_for_psi_update: impl FnOnce(Duration),
-    ) -> Self {
+    fn read(proc_root: &Path) -> Self {
         let psi = |resource: &str| -> Option<(Option<f64>, Option<f64>)> {
             let text = std::fs::read_to_string(proc_root.join("pressure").join(resource)).ok()?;
             let some = text
@@ -120,16 +114,7 @@ impl HostPressure {
             };
             Some((average("avg10="), average("avg60=")))
         };
-        let (mut memory_some_avg10, mut memory_some_avg60) = psi("memory").unwrap_or_default();
-        if let (Some(short), Some(sustained)) = (memory_some_avg10, memory_some_avg60)
-            && short > memory_limit
-            && sustained <= memory_limit
-        {
-            wait_for_psi_update(MEMORY_PSI_RESAMPLE_DELAY);
-            let (short, sustained) = psi("memory").unwrap_or_default();
-            memory_some_avg10 = short.or(memory_some_avg10);
-            memory_some_avg60 = sustained.or(memory_some_avg60);
-        }
+        let (memory_some_avg10, memory_some_avg60) = psi("memory").unwrap_or_default();
         let available_memory_bytes = std::fs::read_to_string(proc_root.join("meminfo"))
             .ok()
             .and_then(|text| {
@@ -285,22 +270,13 @@ impl BuildGuardSnapshot {
         self
     }
 
-    fn with_host(
-        mut self,
-        proc_root: &Path,
-        config: &FactoryConfig,
-        wait_for_psi_update: impl FnOnce(Duration),
-    ) -> Self {
+    fn with_host(mut self, proc_root: &Path, config: &FactoryConfig) -> Self {
         self.load_1m = std::fs::read_to_string(proc_root.join("loadavg"))
             .ok()
             .and_then(|text| text.split_whitespace().next()?.parse::<f64>().ok())
             .filter(|load| load.is_finite() && *load >= 0.0);
         self.limits = config.build_guard.effective();
-        self.pressure = HostPressure::read(
-            proc_root,
-            self.limits.max_memory_pressure_percent,
-            wait_for_psi_update,
-        );
+        self.pressure = HostPressure::read(proc_root);
         #[cfg(target_os = "macos")]
         if proc_root == Path::new("/proc") {
             // Injected proc fixtures must not accidentally sample the host.
@@ -372,10 +348,11 @@ impl BuildGuardSnapshot {
         }
         // Continuing a recently admitted proof never waives fresh memory safety.
         let memory_limit = self.limits.max_memory_pressure_percent;
-        if [self.pressure.memory_some_avg10, self.pressure.memory_some_avg60]
-            .into_iter()
-            .flatten()
-            .any(|memory| memory > memory_limit)
+        if self
+            .pressure
+            .memory_some_avg60
+            .or(self.pressure.memory_some_avg10)
+            .is_some_and(|memory| memory > memory_limit)
         {
             violations.push(format!(
                 "memory PSI exceeds {memory_limit:.2}% (some avg10={}%, avg60={}%, available_memory={})",
@@ -628,7 +605,7 @@ fn inspect_task(
         config.max_concurrent_builders,
         task,
     )
-    .with_host(proc_root, config, std::thread::sleep);
+    .with_host(proc_root, config);
     if reclaim {
         snapshot.with_disk_probe(cas_root, config, crate::factory_target_cache::capacity_status)
     } else {
@@ -1021,7 +998,7 @@ mod tests {
     fn cas_94ed_macos_native_host_probes_are_available() {
         assert!(macos_cpu_ticks().is_some());
         let snapshot = evaluate(32, None, 0, 1, 4)
-            .with_host(Path::new("/proc"), &FactoryConfig::default(), |_| {});
+            .with_host(Path::new("/proc"), &FactoryConfig::default());
         assert!(
             snapshot
                 .load_1m
@@ -1060,13 +1037,12 @@ mod tests {
 
     #[test]
     fn cas_2d63_admission_uses_proc_pressure_and_preserves_builder_cap() {
-        for (label, load, cpu, memory, resample, available, allowed) in [
+        for (label, load, cpu, memory, available, allowed) in [
             (
                 "quiet PSI, noisy load",
                 64.0,
                 "some avg10=2.5 avg60=1 total=42",
                 "some avg10=0.1",
-                None,
                 8 * 1024 * 1024,
                 true,
             ),
@@ -1075,43 +1051,30 @@ mod tests {
                 2.0,
                 "some avg10=95.0",
                 "some avg10=0.1",
-                None,
                 8 * 1024 * 1024,
                 false,
             ),
             (
-                "transient memory spike",
+                "large transient memory spike",
                 2.0,
                 "some avg10=2.5",
-                "some avg10=11.25 avg60=2.0",
-                Some("some avg10=9.21 avg60=1.93"),
-                38 * 1024 * 1024,
+                "some avg10=12.32 avg60=5.36",
+                29_370_614,
                 true,
-            ),
-            (
-                "memory stalls",
-                2.0,
-                "some avg10=2.5",
-                "some avg10=11.25 avg60=2.0",
-                Some("some avg10=11.5 avg60=2.3"),
-                38 * 1024 * 1024,
-                false,
             ),
             (
                 "quiet moment under sustained memory pressure",
                 2.0,
                 "some avg10=2.5",
                 "some avg10=2.93 avg60=12.0",
-                None,
                 38 * 1024 * 1024,
                 false,
             ),
             (
-                "missing confirmation",
+                "avg10 fallback without avg60",
                 2.0,
                 "some avg10=2.5",
-                "some avg10=11.25 avg60=2.0",
-                Some(""),
+                "some avg10=12.32",
                 38 * 1024 * 1024,
                 false,
             ),
@@ -1119,28 +1082,23 @@ mod tests {
                 "low available memory",
                 2.0,
                 "some avg10=2.5",
-                "some avg10=0.1",
-                None,
+                "some avg10=12.32 avg60=5.36",
                 1024 * 1024,
                 false,
             ),
-            ("PSI unavailable", 64.0, "", "", None, 8 * 1024 * 1024, false),
+            ("PSI unavailable", 64.0, "", "", 8 * 1024 * 1024, false),
             (
                 "invalid PSI",
                 64.0,
                 "some avg10=NaN",
                 "some avg10=0.1",
-                None,
                 8 * 1024 * 1024,
                 false,
             ),
         ] {
             let proc = fake_proc(load, cpu, memory, available);
             let snapshot = evaluate(32, None, 0, 1, 4)
-                .with_host(proc.path(), &FactoryConfig::default(), |_| {
-                    let resample = resample.expect("only a short spike needs another sample");
-                    std::fs::write(proc.path().join("pressure/memory"), resample).unwrap();
-                });
+                .with_host(proc.path(), &FactoryConfig::default());
             assert_eq!(
                 snapshot.violations().is_empty(),
                 allowed,
@@ -1164,9 +1122,8 @@ mod tests {
                 );
             } else if matches!(
                 label,
-                "memory stalls"
-                    | "quiet moment under sustained memory pressure"
-                    | "missing confirmation"
+                "quiet moment under sustained memory pressure"
+                    | "avg10 fallback without avg60"
                     | "low available memory"
             ) {
                 assert!(
@@ -1184,7 +1141,7 @@ mod tests {
         config
             .set("factory.build_guard.max_load_ratio", "2")
             .unwrap();
-        let relaxed = evaluate(32, None, 0, 1, 4).with_host(proc.path(), &config.factory(), |_| {});
+        let relaxed = evaluate(32, None, 0, 1, 4).with_host(proc.path(), &config.factory());
         assert!(
             relaxed.violations().is_empty(),
             "{:?}",
@@ -1193,7 +1150,7 @@ mod tests {
         config
             .set("factory.build_guard.max_load_ratio", "1")
             .unwrap();
-        let normal = evaluate(32, None, 0, 1, 4).with_host(proc.path(), &config.factory(), |_| {});
+        let normal = evaluate(32, None, 0, 1, 4).with_host(proc.path(), &config.factory());
         assert!(!normal.violations().is_empty());
         let pressed = fake_proc(64.0, "some avg10=95", "some avg10=12", 1024 * 1024);
         for (key, value) in [
@@ -1205,21 +1162,21 @@ mod tests {
         }
         assert!(
             evaluate(32, None, 0, 1, 4)
-                .with_host(pressed.path(), &config.factory(), |_| {})
+                .with_host(pressed.path(), &config.factory())
                 .violations()
                 .is_empty()
         );
         let invalid: crate::config::Config = toml::from_str("[factory.build_guard]\nmax_load_ratio = nan\nmax_cpu_pressure_percent = inf\nmax_memory_pressure_percent = nan\nmin_available_memory_gib = 70000\n").unwrap();
         assert!(
             !evaluate(32, None, 0, 1, 4)
-                .with_host(proc.path(), &invalid.factory(), |_| {})
+                .with_host(proc.path(), &invalid.factory())
                 .violations()
                 .is_empty(),
             "hand-edited NaN cannot disable load fallback"
         );
         assert_eq!(
             evaluate(32, None, 0, 1, 4)
-                .with_host(pressed.path(), &invalid.factory(), |_| {})
+                .with_host(pressed.path(), &invalid.factory())
                 .violations()
                 .len(),
             3,
