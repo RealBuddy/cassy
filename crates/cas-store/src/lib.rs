@@ -129,7 +129,8 @@ pub use accepted_proposal_store::{
     record_accepted_proposal_target,
 };
 pub use artifact_store::{
-    ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_STATEMENTS, ARTIFACT_REVOCATION_SCHEMA_STATEMENTS,
+    ARTIFACT_PREVIEW_SOURCE_SCHEMA, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_STATEMENTS,
+    ARTIFACT_REVOCATION_SCHEMA_STATEMENTS,
     ArtifactRevocation, NewArtifact, PublishedArtifact,
     SqliteArtifactStore, list_task_artifacts_with_conn, looks_like_signed_upload_url,
 };

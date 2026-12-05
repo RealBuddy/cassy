@@ -46,6 +46,7 @@ enum ArtifactSource {
     Composer(std::fs::File),
     /// An image a reply names by path, already proven by `local_image`.
     Local(std::fs::File),
+    PublishedImage(Vec<u8>),
 }
 
 struct ScopedArtifact {
@@ -108,20 +109,22 @@ async fn scoped<R: SessionReadModel>(
             });
         }
         let record = store.get_for_session(&artifact, &session).ok()??;
-        if record.revocation.is_some() || record.status != "committed"
-            || record
-                .cloud_artifact_id
-                .as_deref()
-                .is_none_or(str::is_empty)
+        if record.revocation.is_some()
             || record.size_bytes == 0
             || record.size_bytes > ARTIFACT_MAX_BYTES
         {
             return None;
         }
-        Some(ScopedArtifact {
-            record,
-            source: ArtifactSource::Cloud(root),
-        })
+        let source = match (record.status.as_str(), record.cloud_artifact_id.as_deref()) {
+            ("committed", Some(id)) if !id.is_empty() => ArtifactSource::Cloud(root),
+            ("local", None) if crate::artifacts::is_preview_image(&record.mime) => {
+                let relative = store.preview_source(&record.id).ok()?;
+                let path = std::path::Path::new(relative.as_deref().unwrap_or(&record.name));
+                ArtifactSource::PublishedImage(super::local_image::read_published_image(&root, &record, path)?)
+            }
+            _ => return None,
+        };
+        Some(ScopedArtifact { record, source })
     })
     .await
     .ok()
@@ -149,7 +152,7 @@ fn refusal(error: &anyhow::Error) -> Response {
     }
 }
 
-/// Issue a reusable ticket only for a live SessionRead context and a committed
+/// Issue a reusable ticket only for a live SessionRead context and a published
 /// ref in that session's thread or its own upload. `allowlist` is a static, server-owned MIME list,
 /// never request input; page routes can admit HTML without relaxing media routes.
 pub(crate) async fn issue_session_artifact_ticket<R: SessionReadModel>(
@@ -439,6 +442,9 @@ async fn fetch_artifact<R: SessionReadModel>(
             let root = match source {
                 ArtifactSource::Composer(file) | ArtifactSource::Local(file) => {
                     return Ok((Box::new(file), false));
+                }
+                ArtifactSource::PublishedImage(bytes) => {
+                    return Ok((Box::new(io::Cursor::new(bytes)), false));
                 }
                 ArtifactSource::Cloud(root) => root,
             };

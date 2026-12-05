@@ -252,6 +252,46 @@ fn claude_without_a_transcript_awaits_its_first_prompt_cas_5129() {
 }
 
 #[test]
+fn worker_on_its_own_account_leaves_first_prompt_after_its_first_turn_gh_2555() {
+    use super::super::factory_ops::{expire_worker_transcript_resolution, worker_liveness_for_agent};
+    let _env = crate::test_support::TestEnvGuard::temp_home();
+    let repo = tempfile::tempdir().unwrap();
+    let account = tempfile::tempdir().unwrap();
+    let project = account.path().join("projects/-fixture");
+    std::fs::create_dir_all(&project).unwrap();
+    let on_account = |name: &str| {
+        let mut worker = cas_types::Agent::new(name.into(), name.into());
+        worker.metadata.insert("worker_cli".into(), "claude".into());
+        worker.metadata.insert("clone_path".into(), repo.path().display().to_string());
+        worker.metadata.insert("worker_account_dir".into(), account.path().display().to_string());
+        worker
+    };
+    let (worker, control) = (on_account("gh2555-worker"), on_account("gh2555-never-prompted"));
+    let state = |agent: &cas_types::Agent| {
+        let got = worker_liveness_for_agent(repo.path(), agent, now(), 300);
+        (got.state, got.detail())
+    };
+    assert_eq!(state(&worker).0, Liveness::AwaitingFirstPrompt);
+    assert_eq!(state(&control).0, Liveness::AwaitingFirstPrompt);
+
+    let prompt = r#"{"type":"user","timestamp":"2026-09-10T19:00:10Z","message":{"role":"user","content":"start"}}"#;
+    let tool = r#"{"type":"assistant","timestamp":"2026-09-10T19:00:30Z","message":{"stop_reason":"tool_use"}}"#;
+    let done = r#"{"type":"assistant","timestamp":"2026-09-10T19:00:50Z","message":{"stop_reason":"end_turn"}}"#;
+    let transcript = project.join("gh2555-worker.jsonl");
+    std::fs::write(&transcript, format!("{prompt}\n{tool}\n")).unwrap();
+    for name in [&worker.id, &control.id] {
+        expire_worker_transcript_resolution(name);
+    }
+    let (got, detail) = state(&worker);
+    assert_eq!(got, Liveness::Executing, "{detail}");
+    assert_eq!(state(&control).0, Liveness::AwaitingFirstPrompt);
+
+    std::fs::write(&transcript, format!("{prompt}\n{tool}\n{done}\n")).unwrap();
+    let (got, detail) = state(&worker);
+    assert_eq!(got, Liveness::WaitingForInput, "{detail}");
+}
+
+#[test]
 fn unresolved_codex_process_keeps_recent_execution_evidence() {
     let started = "{\"timestamp\":\"2026-09-10T19:00:59Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n";
     assert_eq!(

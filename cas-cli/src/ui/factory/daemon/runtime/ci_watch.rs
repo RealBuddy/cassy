@@ -2570,6 +2570,47 @@ mod tests {
         assert_eq!(prompts.peek_all(20).unwrap().len(), 3);
     }
 
+    #[test]
+    fn replaced_delivery_ci_watch_ends_but_explicit_reminder_stays_cas_33fb() {
+        use super::super::queue_and_events;
+        let env = crate::test_support::TestEnvGuard::temp_home();
+        let project = env.home().join("project");
+        std::fs::create_dir_all(project.join(".github/workflows")).unwrap();
+        std::fs::write(project.join(".github/workflows/ci.yml"), "name: CI\non: push\n").unwrap();
+        let root = crate::store::init_cas_dir(&project).unwrap();
+        let mut owner = cas_types::Agent::new_with_role("replaced-owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
+        owner.factory_session = Some("replaced-session".into());
+        crate::store::open_agent_store(&root).unwrap().register(&owner).unwrap();
+        let mut task = cas_types::Task::new("cas-33fb-replaced".into(), "Replaced delivery".into());
+        task.status = cas_types::TaskStatus::AwaitingMerge;
+        task.assignee = Some(owner.id.clone());
+        task.deliverables.factory_branch_anchor = Some(FIXTURE_SHA.into());
+        task.deliverables.work_target = Some(cas_types::WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() });
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        tasks.add(&task).unwrap();
+        crate::factory_delivery_wake::arm_task(&root, &task, &owner.id).unwrap();
+        let reminders = crate::store::open_reminder_store(&root).unwrap();
+        reminders.create_with_scope(&owner.id, None, "manual", cas_store::ReminderTriggerType::Event,
+            None, Some("ci_completed"), Some(&serde_json::json!({"sha": FIXTURE_SHA, "workflow": "CI"})),
+            0, Some("replaced-session"), None, true, Some(&task.id)).unwrap();
+        let candidates = || queue_and_events::ci_completed_candidates(&root, "replaced-session");
+        assert_eq!(candidates().len(), 2);
+
+        let replacement = "b".repeat(40);
+        task.deliverables.historical_factory_branch_anchors = vec![FIXTURE_SHA.into()];
+        task.deliverables.factory_branch_anchor = Some(replacement.clone());
+        tasks.update(&task).unwrap();
+        crate::factory_delivery_wake::arm_task(&root, &task, &owner.id).unwrap();
+
+        let mut live: Vec<_> = candidates().into_iter()
+            .map(|(row, condition)| (condition.sha, row.trigger_filter.unwrap()["delivery_wake"] == true))
+            .collect();
+        live.sort();
+        assert_eq!(live, [(replacement, true), (FIXTURE_SHA.to_string(), false)]);
+        assert!(reminders.list_for_task(&task.id).unwrap().iter().any(|row| row.status == cas_store::ReminderStatus::Cancelled
+            && row.trigger_filter.as_ref().is_some_and(|filter| filter["delivery_wake"] == true && filter["sha"] == FIXTURE_SHA)));
+    }
+
     /// cas-be96: domdms has no workflow named CI and its parked deliveries
     /// were already on staging; each armed a CI watch that polled GitHub every
     /// 30 s forever, re-armed by the watchdog after a manual cancel.

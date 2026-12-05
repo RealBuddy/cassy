@@ -3221,13 +3221,13 @@ printf '%s\n' 'third writer owns this commit' > {target}/delivery.txt
     }
 }
 
-/// cas-03bc (design rev 3.1 §1.3, option A): after approval a sibling lands
-/// an edit beside a delivered hunk. The delivery's own patch-id is unchanged
-/// and the merge is clean, but the target move touched a delivered path, so
-/// the approval does not carry: a fresh review is dispatched and nothing
-/// publishes before it. The only pre-merge carry is `tree_on` validation.
+/// cas-9888: after approval a sibling lands an edit in a delivered file. Past
+/// the delivered patch's three lines of context the merge is clean and the
+/// delivery's own patch is unchanged, so the approval carries and publishes.
+/// An edit inside that context dispatches a fresh review and nothing
+/// publishes before it.
 #[tokio::test]
-async fn approval_redispatches_when_the_target_touched_a_delivered_path() {
+async fn approval_redispatches_only_when_target_hunks_touch_the_delivered_lines() {
     let mut env = test_env();
     let shared = |edits: &[(usize, &str)]| {
         (1..=20)
@@ -3309,7 +3309,7 @@ async fn approval_redispatches_when_the_target_touched_a_delivered_path() {
         run_git(&["commit", "-am", "Sibling edits the shared file"], &writer);
         run_git(&["push", "origin", "HEAD:refs/heads/epic/rebound"], &writer);
         sync_target();
-        if !registry && case == "full-context" {
+        if !registry && case == "context edit" {
             // cas-c896 / PR3: retain the old approval while immutable
             // preparation is pending; once ready this path gets fresh review.
             use sha2::{Digest, Sha256};
@@ -3347,8 +3347,8 @@ async fn approval_redispatches_when_the_target_touched_a_delivered_path() {
         let published = git_stdout(fixture.origin.path(), &["rev-parse", "refs/heads/epic/rebound"]);
         let landed = std::process::Command::new("git").arg("-C").arg(&fixture.repo.root)
                 .args(["merge-base", "--is-ancestor", &tip, &published]).status().unwrap().success();
-        if registry && case == "full-context" {
-            // tree_on still permits disjoint registry upkeep with unchanged context.
+        if case == "full-context" {
+            // Target hunks outside the delivered patch's context keep the approval.
             assert_eq!(latest.id, dispatch.id, "{case}: {text}");
             assert_eq!(latest.repository, dispatch.repository);
             assert_eq!(latest.state, cas::types::VerificationDispatchState::Resolved, "{text}");
@@ -3359,7 +3359,7 @@ async fn approval_redispatches_when_the_target_touched_a_delivered_path() {
         } else {
             assert_ne!(latest.id, dispatch.id, "{case}: the drifted proof is not reused: {text}");
             assert_eq!(latest.state, cas::types::VerificationDispatchState::Pending, "{case}: {text}");
-            assert_eq!(handoffs, 2, "{case}: a target move on a delivered path gets a fresh review: {text}");
+            assert_eq!(handoffs, 2, "{case}: a target hunk inside the delivered context gets a fresh review: {text}");
             assert!(!landed, "{case}: nothing publishes before that review: {text}");
         }
     }
