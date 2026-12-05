@@ -65,7 +65,7 @@ function head(s) {
   return `<header class="ns-head"><strong class="ns-title">New session</strong><span class="ns-x" role="img" aria-label="Close">×</span></header>${machine}`;
 }
 
-const projectRows = (s) => PROJECTS.filter((name) => !s.starting || name === s.project).map((name) => `<div class="opt${name === s.project ? " on" : ""}">${s.starting ? "" : radio(name === s.project)}<span class="opt-t"><span class="opt-n">${name}</span><span class="opt-m mono">/home/daniel/Petrastella/${name}</span></span></div>`).join("");
+const projectRows = (s) => PROJECTS.filter((name) => !s.starting || name === s.project).map((name) => `<div class="opt${name === s.project ? " on" : ""}">${s.starting ? "" : radio(name === s.project)}<span class="opt-t"><span class="opt-n">${name}</span><span class="opt-m mono">~/Petrastella/${name}</span></span></div>`).join("");
 const projectChooser = (s) => s.starting ? `<div class="opts">${projectRows(s)}</div>`
   : `<p class="search" role="img" aria-label="Filter field"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Filter projects</p>
 <div class="opts" role="group" aria-label="Projects">${projectRows(s)}</div>
@@ -107,7 +107,7 @@ function planRows(s, concept, cls) {
   const change = `<span class="lnk">Change</span>`;
   const project = s.open === "project"
     ? row("project", "Project", "", "", "", projectChooser(s))
-    : row("project", "Project", s.project, `<span class="mono">/home/daniel/Petrastella/${s.project}</span>`, change);
+    : row("project", "Project", s.project, `<span class="mono">~/Petrastella/${s.project}</span>`, change);
   const account = ACCOUNTS.find((item) => item.name === s.account);
   const supervisor = s.accounts === "loading" ? row("supervisor", "Supervisor", `${mark("claude")}Claude`, `Finding accounts on ${MACHINE}. Start now uses its default account.`, change)
     : s.refusal === "account" ? row("supervisor", "Supervisor", `${mark("claude")}Claude`, "", change, note(ACCOUNT_REFUSED, ...refusedButtons()))
