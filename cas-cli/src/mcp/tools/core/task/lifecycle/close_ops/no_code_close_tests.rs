@@ -3188,6 +3188,71 @@ async fn pending_close_dispatch_suppresses_only_its_watchdog_relay_cas_31d9d() {
     assert_eq!(rows.iter().filter(|row| row.prompt.contains(&task.id)).count(), 1);
 }
 
+#[tokio::test]
+async fn approved_blocked_no_code_update_guides_supervisor_close_gh1710() {
+    use cas_store::VerificationStore;
+    use cas_types::{Verification, VerificationDispatchState, VerificationProvenance};
+
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    let cas_dir = f.cas_dir();
+    let mut config = crate::config::Config::load(&cas_dir).unwrap();
+    config.set("verification.enabled", "true").unwrap();
+    config.save(&cas_dir).unwrap();
+    env.set("CAS_FACTORY_SUPERVISOR_CLI", "codex");
+    let id = "cas-bcf8";
+    let mut task = assigned(id, TaskType::Spike, "main");
+    task.execution_note = Some("no-code".into());
+    task.external_ref = Some(PROOF.into());
+    f.put(&task);
+    claim(&f, id);
+    let pending = call(&f.worker, serde_json::json!({
+        "action": "close", "id": id, "reason": "Investigation complete",
+    })).await;
+    let dispatch = cas_store::get_latest_verification_dispatch(&cas_dir, id)
+        .unwrap().unwrap_or_else(|| panic!("{pending}"));
+    assert_eq!(dispatch.state, VerificationDispatchState::Pending);
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let blocked = call(&f.supervisor, serde_json::json!({
+        "action": "update", "id": id, "status": "blocked", "reason": "Waiting for review",
+    })).await;
+    assert_eq!(f.task(id).status, TaskStatus::Blocked, "{blocked}");
+
+    let supervisor = "nocode-supervisor-session";
+    let mut verdict = Verification::approved("ver-1710".into(), id.into(), "Report reviewed".into());
+    verdict.provenance = VerificationProvenance::SupervisorDirect;
+    verdict.agent_id = Some(supervisor.into());
+    verdict.issuer_agent_id = verdict.agent_id.clone();
+    verdict.dispatch_id = Some(dispatch.id.clone());
+    cas_store::SqliteVerificationStore::open(&cas_dir).unwrap().add(&verdict).unwrap();
+    let conn = rusqlite::Connection::open(cas_dir.join("cas.db")).unwrap();
+    cas_store::resolve_verification_dispatch_with_conn(&conn, &dispatch.id, supervisor, None, true).unwrap();
+
+    let resume = serde_json::json!({
+        "action": "update", "id": id, "status": "in_progress", "state_patch": {"blocked_hold": null},
+    });
+    let mut rework = resume.clone();
+    rework["title"] = "Change reviewed scope".into();
+    let rework = f.supervisor.task(Parameters(serde_json::from_value(rework).unwrap()))
+        .await.expect_err("rework requires a fresh proof cycle");
+    assert!(crate::gates::codes_in(&rework.message).contains(&"G-29"));
+    assert!(rework.message.split_whitespace().any(|parameter| parameter == "action=reopen"));
+    assert_eq!(f.task(id).title, task.title);
+
+    let refusal = f.supervisor.task(Parameters(serde_json::from_value(resume).unwrap()))
+        .await.expect_err("approved proof still locks the status update");
+    assert!(crate::gates::codes_in(&refusal.message).contains(&"G-29"));
+    assert_eq!(f.task(id).status, TaskStatus::Blocked);
+    let request = refusal.message.split('`')
+        .filter_map(|span| span.split_once("task "))
+        .find_map(|(_, payload)| serde_json::from_str(payload).ok())
+        .unwrap_or_else(|| panic!("missing recovery payload: {refusal:?}"));
+    let closed = call(&f.supervisor, request).await;
+    assert_eq!(f.task(id).status, TaskStatus::Closed, "{closed}");
+    assert_eq!(cas_store::get_latest_verification_dispatch(&cas_dir, id).unwrap().unwrap().id, dispatch.id);
+    assert_eq!(cas_store::get_verification_dispatch(&cas_dir, &dispatch.id).unwrap().state, VerificationDispatchState::Resolved);
+}
+
 /// GH #1930: the real close dispatch's approved verdict must release the
 /// no-code worker without a second close or a supervisor recovery turn.
 #[tokio::test]
