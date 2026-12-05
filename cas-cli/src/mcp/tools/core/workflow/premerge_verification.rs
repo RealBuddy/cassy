@@ -840,10 +840,10 @@ impl Candidate {
     }
 
     fn target_touched_delivery(
-        &self, target: &str, base: &str, delivered: &[u8], ignore: impl Fn(&[u8]) -> bool,
+        &self, target: &str, base: &str, delivered: &[u8],
     ) -> Result<bool, String> {
         let delivered_paths: std::collections::HashSet<_> = delivered.split(|byte| *byte == 0)
-            .skip(1).step_by(2).filter(|path| !ignore(path)).collect();
+            .skip(1).step_by(2).collect();
         let incoming = git_bytes(&self.repository, &[
             "log", "--format=", "--name-only", "-z", "--no-renames", "--no-notes", "--no-show-signature",
             "--diff-merges=first-parent",
@@ -868,7 +868,7 @@ impl Candidate {
         if current_base != original_base && self.delivery_diff(&current_base)? != reviewed {
             return Ok(false);
         }
-        Ok(!self.target_touched_delivery(target, &original_base, &reviewed, |_| false)?)
+        Ok(!self.target_touched_delivery(target, &original_base, &reviewed)?)
     }
 
     /// A late child may finish only the exact still-current reviewed candidate.
@@ -910,61 +910,40 @@ impl Candidate {
             &self.repository,
             &["merge-base", &self.target_sha, &self.source_sha],
         )?;
-        // Shared overview and journey registry upkeep may touch the same file
-        // while leaving every delivered hunk and its context unchanged. Compare
-        // the clean merge's full-context patch, never waive the whole document.
-        let unchanged_upkeep = ["docs/PRODUCT_OVERVIEW.md", "docs/qa/journeys.yaml"]
-            .into_iter()
-            .filter(|path| delivered_patch_id_for_paths(
-                &self.repository, &self.target_sha, &self.tree, &[*path],
-            ).ok().zip(delivered_patch_id_for_paths(
-                &self.repository, target, &tree, &[*path],
-            ).ok()).is_some_and(|(reviewed, current)| reviewed == current))
-            .collect::<Vec<_>>();
-        let reviewed_changes = |paths: Vec<String>| paths.into_iter()
-            .filter(|path| !unchanged_upkeep.contains(&path.as_str())).collect::<Vec<_>>();
         // cas-c5db (cas-c9ec): commits the target gained that the source
         // already carries are target content, not delivered paths. Deliveries
         // are measured from the current merge base; target movement stays
         // measured from the reviewed target (cas-192b0).
         let delivered_base = git(&self.repository, &["merge-base", target, &self.source_sha])?;
-        if policy == TargetAdvancePolicy::RequireDisjoint {
-            let upkeep_changes = git_bytes(&self.repository, &[
-                "diff", "--name-only", "--no-renames", "-z", &self.target_sha, target, "--",
-                "docs/PRODUCT_OVERVIEW.md", "docs/qa/journeys.yaml",
-            ])?;
-            let ignore = |path: &[u8]| std::str::from_utf8(path).is_ok_and(|name| {
-                crate::factory_worker_check::append_only_or_generated(name)
-                    || (unchanged_upkeep.contains(&name)
-                        && upkeep_changes.split(|byte| *byte == 0).any(|changed| changed == path))
-            });
-            if self.target_touched_delivery(target, &delivered_base, &self.delivery_diff(&delivered_base)?, ignore)? {
-                return Err("target moved into the reviewed delivery scope; review the new candidate".into());
-            }
-            if tree == self.tree {
-                return Ok(tree);
-            }
-        }
-        let changed = reviewed_changes(repository_proof::delivery_paths_changed(
-            &self.repository,
-            &delivered_base,
-            &self.source_sha,
-            &self.target_sha,
-            target,
-        )?);
-        if !changed.is_empty() {
+        // cas-9888: the clean merge above is the mechanical re-check. A delivered
+        // file the target also moved keeps its review when the delivered patch,
+        // with its three lines of context, is identical on the reviewed and on
+        // the current target: the moved hunks miss the delivery's own lines.
+        // Only a hunk that reaches them (a conflict was refused above) needs a
+        // new review. Shared docs and hot sources are compared hunk by hunk,
+        // never waived by file.
+        let moved = repository_proof::delivery_paths_changed(
+            &self.repository, &delivered_base, &self.source_sha, &self.target_sha, target,
+        )?;
+        let overlapping = moved.iter().filter(|path| !delivered_patch_id_for_paths(
+            &self.repository, &self.target_sha, &self.tree, &[path.as_str()],
+        ).ok().zip(delivered_patch_id_for_paths(
+            &self.repository, target, &tree, &[path.as_str()],
+        ).ok()).is_some_and(|(reviewed, current)| reviewed == current)).cloned().collect::<Vec<_>>();
+        if !overlapping.is_empty() {
             return Err(format!(
                 "target changed reviewed delivery files: {}; review the new candidate",
-                changed.join(", ")
+                overlapping.join(", ")
             ));
         }
-        let changed = reviewed_changes(repository_proof::delivery_paths_changed(
+        let changed = repository_proof::delivery_paths_changed(
             &self.repository,
             &base,
             &self.source_sha,
             &self.tree,
             &tree,
-        )?);
+        )?
+        .into_iter().filter(|path| !moved.contains(path)).collect::<Vec<_>>();
         if !changed.is_empty() {
             return Err(format!(
                 "recomputed merge changed reviewed delivery content: {}",
@@ -3425,22 +3404,20 @@ pub(crate) mod tests {
 
     #[test]
     fn approved_delivery_carries_only_across_disjoint_main_commits_cas_4045() {
-        for (overlap, revert) in [(false, false), (true, false), (true, true)] {
+        // cas-9888: a target edit far from the delivered lines carries the approval
+        // even in the delivered file; an edit inside the delivered patch's
+        // three-line context needs a fresh review.
+        for (edit, overlap) in [("sibling", false), ("far", false), ("near", true)] {
             let ApprovedTrainDelivery { _env, dir, root, core, task, source, candidate, dispatch } =
                 approved_train_delivery("main");
             let parent = core.open_task_store().unwrap().get_parent_epic(&task.id).unwrap();
             review_scope::inputs(&core, &task, parent.as_ref(), &dispatch).unwrap();
             let repo = dir.path();
-            let moved = if overlap {
-                let edit = commit_file(repo, "README.md", &train_readme("new heading", "base"), "edit delivered file");
-                if revert {
-                    run(repo, &["revert", "--no-edit", &edit]);
-                    run(repo, &["rev-parse", "HEAD"])
-                } else {
-                    edit
-                }
-            } else {
-                commit_file(repo, "sibling.txt", "unrelated\n", "land sibling delivery")
+            let moved = match edit {
+                "sibling" => commit_file(repo, "sibling.txt", "unrelated\n", "land sibling delivery"),
+                "far" => commit_file(repo, "README.md", &train_readme("new heading", "base"), "edit far from the delivery"),
+                _ => commit_file(repo, "README.md", &train_readme("heading", "base")
+                    .replacen("base\nfiller\nfiller\nfiller\n", "base\nfiller\nfiller\nedited\n", 1), "edit beside the delivery"),
             };
             let tree = run(repo, &["merge-tree", "--write-tree", &moved, &source]);
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -3449,7 +3426,7 @@ pub(crate) mod tests {
             let latest = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
             let audit = candidate.directory().unwrap().join(format!("advance-{moved}.json"));
             if overlap {
-                assert!(result.is_err(), "overlap={overlap} revert={revert}: {result:?}");
+                assert!(result.is_err(), "edit={edit}: {result:?}");
                 assert_ne!(latest.id, dispatch.id);
                 assert_eq!(run(repo, &["rev-parse", "main"]), moved);
                 assert!(!audit.exists());
