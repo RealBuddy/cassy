@@ -127,6 +127,12 @@ impl Report {
         self.diagnostics.sort_by_key(|d| d.line);
         self.ok = self.diagnostics.is_empty();
     }
+    /// The refusal a production candidate's receipt would return for this ledger.
+    pub(crate) fn refuse_production_walk(&mut self, refusal: String) {
+        self.error(1, None, "build", "production_walk", refusal,
+            "publish what the walk_ fields name beside this ledger, then rerun the check");
+        self.ok = false;
+    }
     pub fn refusal(&self) -> String {
         self.diagnostics
             .iter()

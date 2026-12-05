@@ -3,11 +3,13 @@ use crate::config::Config;
 use crate::git_evidence::git_text;
 use crate::mcp::tools::core::task::lifecycle::close_ops::{resolve_task_commit_receipt_window, task_attribution, task_commit_identity};
 use crate::mcp::tools::core::task::repo_context;
+use crate::qa_evidence::{BATCH_SWEEP_FLAGS, BATCH_VISUAL_REPORT};
 use crate::qa_ledger::{Report, Verdict, evidence_cell_path};
 use crate::store::open_task_store;
 use cas_store::ProductionCandidate;
 use cas_types::Task;
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 pub(crate) fn branch(root: &Path, repo: &Path) -> Option<String> {
     let default = repo_context::resolve_default_branch(repo).ok()?;
@@ -36,7 +38,7 @@ pub(super) fn rendered_journeys(
     crate::qa_evidence::journeys::journeys_for_paths_at(repo, assembled, &rendered_paths).map(Some)
 }
 
-pub(super) fn recording_candidate(
+fn recording_candidate(
     root: &Path, repo: &Path, task: &Task, anchor: &str, head: &str,
 ) -> Result<Option<(ProductionCandidate, Vec<String>)>, String> {
     let Some(branch) = branch(root, repo) else { return Ok(None) };
@@ -64,28 +66,99 @@ pub(super) fn recording_candidate(
     Ok(Some((ProductionCandidate { base_sha: base, source_sha: source.into(), tree }, journeys)))
 }
 
-pub(super) fn validate_recording_ledger(
-    repo: &Path, candidate: &ProductionCandidate, head: &str, journeys: &[String], body: &str, ledger: &Path, report: &Report,
-) -> Result<(), String> {
-    let mut builds = body.lines().filter_map(|line| line.strip_prefix("build: ")).map(str::trim);
-    if builds.next() != Some(head) || builds.next().is_some() {
-        return Err(format!("PRODUCTION_BATCH_QA_BUILD_MISMATCH candidate_sha={head}"));
-    }
-    let refused = |problem: String| format!("PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED candidate_sha={head} — {problem}");
-    let dir = ledger.parent().ok_or("ledger has no directory")?.canonicalize().map_err(|error| refused(error.to_string()))?;
-    let not_before = crate::qa_evidence::committer_time(repo, head).ok_or_else(|| refused("cannot read the candidate commit time".into()))?;
-    let (_, captures) = crate::qa_evidence::batch_visual_evidence(&dir, not_before, head, Some(&candidate.base_sha)).map_err(refused)?;
-    let captured = |row: &&crate::qa_ledger::Row| {
-        row.verdict == Verdict::Pass
-            && evidence_cell_path(&dir, &row.evidence_path).is_some_and(|path| captures.iter().any(|shot| {
-                shot.path == path && shot.cell == row.cell && crate::qa_ledger::capture_matches(&path, &shot.sha256)
-            }))
+/// What the walk of candidate `head` must publish, as refusal fields. `Walk::validate` enforces
+/// exactly these, so the gate that asks for a walk and the checks that judge it state one rule.
+fn requirements(head: &str, journeys: Option<&[String]>) -> String {
+    let journeys = match journeys {
+        None => "unresolved".to_owned(),
+        Some([]) => "none".to_owned(),
+        Some(journeys) => journeys.iter().map(String::as_str).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(","),
     };
-    let passed: Vec<_> = report.rows.iter().filter(captured).map(|row| row.id.as_str()).collect();
-    if passed.is_empty() || journeys.iter().any(|journey| !passed.contains(&journey.as_str())) {
-        return Err(refused("each affected rendered journey needs a PASS row citing a capture from this candidate's browser run".into()));
+    format!("walk_build={head} walk_bundle={BATCH_VISUAL_REPORT} walk_sweep={} walk_journeys={journeys}",
+        BATCH_SWEEP_FLAGS.replace(' ', ","))
+}
+
+/// The walk a ledger records for a production candidate: the candidate and the rendered journeys
+/// its covered deliveries affect. `verification action=batch_receipt` and `cas qa ledger check`
+/// both build and validate it here, so they refuse the same ledgers.
+#[derive(Default)]
+pub(crate) struct Walk {
+    candidate: Option<(ProductionCandidate, PathBuf)>,
+    journeys: Vec<String>,
+}
+
+impl Walk {
+    pub(super) fn cover(&mut self, root: &Path, repo: &Path, task: &Task, anchor: &str, head: &str) -> Result<(), String> {
+        let Some((candidate, journeys)) = recording_candidate(root, repo, task, anchor, head)? else { return Ok(()) };
+        if self.candidate.as_ref().is_some_and(|(existing, _)| existing != &candidate) {
+            return Err(format!("PRODUCTION_BATCH_QA_BUILD_MISMATCH candidate_sha={head}"));
+        }
+        self.candidate = Some((candidate, repo.to_path_buf()));
+        self.journeys.extend(journeys);
+        Ok(())
     }
-    Ok(())
+
+    /// The candidate the ledger walked, once it meets the walk rules; `None` when it covers no
+    /// production candidate.
+    pub(super) fn validate(self, head: &str, body: &str, ledger: &Path, report: &Report) -> Result<Option<ProductionCandidate>, String> {
+        let Some((candidate, repo)) = self.candidate else { return Ok(None) };
+        let required = requirements(head, Some(self.journeys.as_slice()));
+        let mut builds = body.lines().filter_map(|line| line.strip_prefix("build: ")).map(str::trim);
+        if builds.next() != Some(head) || builds.next().is_some() {
+            return Err(format!("PRODUCTION_BATCH_QA_BUILD_MISMATCH candidate_sha={head} {required}"));
+        }
+        let refused = |problem: String| format!("PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED candidate_sha={head} {required} — {problem}");
+        let dir = ledger.parent().ok_or("ledger has no directory")?.canonicalize().map_err(|error| refused(error.to_string()))?;
+        let not_before = crate::qa_evidence::committer_time(&repo, head).ok_or_else(|| refused("cannot read the candidate commit time".into()))?;
+        let (_, captures) = crate::qa_evidence::batch_visual_evidence(&dir, not_before, head, Some(&candidate.base_sha)).map_err(refused)?;
+        let captured = |row: &&crate::qa_ledger::Row| {
+            row.verdict == Verdict::Pass
+                && evidence_cell_path(&dir, &row.evidence_path).is_some_and(|path| captures.iter().any(|shot| {
+                    shot.path == path && shot.cell == row.cell && crate::qa_ledger::capture_matches(&path, &shot.sha256)
+                }))
+        };
+        let passed: Vec<_> = report.rows.iter().filter(captured).map(|row| row.id.as_str()).collect();
+        if passed.is_empty() || self.journeys.iter().any(|journey| !passed.contains(&journey.as_str())) {
+            return Err(refused("each affected rendered journey needs a PASS row citing a capture from this candidate's browser run".into()));
+        }
+        Ok(Some(candidate))
+    }
+}
+
+/// `cas qa ledger check --task <owner>`: the refusal `batch_receipt` would return for the
+/// production candidate this ledger's `build:` names, before the ledger is published.
+pub(crate) fn check_ledger(root: &Path, owner: &Task, ledger: &Path, report: &Report) -> Result<(), String> {
+    // An unreadable ledger is already the ledger check's own diagnostic.
+    let Ok(ledger) = ledger.canonicalize() else { return Ok(()) };
+    let Ok(body) = std::fs::read_to_string(&ledger) else { return Ok(()) };
+    let Some(head) = body.lines().find_map(|line| line.strip_prefix("build: ")).map(str::trim) else { return Ok(()) };
+    let covers = report.covers.clone().unwrap_or_else(|| vec![owner.id.clone()]);
+    // A scope the receipt cannot resolve is the receipt's refusal, not a defect in this ledger.
+    let walked = if covers == [owner.id.as_str()] { walked_scope(root, owner, head).ok().flatten() } else { None };
+    let tasks = open_task_store(root).map_err(|error| error.to_string())?;
+    let mut walk = Walk::default();
+    // A delivery the receipt refuses before it reaches the walk rules is not judged here.
+    for id in walked.as_ref().unwrap_or(&covers) {
+        let Ok(task) = tasks.get(id) else { continue };
+        let Ok((repo, target)) = super::task_context(root, &task) else { continue };
+        let (Some(anchor), Some(staging)) = (super::resolved_delivery_anchor(&repo, &task, &target), commit(&repo, head)) else { continue };
+        if ancestor(&repo, &anchor, &staging) == Some(true) {
+            walk.cover(root, &repo, &task, &anchor, &staging)?;
+        }
+    }
+    walk.validate(head, &body, &ledger, report).map(drop)
+}
+
+/// The rendered journeys the deliveries in `scope` affect at `head`: the rows its walk owes.
+fn scope_journeys(root: &Path, repo: &Path, scope: &[(String, String)], head: &str) -> Result<Vec<String>, String> {
+    let branch = branch(root, repo).ok_or("no production branch")?;
+    let tasks = open_task_store(root).map_err(|error| error.to_string())?;
+    let mut journeys = Vec::new();
+    for (id, anchor) in scope {
+        let task = tasks.get(id).map_err(|error| error.to_string())?;
+        journeys.extend(rendered_journeys(root, repo, &task, anchor, &branch, head)?.unwrap_or_default());
+    }
+    Ok(journeys)
 }
 
 pub(crate) fn affected(
@@ -179,8 +252,12 @@ pub(crate) fn admit_scoped(
         }
     }
     let named = candidate_sha.unwrap_or(&candidate.source_sha);
-    Err(format!("PRODUCTION_BATCH_QA_REQUIRED candidate_sha={named} source_sha={} base_sha={} tree={}{} — \
-        record the browser walk of this candidate (a published PASS ledger with `build: {named}`): \
+    let required = requirements(named, scope_journeys(root, repo, scope, named).ok().as_deref());
+    Err(format!("PRODUCTION_BATCH_QA_REQUIRED candidate_sha={named} source_sha={} base_sha={} tree={}{} {required} — \
+        staff the browser walk of this candidate as its own no-code QA task. Its ledger carries `build: {named}`; \
+        the report of a sweep run with the walk_sweep flags against this build sits beside the ledger at walk_bundle; \
+        each walk_journeys entry, and at least one row, is a PASS row citing a capture from that sweep. \
+        `cas qa ledger check <ledger path> --task <the walk task>` applies these rules before publishing. Then record it: \
         `verification action=batch_receipt task_ids=<the walk's no-code QA task> staging_sha={named} \
         ledger_artifact_id=<ledger artifact> ledger_path=<ledger path> ledger_author=<who walked it>`",
         candidate.source_sha, candidate.base_sha, candidate.tree, drift.unwrap_or_default()))
@@ -190,6 +267,10 @@ pub(crate) fn admit_scoped(
 /// at `head` stands for every deferred rendered delivery the production gate admits there;
 /// `None` for any other task, or when `head` is no production candidate.
 pub(super) fn walked_scope(root: &Path, walk: &Task, head: &str) -> Result<Option<Vec<String>>, String> {
+    Ok(walked_deliveries(root, walk, head)?.map(|(_, scope)| scope.into_iter().map(|(id, _)| id).collect()))
+}
+
+fn walked_deliveries(root: &Path, walk: &Task, head: &str) -> Result<Option<(PathBuf, Vec<(String, String)>)>, String> {
     if !crate::qa_pass::is_no_code(walk) {
         return Ok(None);
     }
@@ -199,7 +280,14 @@ pub(super) fn walked_scope(root: &Path, walk: &Task, head: &str) -> Result<Optio
         .or_else(|| commit(&repo, &format!("refs/heads/{branch}")));
     let (Some(base), Some(head)) = (base, commit(&repo, head)) else { return Ok(None) };
     let scope = affected_deliveries(root, &repo, &branch, &base, &head)?;
-    Ok((!scope.is_empty()).then(|| scope.into_iter().map(|(id, _)| id).collect()))
+    Ok((!scope.is_empty()).then_some((repo, scope)))
+}
+
+/// `cas qa ledger init` for a walk task whose build is a production candidate: what that walk
+/// must publish, in the fields of the merge refusal that asked for it.
+pub(crate) fn walk_requirements(root: &Path, walk: &Task, head: &str) -> Option<String> {
+    let (repo, scope) = walked_deliveries(root, walk, head).ok()??;
+    Some(requirements(head, scope_journeys(root, &repo, &scope, head).ok().as_deref()))
 }
 
 pub(crate) fn admit_tip(
