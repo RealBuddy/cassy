@@ -407,6 +407,7 @@ impl Desk {
         self.edit(id, |task| {
             task.status = TaskStatus::Closed;
             task.close_reason = Some(reason.to_owned());
+            task.closed_at = Some(chrono::Utc::now());
         });
     }
 
@@ -543,23 +544,23 @@ fn a_ticket_reopened_after_its_task_closed_is_reported_and_noted_once_and_the_ta
     desk.push();
     assert_eq!(desk.board.lock().unwrap().status, "done");
 
-    // The client reopens the ticket in Fixy.
-    {
+    let move_to = |status: &str| {
         let mut board = desk.board.lock().unwrap();
-        board.status = "todo".into();
+        board.status = status.into();
         board.version += 1;
-    }
+    };
+    move_to("todo");
     assert_eq!(pull().reopened, [task.clone()]);
     assert_eq!(noted(), 1);
     assert!(pull().reopened.is_empty(), "one reopening is reported once");
+    move_to("in_progress");
+    assert!(pull().reopened.is_empty(), "work on the reopened ticket is not another reopening");
     assert_eq!(noted(), 1);
     assert_eq!(desk.store.get(&task).unwrap().status, TaskStatus::Closed);
     desk.push();
     assert_eq!(desk.board.lock().unwrap().status, "todo", "write-back never undoes the reopening");
 }
 
-/// The shared close transition, which merge and verdict closes also reach,
-/// queues the write-back; not only the task tool wrapper.
 #[tokio::test]
 async fn closing_through_the_core_close_path_writes_the_ticket_back() {
     use crate::mcp::CasCore;
@@ -603,7 +604,6 @@ async fn closing_through_the_core_close_path_writes_the_ticket_back() {
     .unwrap();
     assert_eq!(store.get(&id).unwrap().status, TaskStatus::Closed);
 
-    // The write-back runs in the background.
     let written = || {
         let board = board.lock().unwrap();
         (board.status.clone(), board.notes.len())

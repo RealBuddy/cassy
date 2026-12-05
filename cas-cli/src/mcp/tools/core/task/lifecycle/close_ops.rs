@@ -11535,8 +11535,6 @@ impl CasCore {
         crate::mcp::tools::service::mutation_receipt::task_disposition_committed(
             &req.id, &format!("task `{}` closed", req.id),
         );
-        // Every close (task tool, merge or verdict) writes a Fixy-linked
-        // task's status and close note back in the background.
         crate::fixy::after_task_change(&self.cas_root, &req.id);
 
         let epic_override_note_pending = deferred_epic_override_note.is_some();

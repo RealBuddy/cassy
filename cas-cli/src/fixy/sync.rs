@@ -1,9 +1,7 @@
 //! Pull the Fixy items assigned to the key owner into Cassy tasks. A task's
 //! `external_ref` (`fixy:<workspace>/<item>`) is the durable link, so a
 //! repeat sync updates rather than duplicates. Items unassigned or deleted
-//! in Fixy are reported; their tasks are never deleted. An item reopened in
-//! Fixy after Cassy wrote its task done is reported and noted once on the
-//! task, which stays closed.
+//! in Fixy are reported; their tasks are never deleted.
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
@@ -136,7 +134,7 @@ pub fn sync(client: &FixyClient, store: &dyn TaskStore, cas_dir: &Path, mapping:
         seen.insert(item.id.as_str());
         match linked.iter().find(|(id, _)| *id == item.id) {
             Some((_, task)) if task.status == TaskStatus::Closed && done.contains(&task.id) => {
-                if item.status != status_id(client, &mapping.workspace, Role::Done, &mut statuses)? && note_reopened(store, &task.id, item)? {
+                if item.status != status_id(client, &mapping.workspace, Role::Done, &mut statuses)? && note_reopened(store, task, item)? {
                     report.reopened.push(task.id.clone());
                 } else {
                     report.unchanged += 1;
@@ -183,15 +181,10 @@ pub fn sync(client: &FixyClient, store: &dyn TaskStore, cas_dir: &Path, mapping:
     Ok(report)
 }
 
-/// Note on the closed task that its item was reopened; false when this
-/// reopening (the item's version) is already noted.
-fn note_reopened(store: &dyn TaskStore, task_id: &str, item: &Item) -> anyhow::Result<bool> {
-    let marker = format!(
-        "(marker=fixy-reopened:{}@{})",
-        item.id,
-        item.version.map_or_else(|| item.status.clone(), |version| version.to_string())
-    );
-    if store.get(task_id)?.notes.contains(&marker) {
+fn note_reopened(store: &dyn TaskStore, task: &Task, item: &Item) -> anyhow::Result<bool> {
+    let closed = task.closed_at.map_or_else(|| "closed".to_owned(), |at| at.to_rfc3339_opts(SecondsFormat::Secs, true));
+    let marker = format!("(marker=fixy-reopened:{}@{closed})", item.id);
+    if store.get(&task.id)?.notes.contains(&marker) {
         return Ok(false);
     }
     let note = format!(
@@ -199,7 +192,7 @@ fn note_reopened(store: &dyn TaskStore, task_id: &str, item: &Item) -> anyhow::R
         Utc::now().format("%Y-%m-%d %H:%M"),
         item.status
     );
-    store.append_note(task_id, &note)?;
+    store.append_note(&task.id, &note)?;
     Ok(true)
 }
 

@@ -508,7 +508,7 @@ impl CasService {
                 this.inner.notify_resources_changed().await;
                 // A task linked to Fixy writes its status and close note back
                 // in the background; failures never reach this call.
-                if !event_task_id.is_empty() {
+                if !event_task_id.is_empty() && action != "close" {
                     crate::fixy::after_task_change(&this.inner.cas_root, &event_task_id);
                 }
             }

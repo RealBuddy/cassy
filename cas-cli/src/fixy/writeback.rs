@@ -116,7 +116,6 @@ fn load(cas_dir: &Path) -> BTreeMap<String, Linked> {
     std::fs::read(cas_dir.join(STATE_FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
-/// Linked tasks whose done status Cassy last wrote to Fixy.
 pub(super) fn written_done(cas_dir: &Path) -> HashSet<String> {
     load(cas_dir).into_iter().filter(|(_, entry)| entry.status == Some(Role::Done)).map(|(id, _)| id).collect()
 }
