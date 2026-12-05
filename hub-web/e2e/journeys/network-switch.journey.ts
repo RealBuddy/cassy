@@ -896,7 +896,7 @@ test("HUB-J12 network switch: an outage past the catalog's freshness keeps the l
   const empty = page.getByTestId("conversation-empty").filter({ visible: true });
   // cas-b01a: a down machine says so once, on its machine line; its row goes
   // quiet and adds no second line (draft, unreachable or interrupted).
-  const offlineLine = (conversation: Locator) => list.locator(".project-card", { has: conversation }).locator('[data-lane-state="offline"]');
+  const offlineLine = (conversation: Locator) => conversation.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " project-card ")]').locator('[data-lane-state="offline"]');
   const expectOutage = async (conversation: Locator) => {
     await expect(offlineLine(conversation)).toBeVisible();
     await expect(conversation).toHaveClass(/machine-off/);
