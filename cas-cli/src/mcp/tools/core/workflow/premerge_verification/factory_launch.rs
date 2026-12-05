@@ -478,7 +478,20 @@ mod handoff_tests {
         };
         let (reviewing, daemon_child) = running("cas-f9d7-daemon", true);
         let (native, native_child) = running("cas-f9d7-native", false);
+        // cas-8999: its REJECTED verdict was then refused: the claim's issuer had shut down.
+        let (judged, judge) = running("cas-8999-verdict", true);
+        let verifier = crate::mcp::CasCore::with_daemon(root.clone(), None, None);
+        verifier.set_agent_id_for_testing(judge.clone());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let submit = || runtime.block_on(crate::async_runtime::heap_future(|| {
+            verifier.cas_verification_add(rmcp::handler::server::wrapper::Parameters(
+                serde_json::from_value(serde_json::json!({"task_id": judged.task_id,
+                    "dispatch_id": judged.id, "status": "rejected", "summary": "Restart path untested"}))
+                .unwrap(),
+            ))
+        }));
         agents.register(&supervisor("supervisor-after")).unwrap();
+        assert!(submit().is_err(), "a shut-down issuer's claim no supervisor adopted stays refused");
         let successor = agents.get("supervisor-after").unwrap();
         crate::mcp::daemon::recover_supervisor_verification_dispatches(&root, &agents, &successor);
         launch(&root, "steady-factory", &errored.id)
@@ -498,8 +511,16 @@ mod handoff_tests {
         assert_eq!(kept.verifier_agent_id.as_deref(), Some(daemon_child.as_str()));
         assert_eq!(kept.capability_id, reviewing.capability_id);
         assert_eq!(kept.deadline_at, reviewing.deadline_at);
-        cas_store::inspect_bound_server_verifier_handoff(&root, &reviewing.task_id, &daemon_child, Some(reviewing.id.as_str()))
-            .expect("the running daemon verifier can still record its verdict");
+        // A second restart keeps the claim too, and the running verifier's verdict lands.
+        agents.register(&supervisor("supervisor-again")).unwrap();
+        let successor = agents.get("supervisor-again").unwrap();
+        crate::mcp::daemon::recover_supervisor_verification_dispatches(&root, &agents, &successor);
+        submit().expect("the adopted successor vouches for the preserved claim");
+        let verdict = cas_store::get_verification_for_dispatch(&root, &judged.id).unwrap().unwrap();
+        assert_eq!(verdict.status, cas_types::VerificationStatus::Rejected);
+        assert_eq!(verdict.agent_id.as_deref(), Some(judge.as_str()));
+        assert_eq!(verdict.issuer_agent_id.as_deref(), Some(previous.id.as_str()));
+        assert_eq!(current(&judged.id).state, cas_types::VerificationDispatchState::Resolved);
         // If it then ends without a verdict, the successor can still release it.
         agents.graceful_shutdown(&daemon_child).unwrap();
         let released = cas_store::recover_expired_dead_verifier_dispatch(
