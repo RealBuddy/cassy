@@ -8,8 +8,8 @@ import type { Page } from "@playwright/test";
 // Located by role and accessible name (cas-81e3): the command palette is the
 // "Supervisor commands" region, and each command button is named "/<id> · <label>".
 const commandPalette = (page: Page) => page.getByRole("region", { name: "Supervisor commands", exact: true });
-const commandButton = (page: Page, id: string) => commandPalette(page).getByRole("button", { name: new RegExp(`^/${id} · `) });
-const commandButtons = (page: Page) => commandPalette(page).getByRole("button", { name: /^\/[a-z]+ · / });
+const commandButton = (page: Page, id: string) => commandPalette(page).getByRole("menuitem", { name: new RegExp(`^/${id} · `) });
+const commandButtons = (page: Page) => commandPalette(page).getByRole("menuitem", { name: /^\/[a-z]+ · / });
 const composer = (page: Page) => page.getByRole("textbox", { name: "Your message", exact: true });
 const sendButton = (page: Page) => page.getByRole("button", { name: /^Send to the .+ supervisor$/ });
 const conversationList = (page: Page) => page.getByRole("navigation", { name: "Choose a supervisor" });
@@ -80,7 +80,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     const phone = viewport.width === 390;
     const openCommands = async (page: Page) => {
       if (phone) await page.getByRole("button", { name: "More conversation actions", exact: true }).click();
-      await page.getByRole("button", { name: "Supervisor commands", exact: true }).click();
+      await page.getByRole(phone ? "menuitem" : "button", { name: "Supervisor commands", exact: true }).click();
     };
     test("HUB-J27 autocomplete Finish clears the composer like the Commands menu", journeyPart, async ({ page, journey }) => {
       const machine = { ...ATLAS, sessions: ATLAS.sessions.map(session => ({ ...session, harness: "claude" as const })) };
@@ -90,6 +90,50 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
       await journey.stage("Run Finish from the header menu", async () => {
         await journey.open();
         await conversationRow(page).click();
+        const trigger = page.locator(phone ? "#conversation-more" : "#conversation-commands");
+        await expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+        await expect(trigger).toHaveAttribute("aria-expanded", "false");
+        await trigger.focus();
+        await page.keyboard.press("Enter");
+        if (phone) {
+          const commands = page.locator("#conversation-commands");
+          await expect(commands).toBeFocused();
+          await page.keyboard.press("End");
+          await expect(page.locator("#conversation-fleet")).toBeFocused();
+          await page.keyboard.press("Home");
+          await page.keyboard.press("ArrowDown");
+          await expect(page.getByRole("menuitemcheckbox")).toBeFocused();
+          await page.keyboard.press("Home");
+          await expect(commands).toBeFocused();
+          await page.keyboard.press("Escape");
+          await expect(trigger).toBeFocused();
+          await page.keyboard.press("ArrowDown");
+          await page.keyboard.press("Enter");
+        }
+        const items = commandButtons(page);
+        await expect(items.nth(0)).toBeFocused();
+        await page.keyboard.press("End");
+        await expect(items.last()).toBeFocused();
+        await page.keyboard.press("ArrowDown");
+        await expect(items.nth(0)).toBeFocused();
+        await page.keyboard.press("ArrowDown");
+        await expect(items.nth(1)).toBeFocused();
+        await page.keyboard.press("Home");
+        await expect(items.nth(0)).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        await expect(trigger).toHaveAttribute("aria-expanded", "false");
+        await trigger.press("ArrowDown");
+        if (phone) await page.keyboard.press("Enter");
+        else {
+          await page.keyboard.press("Shift+Tab");
+          await expect(trigger).toBeFocused();
+          await expect(commandPalette(page)).toBeHidden();
+          await trigger.press("ArrowDown");
+        }
+        await page.keyboard.press("End");
+        await page.keyboard.press("Tab");
+        await expect(commandPalette(page)).toBeHidden();
         await openCommands(page);
         await commandButton(page, "finish").click();
         await page.getByRole("alertdialog").getByRole("button", { name: "Finish", exact: true }).click();
@@ -376,7 +420,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await conversationRow(page).click();
         await openReload();
         await page.getByRole("button", { name: "More conversation actions", exact: true }).press("Enter");
-        await page.getByRole("button", { name: "Supervisor commands", exact: true }).click();
+        await page.getByRole("menuitem", { name: "Supervisor commands", exact: true }).click();
         await expect(reload).toHaveCount(0);
         expect(mutations()).toHaveLength(1);
       });
@@ -493,6 +537,13 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await expect(commandButtons(page)).toHaveCount(0);
         releaseAttach();
         await expect(commandButtons(page)).toHaveCount(1);
+        await expect(input).toHaveAttribute("aria-expanded", "true");
+        await input.press("ArrowDown");
+        await page.keyboard.press("Escape");
+        await expect(input).toBeFocused();
+        await expect(input).toHaveAttribute("aria-expanded", "false");
+        await input.press("Backspace");
+        await input.press("s");
         await input.press("ArrowDown");
         await expect(commandButton(page, "usage")).toBeFocused();
         await page.keyboard.press("Enter");

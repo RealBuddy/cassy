@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 const conversationRow = (page: Page) => page.getByRole("navigation", { name: "Choose a supervisor" }).getByRole("button", { name: /^cas-src on / });
 // The palette stays in the DOM when closed, so its rows are read with includeHidden.
 const commandPalette = (page: Page) => page.getByRole("dialog", { name: "Commands", includeHidden: true });
-const appearanceRow = (page: Page, scheme: string) => commandPalette(page).getByRole("button", { name: `Appearance · ${scheme}`, includeHidden: true });
+const appearanceRow = (page: Page, scheme: string) => commandPalette(page).getByRole("menuitemradio", { name: `Appearance · ${scheme}`, includeHidden: true });
 
 test("HUB-J10 switch to dark and keep reading", async ({ page, journey }) => {
   if (await phoneLayout(page)) { await phoneDark(page, journey); return; }
@@ -25,16 +25,14 @@ test("HUB-J10 switch to dark and keep reading", async ({ page, journey }) => {
     // Ctrl+K lands in the list search; the appearance lives behind the list's Appearance & commands button.
     await page.getByRole("button", { name: "Appearance & commands" }).click();
     // The row in effect says so (F20): System, with a check and "Current".
-    // scheme.ts marks only the row in effect with aria-current.
     const current = appearanceRow(page, "system");
-    await expect(current).toHaveAttribute("aria-current", "true");
-    for (const scheme of ["light", "dark"]) await expect(appearanceRow(page, scheme)).not.toHaveAttribute("aria-current", "true");
+    await expect(current).toHaveAttribute("aria-checked", "true");
+    for (const scheme of ["light", "dark"]) await expect(appearanceRow(page, scheme)).toHaveAttribute("aria-checked", "false");
     await expect(current).toHaveAttribute("data-palette-scheme", "system");
-    await expect(current.getByTestId("palette-check")).toBeVisible();
     await expect(current.getByTestId("palette-command-hint")).toBeVisible();
     // cas-865c: every Appearance row fits the palette at 1280×720.
     for (const scheme of ["system", "light", "dark"]) await expect(appearanceRow(page, scheme)).toBeInViewport({ ratio: 1 });
-    await page.getByRole("button", { name: /^Appearance · Dark/ }).click();
+    await page.getByRole("menuitemradio", { name: /^Appearance · Dark/ }).click();
     await expect(page.locator("html")).toHaveAttribute("data-scheme", "dark");
   });
 
@@ -46,7 +44,7 @@ test("HUB-J10 switch to dark and keep reading", async ({ page, journey }) => {
   await journey.stage("The choice survives a reload", async () => {
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-scheme", "dark");
-    await expect(appearanceRow(page, "dark")).toHaveAttribute("aria-current", "true");
+    await expect(appearanceRow(page, "dark")).toHaveAttribute("aria-checked", "true");
     await expect(page.getByRole("button", { name: "Send to the cas-src supervisor", exact: true })).toBeVisible();
     await expect(page.getByRole("log").getByText("Status: the Linux lane is green; the Mac lane is still running.")).toBeVisible();
   });
@@ -70,7 +68,7 @@ test("HUB-J10 high contrast keeps the open conversation and Send marked (cas-66f
     hub.supervisorSays(PELICAN, "Status: the Linux lane is green; the Mac lane is still running.", { kind: "status" });
     await expect(page.getByRole("log").getByText("Status: the Linux lane is green; the Mac lane is still running.")).toBeVisible();
     await page.getByRole("button", { name: "Appearance & commands" }).click();
-    await page.getByRole("button", { name: /^Appearance · Dark/ }).click();
+    await page.getByRole("menuitemradio", { name: /^Appearance · Dark/ }).click();
     await expect(page.locator("html")).toHaveAttribute("data-scheme", "dark");
   });
 

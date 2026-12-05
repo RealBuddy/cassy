@@ -275,7 +275,7 @@ for (const cell of consentCells) {
 // One shared action, reached through both entry points; provider data is a fixture.
 test("HUB-J13 check native account usage before starting without switching", journeyPart, async ({ page, journey }) => {
   const launch = atlasLaunch();
-  const hub = await journey.hub({ machines: [structuredClone(ATLAS)], paired: ["atlas"], scopes: { atlas: [...SCOPES, "session-launch"] }, launch: { atlas: launch } });
+  const hub = await journey.hub({ machines: [structuredClone(ATLAS)], paired: ["atlas"], scopes: { atlas: [...SCOPES, "session-launch", "factory-manage"] }, launch: { atlas: launch } });
   const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,dpop,content-type", "access-control-allow-methods": "GET,OPTIONS" };
   const calls: string[] = [];
   await page.route(/^https:\/\/atlas\.test\/v1\/accounts$/, route => route.fulfill({ headers, json: { accounts: ["claude", "codex"].map(provider => ({ key: `${provider}:main`, provider, name: "main", display_name: `${provider} main`, login_state: "logged_in", disabled: false, duplicate_of: null, is_default: true, recommendation: null, windows: [], usage_observed_at: null, capabilities: { remove: "Protected", disable: null, enable: "Already enabled", rename: "Protected", set_default: null } })) } }));
@@ -292,10 +292,22 @@ test("HUB-J13 check native account usage before starting without switching", jou
       await page.getByRole("button", { name: "Accounts", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Accounts", exact: true });
       for (const provider of ["claude", "codex"]) {
+        const trigger = dialog.getByRole("button", { name: `More actions for ${provider} main`, exact: true });
+        const menu = dialog.getByRole("menu", { name: `More actions for ${provider} main`, exact: true });
+        const first = menu.getByRole("menuitem", { name: width === 390 ? "Refresh usage" : "Set default", exact: true });
+        await trigger.press("ArrowDown");
+        await expect(first).toBeFocused();
+        await page.keyboard.press("End");
+        await expect(menu.getByRole("menuitem", { name: "Disable", exact: true })).toBeFocused();
+        await page.keyboard.press("Home");
+        await expect(first).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        await expect(menu).toBeHidden();
         // A phone row keeps its width for the name: the check sits in the ⋯ menu there.
         if (width === 390) {
-          await dialog.getByLabel(`More actions for ${provider} main`, { exact: true }).click();
-          await dialog.locator(`[data-account-key="${provider}:main"] .accounts-menu`).getByRole("button", { name: "Refresh usage", exact: true }).click();
+          await trigger.press("Enter");
+          await first.press("Enter");
         } else await dialog.getByRole("button", { name: `Check usage for ${provider}:main`, exact: true }).click();
         // The check's windows land on the row's meters as "% left"; its reason reaches the status.
         const row = dialog.locator(`[data-account-key="${provider}:main"]`);
