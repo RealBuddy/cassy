@@ -43,6 +43,8 @@ export type Session = {
   machine_online?: boolean;
   mcp_version?: string;
   installed_version?: string;
+  /** When that binary was put in place (cas-b01a). */
+  installed_at?: string;
   mcp_reload_needed?: boolean;
   /** The hub's reading of the supervisor's build; "updating" while an install reloads it (cas-bacf). */
   supervisor_build?: import("../../src/types").SupervisorBuildBadge;
@@ -322,6 +324,8 @@ export class HubDouble {
   private readonly operationOutcomes = new Map<string, Record<string, unknown>>();
   /** DELETE /v1/sessions/<name> calls, in order, with the scopes they carried (cas-55a4). */
   readonly ends: Array<{ machine: string; session: string; scopes: string[] }> = [];
+  /** Every Restart hub request, with the scopes its pairing held (cas-b01a). */
+  readonly hubRestarts: Array<{ machine: string; scopes: string[] }> = [];
   /** POST /v1/sessions bodies, in order (cas-0f51). */
   readonly launches: LaunchCall[] = [];
   /** Sessions started but still booting: listed after this many more session fetches. */
@@ -1127,6 +1131,15 @@ export class HubDouble {
       const capabilities = ["session_index", "daemon_attach", "machine_events", ...(this.options.commands?.length ? ["supervisor_commands"] : []), ...(this.options.multiplex ? ["machine_multiplex_v2"] : [])];
       const defaultCli = this.options.launch?.[machineId]?.defaultCli;
       return route.fulfill({ json: { schema_version: 1, version: this.options.versions?.[machineId] ?? "journey-double", ...(this.options.installedVersions?.[machineId] ? { installed_version: this.options.installedVersions[machineId] } : {}), capabilities, ...(defaultCli ? { default_supervisor_cli: defaultCli } : {}) } });
+    }
+    if (path === "/v1/machine/restart" && method === "POST") {
+      const scopes = this.scopesFor(machineId);
+      this.hubRestarts.push({ machine: machineId, scopes });
+      if (!scopes.includes("factory-manage")) return route.fulfill({ status: 403, json: { error: "scope_denied", required_scope: "factory:manage" } });
+      // The restarted hub runs the binary installed on its machine.
+      const installed = this.options.installedVersions?.[machineId];
+      if (installed) this.options.versions = { ...this.options.versions, [machineId]: installed };
+      return route.fulfill({ status: 202, json: { restarting: true } });
     }
     if (path === "/v1/auth/scopes" && method === "POST") {
       const add = (route.request().postDataJSON() as { add?: string[] }).add;

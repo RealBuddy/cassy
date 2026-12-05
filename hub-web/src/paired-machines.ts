@@ -39,6 +39,8 @@ export interface PairedMachineActions {
   readonly allowManagingWorkers?: (id: string) => Promise<void>;
   /** Copy a pairing command. */
   readonly copy?: (text: string) => Promise<void> | void;
+  /** Restart this machine's lagging hub on its installed binary (cas-b01a). */
+  readonly restartHub?: (id: string) => Promise<void>;
 }
 
 /** One permission line: what it allows, its state in words, and the way to get it when missing. */
@@ -171,8 +173,19 @@ export function renderPairedMachines(container: HTMLElement, rows: readonly Pair
     const texts = { h3: row.label, '.paired-machine-address': row.address, '.paired-machine-state': row.cause ?? row.connection, '.paired-machine-seen': row.lastSeen };
     for (const [selector, text] of Object.entries(texts)) { const target = node.querySelector(selector)!; if (target.textContent !== text) target.textContent = text; }
     const runtime = node.querySelector('.paired-machine-runtime')!;
-    const versionMarkup = machineVersionMarkup(row.runtime, row.latestRelease, row.connected ? 'Version unknown' : 'Version unknown until it connects', row.installed);
-    if (runtime.innerHTML !== versionMarkup) runtime.innerHTML = versionMarkup;
+    const paintVersion = () => {
+      const pressed = node.dataset.restartPress === 'restarting' || node.dataset.restartPress === 'failed' ? node.dataset.restartPress : 'idle';
+      const versionMarkup = machineVersionMarkup(row.runtime, row.latestRelease, row.connected ? 'Version unknown' : 'Version unknown until it connects', row.installed,
+        options.restartHub && row.connected && row.fleet?.manage.allowed ? pressed : undefined);
+      if (runtime.innerHTML !== versionMarkup) runtime.innerHTML = versionMarkup;
+      const restart = runtime.querySelector<HTMLButtonElement>('[data-hub-restart]');
+      if (!restart) delete node.dataset.restartPress;
+      else restart.onclick = () => {
+        node.dataset.restartPress = 'restarting'; paintVersion();
+        void options.restartHub!(row.id).catch(() => { node.dataset.restartPress = 'failed'; paintVersion(); });
+      };
+    };
+    paintVersion();
     renderFleetPermissions(node, row, options);
     if (options.installations) {
       let inventory = node.querySelector<HTMLButtonElement>('.paired-machine-installations');

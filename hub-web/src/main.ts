@@ -23,6 +23,7 @@ import { pendingSessionLabel, reconcileCatalog, sessionReachable, sessionRunning
 import "./styles.css";
 import { activityTime, filterConversationRows, groupConversationRows, machineActivityAt, machineName, plainActivity, type ConversationRow } from "./conversation-list";
 import { ProjectNavigation, sessionProjectKey } from "./project-navigation";
+import { installedVersion } from "./project-lanes";
 import { projectCrown, updateCrownCountdowns } from "./project-crown";
 import { paletteEnterTarget, sessionJumpCommandMarkup } from "./palette-commands";
 import { HistoryPageState, ConversationHistory, supervisorWorking, waitingQuestion } from "./conversation-history";
@@ -1589,6 +1590,19 @@ function conversationConnection(machineId: string, session: string | undefined):
  * that stream retries; otherwise the machine's own state. The footer's
  * session retries never lower it.
  */
+/** The binary installed on a machine: the newest its hub or its sessions reported. The hub's own
+ * reading is taken at connect, so a later install shows first on its sessions (cas-b01a). */
+function machineInstalledVersion(machineId: string): string | undefined {
+  return installedVersion(sessions.get(machineId) ?? [], { installed: machineInfo.get(machineId)?.installed_version });
+}
+
+/** Restart a machine's hub on its installed binary; its reconnect re-reads the version it runs (cas-b01a). */
+async function restartHub(machineId: string): Promise<void> {
+  const connection = connections.get(machineId);
+  if (!connection) throw new Error("This machine is not connected.");
+  await connection.restartHub();
+}
+
 function reachableMachineState(machineId: string): ConnectionState | undefined {
   const footer = machineFooterConnection(machineId);
   return footer?.phase === "live" ? footer : connectionStates.get(machineId);
@@ -5189,7 +5203,7 @@ function renderConversationList(): void {
       mcp_reload_needed: session.mcp_reload_needed,
       supervisor_build: session.supervisor_build,
       crown: projectCrown([session, { crown: bestowedCrowns.get(key) }]),
-      key, reloadReceipt: (supervisorCommands.get(key)?.visibleReceipts ?? []).filter(receipt => receipt.command === "mcp").at(-1), reloadPending: pendingReload?.machineId === machine.id && pendingReload.session === session.name, reloadUnavailable: !machine.scopes.includes("pane-input") ? "This browser was paired without command control. Pair again with pane:input." : undefined, mcp_version: !session.dormant && session.liveness === "live" ? session.mcp_version : undefined, mcp_loaded_at: !session.dormant && session.liveness === "live" ? session.mcp_loaded_at : undefined, installed_version: session.installed_version, ended: session.ended, dismissed: session.dismissed, harness: session.harness, account_email: session.account_email, project: session.project, projectName: session.project_name, machine_online: machineOnline, workerCount: session.workers.length, needsYou, operatorReason: waiting > 0 ? "Waiting for your answer" : undefined, operatorQuestion: waiting > 0 ? waitingQuestion(history) : undefined, statusLine: projectStatusLine(statuses.get(key), [session.supervisor, ...((statuses.get(key)?.agents as FleetAgent[] | undefined) ?? []).filter(agent => agent.name === session.supervisor).map(agent => agent.id)].filter((name): name is string => Boolean(name))),  supervisorState: needsYou ? "needs-you" : !machineOnline ? "offline" : working || (summary && !["idle", "blocked"].includes(summary.phase)) ? "working" : "idle", machineId: machine.id, session: session.name, supervisor: session.supervisor, projectDir: session.project_dir, host: machine.label, activityAt: active, ...(Number.isFinite(started) ? { startedAt: started } : {}), canEnd: !session.ended && fleetControlGate(machine.scopes, "end-session", location.origin).allowed, freshness: activityLabel ?? "No activity seen yet", when: time?.short, whenSpoken: time?.spoken, preview: conversationHistories.get(key)?.preview(), draft: conversationDrafts.get(key)?.text, activityLine: plainActivity(session.last_activity), unreachable: Boolean(session.unreachable), standby: session.standby === true, connection: machineOutage ? "Last known" : pendingSessionLabel(session, machineState?.phase === "live") ?? (session.dormant ? "Dormant" : session.liveness === "live" ? `${conversationStatusLabel(machine.id, session.name)}${session.stale ? " · last known" : ""}` : "Session unavailable"), interrupted: !machineOutage && session.liveness === "live" && (session.stale === true || INTERRUPTED_LABELS.has(conversationStatusLabel(machine.id, session.name))), attention: waiting, unread: unreadCount, selected };
+      key, reloadReceipt: (supervisorCommands.get(key)?.visibleReceipts ?? []).filter(receipt => receipt.command === "mcp").at(-1), reloadPending: pendingReload?.machineId === machine.id && pendingReload.session === session.name, reloadUnavailable: !machine.scopes.includes("pane-input") ? "This browser was paired without command control. Pair again with pane:input." : undefined, mcp_version: !session.dormant && session.liveness === "live" ? session.mcp_version : undefined, mcp_loaded_at: !session.dormant && session.liveness === "live" ? session.mcp_loaded_at : undefined, installed_version: session.installed_version, installed_at: session.installed_at, ended: session.ended, dismissed: session.dismissed, harness: session.harness, account_email: session.account_email, project: session.project, projectName: session.project_name, machine_online: machineOnline, workerCount: session.workers.length, needsYou, operatorReason: waiting > 0 ? "Waiting for your answer" : undefined, operatorQuestion: waiting > 0 ? waitingQuestion(history) : undefined, statusLine: projectStatusLine(statuses.get(key), [session.supervisor, ...((statuses.get(key)?.agents as FleetAgent[] | undefined) ?? []).filter(agent => agent.name === session.supervisor).map(agent => agent.id)].filter((name): name is string => Boolean(name))),  supervisorState: needsYou ? "needs-you" : !machineOnline ? "offline" : working || (summary && !["idle", "blocked"].includes(summary.phase)) ? "working" : "idle", machineId: machine.id, session: session.name, supervisor: session.supervisor, projectDir: session.project_dir, host: machine.label, activityAt: active, ...(Number.isFinite(started) ? { startedAt: started } : {}), canEnd: !session.ended && fleetControlGate(machine.scopes, "end-session", location.origin).allowed, freshness: activityLabel ?? "No activity seen yet", when: time?.short, whenSpoken: time?.spoken, preview: conversationHistories.get(key)?.preview(), draft: conversationDrafts.get(key)?.text, activityLine: plainActivity(session.last_activity), unreachable: Boolean(session.unreachable), standby: session.standby === true, connection: machineOutage ? "Last known" : pendingSessionLabel(session, machineState?.phase === "live") ?? (session.dormant ? "Dormant" : session.liveness === "live" ? `${conversationStatusLabel(machine.id, session.name)}${session.stale ? " · last known" : ""}` : "Session unavailable"), interrupted: !machineOutage && session.liveness === "live" && (session.stale === true || INTERRUPTED_LABELS.has(conversationStatusLabel(machine.id, session.name))), attention: waiting, unread: unreadCount, selected };
   }));
   conversationRows = rows;
   // cas-55a4: a project's live sessions on one machine sit together, most
@@ -5208,7 +5222,13 @@ function renderConversationList(): void {
   }, endConversationSession, { bestow: bestowProjectCrown, canBestow: row => {
     const session = sessions.get(row.machineId)?.find(item => item.name === row.session);
     return session?.liveness === "live" && !session.dormant && fleetControlGate(machines.get(row.machineId)?.scopes ?? [], "bestow-crown", location.origin).allowed;
-  }, reload: row => { void reloadCassy(row); }, resume: row => { void resumeStandby(row); }, machines: [...machines.values()].map((machine) => ({ id: machine.id, label: machine.label, online: reachableMachineState(machine.id)?.phase === "live", runtime: machineInfo.get(machine.id)?.version, installed: machineInfo.get(machine.id)?.installed_version, latestRelease: latestRelease.version })), searchActive: Boolean(conversationSearchQuery.trim()) });
+  }, reload: row => { void reloadCassy(row); }, resume: row => { void resumeStandby(row); }, machines: [...machines.values()].map((machine) => {
+    const state = reachableMachineState(machine.id);
+    return { id: machine.id, label: machine.label, online: state?.phase === "live", offlineSince: state && state.phase !== "live" ? state.connectingSince ?? state.since : undefined, runtime: machineInfo.get(machine.id)?.version, installed: machineInstalledVersion(machine.id), latestRelease: latestRelease.version };
+  }), restartHub, hubRestartDenied: id => {
+    const gate = fleetControlGate(machines.get(id)?.scopes ?? [], "restart-hub", location.origin);
+    return gate.allowed ? undefined : gate.reason;
+  }, searchActive: Boolean(conversationSearchQuery.trim()) });
   renderStoppedMessageNotices(container);
   markConversationEnterTarget(container);
   // cas-786a: an unread reply or a new wait changes what palette Enter picks.
@@ -6760,7 +6780,7 @@ function pairedMachineRows(): PairedMachineRow[] {
         : state?.phase === "failed" && state.fatal === true ? { cause: `This browser can't connect. ${fatalConnectionRecovery(state.reason)}` } : {}),
       lastSeen: updated ? `Last seen ${relativeTimestamp(Date.parse(updated))} · ${clockLabel(Date.parse(updated))}` : 'Not yet seen in this visit',
       runtime: machineInfo.get(machine.id)?.version,
-      installed: machineInfo.get(machine.id)?.installed_version,
+      installed: machineInstalledVersion(machine.id),
       latestRelease: latestRelease.version,
       // cas-d382: what this pairing may do to the fleet, and how to get the rest.
       fleet: { operate: fleetControlGate(machine.scopes, "add-workers", location.origin), manage: fleetControlGate(machine.scopes, "stop-worker", location.origin) } };
@@ -6823,6 +6843,7 @@ function renderMachineRegister(): void {
     reorder: !dialog.open,
     copy: (text) => navigator.clipboard.writeText(text),
     allowManagingWorkers: allowManagingWorkers,
+    restartHub,
     installations: (id) => {
       const machine = machines.get(id);
       const connection = connections.get(id);

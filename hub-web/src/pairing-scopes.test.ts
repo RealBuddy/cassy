@@ -328,6 +328,8 @@ describe("fleet operation scopes (cas-d382, fleet-operations brief S4)", () => {
       // cas-ab04: widening an agent's write access is a management action.
       "write-access": "factory-manage",
       "bestow-crown": "factory-manage",
+      // cas-b01a: restarting a machine's hub is a management action.
+      "restart-hub": "factory-manage",
     };
     for (const [operation, scope] of Object.entries(expected) as [FleetOperation, Scope][]) expect(fleetOperationScope(operation), operation).toBe(scope);
   });

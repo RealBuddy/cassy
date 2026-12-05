@@ -894,11 +894,13 @@ test("HUB-J12 network switch: an outage past the catalog's freshness keeps the l
   // The list's empty state is shown only when no row is (it is hidden, not
   // removed, while rows exist).
   const empty = page.getByTestId("conversation-empty").filter({ visible: true });
-  // A down machine's row note carries no draft, unreachable or interrupted modifier.
-  const outageNote = (conversation: Locator) => conversation.getByTestId("conversation-preview");
-  const expectOutageNote = async (conversation: Locator) => {
-    await expect(outageNote(conversation)).toBeVisible();
-    await expect(outageNote(conversation)).toHaveClass("conversation-preview");
+  // cas-b01a: a down machine says so once, on its machine line; its row goes
+  // quiet and adds no second line (draft, unreachable or interrupted).
+  const offlineLine = (conversation: Locator) => conversation.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " project-card ")]').locator('[data-lane-state="offline"]');
+  const expectOutage = async (conversation: Locator) => {
+    await expect(offlineLine(conversation)).toBeVisible();
+    await expect(conversation).toHaveClass(/machine-off/);
+    await expect(conversation.getByTestId("conversation-preview")).toHaveCount(0);
   };
   const outages = [
     ["The machine stays down past its catalog's freshness: the network is gone for both machines, so every row and the whole count are last known", ["atlas", "studio"], { sockets: "close" }, "2 conversations, last known"],
@@ -911,12 +913,10 @@ test("HUB-J12 network switch: an outage past the catalog's freshness keeps the l
       await expect(header).toHaveAttribute("data-phase", "backoff");
       for (let elapsed = 0; elapsed < 60_000; elapsed += 5_000) await clock.advance(5_000);
       await expect(header).toHaveAttribute("data-phase", "backoff");
-      // A down machine's row carries its outage note (last known), not a
-      // draft, unreachable or interrupted line.
-      await expectOutageNote(row);
+      await expectOutage(row);
       await expect(row).not.toContainText(/retry|Reconnecting|message pending/i);
-      if (down.length === 1) await expect(outageNote(studioRow)).toHaveCount(0);
-      else await expectOutageNote(studioRow);
+      if (down.length === 1) await expect(offlineLine(studioRow)).toHaveCount(0);
+      else await expectOutage(studioRow);
       await expect(empty).toHaveCount(0);
       await expectFooter(count);
     });
@@ -926,7 +926,7 @@ test("HUB-J12 network switch: an outage past the catalog's freshness keeps the l
       for (const id of down) await hub.up(id);
       await clock.advance(10_000);
       await expect(header).toHaveAttribute("data-phase", "live"); await expect(header).toHaveAttribute("data-degraded", "false");
-      await expect(list).not.toContainText(/last known/i);
+      await expect(list.locator('[data-lane-state="offline"]')).toHaveCount(0);
       await expectFooter("2 conversations");
     });
   }

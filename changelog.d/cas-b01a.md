@@ -1,0 +1,6 @@
+### Changed — Commander
+
+- **Project cards group supervisors by machine** — Was: every row repeated its machine name and a version pill, and an install, an outage or a stale hub was stated row by row. Now: each machine has one line above its supervisors that states an update and its progress, an outage and when it began, and a version only when machines differ, an update is running or the hub lags. A project on one machine folds that line into the card head, rows keep one quiet word during an update, and the blocked count is no longer red.
+- **One line for an update that spans projects** — Was: an install was read card by card. Now: when an update touches more than one project, a single line above the cards names the version, when it began and how far each machine is.
+- **Restart hub is a button** — Was: a hub still running the build from before an install told you to run a command on that machine. Now: its machine line and its paired-machine card carry a Restart hub button for a pairing that may manage the machine; the hub restarts on the installed binary and the note clears when it reconnects.
+- **The hub reports when its binary was installed** — Was: Commander could only guess when an update began from the first reload it saw. Now: each machine publishes the install time, so the update window starts at the install.
