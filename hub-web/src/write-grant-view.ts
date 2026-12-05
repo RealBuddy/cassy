@@ -107,7 +107,7 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
 
     const reason = field(document, {
       kind: "prose", label: "Reason", name: "reason", enter: "go", required: true, value: state.draft.reason,
-      hint: "Recorded on the task.", controlClass: "write-grant-reason",
+      hint: "Recorded on the task.",
     });
     reason.control.dataset.fleetFocus = "header:grant-reason";
     reason.control.oninput = () => { state.draft.reason = reason.control.value; };
