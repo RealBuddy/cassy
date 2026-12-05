@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 
-const QUIET_SECS: i64 = 45 * 60;
+pub(crate) const QUIET_SECS: i64 = 45 * 60;
 
 /// Per-session episode: the last fingerprint, when it was first seen, and
 /// the last wake cadence and whether this episode paged the operator.
@@ -479,6 +479,22 @@ mod tests {
         assert_eq!(queue.peek_all(20).unwrap().len(), 1);
         // The wake now exists, so the fallback retires.
         assert!(checks().is_empty());
+        // cas-066ae: a default-branch delivery's wakes belong to the crown
+        // holder that merges it, not to every peer supervisor.
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&project)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        let now = chrono::Utc::now();
+        let crown = |agent_id: &str| crate::cloud::crown::record(&root, "fixture", &crate::cloud::crown::Holder {
+            agent_id: agent_id.into(), name: agent_id.into(), machine: "soundwave".into(), renewed_at: now,
+            expires_at: now + chrono::Duration::minutes(5), epoch: 1, renewal_count: 0,
+        }, now).unwrap();
+        let owner_of = || crate::factory_delivery_wake::owner(&root, &task, "").unwrap().map(|agent| agent.id);
+        crown(other.id.as_str());
+        assert_eq!(owner_of(), Some(other.id.clone()));
+        crown("remote-holder");
+        assert_eq!(owner_of(), None);
     }
 
     /// The daemon-armed active-work checks still pending in `root`.
