@@ -1,4 +1,3 @@
-import { anySignal } from "./abort-signals";
 import { createDeviceKey } from "./dpop";
 import { exchangePendingPairing, PairingCleanupError, PairingExchangeError, type ExchangeOptions } from "./pairing-exchange";
 import type { MachineCatalog } from "./storage";
@@ -29,7 +28,7 @@ const encoder = new TextEncoder();
 // cannot reach the caller or advance the local installation transaction.
 export async function installationDeadline<T>(run: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal): Promise<T> {
   const controller = new AbortController();
-  const signal = parent ? anySignal([parent, controller.signal]) : controller.signal;
+  const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
   let rejectAbort!: (error: unknown) => void;
   const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
   const onAbort = () => rejectAbort(signal.reason ?? new DOMException("Installation request cancelled.", "AbortError"));

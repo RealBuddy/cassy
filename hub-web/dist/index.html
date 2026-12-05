@@ -3,7 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#EFECFB" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0E0C20" />
     <meta name="visual-qa:requires-javascript" content="Commander is an interactive JavaScript application: pairing devices, reaching machines and displaying live conversations require its module script. The noscript message explains this requirement." />
     <link rel="icon" type="image/svg+xml" href="/commander/favicon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/commander/favicon-32.png" />
@@ -13,11 +15,12 @@
     <meta name="apple-mobile-web-app-title" content="Cassy" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <!-- Reviewed wire-v1 pairing boundary. Changing this origin requires a reviewed dist rebuild. -->
     <meta name="cas-pairing-relay-origin" content="https://petra-stella-cloud.vercel.app" />
     <!-- Operator inbox cloud (cas-9b7d, wire v1). Changing this origin requires a reviewed dist rebuild. -->
     <meta name="cas-operator-inbox-origin" content="https://petra-stella-cloud.vercel.app" />
+    <script blocking="render" src="/commander/chunk-theme-bootstrap-083db4d6.js"></script>
     <title>Cassy Cloud</title>
     <script type="module" crossorigin src="/commander/app.js"></script>
     <link rel="stylesheet" crossorigin href="/commander/app.css">

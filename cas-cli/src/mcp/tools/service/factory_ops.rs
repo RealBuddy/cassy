@@ -12363,8 +12363,13 @@ fn worker_usage_reset_lines(agent: &cas_types::Agent, transcript: Option<&std::p
         cas_mux::SupervisorCli::Codex => crate::accounts::Provider::Codex,
         _ => return String::new(),
     };
+    let home = dirs::home_dir();
     let dir = agent.metadata.get("worker_account_dir").map(|path| normalized_worker_account_path(path))
-        .or_else(|| dirs::home_dir().map(|home| home.join(if provider == crate::accounts::Provider::Claude { ".claude" } else { ".codex" })));
+        .or_else(|| home.as_ref().map(|home| home.join(if provider == crate::accounts::Provider::Claude { ".claude" } else { ".codex" })));
+    // The home gateway's reading, when it's on, is the only source (cas-571f).
+    if let Some(read) = home.as_ref().zip(dir.as_ref()).and_then(|(home, dir)| crate::account_registry::gateway_reading(home, provider, dir)) {
+        return reset_lines(&read.windows, now);
+    }
     let mut windows = dir.as_ref().and_then(|dir| crate::cli::limits::cached_account_usage(provider, dir))
         .map(|usage| usage.windows).unwrap_or_default();
     if windows.is_empty() {
@@ -12376,6 +12381,10 @@ fn worker_usage_reset_lines(agent: &cas_types::Agent, transcript: Option<&std::p
     if windows.is_empty() && provider == crate::accounts::Provider::Codex {
         if let Some(dir) = dir { windows = status_codex_windows(&dir); }
     }
+    reset_lines(&windows, now)
+}
+
+fn reset_lines(windows: &[crate::account_registry::UsageWindow], now: chrono::DateTime<chrono::Utc>) -> String {
     ["5h", "weekly"].into_iter().map(|name| {
         let reset = windows.iter().find(|window| window.name == name).and_then(|window| window.resets_at);
         format!("\n    {name}: {}", crate::cli::limits::format_reset(reset, now))
@@ -17778,6 +17787,75 @@ fi
         assert!(!receipt.contains(alias.to_str().unwrap()));
         assert!(receipt.contains("state=stale_login"));
         assert!(receipt.contains("source=claude_auth_status"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_selection_ranks_on_the_home_gateway_when_it_is_on_cas_571f() {
+        use crate::accounts::Provider;
+        use std::io::{Read, Write};
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut env = TestEnvGuard::temp_home();
+        let home = env.home().to_path_buf();
+        let binary = home.join("claude-fixture");
+        std::fs::write(&binary, "#!/bin/sh\necho '{\"loggedIn\":true}'\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        env.set("CAS_TEST_CLAUDE_BIN", &binary);
+        let now = chrono::Utc::now();
+        let reset = now + chrono::Duration::days(2);
+        let login = |name: &str, local_used: f64| {
+            let folder = home.join(format!(".claude-{name}"));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join(".claude.json"), serde_json::json!({"oauthAccount": {"emailAddress": format!("{name}@example.com"), "accountUuid": name}}).to_string()).unwrap();
+            let identity = crate::account_registry::account(Provider::Claude, &home, folder.clone()).identity;
+            std::fs::write(folder.join(".cas-claude-usage.json"), serde_json::json!({
+                "identity": serde_json::to_string(&identity).unwrap(), "observed_at": now - chrono::Duration::hours(24),
+                "windows": [{"name": "weekly", "used_percent": local_used, "reset_at": reset.to_rfc3339(), "spend_dollars": null}]
+            }).to_string()).unwrap();
+            folder
+        };
+        let (a, b) = (login("a", 5.0), login("b", 80.0));
+        let gateway_at = now - chrono::Duration::minutes(3);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dashboard = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0u8; 2048]);
+                let file = |email: &str, used: &str| serde_json::json!({"provider": "claude", "email": email, "quota": {"observed_at": gateway_at.to_rfc3339(), "signals": {
+                    "Anthropic-Ratelimit-Unified-7d-Utilization": used, "Anthropic-Ratelimit-Unified-7d-Reset": reset.timestamp().to_string()}}});
+                let body = serde_json::json!({"files": [file("a@example.com", "0.8"), file("b@example.com", "0.05")]}).to_string();
+                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        let key = home.join("admin.key");
+        std::fs::write(&key, "admin-key\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let gateway = |url: &str| std::fs::write(home.join(".cas/config.toml"),
+            format!("[factory.gateway]\ndashboard = \"{url}\"\ndashboard_key_file = \"{}\"\n", key.display())).unwrap();
+        let recommend = || {
+            let mut specs = build_spawn_specs_with_project_config(1, Some("claude"), None, None, None, None, None).unwrap();
+            let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now,
+                |provider| crate::account_registry::collect_for(provider, &home, false)).unwrap();
+            (specs[0].config_dir.clone(), receipt)
+        };
+
+        let (selected, receipt) = recommend();
+        assert_eq!(selected.as_deref(), a.to_str(), "{receipt}");
+        assert!(receipt.contains("source=claude_statusline") && receipt.contains("age=24h"), "{receipt}");
+
+        gateway(&dashboard);
+        let (selected, receipt) = recommend();
+        assert_eq!(selected.as_deref(), b.to_str(), "{receipt}");
+        assert!(receipt.contains(&format!("usage source=gateway observed_at={} age=3m", gateway_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))), "{receipt}");
+        assert!(!receipt.contains("claude_statusline"), "{receipt}");
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        gateway(&format!("http://{closed}"));
+        let (selected, receipt) = recommend();
+        assert!(selected.is_none(), "{receipt}");
+        assert!(receipt.contains("usage source=gateway state=unreachable last_read="), "{receipt}");
+        assert!(!receipt.contains("claude_statusline"), "{receipt}");
     }
 
     #[test]

@@ -1,9 +1,11 @@
 import { escapeHtml } from "./cloud-brand";
-import type { AccountWindow } from "./accounts-model";
+import type { AccountWindow, UsageSource } from "./accounts-model";
 
 export interface CheckedAccountUsage {
   checked_at: string; observed_at: string | null; source: string;
   windows: AccountWindow[]; reason: string | null;
+  /** The home gateway's reading when it's on (see `UsageSource`); absent when it's off. */
+  usage_source?: UsageSource; usage_last_read_at?: string;
 }
 export type CheckAccountUsage = (machine: string, account: string, signal: AbortSignal) => Promise<CheckedAccountUsage>;
 type CheckState = { pending?: boolean; result?: CheckedAccountUsage; error?: string };

@@ -235,32 +235,35 @@ pub fn create_item(
         None => None,
     };
     pending.retain(|p| !(p.workspace == workspace && p.project == project && p.title == title));
-    let (created, found) = match found {
-        Some(value) => (Ok(value), true),
+    let retry = "the create is recorded: run the same create again; it links the item if Fixy made it and creates it only if not";
+    let (value, found) = match found {
+        Some(value) => (value, true),
         None => {
             pending.push(Pending { workspace: workspace.to_owned(), project, title, at: Utc::now() });
             save(cas_dir, CREATES_FILE, &pending)?;
             match client.write("POST", &["workspaces", workspace, "items"], &Value::Object(fields)) {
-                Err(error @ FixyError::Uncertain { .. }) => {
-                    return Err(anyhow::Error::new(error).context(
-                        "the create is recorded: run the same create again; it links the item if Fixy made it and creates it only if not",
-                    ));
+                Ok(value) => (value, false),
+                Err(error @ (FixyError::Uncertain { .. } | FixyError::Decode(_))) => {
+                    return Err(anyhow::Error::new(error).context(retry));
                 }
-                created => {
+                Err(error) => {
                     pending.pop();
-                    (created, false)
+                    save(cas_dir, CREATES_FILE, &pending)?;
+                    return Err(error.into());
                 }
             }
         }
     };
-    save(cas_dir, CREATES_FILE, &pending)?;
-    let value = created?;
-    let item = ItemRef { workspace: workspace.to_owned(), item: record_id(&value)? };
+    let item = ItemRef { workspace: workspace.to_owned(), item: record_id(&value).context(retry)? };
     if let Some(task) = &mut task {
         task.external_ref = Some(item.link());
         store.update(task).with_context(|| format!("Fixy item {} was created; link it to {} by hand", item.link(), task.id))?;
     }
     remember(cas_dir, &item, &value)?;
+    if !found {
+        pending.pop();
+    }
+    save(cas_dir, CREATES_FILE, &pending)?;
     Ok(Created { item, value, found })
 }
 
