@@ -28,7 +28,8 @@ export function presentFleetSheet(container: HTMLElement, dismiss: () => void): 
   // Native dialog containment includes the browser's document focus stop.
   // Keep keyboard navigation on a control when wrapping the action sheet.
   sheet.onkeydown = (event) => {
-    if (event.key === "Tab" && sheetKeydown(event, sheet, document.activeElement, dismiss)) {
+    const menuEscape = event.key === "Escape" && content.matches(".fleet-ops-menu, .fleet-ops-picker");
+    if ((event.key === "Tab" || menuEscape) && sheetKeydown(event, sheet, document.activeElement, dismiss)) {
       event.preventDefault(); event.stopPropagation();
     }
   };

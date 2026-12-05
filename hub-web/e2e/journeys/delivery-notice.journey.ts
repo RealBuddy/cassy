@@ -261,7 +261,7 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
     hub.machine("atlas").sessions[0]!.project_dir = "/projects/Accounting-refreshed";
     await hub.announceCatalog("atlas");
     await expect(conversationHeading(page).getByRole("heading", { level: 1 })).toHaveText("Accounting-refreshed");
-    await expect(page.getByRole("group", { name: "Conversation actions", exact: true })).toBeVisible();
+    await expect(page.getByRole("menu", { name: "Conversation actions", exact: true })).toBeVisible();
     await badge.click();
     await expect(page.getByRole("dialog", { name: "Attention for this session" })).toBeVisible();
     // cas-a5c6: the phone turns into a desktop (rotation, or a window resize).

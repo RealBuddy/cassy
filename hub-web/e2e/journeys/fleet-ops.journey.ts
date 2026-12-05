@@ -224,6 +224,8 @@ for (const colorScheme of ["light", "dark"] as const) {
         await expect(sheet.getByRole("status")).toBeVisible();
         await expect(sheet.getByRole("heading")).toBeVisible();
         await page.keyboard.press("Escape");
+        await expect(sheet).toHaveCount(0);
+        await expect(taskRow(page, "cas-2001").getByRole("button", { name: "Actions for cas-2001" })).toBeFocused();
       });
       await journey.stage("Choose a new focus while seeing the current epic", async () => {
         await statusRail(page).getByRole("button", { name: "Focus epic…" }).click();
