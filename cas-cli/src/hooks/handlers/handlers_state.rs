@@ -1160,4 +1160,34 @@ mod supervisor_handoff_tests {
         }
     }
 
+    /// GH #2519: an older supervisor's receipt was never claimed when the live
+    /// predecessor exits. The successor's SessionStart leads with the newest exit.
+    #[test]
+    fn successor_startup_leads_with_the_newest_supervisor_receipt() {
+        let mut env = crate::test_support::TestEnvGuard::new();
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let agents = open_agent_store(&root).unwrap();
+        let machine = Agent::get_or_generate_machine_id();
+        for id in ["crashed-id", "ending-id"] {
+            let mut ending = Agent::new(id.into(), id.into());
+            ending.role = AgentRole::Supervisor;
+            ending.machine_id = Some(machine.clone());
+            agents.register(&ending).unwrap();
+            handle_session_end(&HookInput { session_id: id.into(),
+                reason: Some("prompt_input_exit".into()), ..Default::default() }, Some(&root)).unwrap();
+        }
+        let ends = cas_store::SqliteAgentStore::open(&root).unwrap().recent_session_ends(&machine, 2).unwrap();
+        assert_eq!(ends.iter().map(|end| end.agent_id.as_str()).collect::<Vec<_>>(), ["ending-id", "crashed-id"]);
+        env.set("CAS_AGENT_ROLE", "supervisor");
+        env.set("CAS_AGENT_NAME", "successor");
+        let start = HookInput { session_id: "successor-id".into(), ..Default::default() };
+        let output = serde_json::to_value(handle_session_start(&start, Some(&root)).unwrap()).unwrap();
+        let context = output.pointer("/hookSpecificOutput/additionalContext").and_then(|v| v.as_str()).unwrap();
+        let [newest, earlier] = [&ends[0], &ends[1]].map(|end| {
+            let receipt = format!("{}.json", end.id);
+            context.find(&receipt).unwrap_or_else(|| panic!("receipt {receipt} missing: {context}"))
+        });
+        assert!(newest < earlier, "the newest exit must lead: {context}");
+    }
 }

@@ -391,13 +391,23 @@ pub(crate) fn startup_context_within(root: &Path, id: &str, budget: std::time::D
             Err(timed_out) => inline = Some(timed_out),
         }
     }
+    // GH #2519: claims queue oldest first and the drain is id-ordered, so a
+    // single surfaced row was the stalest receipt. Lead with the newest exit;
+    // earlier unread receipts stay as pointers to their complete JSON.
     let mut messages = queue
         .surface_unseen_from_sources_for_recipient(
             &agent.name,
             agent.factory_session.as_deref(),
             &[SOURCE],
-            1,
+            usize::MAX,
         )?;
+    messages.sort_by_key(|row| std::cmp::Reverse(row.id));
+    for row in messages.iter_mut().skip(1) {
+        row.prompt = format!(
+            "- Earlier receipt: {}",
+            row.prompt.lines().find_map(|line| line.strip_prefix("Receipt: ")).unwrap_or_default()
+        );
+    }
     if !held {
         messages.extend(queue.surface_unseen_from_sources_for_recipient(
             &agent.name, agent.factory_session.as_deref(), &[RECOVERY_SOURCE], 1,
