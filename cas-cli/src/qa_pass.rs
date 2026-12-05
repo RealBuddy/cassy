@@ -2950,6 +2950,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn backend_deliveries_a_journey_reaches_owe_no_visual_evidence_cas_41d9() {
+        let qa = QaConfig {
+            user_facing_paths: paths(&[
+                "**/*.html", "**/*.css", "**/*.scss", "**/*.vue", "**/*.svelte", "**/*.tsx", "**/*.jsx",
+                "hub-web/**", "!hub-web/dist/**",
+            ]),
+            ..QaConfig::default()
+        };
+        let task = Task::new("cas-41d9".into(), "Push guard".into());
+        let owes = |changed: &[&str]| owes_visual_evidence(&task, &qa, &paths(changed));
+        let push_guard = [
+            "cas-cli/src/deterministic_red.rs",
+            "cas-cli/src/deterministic_red_tests.rs",
+            "cas-cli/src/factory_delivery_wake.rs",
+            "cas-cli/src/hooks/handlers/handlers_events/mod.rs",
+            "cas-cli/src/hooks/handlers/handlers_events/pre_tool.rs",
+            "cas-cli/src/mcp/tools/core/workflow/worktree_ops.rs",
+            "cas-cli/src/ui/factory/daemon/runtime/ci_watch.rs",
+            "cas-cli/src/ui/factory/daemon/runtime/lifecycle.rs",
+            "changelog.d/cas-5d47.md",
+        ];
+        let wake_routing = [
+            "cas-cli/src/factory_delivery_wake.rs",
+            "cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/no_code_close_tests.rs",
+            "cas-cli/src/mcp/tools/service/close_continuation.rs",
+            "cas-cli/src/state_snapshot.rs",
+            "cas-cli/src/ui/factory/app/merge_alert.rs",
+            "cas-cli/src/ui/factory/daemon/runtime/progress_watchdog.rs",
+            "cas-cli/src/ui/factory/mod.rs",
+            "changelog.d/cas-066ae.md",
+            "docs/product-overview.d/cas-066ae.md",
+        ];
+        let with_ui = |extra: &'static str| {
+            let mut changed = push_guard.to_vec();
+            changed.push(extra);
+            changed
+        };
+
+        assert_eq!([owes(&push_guard), owes(&wake_routing)], [false, false]);
+        assert_eq!(
+            [
+                owes(&with_ui("hub-web/src/components/Composer.tsx")),
+                owes(&with_ui("hub-web/src/styles/app.css")),
+                owes(&with_ui("hub-web/dist/assets/index.js")),
+            ],
+            [true, true, false],
+        );
+    }
+
     /// cas-7aed, replaying cas-4139: a backend delivery that a catalog journey
     /// reaches had its visual evidence waived at T1. The worker pushes T2; the
     /// waiver carries to T2, logged, instead of being asked for again. A
