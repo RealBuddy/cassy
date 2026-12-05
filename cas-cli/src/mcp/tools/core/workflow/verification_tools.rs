@@ -1,5 +1,5 @@
 use crate::mcp::tools::core::imports::*;
-use cas_types::IssueSeverity;
+use cas_types::{IssueSeverity, review_issue_blocks_today as blocks_today};
 
 /// Structured task label marking an Open task that was reopened by a rejected
 /// supervisor review and therefore needs a supervisor recovery decision.
@@ -128,12 +128,6 @@ fn parse_verification_issues(issues_json: &str) -> Result<Vec<VerificationIssue>
         .map_err(|_| invalid_verification_issues("could not decode issue objects"))
 }
 
-/// A blocking finding holds the merge only when it is reproduced or reaches
-/// someone today; a theoretical one approves and becomes a follow-up task.
-fn blocks_today(issue: &VerificationIssue) -> bool {
-    issue.is_blocking() && issue.triage.reach != cas_types::FindingReach::Theoretical
-}
-
 fn apply_review_policy(status: VerificationStatus, content: &mut Verification) -> VerificationStatus {
     if !matches!(status, VerificationStatus::Approved | VerificationStatus::Rejected) {
         return status;
@@ -159,9 +153,7 @@ fn apply_review_policy(status: VerificationStatus, content: &mut Verification) -
         status
     };
     if normalized == VerificationStatus::Approved {
-        // A finding that does not block is stored as a warning, so an approved
-        // verdict never reports blocking issues.
-        for issue in content.issues.iter_mut().filter(|issue| issue.is_blocking()) {
+        for issue in content.issues.iter_mut().filter(|issue| issue.impact.is_some() && issue.is_blocking()) {
             issue.severity = IssueSeverity::Warning;
         }
     }
@@ -1541,7 +1533,7 @@ impl CasCore {
                 "\nIssues ({blocking} blocking, {warnings} warnings):\n"
             ));
             for issue in &verification.issues {
-                let severity_icon = if issue.is_blocking() {
+                let severity_icon = if verification.is_blocking_issue(issue) {
                     "🚫"
                 } else {
                     "⚠️"
