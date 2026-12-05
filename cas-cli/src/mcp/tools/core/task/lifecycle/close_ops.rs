@@ -8448,7 +8448,7 @@ impl CasCore {
             // GH #2401: judged at every park; a parked or merged delivery keeps its checklist.
             if task.status != TaskStatus::AwaitingMerge
                 && task.deliverables.green_merge_commit.is_none()
-                && let Err(message) = ac_checklist::at_park(&self.cas_root, &task)
+                && let Err(message) = ac_checklist::coverage(&self.cas_root, &task)
             {
                 use cas_store::task_note_markers::{GateKind, gate_snapshot_body};
                 close_notes.record(&mut task, &gate_snapshot_body(GateKind::AcChecklist, &message));
