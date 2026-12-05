@@ -349,24 +349,36 @@ pub(crate) fn guard_task_proof_scope(
                     task.id
                 )
             } else {
+                let supervisor = crate::mcp::tools::core::guidance::supervisor_prefix();
                 match close_authoritative_task_proof_dispatch(cas_root, &task.id) {
-                Ok(Some(_)) => format!(
-                    "To start a fresh reviewed scope without closing, ask a registered supervisor to run `{}task action=reopen id={} reason=\"invalidate approved proof before rework\"`; then start the task and retry the update.",
-                    crate::mcp::tools::core::guidance::supervisor_prefix(),
-                    task.id
-                ),
-                _ => {
-                    let base = "Complete or explicitly recover the active exact proof cycle before changing task scope.";
-                    // GH #2405: a verifier's unanswered question holds this lock
-                    // until the supervisor answers on that dispatch.
-                    match unanswered_supervisor_call_dispatch(cas_root, &task.id) {
-                        Some(dispatch) => format!(
-                            "{base} {}",
-                            crate::mcp::tools::core::workflow::premerge_verification::direct_verdict(&dispatch),
-                        ),
-                        None => base.to_string(),
+                    Ok(Some(dispatch))
+                        if task.status == TaskStatus::Blocked
+                            && locked_fields == ["status"]
+                            && approved_no_code_close_proof(cas_root, task, &dispatch) =>
+                    {
+                        let request = serde_json::json!({
+                            "action": "close",
+                            "id": task.id,
+                            "reason": "No-code proof approved",
+                        });
+                        format!("To finish with the existing approval, ask a registered supervisor to run `{supervisor}task {request}`.")
                     }
-                }
+                    Ok(Some(_)) => format!(
+                        "To start a fresh reviewed scope, ask a registered supervisor to run `{supervisor}task action=reopen id={} reason=\"invalidate approved proof before rework\"`. Then start the task and retry the update.",
+                        task.id
+                    ),
+                    _ => {
+                        let base = "Complete or explicitly recover the active exact proof cycle before changing task scope.";
+                        // GH #2405: a verifier's unanswered question holds this lock
+                        // until the supervisor answers on that dispatch.
+                        match unanswered_supervisor_call_dispatch(cas_root, &task.id) {
+                            Some(dispatch) => format!(
+                                "{base} {}",
+                                crate::mcp::tools::core::workflow::premerge_verification::direct_verdict(&dispatch),
+                            ),
+                            None => base.to_string(),
+                        }
+                    }
                 }
             };
             Err(reject(format!(
@@ -385,6 +397,20 @@ pub(crate) fn guard_task_proof_scope(
             methodology_remedy,
         ))),
     }
+}
+
+fn approved_no_code_close_proof(cas_root: &Path, task: &Task, dispatch: &VerificationDispatch) -> bool {
+    task.execution_note.as_deref() == Some("no-code")
+        && task.external_ref.as_deref().is_some_and(|reference| {
+            !reference.trim().is_empty()
+                && super::close_ops::delivery_audit_text_rejection(reference.trim()).is_none()
+        })
+        && cas_store::get_verification_for_dispatch(cas_root, &dispatch.id).is_ok_and(|verdict| {
+            verdict.is_some_and(|verdict| verdict.status == VerificationStatus::Approved)
+        })
+        && super::report_proof::require_report_verdict(cas_root, true, task, task).is_ok_and(|gate| {
+            !gate.covered() || gate.approval().is_some_and(|approval| approval.dispatch.id == dispatch.id)
+        })
 }
 
 #[cfg(test)]
