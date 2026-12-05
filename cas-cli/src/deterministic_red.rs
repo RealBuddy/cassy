@@ -3,12 +3,12 @@
 //! are a deterministic red, not a flake. Cassy wakes the supervisor once,
 //! opens a diagnose task and holds factory merges, pushes and reruns into that
 //! branch until a delivery that touches a failing file (or the diagnose task's
-//! own delivery) lands, the branch goes green, or the supervisor overrides with
-//! a reason. Detection reuses the `ci_completed` wakes the CI watcher already
-//! reads; it adds no rerun, poll or lap.
+//! own delivery) lands, the branch goes green, or a live supervisor overrides
+//! with a reason. Detection reads the completed runs the CI watcher already
+//! lists; it adds no rerun, poll or lap.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cas_store::NotificationPriority;
 use serde::{Deserialize, Serialize};
@@ -132,16 +132,28 @@ fn normalize(branch: &str) -> &str {
     branch.strip_prefix("origin/").unwrap_or(branch)
 }
 
-/// Record the completed runs of this poll's `ci_completed` wakes. A worker's
-/// own `factory/` lane is excluded: its pushes are its owner's fix attempts
-/// and the red-lane relay already routes them.
-pub(crate) fn observe<'a>(
-    cas_dir: &Path,
-    session_name: &str,
-    transport: &dyn CiTransport,
-    runs: impl IntoIterator<Item = &'a CiRun>,
-) {
-    for run in runs.into_iter().filter(|run| !run.head_branch.starts_with("factory/")) {
+/// Record the poll's completed runs on shared branches: the integration branch
+/// and `epic/` branches. A worker's own `factory/` lane is excluded: its pushes
+/// are its owner's fix attempts and the red-lane relay already routes them.
+pub(crate) fn observe(cas_dir: &Path, session_name: &str, transport: &dyn CiTransport, runs: &[CiRun]) {
+    let integration = crate::mcp::tools::core::task::repo_context::integration_branch(cas_dir).map(|(_, branch)| branch);
+    let mut runs: Vec<&CiRun> = runs
+        .iter()
+        .filter(|run| run.head_branch.starts_with("epic/") || integration.as_deref() == Some(run.head_branch.as_str()))
+        .filter(|run| matches!(run.conclusion.as_deref(), Some("success" | "failure")))
+        .collect();
+    // GitHub lists newest first; compare each run with the one before it.
+    runs.sort_by_key(|run| (run.id, run.run_attempt));
+    // Only the newest two runs since the newest green one can decide a hold,
+    // so a listing read again or a backlog of old reds fetches no more logs.
+    let decisive = |run: &CiRun| {
+        let later: Vec<&&CiRun> = runs.iter()
+            .filter(|other| other.head_branch == run.head_branch && other.name == run.name
+                && (other.id, other.run_attempt) > (run.id, run.run_attempt))
+            .collect();
+        later.len() < 2 && !later.iter().any(|other| other.conclusion.as_deref() == Some("success"))
+    };
+    for run in runs.iter().copied().filter(|&run| decisive(run) && !seen(cas_dir, run)) {
         match run.conclusion.as_deref() {
             Some("success") => {
                 let cleared = update_state(cas_dir, |state| {
@@ -151,7 +163,7 @@ pub(crate) fn observe<'a>(
                     tracing::warn!(%error, branch = %run.head_branch, "deterministic-red state not cleared");
                 }
             }
-            Some("failure") if !seen(cas_dir, run) => {
+            Some("failure") => {
                 let log = match transport.failed_log(run.id) {
                     Ok(log) => log,
                     Err(error) => {
@@ -169,12 +181,15 @@ pub(crate) fn observe<'a>(
     }
 }
 
+/// The state already reflects a run no newer than its branch's last recorded
+/// failure, and a green run when there is no failure to clear.
 fn seen(cas_dir: &Path, run: &CiRun) -> bool {
-    read_state(cas_dir).entries.iter().any(|entry| {
-        entry.branch == run.head_branch
-            && entry.workflow == run.name
-            && entry.last_failed.as_ref().is_some_and(|last| last.run_id == run.id && last.attempt == run.run_attempt)
-    })
+    let state = read_state(cas_dir);
+    let entry = state.entries.iter().find(|entry| entry.branch == run.head_branch && entry.workflow == run.name);
+    match entry.and_then(|entry| entry.last_failed.as_ref()) {
+        Some(last) => (run.id, run.run_attempt) <= (last.run_id, last.attempt),
+        None => run.conclusion.as_deref() == Some("success"),
+    }
 }
 
 /// Compare with the previous failed run of this branch and workflow; on a
@@ -286,17 +301,25 @@ fn wake_supervisor(cas_dir: &Path, session_name: &str, hold: &Hold, previous: &F
 }
 
 /// The branch's hold while its diagnose task is open and carries no override.
-/// No readable diagnose task means no way out, so the hold fails open.
+/// No readable diagnose task means no way out, so the hold fails open. Only a
+/// decision note the notes tool stamped as a live supervisor's overrides; the
+/// note text itself anyone can write.
 pub(crate) fn active_hold(cas_dir: &Path, branch: &str) -> Option<Hold> {
     let branch = normalize(branch);
     let hold = read_state(cas_dir).entries.into_iter().filter_map(|entry| entry.hold).find(|hold| hold.branch == branch)?;
     let task = crate::store::open_task_store(cas_dir).ok()?.get(&hold.diagnose_task).ok()?;
-    let lifted = matches!(task.status, cas_types::TaskStatus::Closed | cas_types::TaskStatus::Cancelled)
-        || task.notes.lines().any(|line| line.split_once(OVERRIDE_MARKER).is_some_and(|(_, reason)| !reason.trim().is_empty()));
+    let overridden = || {
+        crate::mcp::tools::core::task::lifecycle::close_ops::ac_checklist::supervisor_decisions(cas_dir, &task.id)
+            .iter()
+            .flat_map(|note| note.lines())
+            .any(|line| line.split_once(OVERRIDE_MARKER).is_some_and(|(_, reason)| !reason.trim().is_empty()))
+    };
+    let lifted = matches!(task.status, cas_types::TaskStatus::Closed | cas_types::TaskStatus::Cancelled) || overridden();
     (!lifted).then_some(hold)
 }
 
-fn release(cas_dir: &Path, branch: &str) {
+/// Lift the branch's hold: its fix has been merged and published.
+pub(crate) fn release(cas_dir: &Path, branch: &str) {
     if let Err(error) = update_state(cas_dir, |state| {
         for entry in state.entries.iter_mut().filter(|entry| entry.branch == branch) {
             entry.hold = None;
@@ -308,9 +331,17 @@ fn release(cas_dir: &Path, branch: &str) {
 
 /// G-179 for a factory merge of `source` into `target`. A delivery of the
 /// diagnose task, or one whose diff touches a failing file, is the fix: it is
-/// admitted and lifts the hold.
-pub(crate) fn merge_refusal(cas_dir: &Path, repo: &Path, target: &str, source: &str, task_id: Option<&str>) -> Option<String> {
-    let hold = active_hold(cas_dir, target)?;
+/// admitted as the held branch, which the caller [`release`]s only once the
+/// merge is published. Admission alone lifts nothing: CI or a later gate may
+/// still refuse the merge.
+pub(crate) fn merge_admission(
+    cas_dir: &Path,
+    repo: &Path,
+    target: &str,
+    source: &str,
+    task_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(hold) = active_hold(cas_dir, target) else { return Ok(None) };
     let changed = std::process::Command::new("git")
         .current_dir(repo)
         .args(["diff", "--name-only", &format!("{target}...{source}")])
@@ -323,11 +354,10 @@ pub(crate) fn merge_refusal(cas_dir: &Path, repo: &Path, target: &str, source: &
         hold.signature.files.iter().any(|file| path == file || path.ends_with(&format!("/{file}")))
     });
     if touches || task_id.is_some_and(|id| !hold.diagnose_task.is_empty() && id == hold.diagnose_task) {
-        release(cas_dir, &hold.branch);
-        return None;
+        return Ok(Some(hold.branch));
     }
     // gate[G-179 merge-admission integrity]: Deterministic red holds merges, pushes and reruns into its branch
-    Some(crate::gates::tag("G-179", format!(
+    Err(crate::gates::tag("G-179", format!(
         "DETERMINISTIC RED HOLD: {} failed the same way on consecutive runs {} ({}). This delivery touches no \
          failing file, so merging it cannot turn the branch green.\n{}",
         hold.branch, hold.run_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(", "),
@@ -335,19 +365,71 @@ pub(crate) fn merge_refusal(cas_dir: &Path, repo: &Path, target: &str, source: &
     )))
 }
 
-/// G-179 for a shell `git push` into a held branch or `gh run rerun` of a held run.
-pub(crate) fn shell_refusal(cas_dir: &Path, invocations: &[(String, Vec<String>)]) -> Option<String> {
+/// The branches a `git push` run from `cwd` updates, resolved as Git resolves
+/// them: each refspec's destination (`HEAD` is the current branch), else the
+/// current branch's push destination. `None` when `args` are not a push; a
+/// `None` branch is every branch (`--all`, `--mirror`).
+fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<Option<String>>> {
+    // Git's own options come before its subcommand; some take a value.
+    let mut index = 0;
+    while let Some(word) = args.get(index).filter(|word| word.starts_with('-')) {
+        index += if matches!(*word, "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env") { 2 } else { 1 };
+    }
+    if args.get(index) != Some(&"push") {
+        return None;
+    }
+    let git = |query: &[&str]| {
+        std::process::Command::new("git").current_dir(cwd).args(&args[..index]).args(query).output().ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .filter(|out| !out.is_empty())
+    };
+    let current = || git(&["symbolic-ref", "--short", "HEAD"]);
+    let mut positional = Vec::new();
+    let mut words = args[index + 1..].iter().copied();
+    while let Some(word) = words.next() {
+        match word {
+            "--all" | "--branches" | "--mirror" => return Some(vec![None]),
+            "-o" | "--push-option" | "--repo" | "--receive-pack" | "--exec" => { words.next(); }
+            "--" => positional.extend(words.by_ref()),
+            _ if word.starts_with('-') => {}
+            _ => positional.push(word),
+        }
+    }
+    // The first positional word names the remote; the rest are refspecs.
+    let refspecs = positional.get(1..).unwrap_or_default();
+    if refspecs.is_empty() {
+        let push = git(&["rev-parse", "--symbolic-full-name", "@{push}"])
+            .and_then(|tracking| Some(tracking.strip_prefix("refs/remotes/")?.split_once('/')?.1.to_string()));
+        return Some(vec![push.or_else(current)]);
+    }
+    Some(refspecs.iter().map(|spec| {
+        let destination = spec.rsplit_once(':').map_or(*spec, |(_, dst)| dst).trim_start_matches('+');
+        match destination {
+            "HEAD" | "@" => current(),
+            _ => Some(normalize(destination).to_string()),
+        }
+    }).collect())
+}
+
+/// G-179 for a shell `git push` into a held branch or `gh run rerun` of a held
+/// run. `cwd` is the shell's directory; a `cd <dir>` before the push moves it.
+pub(crate) fn shell_refusal(cas_dir: &Path, cwd: &Path, invocations: &[(String, Vec<String>)]) -> Option<String> {
     let state = read_state(cas_dir);
     let holds: Vec<&Hold> = state.entries.iter().filter_map(|entry| entry.hold.as_ref()).collect();
     if holds.is_empty() {
         return None;
     }
+    let mut cwd = PathBuf::from(cwd);
     for (name, args) in invocations {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        if let ("cd", [dir]) = (name.as_str(), words.as_slice()) {
+            cwd = cwd.join(dir);
+            continue;
+        }
+        let pushed = if name == "git" { push_destinations(&cwd, &words) } else { None };
         let hit = holds.iter().find(|hold| match (name.as_str(), words.as_slice()) {
-            ("git", _) if words.contains(&"push") => words.iter().any(|&word| {
-                normalize(word.rsplit_once(':').map_or(word, |(_, dst)| dst).trim_start_matches('+')) == hold.branch
-            }),
+            ("git", _) => pushed.iter().flatten().any(|branch| branch.as_deref().is_none_or(|branch| branch == hold.branch)),
             ("gh", ["run", "rerun", rest @ ..]) => {
                 rest.iter().any(|word| word.parse::<u64>().is_ok_and(|id| hold.run_ids.contains(&id)))
             }

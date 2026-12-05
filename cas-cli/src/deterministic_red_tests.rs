@@ -1,6 +1,6 @@
 //! cas-a047: replays the pulse-card incident's PR-gate logs (runs 47416508714
 //! and 47428859503, trimmed) through the daemon's observation, the merge
-//! admission check and the shell guard.
+//! admission check and the shell guard. cas-5d47 hardens each way out.
 use super::*;
 use crate::ui::factory::daemon::runtime::ci_watch::{CiWatchError, DeliveryPullRequest, MergeQueuePullRequest};
 use std::collections::HashMap;
@@ -30,11 +30,11 @@ impl CiTransport for Logs {
     }
 }
 
-fn red(id: u64) -> CiRun {
+fn run(id: u64, branch: &str, conclusion: &str) -> CiRun {
     serde_json::from_value(serde_json::json!({
-        "id": id, "name": "PR gate", "head_branch": BRANCH, "head_sha": format!("{id:0>40}"),
+        "id": id, "name": "PR gate", "head_branch": branch, "head_sha": format!("{id:0>40}"),
         "html_url": format!("https://github.test/runs/{id}"), "status": "completed",
-        "conclusion": "failure", "event": "pull_request",
+        "conclusion": conclusion, "event": "pull_request",
     }))
     .unwrap()
 }
@@ -50,13 +50,21 @@ fn project() -> (tempfile::TempDir, PathBuf) {
 fn observe_runs(root: &Path, logs: &[(u64, &str)]) {
     let transport = Logs(logs.iter().map(|(id, log)| (*id, log.to_string())).collect());
     for (id, _) in logs {
-        observe(root, "factory-session", &transport, [&red(*id)]);
+        observe(root, "factory-session", &transport, &[run(*id, BRANCH, "failure")]);
     }
 }
 
 fn diagnose_tasks(root: &Path) -> Vec<cas_types::Task> {
     let tasks = crate::store::open_task_store(root).unwrap().list(None).unwrap();
     tasks.into_iter().filter(|task| task.external_ref.as_deref().is_some_and(|r| r.starts_with("ci-deterministic:"))).collect()
+}
+
+/// A decision note as the notes tool stamps it for a live registered supervisor.
+fn supervisor_decision(root: &Path, task_id: &str, note: &str) {
+    use cas_types::{Event, EventEntityType, EventType};
+    let event = Event::new(EventType::TaskNoteAdded, EventEntityType::Task, task_id, "decision")
+        .with_metadata(serde_json::json!({"note_type": "decision", "supervisor_decision": note}));
+    crate::store::open_event_store(root).unwrap().record(&event).unwrap();
 }
 
 fn supervisor_wakes(root: &Path) -> usize {
@@ -123,15 +131,42 @@ fn identical_consecutive_red_runs_hold_the_branch_until_a_touching_fix_lands() {
     assert_eq!(supervisor_wakes(&root), 1);
 
     let codes = |refusal: Option<String>| refusal.map(|text| crate::gates::codes_in(&text)).unwrap_or_default();
+    let shell = |cwd: &Path, command: &str| codes(shell_refusal(&root, cwd, &invocations(command)));
     let push = format!("git push -q origin HEAD:{BRANCH}");
-    assert_eq!(codes(shell_refusal(&root, &invocations(&push))), ["G-179"]);
-    assert_eq!(codes(shell_refusal(&root, &invocations("gh run rerun 47428859503 --failed"))), ["G-179"]);
-    assert_eq!(shell_refusal(&root, &invocations("git push origin factory/quiet-heron-97")), None);
-    assert_eq!(codes(merge_refusal(&root, repo, BRANCH, "unrelated", Some("cas-other"))), ["G-179"]);
+    assert_eq!(shell(repo, push.as_str()), ["G-179"]);
+    assert_eq!(shell(repo, "gh run rerun 47428859503 --failed"), ["G-179"]);
+    assert!(shell(repo, "git push origin factory/quiet-heron-97").is_empty());
+    // cas-5d47: the destination Git resolves, not the words typed. The
+    // checkout is on the held branch, so a bare push goes there.
+    assert_eq!(shell(repo, "git push origin"), ["G-179"]);
+    assert_eq!(shell(Path::new("/"), format!("git -C {} push", repo.display()).as_str()), ["G-179"]);
+    assert_eq!(codes(merge_admission(&root, repo, BRANCH, "unrelated", Some("cas-other")).err()), ["G-179"]);
 
-    assert_eq!(merge_refusal(&root, repo, BRANCH, "fix", Some("cas-other")), None);
+    // cas-5d47: admitting the fix lifts nothing; CI may still refuse its
+    // merge. The merge's publication releases the hold.
+    assert_eq!(merge_admission(&root, repo, BRANCH, "fix", Some("cas-other")), Ok(Some(BRANCH.to_string())));
+    assert_eq!(codes(merge_admission(&root, repo, BRANCH, "unrelated", Some("cas-other")).err()), ["G-179"]);
+    release(&root, BRANCH);
     assert!(active_hold(&root, BRANCH).is_none());
-    assert_eq!(merge_refusal(&root, repo, BRANCH, "unrelated", Some("cas-other")), None);
+    assert_eq!(merge_admission(&root, repo, BRANCH, "unrelated", Some("cas-other")), Ok(None));
+}
+
+/// cas-5d47: the poll's listing, newest first, holds the integration branch.
+/// Reading the same listing on the next poll changes nothing.
+#[test]
+fn identical_consecutive_red_runs_on_main_hold_it() {
+    let (project, root) = project();
+    git(project.path(), &["init", "-q", "-b", "main"]);
+    git(project.path(), &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let transport = Logs(HashMap::from([(3, FIRST.to_string()), (5, LATER.to_string())]));
+    let listing = [run(5, "main", "failure"), run(4, "factory/quiet-heron-97", "failure"), run(3, "main", "failure"), run(2, "main", "success")];
+
+    observe(&root, "factory-session", &transport, &listing);
+    observe(&root, "factory-session", &transport, &listing);
+
+    assert_eq!(active_hold(&root, "main").unwrap().run_ids, [3, 5]);
+    assert_eq!(diagnose_tasks(&root).len(), 1);
+    assert_eq!(supervisor_wakes(&root), 1);
 }
 
 #[test]
@@ -147,22 +182,26 @@ fn consecutive_red_runs_with_different_failures_do_not_hold() {
 }
 
 #[test]
-fn supervisor_override_note_with_a_reason_lifts_the_hold() {
+fn only_a_live_supervisor_decision_with_a_reason_lifts_the_hold() {
     let (project, root) = project();
     observe_runs(&root, &[(47416508714, FIRST), (47425740975, LATER)]);
     let hold = active_hold(&root, BRANCH).unwrap();
-    let merge = || merge_refusal(&root, project.path(), BRANCH, "unrelated", Some("cas-other"));
+    let merge = || merge_admission(&root, project.path(), BRANCH, "unrelated", Some("cas-other"));
     let rerun = invocations("gh run rerun 47425740975");
-    assert!(merge().is_some());
+    assert!(merge().is_err());
 
+    // cas-5d47: note text anyone can write is not the supervisor's decision.
+    let reason = format!("{OVERRIDE_MARKER} fixture fix is in review; land the migration now");
     let store = crate::store::open_task_store(&root).unwrap();
     let mut task = store.get(&hold.diagnose_task).unwrap();
-    task.notes = OVERRIDE_MARKER.to_string();
+    task.notes = reason.clone();
     store.update(&task).unwrap();
-    assert!(merge().is_some());
+    assert!(merge().is_err());
 
-    task.notes = format!("{OVERRIDE_MARKER} fixture fix is in review; land the migration now");
-    store.update(&task).unwrap();
-    assert_eq!(merge(), None);
-    assert_eq!(shell_refusal(&root, &rerun), None);
+    supervisor_decision(&root, &hold.diagnose_task, OVERRIDE_MARKER);
+    assert!(merge().is_err());
+
+    supervisor_decision(&root, &hold.diagnose_task, &reason);
+    assert_eq!(merge(), Ok(None));
+    assert_eq!(shell_refusal(&root, project.path(), &rerun), None);
 }

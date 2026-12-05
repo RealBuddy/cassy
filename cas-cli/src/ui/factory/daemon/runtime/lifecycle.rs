@@ -5140,6 +5140,7 @@ impl FactoryDaemon {
                             ci_wakes,
                             ci_rearms,
                             retry_flakes,
+                            completed_runs,
                         } = super::ci_watch::read_github(
                             &watch_cas_dir,
                             &project,
@@ -5160,11 +5161,10 @@ impl FactoryDaemon {
                         });
                         super::merge_queue_ejection::file_retry_flakes(&watch_cas_dir, &retry_flakes);
                         // cas-a047: the same red twice on a shared branch holds it.
-                        if !ci_wakes.0.is_empty() {
+                        if !completed_runs.is_empty() {
                             match super::ci_watch::GhCiTransport::from_project(&project) {
                                 Ok(transport) => crate::deterministic_red::observe(
-                                    &watch_cas_dir, &session_name, &transport,
-                                    ci_wakes.0.iter().flat_map(|wake| &wake.runs),
+                                    &watch_cas_dir, &session_name, &transport, &completed_runs,
                                 ),
                                 Err(error) => tracing::debug!(%error, "deterministic-red check skipped"),
                             }

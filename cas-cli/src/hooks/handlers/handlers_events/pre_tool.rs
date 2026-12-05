@@ -713,7 +713,7 @@ fn handle_pre_tool_use_checked(
     if tool_name == "Bash"
         && let Some(root) = cas_root
         && let Some(command) = input.tool_input.as_ref().and_then(|tool_input| tool_input.get("command")).and_then(|command| command.as_str())
-        && let Some(reason) = crate::deterministic_red::shell_refusal(root, &shell_invocations(command))
+        && let Some(reason) = crate::deterministic_red::shell_refusal(root, Path::new(&input.cwd), &shell_invocations(command))
         && let Some(denial) = refuse(input, cas_root, reason, warnings)
     {
         return Ok(denial);
