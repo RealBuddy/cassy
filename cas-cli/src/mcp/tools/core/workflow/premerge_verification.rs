@@ -3476,6 +3476,32 @@ pub(crate) mod tests {
             "the supervisor was asked to retry: {rows:?}");
     }
 
+    /// Dec 4, 11:31 PM ET: an approval that completed on prowl died on G-177 and
+    /// the crown holder was never asked. A supervisor without the crown asks the
+    /// holder once per dispatch and never attempts the merge.
+    #[test]
+    fn approved_default_branch_delivery_asks_the_crown_holder_cas_fc18() {
+        use crate::cloud::crown::{Supervisor, test_cloud};
+        let ApprovedTrainDelivery { _env, root, core, task, dispatch, .. } = approved_train_delivery("main");
+        let mut config = std::fs::read_to_string(root.join("config.toml")).unwrap();
+        config.push_str("[project]\ncanonical_id='fixture'\n");
+        std::fs::write(root.join("config.toml"), config).unwrap();
+        crate::cloud::CloudConfig { endpoint: "http://127.0.0.1:9".into(), token: Some("token".into()), ..Default::default() }
+            .save_to_cas_dir(&root).unwrap();
+        test_cloud::occupy(&root, Supervisor { agent_id: "holder".into(), name: "soundwave".into(), machine: "soundwave".into() });
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for _ in 0..2 {
+            runtime.block_on(automatic::approved(&core, &dispatch)).unwrap();
+        }
+        let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+        let asked: Vec<String> = conn.prepare("SELECT json_extract(payload,'$.dedupe_key') FROM peer_message_outbox
+            WHERE json_extract(payload,'$.recipient_agent_id')='holder'").unwrap()
+            .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(asked, [format!("merge-ready:{}:{}", task.id, dispatch.id)]);
+        let rows = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(20).unwrap();
+        assert!(!format!("{rows:?}").contains("G-177"), "the peer attempted the crown holder's merge: {rows:?}");
+    }
+
     #[test]
     fn landed_approved_delivery_closes_without_another_review_cas_f638() {
         let ApprovedTrainDelivery { _env, dir, root, core, task, dispatch, .. } = approved_train_delivery("epic/train");
