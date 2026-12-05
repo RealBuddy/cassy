@@ -4594,7 +4594,6 @@ mod tests {
         );
     }
 
-    /// Running `git commit` on `main` (non-factory branch) with the hook installed must exit non-zero.
     #[test]
     fn installed_hook_blocks_commit_on_non_factory_branch() {
         let tmp = make_git_repo_for_hook_test();
@@ -4603,26 +4602,25 @@ mod tests {
         TeamsManager::install_worker_pre_commit_hook(p)
             .expect("install should succeed");
 
-        // Try to commit something on main
         std::fs::write(p.join("new.txt"), "change").unwrap();
-        std::process::Command::new("git")
-            .args(["add", "."])
-            .current_dir(p)
-            .output()
-            .unwrap();
+        TeamsManager::run_git_ok(p, &["add", "new.txt"]).unwrap();
 
-        let result = std::process::Command::new("git")
-            .args(["commit", "-m", "should be blocked"])
-            .current_dir(p)
-            .output()
-            .unwrap();
-
-        assert!(
-            !result.status.success(),
-            "git commit on main should be blocked by the pre-commit hook; exit code: {:?}",
-            result.status.code()
-        );
-        let stderr = String::from_utf8_lossy(&result.stderr);
+        for checkout in [
+            ["checkout", "--quiet", "main"],
+            ["checkout", "--detach", "HEAD"],
+        ] {
+            TeamsManager::run_git_ok(p, &checkout).unwrap();
+            let result = std::process::Command::new("git")
+                .args(["commit", "-m", "fixture commit"])
+                .env("CAS_AGENT_ROLE", "worker")
+                .env("CAS_AGENT_NAME", "test-worker")
+                .current_dir(p)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(!result.status.success(), "{checkout:?}: {result:?}");
+            assert!(crate::gates::codes_in(&stderr).contains(&"H-39"), "{stderr}");
+        }
     }
 
     /// Running `git commit` on a factory branch must succeed (hook allows it).
