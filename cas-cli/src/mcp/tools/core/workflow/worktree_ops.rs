@@ -6059,11 +6059,10 @@ impl CasCore {
         {
             detail = compact;
         }
-        // cas-fee3: repeated merges into one branch each rerun its open PR's
-        // CI and cancel the previous run; say so as a batching signal.
         if let Some(notice) = crate::ci_waste::merge_batching_notice(
-            cas_root.parent().unwrap_or(cas_root.as_path()),
+            &cwd,
             &worktree.parent_branch,
+            branch_ci_lookup.repo.as_deref(),
         ) {
             detail.push('\n');
             detail.push_str(&notice);
