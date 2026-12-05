@@ -3022,6 +3022,18 @@ pub trait PromptQueueStore: Send + Sync {
         Ok(false)
     }
 
+    /// The newest request `requester` handed to any of `recipient` names in
+    /// this session that still awaits a response: what an unlinked answer
+    /// from that recipient answers. Unknown adapters answer nothing.
+    fn latest_open_request(
+        &self,
+        _factory_session: &str,
+        _requester: &str,
+        _recipient: &[&str],
+    ) -> Result<Option<i64>> {
+        Ok(None)
+    }
+
     /// Find direct messages that are still unread past their priority threshold.
     fn delivery_stalled_candidates(
         &self,
@@ -6112,6 +6124,8 @@ fn recipient_action_satisfies_alarm_on_conn(conn: &Connection, prompt_id: i64) -
                            AND outbound.target = q.source
                            AND json_extract(CASE WHEN json_valid(outbound.attribution_json)
                                THEN outbound.attribution_json ELSE '{{}}' END, '$.message_kind') = 'answer'
+                           AND json_extract(CASE WHEN json_valid(outbound.attribution_json)
+                               THEN outbound.attribution_json ELSE '{{}}' END, '$.in_reply_to') = q.id
                            AND julianday(outbound.created_at) > julianday(q.transport_delivered_at))))))",
             evidence.join(" OR ")
         );
@@ -7549,6 +7563,37 @@ impl PromptQueueStore for SqlitePromptQueueStore {
     fn recipient_action_satisfies_alarm(&self, prompt_id: i64) -> Result<bool> {
         let conn = crate::shared_db::lock_connection(&self.conn)?;
         recipient_action_satisfies_alarm_on_conn(&conn, prompt_id)
+    }
+
+    fn latest_open_request(
+        &self,
+        factory_session: &str,
+        requester: &str,
+        recipient: &[&str],
+    ) -> Result<Option<i64>> {
+        let conn = crate::shared_db::lock_connection(&self.conn)?;
+        let ids = conn
+            .prepare(
+                "SELECT id FROM prompt_queue
+                 WHERE factory_session = ?1 AND source = ?2
+                   AND target IN (SELECT value FROM json_each(?3))
+                   AND transport_delivered_at IS NOT NULL AND acked_at IS NULL
+                   AND COALESCE(highest_stage, 'enqueued') NOT IN ('confirmed', 'dropped', 'suppressed', 'abandoned')
+                 ORDER BY id DESC",
+            )?
+            .query_map(
+                params![factory_session, requester, serde_json::to_string(recipient)?],
+                |row| row.get::<_, i64>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in ids {
+            if alarm_needs_response_on_conn(&conn, id)?
+                && !recipient_action_satisfies_alarm_on_conn(&conn, id)?
+            {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     fn delivery_stalled_candidates(
