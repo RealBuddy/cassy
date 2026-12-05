@@ -232,6 +232,18 @@ impl CasError {
         }
     }
 
+    /// Whether another connection held the write lock past the busy wait
+    /// (`database is locked`). The same write can succeed a moment later.
+    pub fn is_busy(&self) -> bool {
+        match self {
+            CasError::Database(error)
+            | CasError::StoreErr(cas_store::StoreError::Database(error)) => {
+                cas_store::shared_db::is_busy_error(error)
+            }
+            _ => false,
+        }
+    }
+
     /// Format the error with suggestion for display
     pub fn with_suggestion(&self) -> String {
         let mut msg = format!("Error: {self}");
