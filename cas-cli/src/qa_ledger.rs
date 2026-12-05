@@ -583,6 +583,18 @@ pub(crate) fn capture_matches(path: &Path, sha256: &str) -> bool {
     reader.next_frame(&mut vec![0; size]).is_ok() && reader.finish().is_ok()
 }
 
+/// Content hash of an image capture (PNG, JPEG or WebP by signature, not by
+/// name); `None` for logs and other text evidence, which steps may share.
+fn frame_digest(path: &Path) -> Option<[u8; 32]> {
+    use std::io::Read;
+    let mut head = [0u8; 12];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    let image = head.starts_with(b"\x89PNG\r\n\x1a\n")
+        || head.starts_with(b"\xff\xd8\xff")
+        || (head.starts_with(b"RIFF") && &head[8..] == b"WEBP");
+    image.then(|| crate::accounts::digest_file(path).ok()).flatten()
+}
+
 /// The same parser plus safe readable PASS captures, relative to the ledger.
 pub fn check(path: &Path, min_rows: usize) -> Report {
     let body = match std::fs::read_to_string(path) {
@@ -626,6 +638,35 @@ pub fn check(path: &Path, min_rows: usize) -> Report {
             "PASS capture is missing, unreadable or outside the ledger directory",
             "save a readable capture inside the task evidence directory",
         );
+    }
+    if report.schema_version == 2 {
+        let mut first_use = BTreeMap::new();
+        let mut reused = Vec::new();
+        for row in report.rows.iter().filter(|r| {
+            matches!(r.verdict, Verdict::Pass | Verdict::Fail) && r.label != "fixture"
+        }) {
+            let digest = root
+                .as_ref()
+                .ok()
+                .and_then(|root| evidence_cell_path(root, &row.evidence_path))
+                .and_then(|path| frame_digest(&path));
+            if let Some(digest) = digest {
+                let first = first_use.entry(digest).or_insert_with(|| row.id.clone());
+                if *first != row.id {
+                    reused.push((row.line, row.id.clone(), first.clone()));
+                }
+            }
+        }
+        for (line, id, first) in reused {
+            report.error(
+                line,
+                Some(&id),
+                "evidence path",
+                "capture_reused",
+                format!("capture bytes already cited by row {first}"),
+                "capture this step's own frame; one frame cannot grade two steps",
+            );
+        }
     }
     report.diagnostics.sort_by_key(|d| d.line);
     report.ok = report.diagnostics.is_empty();
@@ -849,6 +890,30 @@ mod tests {
                 } else {
                     Verdict::NotExercised
                 }));
+        }
+    }
+
+    #[test]
+    fn one_frame_cannot_grade_two_steps_gh1513() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("LEDGER.md");
+        for (name, body) in [("a.png", "frame a"), ("copy-of-a.png", "frame a"), ("b.png", "frame b")] {
+            std::fs::write(dir.path().join(name), [b"\x89PNG\r\n\x1a\n".as_slice(), body.as_bytes()].concat()).unwrap();
+        }
+        std::fs::write(dir.path().join("run.log"), "terminal: ok").unwrap();
+        for (schema, cited, reused) in [
+            ("schema: 2\n", ["a.png", "a.png"], true),
+            ("schema: 2\n", ["a.png", "copy-of-a.png"], true),
+            ("schema: 2\n", ["a.png", "b.png"], false),
+            ("schema: 2\n", ["run.log", "run.log"], false),
+            ("", ["a.png", "copy-of-a.png"], false),
+        ] {
+            let rows: String = cited.iter().enumerate().map(|(i, cell)| format!(
+                "| M0{} | step | ok [source: docs/guide.md:1] | visible: ok | PASS | real-build | {cell} | - |\n", i + 1)).collect();
+            std::fs::write(&path, format!("{schema}cells=2; PASS=2; FAIL=0; NOT EXERCISED=0\nlabels: real-build=2\n{HEADER}\n{rows}")).unwrap();
+            let report = check(&path, 1);
+            assert_eq!(report.ok, !reused, "{schema}{cited:?}: {}", report.refusal());
+            assert_eq!(report.diagnostics.iter().any(|d| d.code == "capture_reused"), reused, "{cited:?}");
         }
     }
 
