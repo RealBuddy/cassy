@@ -534,6 +534,8 @@ let pairingDraft = createPairingDraft(location.origin, preselectedScopes(pending
 const revealDormant = dormantRevealed(location.search, workerVisibilityStorage());
 let commandPaletteOpen = false;
 let commandPaletteOpener: HTMLElement | undefined;
+/** Gives the open conversation's More actions the current layout's semantics: a phone menu or desktop header buttons. */
+let applyHeaderMenuLayout: (() => void) | undefined;
 /** Whether the open palette was opened by a touch tap (cas-990d). Its filter
  * then took focus under a soft keyboard, so the keyboard's Enter in it must
  * land to read, not in the reply box: that would keep the keyboard up over
@@ -4733,7 +4735,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
     commandPaletteOpen,
     pairingView,
   };
-  const signatureTail = JSON.stringify([selectedHubSession?.project_dir, selectedHubSession?.harness, selectedHubSession?.model, selectedHubSession?.effort, infoItems.length > 0, launchAvailability(), phoneLayout()]);
+  const signatureTail = JSON.stringify([selectedHubSession?.project_dir, selectedHubSession?.harness, selectedHubSession?.model, selectedHubSession?.effort, infoItems.length > 0, launchAvailability()]);
   const signature = shellSignature(signatureParts) + signatureTail;
   const active = document.activeElement;
   // Focus anywhere inside the open palette counts as composing too: a rebuild
@@ -6209,15 +6211,32 @@ function bindEvents(): void {
   };
   const showWorkToggle = document.querySelector<HTMLButtonElement>("#conversation-show-work");
   if (showWorkToggle) showWorkToggle.onclick = toggleShowWork;
+  applyHeaderMenuLayout = undefined;
   if (moreMenu && more) {
     more.setAttribute("aria-controls", "conversation-more-menu supervisor-command-palette");
     moreMenu.popover = "manual";
     let list: ReturnType<typeof menuList> | undefined;
+    let listEvents: AbortController | undefined;
     const phoneMenu = () => {
       showWorkToggle?.removeAttribute("aria-pressed");
       showWorkToggle?.setAttribute("role", "menuitemcheckbox");
       showWorkToggle?.setAttribute("aria-checked", String(workPicture.showWork));
-      return list ??= menuList(moreMenu, { afterCheckboxEnter: () => close(true) });
+      const events = listEvents ??= new AbortController();
+      return list ??= menuList(moreMenu, { afterCheckboxEnter: () => close(true), signal: events.signal });
+    };
+    // cas-e0f4: crossing the phone breakpoint swaps these semantics in place.
+    // A shell rebuild there closed the emoji picker and dropped focus from an
+    // open Bestow confirmation.
+    applyHeaderMenuLayout = () => {
+      if (phoneLayout()) { phoneMenu(); return; }
+      close(false);
+      listEvents?.abort();
+      listEvents = undefined;
+      list = undefined;
+      moreMenu.setAttribute("role", "group");
+      for (const item of moreMenu.querySelectorAll("button")) { item.removeAttribute("role"); item.removeAttribute("tabindex"); }
+      showWorkToggle?.removeAttribute("aria-checked");
+      showWorkToggle?.setAttribute("aria-pressed", String(workPicture.showWork));
     };
     const open = () => moreMenu.matches(":popover-open");
     let stopWatching: (() => void) | undefined;
@@ -6693,7 +6712,7 @@ window.addEventListener("resize", () => scheduleConversationLayout(), { passive:
 // & progress, Attention) are decided in JS at render time. Without this, a
 // phone turned on its side kept the composition it was mounted with until
 // some hub event happened to redraw it.
-window.matchMedia(PHONE_MEDIA_QUERY).addEventListener("change", () => render());
+window.matchMedia(PHONE_MEDIA_QUERY).addEventListener("change", () => { applyHeaderMenuLayout?.(); render(); });
 // The search placeholder's Ctrl K hint follows the device too, without
 // waiting for a shell rebuild (journey F10).
 window.matchMedia(KEYBOARD_HINT_MEDIA_QUERY).addEventListener("change", () => {

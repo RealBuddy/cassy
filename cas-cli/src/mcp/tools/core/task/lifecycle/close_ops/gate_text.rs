@@ -71,66 +71,49 @@ pub(crate) fn upkeep_receipt(
         })
 }
 
-/// What the timed-out verification cycle was bound to.
+/// The typed dispatch a close marked `timed_out`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum VerificationTimeout<'a> {
-    /// A typed dispatch exists and has been marked `timed_out`.
-    Dispatch {
-        dispatch_id: &'a str,
-        waited_mins: Option<i64>,
-        recovery_action: Option<&'a str>,
-    },
-    /// A legacy untyped dispatch row timed out; no dispatch id exists yet.
-    Legacy { waited_mins: i64 },
+pub(crate) struct VerificationTimeout<'a> {
+    pub dispatch_id: &'a str,
+    pub waited_mins: Option<i64>,
+    pub recovery_action: Option<&'a str>,
 }
 
 /// VERIFICATION TIMED OUT, for every timeout path in the close gate.
+/// A factory worker is told the supervisor owns the recovery and is handed no
+/// verdict command and no retry (GH #1712).
 pub(crate) fn verification_timeout_message(
     task_id: &str,
     verification_type: cas_types::VerificationType,
     timeout: VerificationTimeout<'_>,
     supervisor_prefix: &str,
     caller_prefix: &str,
+    caller_is_worker: bool,
 ) -> String {
-    let retry = format!("`{caller_prefix}task action=close id={task_id}`");
-    match timeout {
-        VerificationTimeout::Dispatch {
-            dispatch_id,
-            waited_mins,
-            recovery_action,
-        } => {
-            let waited = waited_mins
-                .map(|mins| format!(" after {mins} minutes"))
-                .unwrap_or_default();
-            let recovery = recovery_action
-                .map(|action| format!(" ({action})"))
-                .unwrap_or_default();
-            format!(
-                "⚠️ VERIFICATION TIMED OUT\n\n\
-                 Task {task_id} exact dispatch {dispatch_id} timed out{waited} without a \
-                 verdict. Its lease was released; a registered supervisor recovers it.\n\n\
-                 Recovery{recovery}:\n\
-                 1. A registered supervisor reviews the exact dispatch and records the verdict \
-                 directly: `{supervisor_prefix}verification action=add task_id={task_id} \
-                 dispatch_id={dispatch_id} verification_type={verification_type} \
-                 status=approved summary=\"...\"`\n\
-                 2. Then retry {retry}."
-            )
-        }
-        VerificationTimeout::Legacy { waited_mins } => format!(
-            "⚠️ VERIFICATION TIMED OUT\n\n\
-             Task {task_id} waited {waited_mins} minutes for a verdict that never came, \
-             usually because the verifier was never spawned or crashed. Its pending \
-             verification was cleared and its lease released.\n\n\
-             Recovery:\n\
-             1. Retry {retry} to mint a verification dispatch.\n\
-             2. Cassy's daemon-owned verifier takes that dispatch; for mechanical evidence \
-             a registered supervisor may instead record the verdict directly: `{supervisor_prefix}verification action=add task_id={task_id} \
-             dispatch_id=<dispatch id named in that response> verification_type={verification_type} \
-             status=approved summary=\"...\"`\n\
-             3. Then retry {retry}."
-        ),
+    let VerificationTimeout { dispatch_id, waited_mins, recovery_action } = timeout;
+    let waited = waited_mins
+        .map(|mins| format!(" after {mins} minutes"))
+        .unwrap_or_default();
+    let head = format!(
+        "⚠️ VERIFICATION TIMED OUT\n\n\
+         Task {task_id} exact dispatch {dispatch_id} timed out{waited} without a \
+         verdict. Its lease was released; a registered supervisor recovers it."
+    );
+    if caller_is_worker {
+        return format!("{head}\n\n{SUPERVISOR_CLOSE_RECOVERY} {WORKER_CLOSE_OWNERSHIP}");
     }
+    let recovery = recovery_action
+        .map(|action| format!(" ({action})"))
+        .unwrap_or_default();
+    format!(
+        "{head}\n\n\
+         Recovery{recovery}:\n\
+         1. A registered supervisor reviews the exact dispatch and records the verdict \
+         directly: `{supervisor_prefix}verification action=add task_id={task_id} \
+         dispatch_id={dispatch_id} verification_type={verification_type} \
+         status=approved summary=\"...\"`\n\
+         2. Then retry `{caller_prefix}task action=close id={task_id}`."
+    )
 }
 
 /// A shared stop for repeatable close refusals. This is advice only: the gate
@@ -514,6 +497,25 @@ mod tests {
     fn worker_verification_required_is_the_handoff_only() {
         let text = worker_verification_required("cas-v1", "GATE LINE");
         assert!(text.contains("cas-v1") && text.contains("GATE LINE"));
+    }
+
+    /// GH #1712: a timed-out wait names its dispatch to everyone, but only a
+    /// supervisor is handed the verdict call and the close retry.
+    #[test]
+    fn timeout_recovery_hands_a_worker_no_verdict_call_and_no_retry() {
+        let message = |worker| verification_timeout_message(
+            "cas-t1",
+            cas_types::VerificationType::Task,
+            VerificationTimeout { dispatch_id: "vdispatch-7", waited_mins: Some(5946), recovery_action: None },
+            "mcp__cas__",
+            "mcp__cas__",
+            worker,
+        );
+        let (worker, supervisor) = (message(true), message(false));
+        assert!(worker.contains("vdispatch-7"), "{worker}");
+        assert!(!worker.contains("verification action=add") && !worker.contains("task action=close"), "{worker}");
+        assert!(supervisor.contains("mcp__cas__verification action=add task_id=cas-t1 dispatch_id=vdispatch-7"), "{supervisor}");
+        assert!(supervisor.contains("mcp__cas__task action=close id=cas-t1"), "{supervisor}");
     }
 
     #[test]
