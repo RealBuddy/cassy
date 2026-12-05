@@ -1,7 +1,7 @@
 # Commander New session: comparison and pick
 
 Audience: the operator, choosing which concept to build.
-Drawn in [the concepts page](2026-12-05-new-session-concepts.html). What is wrong today is in [the critique](2026-12-05-new-session-critique.md); every state and its seat in each concept is in [the inventory](2026-12-05-new-session-states.md).
+Drawn in [the concepts page](2026-12-05-new-session-concepts.html). What is wrong today is in [the critique](2026-12-05-new-session-critique.md); every state and its seat in each concept is in [the inventory](2026-12-05-new-session-states.md). Captures of the page on a phone and a desktop, in light and dark, are in [2026-12-05-new-session/concepts](2026-12-05-new-session/concepts/).
 
 **Pick: A · Plan rows.** Most starts change nothing but the project. Plan rows is the only concept built on that: it shows the plan, asks for the project, and opens another choice only when asked. It is the same sheet on a phone and on a desktop.
 

@@ -251,7 +251,7 @@ Rows are grouped by number. "Machine line" is the line under the title that name
 | 39, 41, 43 | Supervisor row; Change opens a three-way control over the accounts | Step 2 | Top of the right column, always open | An account is signed out (A, B); every moment (C) |
 | 40, 42 | Gone: the default is the one preselected, and the legend is the only label | Same | Same | Every moment |
 | 44 | Supervisor row names the supervisor alone | Step 2 holds the control alone | No account list | Not drawn |
-| 45 | Supervisor row: "Finding accounts on {machine}. Start now uses its default account." | Step 2: placeholder rows and the same sentence | Right column: the same | Accounts still loading |
+| 45 | Supervisor row: "Finding accounts on {machine}. Starting now uses its default account." | Step 2: placeholder rows and the same sentence | Right column: the same | Accounts still loading |
 | 46-50 | Amber note on the Supervisor row with "Try again"; row 47 adds "Sign in" | Amber note in step 2; the rail marks step 2 | Amber note above the account list | Not drawn. The note is drawn in Refused: the account |
 | 51-54 | Account list inside the open Supervisor row. Recommended and Default are the same outlined tag | Step 2 | Right column | An account is signed out (A, B); every moment (C) |
 | 55-58 | One line per account: what is left, and "under the floor" when that is why it is not recommended. The longer reason is not carried over | Same | Same | An account is signed out |

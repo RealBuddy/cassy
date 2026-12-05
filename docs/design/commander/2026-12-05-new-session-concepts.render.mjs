@@ -39,7 +39,7 @@ const ACCOUNTS = [
 const base = { project: "pulse-card", account: ACCOUNTS[0].name, accounts: "ready", workers: 3, route: "gateway", gateway: true, step: 3 };
 const SCENARIOS = [
   { key: "open", label: "Just opened", note: "Nothing is chosen. The supervisor is the machine's default, with the account it recommends and no workers.", project: null, workers: 0, open: "project", step: 1 },
-  { key: "ready", label: "Ready to start", note: "pulse-card is chosen and the operator asked for three workers. This is the whole plan." },
+  { key: "ready", label: "Ready to start", note: "pulse-card is chosen and the operator asked for three workers." },
   { key: "loading", label: "Accounts still loading", note: "The project was picked before soundwave answered with its accounts.", accounts: "loading", workers: 0, step: 2 },
   { key: "signedout", label: "An account is signed out", note: "billing@petrastella.io is signed out on soundwave. It is listed and cannot be picked until it signs in.", workers: 0, open: "supervisor", step: 2 },
   { key: "gateway", label: "Gateway not running", note: "The home gateway is not running on soundwave, so workers go direct. Start still works.", gateway: false, route: "direct" },
@@ -74,11 +74,11 @@ const projectChooser = (s) => s.starting ? `<div class="opts">${projectRows(s)}<
 
 const cliChoice = (s) => s.starting ? "" : `<div class="seg" role="group" aria-label="Supervisor">${[["claude", "Claude"], ["codex", "Codex"], ["grok", "Grok"]].map(([id, label]) => `<span class="seg-o${id === "claude" ? " on" : ""}">${mark(id)}${label}</span>`).join("")}</div>`;
 function accountRows(s) {
-  if (s.accounts === "loading") return `<div class="opts" role="img" aria-label="Three placeholder rows">${`<div class="opt sk"><i></i><i></i></div>`.repeat(3)}</div><p class="aside"><span>Finding accounts on ${MACHINE}. Start now uses its default account.</span></p>`;
+  if (s.accounts === "loading") return `<div class="opts" role="img" aria-label="Three placeholder rows">${`<div class="opt sk"><i></i><i></i></div>`.repeat(3)}</div><p class="aside"><span>Finding accounts on ${MACHINE}. Starting now uses its default account.</span></p>`;
   return `<div class="opts" role="group" aria-label="Accounts">${ACCOUNTS.filter((account) => !s.starting || account.name === s.account).map((account) => {
     if (signedOut(s, account)) return `<div class="opt out"><span class="opt-t"><span class="opt-n">${account.name}</span><span class="opt-m">Signed out on ${MACHINE}</span></span>${btn("Sign in", "quiet")}</div>`;
     const on = account.name === s.account && s.refusal !== "account" && !s.starting;
-    return `<div class="opt${on ? " on" : ""}">${s.starting ? "" : radio(on)}<span class="opt-t"><span class="opt-n">${account.name}${account.tag && !s.starting ? `<span class="tag">${account.tag}</span>` : ""}</span><span class="opt-m">${account.line}</span></span></div>`;
+    return `<div class="opt${on ? " on" : ""}">${s.starting ? "" : radio(on)}<span class="opt-t"><span class="opt-n">${s.starting ? "Claude · " : ""}${account.name}${account.tag && !s.starting ? `<span class="tag">${account.tag}</span>` : ""}</span><span class="opt-m">${account.line}</span></span></div>`;
   }).join("")}</div>`;
 }
 const stepper = (count) => `<span class="stepper" role="group" aria-label="Workers: ${count}"><span class="st-b${count ? "" : " off"}" aria-hidden="true">−</span><span class="st-n">${count}</span><span class="st-b" aria-hidden="true">+</span></span>`;
@@ -109,7 +109,7 @@ function planRows(s, concept, cls) {
     ? row("project", "Project", "", "", "", projectChooser(s))
     : row("project", "Project", s.project, `<span class="mono">~/Petrastella/${s.project}</span>`, change);
   const account = ACCOUNTS.find((item) => item.name === s.account);
-  const supervisor = s.accounts === "loading" ? row("supervisor", "Supervisor", `${mark("claude")}Claude`, `Finding accounts on ${MACHINE}. Start now uses its default account.`, change)
+  const supervisor = s.accounts === "loading" ? row("supervisor", "Supervisor", `${mark("claude")}Claude`, `Finding accounts on ${MACHINE}. Starting now uses its default account.`, change)
     : s.refusal === "account" ? row("supervisor", "Supervisor", `${mark("claude")}Claude`, "", change, note(ACCOUNT_REFUSED, ...refusedButtons()))
     : s.open === "supervisor" ? row("supervisor", "Supervisor", `${mark("claude")}Claude · ${s.account}`, "", `<span class="lnk">Done</span>`, cliChoice(s) + accountRows(s))
     : row("supervisor", "Supervisor", `${mark("claude")}Claude · ${s.account}`, account.line, change);
@@ -250,7 +250,7 @@ h1 em{color:var(--color-verdict)}
 .now .bar{background:var(--color-verdict)}
 .phone{width:calc(390px*var(--s));height:calc(844px*var(--s));overflow:clip;border-radius:12px;background:var(--bg-raised);box-shadow:0 0 0 1px var(--line-strong)}
 .phone img{display:block;width:100%;height:100%;border-radius:12px}
-.zoom{zoom:var(--s);width:390px;height:844px}
+.zoom{zoom:var(--s);width:390px;height:844px;text-rendering:geometricPrecision}
 .count{margin:6px 0 0 14px;font-size:13px;line-height:1.2;color:var(--ink-mid)}
 .count b{margin-right:2px;color:var(--ink);font:var(--weight-regular) 26px/1.1 var(--font-display);letter-spacing:-.01em}
 .now .count b{color:var(--color-verdict)}
@@ -353,7 +353,7 @@ h1 em{color:var(--color-verdict)}
 .rail{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:10px 20px 0}
 .rail li{display:flex;align-items:flex-start;gap:8px;min-height:44px;padding-top:8px;border-top:var(--rule-hero) solid var(--line-subtle)}
 .rail li.done{border-top-color:var(--ink-mid)}
-.rail li[aria-current]{border-top-color:var(--color-action)}
+.rail li[aria-current]{border-top-color:var(--color-action);box-shadow:inset 0 var(--rule-hero) 0 var(--color-action)}
 .rail li.warn{border-top-color:var(--state-warn)}
 .rail .n{flex:none;color:var(--ink-mid);font:var(--weight-semibold) var(--fs-xs)/1.4 var(--font-mono)}
 .rail li[aria-current] .n,.rail li[aria-current] .k{color:var(--ink)}
@@ -392,7 +392,7 @@ h1 em{color:var(--color-verdict)}
 
 .ledger{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px;line-height:1.45}
 .ledger thead th:first-child{width:28%}
-.ledger th,.ledger td{padding:10px 12px;text-align:left;vertical-align:top;border-bottom:var(--line-width) solid var(--line-subtle)}
+.ledger th,.ledger td{padding:10px 12px;text-wrap:pretty;text-align:left;vertical-align:top;border-bottom:var(--line-width) solid var(--line-subtle)}
 .ledger thead th{font:var(--weight-semibold) 12px/1.4 var(--font-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-mid);border-bottom-color:var(--line-strong)}
 .ledger tbody th{width:28%;font-weight:var(--weight-medium)}
 .ledger tbody tr:last-child>*{border-bottom-color:var(--line-strong)}
@@ -409,7 +409,7 @@ h1{margin:8px 0 10px;font-size:25px}
 .hero-note{grid-column:1/-1;border-left:0;padding-left:0;border-top:1px solid var(--line-subtle);padding-top:10px;max-width:none}
 .count{font-size:12px;margin-top:4px}
 .sec{padding:16px 8px}
-.sec>.eyebrow,.sec>h2,.sec>.lede,.panel figcaption{padding-inline:4px}
+.sec>.eyebrow,.sec>h2,.sec>.lede,.sec>.facts,.sec>.folio,.panel figcaption{padding-inline:4px}
 .multiples{grid-template-columns:minmax(0,1fr)}
 .panel figcaption small{min-height:0}
 .ledger thead{display:none}
