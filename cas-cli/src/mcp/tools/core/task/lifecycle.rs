@@ -1042,6 +1042,25 @@ fn peer_claim_refusal(task_id: &str, hold: &crate::cloud::peer_claims::PeerHold)
     )
 }
 
+fn needs_target_footer(needs_target: &[(Task, String)]) -> String {
+    const NAMED: usize = 10;
+    if needs_target.is_empty() {
+        return String::new();
+    }
+    let prefix = crate::mcp::tools::core::guidance::caller_prefix();
+    let mut footer = format!(
+        "\nNeeds a target ({}): staffing refuses these epic lanes, which hold work trunk lacks. Land or refresh the lane, or retarget: `{prefix}task action=update id=<id> target_branch=<trunk>`\n",
+        needs_target.len(),
+    );
+    for (task, why) in needs_target.iter().take(NAMED) {
+        footer.push_str(&format!("- [{}] P{} {} - {} ({why})\n", task.id, task.priority.0, task.task_type, task.title));
+    }
+    if needs_target.len() > NAMED {
+        footer.push_str(&format!("…and {} more\n", needs_target.len() - NAMED));
+    }
+    footer
+}
+
 /// cas-5f28: advisory when a peer on another machine works the same epic.
 fn shared_epic_note(epic_id: &str, hold: &crate::cloud::peer_claims::PeerHold) -> String {
     hold.shared_epic_note(epic_id, &crate::mcp::tools::core::guidance::caller_prefix())
@@ -2506,7 +2525,7 @@ impl CasCore {
         }
         let task_store = self.open_task_store()?;
 
-        let mut tasks = super::list_ready_tasks(&self.cas_root, task_store.as_ref())
+        let (mut tasks, mut needs_target) = super::list_ready_tasks(&self.cas_root, task_store.as_ref())
             .map_err(|e| McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from(format!("Failed to list ready tasks: {e}")),
@@ -2524,6 +2543,7 @@ impl CasCore {
                 .map(|task| task.id)
                 .collect::<std::collections::HashSet<_>>();
             tasks.retain(|task| subtask_ids.contains(&task.id));
+            needs_target.retain(|(task, _)| subtask_ids.contains(&task.id));
         }
 
         for task in &mut tasks { crate::finding_triage::apply(&self.cas_root, task); }
@@ -2539,7 +2559,9 @@ impl CasCore {
         };
         if !req.include_foreign {
             tasks.retain(|task| project_scope.shows(task));
+            needs_target.retain(|(task, _)| project_scope.shows(task));
         }
+        let needs_target_footer = needs_target_footer(&needs_target);
 
         // Apply sorting. cas-06f9 (GH #104): unspecified means priority order
         // here, not creation order — this is the "what should I pick up next"
@@ -2558,6 +2580,7 @@ impl CasCore {
                 "No ready tasks"
             };
             let mut output = msg.to_string();
+            output.push_str(&needs_target_footer);
             if let Some(footer) = super::foreign_tasks_hidden_footer(hidden_foreign) {
                 output.push_str("\n");
                 output.push_str(&footer);
@@ -2590,6 +2613,7 @@ impl CasCore {
             ));
         }
         output.push_str(&crate::mcp::tools::truncated_list_footer(total, shown));
+        output.push_str(&needs_target_footer);
         if let Some(footer) = super::foreign_tasks_hidden_footer(hidden_foreign) {
             output.push_str("\n");
             output.push_str(&footer);

@@ -689,38 +689,57 @@ fn spawn_onto_published_epic_behind_parent_cas_7b3d1() {
 }
 
 #[test]
-fn stale_epic_target_refuses_before_queueing_or_provisioning_cas_cc6b() {
+fn dead_epic_target_moves_to_trunk_or_is_listed_apart_cas_3798() {
     with_fixture(|fixture| {
         let tasks = open_task_store_cached(&fixture.root).unwrap();
-        let mut task = cas_types::Task::new("cas-stale-target".into(), "Detached task".into());
-        task.deliverables.work_target = Some(cas_types::WorkTarget {
-            repo_selector: "project:bfa1-round2".into(), target_branch: "epic/round2".into(),
-        });
-        tasks.add(&task).unwrap();
-        let preflight = |fixture: &Fixture| preflight_spawn_base(&fixture.root, &fixture.repo, Some(&task.id), None);
+        let pin = |id: &str| {
+            let mut task = cas_types::Task::new(id.into(), "Pinned task".into());
+            task.deliverables.work_target = Some(cas_types::WorkTarget {
+                repo_selector: "project:bfa1-round2".into(), target_branch: "epic/round2".into(),
+            });
+            tasks.add(&task).unwrap();
+            task.id
+        };
+        let target = |id: &str| tasks.get(id).unwrap().deliverables.work_target.unwrap().target_branch;
+        let preflight = |fixture: &Fixture, id: &str| preflight_spawn_base(&fixture.root, &fixture.repo, Some(id), None);
+
+        let absorbed = pin("cas-absorbed");
         fixture.advance_parent();
-        preflight(fixture).unwrap();
         commit(&fixture.repo, "second-parent-change");
         git(&fixture.repo, &["push", "origin", "main"]);
-        assert!(preflight(fixture).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
-        assert!(fixture.app.prepare_worker_spawn(Some("round2-worker"), true, Some(&task.id))
-            .err().unwrap().to_string().starts_with("SPAWN_TARGET_STALE:"));
-        assert_eq!(git(&fixture.repo, &["rev-parse", "epic/round2"]), fixture.old);
+        let note = preflight(fixture, &absorbed).unwrap().expect("an absorbed lane moves to trunk");
+        assert_eq!(target(&absorbed), "main");
+        let notes = tasks.get(&absorbed).unwrap().notes;
+        assert!(notes.ends_with(&note));
+        assert_eq!(preflight(fixture, &absorbed).unwrap(), None);
+        assert_eq!(tasks.get(&absorbed).unwrap().notes, notes, "one decision note");
+        let prepared = fixture.app.prepare_worker_spawn(Some("round2-worker"), true, Some(&absorbed)).unwrap();
+        assert_eq!(prepared.worktree_info.unwrap().parent_branch, "main");
 
-        git(&fixture.repo, &["branch", "-f", "epic/round2", "main"]);
+        let stranded = pin("cas-stranded");
+        git(&fixture.repo, &["checkout", "-q", "epic/round2"]);
+        commit(&fixture.repo, "unlanded-epic-work");
+        git(&fixture.repo, &["checkout", "-q", "main"]);
         let mut epic = tasks.get("cas-round2-epic").unwrap();
         epic.status = cas_types::TaskStatus::Closed;
         tasks.update(&epic).unwrap();
-        assert!(preflight(fixture).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
-        epic.status = cas_types::TaskStatus::Open;
-        tasks.update(&epic).unwrap();
-        git(&fixture.repo, &["branch", "-D", "epic/round2"]);
-        assert!(preflight(fixture).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
+        assert!(preflight(fixture, &stranded).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
+        assert!(fixture.app.prepare_worker_spawn(Some("round2-worker"), true, Some(&stranded))
+            .err().unwrap().to_string().starts_with("SPAWN_TARGET_STALE:"));
+        assert_eq!(target(&stranded), "epic/round2");
+        let (ready, needs_target) =
+            crate::mcp::tools::core::task::list_ready_tasks(&fixture.root, tasks.as_ref()).unwrap();
+        assert!(ready.iter().any(|task| task.id == absorbed));
+        assert!(!ready.iter().any(|task| task.id == stranded));
+        assert!(needs_target.iter().any(|(task, _)| task.id == stranded));
+        let mut data = crate::ui::factory::director::DirectorData::load_fast(&fixture.root).unwrap();
+        crate::pinned_lane::gate_unstaffable(&fixture.root, &mut data);
+        assert!(data.start_gated_task_ids.contains(&stranded));
+        assert!(!data.start_gated_task_ids.contains(&absorbed));
 
-        task.deliverables.work_target.as_mut().unwrap().target_branch = "main".into();
-        tasks.update(&task).unwrap();
-        let prepared = fixture.app.prepare_worker_spawn(Some("round2-worker"), true, Some(&task.id)).unwrap();
-        assert_eq!(prepared.worktree_info.unwrap().parent_branch, "main");
+        git(&fixture.repo, &["branch", "-D", "epic/round2"]);
+        assert!(preflight(fixture, &stranded).unwrap().is_some());
+        assert_eq!(target(&stranded), "main");
     });
 }
 
