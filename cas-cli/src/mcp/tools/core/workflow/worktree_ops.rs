@@ -1012,9 +1012,6 @@ pub(crate) fn check_runs_still_running(runs: &[serde_json::Value]) -> bool {
         && latest.into_iter().any(check_run_unfinished)
 }
 
-/// cas-7dd2d: whether one workflow run's own check-runs passed. Nothing
-/// failed, is still running or awaits a rerun. A run that GitHub concluded
-/// `cancelled` only because a job was displaced still passes.
 pub(crate) fn check_suite_passed(runs: &[serde_json::Value]) -> bool {
     let (latest, superseded) = select_latest_check_runs(runs);
     !superseded
@@ -1024,13 +1021,6 @@ pub(crate) fn check_suite_passed(runs: &[serde_json::Value]) -> bool {
         })
 }
 
-/// cas-7dd2d: a cancelled check-run that its workflow run went on past, so no
-/// rerun will replace it. GitHub cancels a pending job displaced from a full
-/// concurrency group (ci.yml's one-pending heavy slot) and concludes the whole
-/// run `cancelled`. It must be the run's only cancelled check, and a test check
-/// of the same run must have started after the cancellation and passed. A run
-/// cancelled as a whole (by a newer push) cancels every job in flight, and its
-/// `always()` fan-in fails. A cancelled fan-in has nothing after it.
 fn displaced_check_run(run: &serde_json::Value, runs: &[serde_json::Value]) -> bool {
     let suite = |run: &serde_json::Value| run.pointer("/check_suite/id").and_then(serde_json::Value::as_u64);
     let at = |run: &serde_json::Value, field: &str| {
@@ -1055,8 +1045,7 @@ fn displaced_check_run(run: &serde_json::Value, runs: &[serde_json::Value]) -> b
 /// The verdict-bearing run of each check: the newest completed non-cancelled
 /// run per name, falling back to its newest unfinished run. A queued duplicate
 /// at the same SHA cannot erase a completed verdict. Unnamed runs pass through.
-/// A check whose runs were all displaced (cas-7dd2d) holds no verdict.
-/// Returns whether any other check had
+/// Returns whether any check had
 /// only cancelled runs (superseded by a rerun that has not appeared yet).
 fn select_latest_check_runs(runs: &[serde_json::Value]) -> (Vec<&serde_json::Value>, bool) {
     let cancelled = |run: &serde_json::Value| {
@@ -6499,10 +6488,6 @@ mod tests {
         }
     }
 
-    /// cas-7dd2d: run 47460159236's check-runs. The heavy-slot job was displaced
-    /// from its one-pending concurrency group and every other job passed, so the
-    /// armed retry and admission see green. A cancelled required fan-in is
-    /// still a cancellation to re-run.
     #[cfg(unix)]
     #[test]
     fn displaced_heavy_slot_job_does_not_cancel_a_green_lane_cas_7dd2d() {

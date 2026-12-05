@@ -289,8 +289,6 @@ pub(crate) fn ci_completed_runs(
         if crate::mcp::tools::core::workflow::check_runs_still_running(&ours) {
             return Ok(None);
         }
-        // cas-7dd2d: a run GitHub concluded `cancelled` only because a job
-        // was displaced is judged by its checks, with admission's rules.
         for run in runs.iter_mut().filter(|run| run.conclusion.as_deref() == Some("cancelled")) {
             let own: Vec<serde_json::Value> =
                 ours.iter().filter(|check| suite_of(*check) == run.check_suite_id).cloned().collect();
@@ -2759,8 +2757,7 @@ mod tests {
 
     /// cas-e845 / cas-ae6a: `ci_completed` waits only while a check-run of the
     /// selected runs is still running. A check cancelled with no rerun at the
-    /// SHA, or any failed check, settles the wake. cas-7dd2d: a run cancelled
-    /// only by a displaced job wakes as success. Driven through the real
+    /// SHA, or any failed check, settles the wake. Driven through the real
     /// gh transport (runs + check-runs) with check_suite ids in the fixtures.
     #[test]
     fn ci_completed_settles_on_check_runs_through_gh_cas_ae6a() {
@@ -2771,7 +2768,6 @@ mod tests {
         };
         // A queued job of an unselected suite never holds the wake.
         let other_suite = check(90, "watchdog", 999, "queued", None);
-        // cas-7dd2d: run 47460159236, whose heavy-slot job was displaced.
         let incident = |second_cancel: Option<&str>| -> Vec<serde_json::Value> {
             let fixture: serde_json::Value = serde_json::from_str(include_str!(
                 "../../../../../tests/fixtures/ci_displaced_job/run-47460159236-check-runs.json"
