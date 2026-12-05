@@ -226,7 +226,7 @@ describe("project-first navigation", () => {
     expect(role("blank")).toBe("Supervisor");
   });
 
-  it("orders cards by project name and rows by supervisor, and activity never moves either (cas-ade2)", () => {
+  it("orders cards by project name and rows by machine then supervisor, and activity never moves either (cas-ade2)", () => {
     const nav = setup();
     const navigation = new ProjectNavigation();
     const machines = [{ id: "soundwave", label: "soundwave · Linux", online: true }, { id: "prowl", label: "prowl · macOS", online: true }];
@@ -242,7 +242,8 @@ describe("project-first navigation", () => {
     ]);
     navigation.render(nav, rows(1), vi.fn(), undefined, { machines });
     const first = layout();
-    expect(first).toEqual([["Atlas", "amber-fox-1"], ["cassy", "bright-lynx-4", "quiet-heron-7"], ["widget", "zesty-otter-2"]]);
+    // cas-b01a: prowl's lane precedes soundwave's, so its row leads the card.
+    expect(first).toEqual([["Atlas", "amber-fox-1"], ["cassy", "quiet-heron-7", "bright-lynx-4"], ["widget", "zesty-otter-2"]]);
     const nodes = [...nav.querySelectorAll(".conversation-row")];
     const recent = () => nav.querySelector<HTMLElement>('[data-most-recent="true"]')?.dataset.threadKey;
     expect(recent()).toBe("bright-lynx-4");

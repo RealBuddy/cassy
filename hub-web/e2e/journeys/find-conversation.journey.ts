@@ -952,9 +952,9 @@ test("HUB-J3 project cards and supervisor rows keep their places while two machi
     card.querySelector(".project-card-name")?.textContent ?? "",
     ...[...card.querySelectorAll<HTMLElement>(".conversation-row")].map((row) => row.dataset.threadKey ?? ""),
   ]));
-  await journey.stage("Cards sort by project name and rows by supervisor name", async () => {
+  await journey.stage("Cards sort by project name and rows by machine, then supervisor name", async () => {
     await expect(conversationRows(page, ["cas-src", "widget"])).toHaveCount(3);
-    expect(await layout()).toEqual([["cas-src", "studio:bright-robin-2", "atlas:zesty-heron-3"], ["widget", "atlas:amber-otter-5"]]);
+    expect(await layout()).toEqual([["cas-src", "atlas:zesty-heron-3", "studio:bright-robin-2"], ["widget", "atlas:amber-otter-5"]]);
   });
   const first = await layout();
   // Tag each rendered row so a re-created or moved node is caught too.
