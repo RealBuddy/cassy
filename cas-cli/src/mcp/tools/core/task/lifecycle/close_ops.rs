@@ -28703,9 +28703,8 @@ mod merge_state_gate_tests {
         }
     }
 
-    /// cas-d8295, cas-6328: only a stakeholder rule scoped to code (`paths`)
-    /// makes a citation rule-driven, and a bulleted declaration is enforced
-    /// rather than skipped.
+    /// cas-d8295: only stakeholder rules make a citation rule-driven, and a
+    /// bulleted declaration is enforced rather than skipped.
     #[tokio::test]
     async fn rule_gate_ignores_process_rules_and_enforces_bulleted_sites_cas_d8295() {
         let fixture = unpushed_anchor_fixture(TaskStatus::InProgress, AnchorChoice::Pushed);
@@ -28731,19 +28730,18 @@ mod merge_state_gate_tests {
         git(root, &["commit", "-q", "-m", "fix(cas-anchor): rule-driven sites"]);
         git(root, &["push", "-q", "origin", &fixture.branch]);
         let bulleted = concat!(
-            "- Rule-driven sites: [",
+            "Apply rule-177.\n- Rule-driven sites: [",
             "{\"rule_id\":\"rule-177\",\"path\":\"delivery_test.rs\",\"anchor\":\"fn stale_test() {}\",\"scope\":\"Only the SMS send path\"}]"
         );
-        // A refused close stays open, so the parking case runs last. It cites a
-        // process rule and a stakeholder rule without `paths`; neither owns a code site.
+        // A refused close stays open, so the parking process-rule case runs last.
         for (description, brief, refused) in [
             ("Apply rule-177.", bulleted, true),
-            ("Apply rule-179.", "", true),
-            ("Repair the queue (one cycle, rule-176) and open the PR to develop (rule-178).", "", false),
+            ("Repair the queue.", "Apply rule-179 to the SMS send path.", true),
+            ("Repair the queue (one cycle, rule-176).", "Open the PR to develop (rule-178).", false),
         ] {
             let mut task = fixture.store.get(&fixture.task_id).unwrap();
             task.description = description.into();
-            task.notes = format!("[2026-11-03 12:00] 📌 SPAWN BRIEF {description}\n{brief}");
+            task.notes = format!("[2026-11-03 12:00] 📌 SPAWN BRIEF {brief}");
             fixture.store.update(&task).unwrap();
             let (_, text) = close_text(&fixture).await;
             assert_eq!(crate::gates::codes_in(&text).contains(&"G-48"), refused, "{text}");
