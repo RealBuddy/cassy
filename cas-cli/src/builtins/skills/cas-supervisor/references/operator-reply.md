@@ -17,6 +17,14 @@ Routing (pane reply versus `target=operator`): [verified Commander messages](ref
 | A comparison of options, workers, gates or before/after | Table | a pipe table with a header and dash rule row; start and end every row with a pipe | the table |
 | A screenshot or other picture of a delivery | Image | `![alt](artifact:<id>)` for a published artifact, or `![alt](<path>)` for a PNG, JPEG, WebP or GIF under `[factory] artifacts_root/<project-key>/` (absolute, or relative to that directory), at most 10 MiB; the operator taps it to enlarge | the Markdown as text |
 
+## Timing and CI evidence
+
+- Use a timestamp from an incoming message or the state header for that exact time if Cassy showed it this turn. Read the clock with `system action=estimate query=clock` or `date` for a fresh time. Use the operator's time zone in the reply.
+- For an ETA, read `system action=estimate` this turn with `pipeline:<stage>:<sha>` for GitHub Actions (`lane_ci`, `train_tip_suite`, `merge_queue`, `release_publish`) or `walk:<task-id>` for a QA walk. Use the observed start, measured median and computed finish together. State which evidence is missing when the finish is unavailable. When the median finish has passed, report that the run has exceeded the historical median and that the finish is unknown.
+- For a CI duration, runner-cost or duplicate-run claim, read `system action=estimate query=run:<id>` and cite the observed run ID or link beside the claim. Cite every run involved in a comparison. Use the job timestamps for measured elapsed time. Use billing records for a dollar claim.
+
+## Examples
+
 Asked how a merge reaches main while CI is red:
 
 ````markdown
