@@ -141,10 +141,22 @@ impl BranchCiState {
 
 /// Reuse admission's exact commit/check classifier, never infer green from a
 /// workflow completing, an empty response or an unavailable forge.
+///
+/// cas-ce88: every armed request asked GitHub about its commit on every 30 s
+/// pass, 750 of the 1,560 core calls an hour at the Dec 4 peak. Whether CI is
+/// still running is answered from the commit's shared check-runs answer, one
+/// read per commit for every poll on the machine. Any other answer is read
+/// again fresh before the retry acts on it.
 pub(crate) fn retry_ci_status(lane: Option<&crate::fast_lane::FastLaneConfig>, sha: &str, target: &str, cwd: &Path, ci_sha: &str) -> crate::factory_ci_retry::CiStatus {
     use crate::factory_ci_retry::CiStatus;
-    let lookup = lane.and_then(|lane| fast_lane_ci(lane, sha, cwd))
+    let read = || lane.and_then(|lane| fast_lane_ci(lane, sha, cwd))
         .unwrap_or_else(|| lookup_branch_ci(sha, target, cwd));
+    let shared = standing_ci_reads(&read);
+    let waiting = shared.gh_failed
+        || (matches!(shared.state,
+            BranchCiState::Pending { waiting_for_rerun: false, .. } | BranchCiState::CodePending { waiting_for_rerun: false, .. })
+            && [ci_sha, sha].contains(&shared.state.sha()));
+    let lookup = if waiting { shared } else { read() };
     // GH #1899: a timed-out or failed gh api call is no CI answer. Stay armed
     // for the next watch pass; the two-hour cap still bounds the wait.
     if lookup.gh_failed {
@@ -742,10 +754,11 @@ thread_local! {
 
 /// cas-0bc1: run `read` as a standing poll, one whose answer only informs a
 /// reminder, an alert or a hint, so its commit check reads may come from the
-/// machine-wide shared answer (a minute while a check is unfinished, ten once
-/// all finished). Every other read of a commit's checks is fresh: merge
-/// admission, a pending-CI merge retry, release close, epic CI and the
-/// post-merge proof decide on the exact commit and never see an older answer.
+/// machine-wide shared answer (three minutes while a check is unfinished, ten
+/// once all finished). Every other read of a commit's checks is fresh: merge
+/// admission, release close, epic CI and the post-merge proof decide on the
+/// exact commit and never see an older answer. A pending-CI merge retry asks
+/// the shared answer only whether CI is still running ([`retry_ci_status`]).
 /// The scope is the current thread; a read on a thread it did not start stays
 /// fresh.
 pub(crate) fn standing_ci_reads<T>(read: impl FnOnce() -> T) -> T {
@@ -6573,6 +6586,55 @@ mod tests {
             env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
             assert_eq!(super::retry_ci_status(None, &tip, "main", repo.path(), &code_sha), expected, "tip CI: {tip_response}");
         }
+    }
+
+    /// cas-ce88: every armed pending-CI retry asked GitHub about its commit on
+    /// every 30 s pass, 750 core calls an hour at the Dec 4 peak. While CI runs,
+    /// forty passes are one read, and a finished commit is read once more fresh
+    /// before the retry acts on it.
+    #[cfg(unix)]
+    #[test]
+    fn pending_ci_retry_passes_share_one_checks_read_cas_ce88() {
+        use crate::factory_ci_retry::CiStatus;
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_TEST_GH_BUDGET", "1");
+        let (repo, _code_sha, tip) = delivery_ci_fixture_with(false, "", "");
+        let fake_gh = repo.path().join("gh-fixture");
+        let checks = repo.path().join("checks.json");
+        let log = repo.path().join("calls.log");
+        crate::test_paths::warm_stub(&fake_gh, &format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'repo view' ]; then printf '%s\\n' '{{\"nameWithOwner\":\"acme/cas\"}}'; exit 0; fi\necho x >> '{log}'\ncat '{checks}'\n",
+            log = log.display(),
+            checks = checks.display(),
+        ));
+        env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
+        let reads = || std::fs::read_to_string(&log).map_or(0, |log| log.lines().count());
+        let status = || super::retry_ci_status(None, &tip, "main", repo.path(), &tip);
+        let age_cache = |secs: u64| {
+            let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+            for entry in std::fs::read_dir(env.home().join(".cas/gh-cache")).unwrap().flatten() {
+                let _ = std::fs::File::options().write(true).open(entry.path()).and_then(|file| file.set_modified(aged));
+            }
+        };
+
+        std::fs::write(&checks, r#"{"check_runs":[{"name":"Docs Lint","status":"in_progress","conclusion":null}]}"#).unwrap();
+        for _ in 0..40 {
+            assert_eq!(status(), CiStatus::Pending);
+        }
+        assert_eq!(reads(), 1, "forty passes while CI runs share one read");
+        age_cache(150);
+        assert_eq!(status(), CiStatus::Pending);
+        assert_eq!(reads(), 1, "an unfinished answer is shared past two minutes");
+        age_cache(200);
+        assert_eq!(status(), CiStatus::Pending);
+        assert_eq!(reads(), 2, "and read again once it is three minutes old");
+
+        // CI finishes and the CI watch drops the shared answer: the pass reads
+        // the new answer, then the retry confirms it fresh before acting.
+        std::fs::write(&checks, r#"{"check_runs":[{"name":"Docs Lint","status":"completed","conclusion":"success"}]}"#).unwrap();
+        crate::gh_budget::invalidate(&crate::gh_budget::check_runs_key("acme/cas", &tip));
+        assert_eq!(status(), CiStatus::Green);
+        assert_eq!(reads(), 4);
     }
 
     #[cfg(unix)]

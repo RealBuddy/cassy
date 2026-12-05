@@ -1699,6 +1699,14 @@ fn cas_git_is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
         .success()
 }
 
+/// A retry pass asks the machine's shared check-runs answer whether CI is still
+/// running (cas-ce88). Each step of the fixture below changes what CI says, so
+/// every pass starts from an empty cache.
+async fn retry_pending_on_fresh_ci(home: &std::path::Path, root: &std::path::Path, session: &str) {
+    let _ = std::fs::remove_dir_all(home.join(".cas/gh-cache"));
+    cas::factory_ci_retry::retry_pending(root, session).await.unwrap();
+}
+
 /// Drive real admission, persistence and daemon retry with a Git/SQLite fixture.
 #[tokio::test]
 async fn pending_ci_merge_retry_is_bound_to_parked_sha() {
@@ -1739,8 +1747,8 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         let mut supervisor_name = format!("{slug}-supervisor");
         // A different factory cannot consume the intent; genuinely pending
         // CI retains it without a supervisor notice.
-        cas::factory_ci_retry::retry_pending(&fixture.cas_root, "other-factory").await.unwrap();
-        cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+        retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, "other-factory").await;
+        retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
         assert!(request.exists());
         assert_eq!(git_stdout(&fixture.repo.root, &["rev-parse", "main"]), fixture.receipt.target_sha);
         if outcome == "expired" {
@@ -1775,10 +1783,10 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             }
             register_delivery_agent(&fixture.cas_root, &successor_id, &supervisor_name,
                 AgentRole::Supervisor, &successor_session);
-            cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+            retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
             assert!(request.exists(), "the retired factory must not consume its successor's retry");
             if outcome == "green-after-supervisor-handoff" {
-                cas::factory_ci_retry::retry_pending(&fixture.cas_root, &successor_session).await.unwrap();
+                retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &successor_session).await;
                 assert!(request.exists(), "a foreign supervisor without a handoff must skip the retry");
                 assert_eq!(git_stdout(&fixture.repo.root, &["rev-parse", "main"]), fixture.receipt.target_sha);
                 let successor = agents.get(&successor_id).unwrap();
@@ -1793,7 +1801,7 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
                 std::fs::copy(&request, &copied).unwrap();
                 register_delivery_agent(&foreign_root, &successor_id, &supervisor_name,
                     AgentRole::Supervisor, &successor_session);
-                cas::factory_ci_retry::retry_pending(&foreign_root, &successor_session).await.unwrap();
+                retry_pending_on_fresh_ci(home.path(), &foreign_root, &successor_session).await;
                 assert!(copied.exists(), "a different project's store must not adopt the retry");
             }
             session = successor_session;
@@ -1817,7 +1825,7 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             let green = std::fs::read(&response).unwrap();
             for failure in ["gh-timeout", "gh-failure"] {
                 std::fs::write(&response, failure).unwrap();
-                cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+                retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
                 assert!(request.exists(), "{failure}: armed retry must survive a gh lookup failure");
             }
             let queue = cas::store::open_prompt_queue_store(&fixture.cas_root).unwrap();
@@ -1834,7 +1842,7 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             let cancelled = |check: u32| format!(r#"{{"id":{check},"name":"Fast Validation","status":"completed","conclusion":"cancelled","html_url":"https://github.com/org/repo/actions/runs/77/job/{check}"}}"#);
             std::fs::write(&response, format!(r#"{{"check_runs":[{}]}}"#, cancelled(11))).unwrap();
             for poll in ["rerun requested", "original cancellation still the latest"] {
-                cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+                retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
                 assert!(request.exists(), "{poll}: the armed retry survives");
             }
             if outcome == "cancelled" {
@@ -1853,8 +1861,8 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             run_git(&["commit", "-m", "new worker tip"], &worker);
             run_git(&["push", "origin", &fixture.receipt.source_branch], &worker);
         }
-        cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
-        cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+        retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
+        retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
         assert!(!request.exists(), "{outcome}: settled intent is consumed once");
         if outcome.contains("cancelled") {
             let reruns = std::fs::read_to_string(response.with_extension("json.reruns")).unwrap();
@@ -1876,7 +1884,7 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             for replay in [false, true] {
                 if replay {
                     std::fs::write(&request, serde_json::to_vec(&saved).unwrap()).unwrap();
-                    cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+                    retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
                     assert!(!request.exists());
                 }
                 let receipts: Vec<_> = queue.peek_all(100).unwrap().into_iter()
