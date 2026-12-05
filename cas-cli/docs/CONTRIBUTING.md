@@ -3553,6 +3553,16 @@ executes normally. Archive consumers require the original producer artifact.
 The full-set collector still requires every selected job and repair publication;
 a per-job receipt alone never authorizes release publication.
 
+Scoped PR jobs can opt in to `.github/actions/full-gate-job` reuse with
+`pr-inputs`, a JSON array of literal paths covering every repository input.
+Bind any other effective inputs through `binding`. Use it for hosted jobs on
+same-repository PRs whose inputs can be compared and whose consumers only need
+the check result. The receipt also binds the PR base, workflow and action bytes,
+and runner image. CI verifies the prior run's successful job and receipt against
+that job's checkout and the new tip.
+The Commander web and Slack bridge jobs use this path. The current scoped
+validation check still requires success from each selected job.
+
 Workers run capped compile checks and named tests; missing local receipts warn at
 park. The full suite runs once on the landing tree in the merge queue. Ordinary
 lane CI and pre-merge verification remain delivery gates.
