@@ -3558,7 +3558,12 @@ fn sync_claude_files_into(
     };
 
     let managed_files = if let Some(plan) = reconciliation {
-        let report = plan.finish(&builtin_harnesses, &cas_root)?;
+        let pending_rule_paths = rule_report
+            .pending_deletions
+            .iter()
+            .map(|(_, deletion)| deletion.path.as_path())
+            .collect();
+        let report = plan.finish(&builtin_harnesses, &cas_root, &pending_rule_paths)?;
         builtin_gitignore.tracked_paths.clear();
         report
     } else {

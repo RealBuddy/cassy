@@ -70,23 +70,36 @@ fn deletion(root: &Path, file: &Path) -> io::Result<Option<RuleFileDeletion>> {
         path,
     )?
     .is_empty();
+    if staged && file.is_file() {
+        return Ok(None);
+    }
     let mut log = vec![
         "log",
         "-1",
         "--first-parent",
         "-m",
         "--no-renames",
-        "--format=%H",
+        "--no-use-mailmap",
+        "--format=%H%x00%an%x00%ae%x00%s",
     ];
     if !staged {
         log.push("--diff-filter=D");
     }
-    let revision = git(root, &log, path)?;
-    let revision = String::from_utf8_lossy(&revision).trim().to_owned();
-    Ok((!revision.is_empty()).then(|| RuleFileDeletion {
+    let metadata = git(root, &log, path)?;
+    let metadata = String::from_utf8_lossy(&metadata);
+    let mut fields = metadata.trim_end().splitn(4, '\0');
+    let (Some(revision), Some(author), Some(email), Some(subject)) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Ok(None);
+    };
+    if !staged && crate::worktree::git::is_managed_sync_commit(author, email, subject) {
+        return Ok(None);
+    }
+    Ok(Some(RuleFileDeletion {
         path: path.into(),
         location: if staged { "index" } else { "commit" },
-        revision: Some(revision),
+        revision: Some(revision.into()),
     }))
 }
 
