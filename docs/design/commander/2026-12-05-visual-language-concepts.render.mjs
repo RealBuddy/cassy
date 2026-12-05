@@ -337,11 +337,11 @@ const censusRows = SCHEMES.flatMap((scheme) => ["today", "pick"].map((which) => 
 
 // ---------------------------------------------------------------- page pieces
 const TELLS = [
-  ["A coloured bar down the left edge", "22 rules", "The state is a word with a dot beside it; a question is a whole amber card or tag."],
+  ["A coloured bar down the left edge", "23 rules", "The state is a word with a dot beside it; a question is a whole amber card or tag."],
   ["Frosted glass over a wallpaper", "11 blurs", "Opaque surfaces. Text never sits on a picture."],
   ["Gradient buttons with a glow", "45 gradient calls", "One flat filled button per sheet, in one colour."],
   ["Everything is a pill", "98 sites", "Shape has a job: in Strata round means press and nothing else is round."],
-  ["Three radii nested in one view", "33 radius values", "Four radii per concept, each with a named use."],
+  ["Eight corner radii in one thread", "64 literal radii", "Four radii per concept, each with a named use."],
   ["A serif title on a form", "10 uses", "Sans or mono titles; weight carries hierarchy."],
   ["A red flood for a blocker", "1 card", "A “Blocked” label in red on a neutral card."],
   ["Brown standing in for amber", "light theme", "Amber is a fill with dark text; the darker step is only for thin marks."],
@@ -365,7 +365,7 @@ const COMPARE = [
   ["Type", "Inter, mono small capitals for labels", "Mono uppercase names and buttons", "Inter throughout"],
   ["Dark theme", "Warm near-black; the same ink logic inverted", "The field itself: white on cobalt", "Dark sandstone; surfaces step lighter"],
   ["Lowest text contrast, light and dark", ...[0, 1, 2].map((index) => `<span class="mono">${worst(index, "light")}</span> and <span class="mono">${worst(index, "dark")}</span>`)],
-  ["What it costs to build", "New values, radii to 0 and 4px, every bubble and card box removed, speaker labels added", "New values, all radii to 0, a mono restyle of names and buttons, four new patterns (ticks, hatch, double line, dot shapes)", "New values, pills kept on buttons only, borders removed; no new component"],
+  ["Style rules to edit, beyond new token values", `<span class="mono">184</span>, and the thread is rebuilt as a transcript`, `<span class="mono">184</span>, and four new patterns (ticks, hatch, double line, dot shapes)`, `<span class="mono">136</span>, and no new component`],
   ["Weakest point", "Reads as a document: a long thread has little rhythm, and rich content (images, code) has no frame", "Tiring over a day, and images, provider marks and code fight a saturated field", "The quietest of the three: tone alone is a small difference, so it leans on spacing being right"],
 ];
 const compareTable = `<table class="ledger compare"><caption>The three languages against the same questions</caption><thead><tr><th scope="col">Question</th>${CONCEPTS.map((concept) => `<th scope="col"${concept.key === PICK ? ` class="pick"` : ""}>${concept.eyebrow.replace("Concept ", "")}${concept.key === PICK ? ` <span class="picktag">The pick</span>` : ""}</th>`).join("")}</tr></thead><tbody>

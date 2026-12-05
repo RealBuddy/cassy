@@ -5,7 +5,7 @@ Source: the critique in [2026-12-05-visual-language-critique.md](2026-12-05-visu
 
 ## Single idea
 
-Colour is the only channel Commander has for "this needs you", and today the wallpaper spends it; on a quiet screen amber is the loudest thing without trying.
+Colour is the only channel Commander has for "this needs you", and today the rest of the screen spends it: a red blocker flood in light, the violet wallpaper in dark. On a quiet screen amber is the loudest thing without trying.
 
 ## Hero form
 
