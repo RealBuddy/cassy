@@ -11604,6 +11604,7 @@ impl CasCore {
         crate::mcp::tools::service::mutation_receipt::task_disposition_committed(
             &req.id, &format!("task `{}` closed", req.id),
         );
+        crate::fixy::after_task_change(&self.cas_root, &req.id);
 
         let epic_override_note_pending = deferred_epic_override_note.is_some();
         if let Some(note) = deferred_epic_override_note {

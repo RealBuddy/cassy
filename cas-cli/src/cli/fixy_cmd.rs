@@ -74,6 +74,9 @@ pub fn execute(command: &FixyCommands, cas_root: &Path) -> anyhow::Result<()> {
             if !report.deleted.is_empty() {
                 println!("Deleted in Fixy (tasks kept): {}", report.deleted.join(", "));
             }
+            if !report.reopened.is_empty() {
+                println!("Reopened in Fixy after closing (tasks kept closed): {}", report.reopened.join(", "));
+            }
         }
         FixyCommands::Attach { task, file } => {
             let store = crate::store::open_task_store(cas_root)?;
