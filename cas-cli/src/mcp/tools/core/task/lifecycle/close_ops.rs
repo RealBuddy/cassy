@@ -303,11 +303,6 @@ mod verification_dispatch_tests {
 /// the same 5-minute window used by task-claim reclaim.
 const ASSIGNEE_STALE_SECS: i64 = 300;
 
-/// Marker prefix used on the dispatch-request verification row (see
-/// lines ~255-272 below). Used to distinguish a stale dispatch from a real
-/// verifier-written Error verdict during auto-escalation.
-const DISPATCH_SUMMARY_PREFIX: &str = "Dispatch requested";
-
 tokio::task_local! {
     /// cas-eda0: present while Cassy itself closes a delivery it merged.
     static CASSY_MERGE_CLOSE: ();
@@ -7209,13 +7204,14 @@ impl CasCore {
                         return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, crate::gates::tag("G-34", gate_text::verification_timeout_message(
                             &req.id,
                             required_verification_type(task.task_type),
-                            gate_text::VerificationTimeout::Dispatch {
+                            gate_text::VerificationTimeout {
                                 dispatch_id: &timed_out.id,
                                 waited_mins: None,
                                 recovery_action: None,
                             },
                             crate::mcp::tools::core::guidance::supervisor_prefix(),
                             crate::mcp::tools::core::guidance::caller_prefix(),
+                            crate::harness_policy::is_worker_from_env(),
                         )))));
                     }
                     // cas-5c33: a dispatch whose bound proof no longer holds
@@ -7281,13 +7277,14 @@ impl CasCore {
                     return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, crate::gates::tag("G-34", gate_text::verification_timeout_message(
                         &req.id,
                         required_verification_type(task.task_type),
-                        gate_text::VerificationTimeout::Dispatch {
+                        gate_text::VerificationTimeout {
                             dispatch_id: &dispatch.id,
                             waited_mins: None,
                             recovery_action: None,
                         },
                         crate::mcp::tools::core::guidance::supervisor_prefix(),
                         crate::mcp::tools::core::guidance::caller_prefix(),
+                        crate::harness_policy::is_worker_from_env(),
                     )))));
                 }
                 Ok(_) => {}
@@ -9348,13 +9345,14 @@ impl CasCore {
                     return Ok(Self::tool_error(crate::gates::tag("G-68", gate_text::verification_timeout_message(
                         &req.id,
                         required_verification_type(task.task_type),
-                        gate_text::VerificationTimeout::Dispatch {
+                        gate_text::VerificationTimeout {
                             dispatch_id: &timed_out.id,
                             waited_mins: Some(elapsed_mins),
                             recovery_action: Some(&recovery_action),
                         },
                         crate::mcp::tools::core::guidance::supervisor_prefix(),
                         crate::mcp::tools::core::guidance::caller_prefix(),
+                        crate::harness_policy::is_worker_from_env(),
                     ))));
                 }
 
@@ -9471,89 +9469,14 @@ impl CasCore {
                             }
                         ))));
                     }
-                    Ok(Some(ref v))
-                        if matches!(
-                            v.status,
-                            VerificationStatus::Error | VerificationStatus::Pending
-                        )
-                            && v.summary.starts_with(DISPATCH_SUMMARY_PREFIX)
-                            && typed_dispatch.is_none()
-                            && (chrono::Utc::now() - v.created_at).num_seconds()
-                                > VERIFICATION_DISPATCH_TIMEOUT_SECS =>
-                    {
-                        // Stale dispatch-request row: the task-verifier subagent was
-                        // supposed to write a verdict but never did. This is the
-                        // within-task verification deadlock from cas-c29a. Auto-escalate
-                        // so the supervisor sees a clean failure instead of an infinite
-                        // VERIFICATION REQUIRED loop.
-                        let elapsed_mins = (chrono::Utc::now() - v.created_at).num_seconds() / 60;
-
-                        // Clear pending_verification so the jail releases.
-                        if let Err(e) = persist_close_flags(task_store.as_ref(), &task, |task| {
-                            task.pending_verification = false;
-                        }) {
-                            tracing::warn!(task_id = %req.id, error = %e, "failed to clear pending_verification on task");
-                        }
-
-                        // Release any lease so the supervisor can reclaim the task.
-                        if let Ok(agent_store) = self.open_agent_store() {
-                            let _ = agent_store.release_lease_for_task(
-                                &req.id,
-                                "Verification timed out: supervisor escalation",
-                            );
-                        }
-
-                        // Replace the stale dispatch row with a timeout diagnostic so
-                        // the audit trail shows escalation instead of a dangling
-                        // "Dispatch requested" row.
-                        let mut timeout_row = v.clone();
-                        timeout_row.status = VerificationStatus::Error;
-                        timeout_row.summary = format!(
-                            "Verification timed out after {elapsed_mins} minutes — \
-                             task-verifier subagent never recorded a verdict. \
-                             Auto-escalated by cas_task_close: pending_verification cleared, \
-                             lease released. A registered supervisor retries the close to start \
-                             Cassy's daemon-owned verifier, or records the verdict directly."
-                        );
-                        timeout_row.created_at = chrono::Utc::now();
-                        if let Err(e) =
-                            cas_store::update_system_verification(&self.cas_root, &timeout_row)
-                        {
-                            tracing::warn!(task_id = %req.id, error = %e, "failed to update verification timeout row");
-                        }
-
-                        // Surface an activity event so the TUI shows the escalation.
-                        if let Ok(agent_id) = self.get_agent_id() {
-                            let event = crate::mcp::socket::DaemonEvent::WorkerActivity {
-                                session_id: agent_id,
-                                event_type: "verification_timeout_escalated".to_string(),
-                                description: format!(
-                                    "Verification timed out ({elapsed_mins}m): {}",
-                                    req.id
-                                ),
-                                entity_id: Some(req.id.clone()),
-                            };
-                            let _ = crate::mcp::socket::send_event(&self.cas_root, &event);
-                        }
-
-                        // cas-7998: the manual-verdict fallback runs in the
-                        // supervisor's harness (the supervisor is the one who
-                        // re-dispatches or records the verdict), so the direct
-                        // verification alias must track the supervisor CLI —
-                        // hardcoding mcp__cas__verification hands a Codex
-                        // supervisor an alias they cannot call.
-                        return Ok(Self::tool_error(crate::gates::tag("G-68", gate_text::verification_timeout_message(
-                            &req.id,
-                            required_verification_type(task.task_type),
-                            gate_text::VerificationTimeout::Legacy {
-                                waited_mins: elapsed_mins,
-                            },
-                            crate::mcp::tools::core::guidance::supervisor_prefix(),
-                            crate::mcp::tools::core::guidance::caller_prefix(),
-                        ))));
-                    }
                     Ok(None) | Ok(Some(_)) => {
                         // No verification or pending/error status.
+                        //
+                        // GH #1712: an untyped "Dispatch requested" marker is audit
+                        // only. The typed dispatch is the one wait this attempt can
+                        // hold, so a marker left by an earlier attempt neither
+                        // blocks nor times out here; this close mints its own
+                        // dispatch below and names it to the caller.
                         //
                         // No worker-supplied review envelope is accepted; use the standard verification jail.
                         // Capture the repository boundary before mutating the task
