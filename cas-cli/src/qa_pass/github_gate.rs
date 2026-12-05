@@ -33,7 +33,7 @@ use cas_types::{QaPass, QaPassState, Task, TaskStatus};
 
 use super::{branch_binds_task, gate_applies, merge_gate};
 use crate::config::QaConfig;
-use crate::hooks::handlers::handlers_events::{shell_command_invocations, shell_heredoc_headers};
+use crate::hooks::handlers::handlers_events::{shell_command_invocations, shell_heredocs};
 
 /// Commit status context branch protection requires.
 pub const QA_STATUS_CONTEXT: &str = "cassy/independent-qa";
@@ -91,52 +91,18 @@ const HEREDOC_DATA_CONSUMERS: [&str; 13] = [
     "rustfmt",
 ];
 
-/// Retain cas-0169's conservative scan for heredocs fed to code or an unknown
-/// consumer, separate from parsing the surrounding shell command.
-fn merge_heredoc_bodies(command: &str) -> Vec<(bool, String)> {
-    let lines: Vec<&str> = command.lines().collect();
-    let mut bodies = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        let line = lines[index];
-        index += 1;
-        for (delimiter, strip_tabs, program) in shell_heredoc_headers(line) {
-            let program = program.as_deref();
-            let terminator = lines[index..].iter().position(|body| {
-                let body = if strip_tabs {
-                    body.trim_start_matches('\t')
-                } else {
-                    body
-                };
-                body.trim_end() == delimiter
-            });
-            let end = terminator.map_or(lines.len(), |offset| index + offset);
-            if terminator.is_none()
-                || !program.is_some_and(|name| HEREDOC_DATA_CONSUMERS.contains(&name))
-            {
-                let shell = matches!(program, Some("sh" | "bash" | "zsh" | "dash" | "ksh"));
-                bodies.push((shell, lines[index..end].join("\n")));
-            }
-            if terminator.is_none() {
-                index = end;
-                break;
-            }
-            index = end + 1;
-        }
-    }
-    bodies
-}
-
 /// Raw GitHub merges a shell command would perform (cas-2ee2 pre-tool guard).
 /// `gh pr merge --disable-auto` merges nothing and is not reported.
 pub fn github_merges_in(command: &str) -> Vec<GithubMerge> {
     let mut merges = Vec::new();
     collect_shell_merges(command, &mut merges);
-    for (shell, body) in merge_heredoc_bodies(command) {
-        if shell {
-            collect_shell_merges(&body, &mut merges);
-        } else {
-            merges.extend(opaque_heredoc_merges(&body));
+    for body in shell_heredocs(command) {
+        match body.program().as_deref() {
+            Some("sh" | "bash" | "zsh" | "dash" | "ksh") => {
+                collect_shell_merges(body.text, &mut merges);
+            }
+            Some(name) if body.terminated && HEREDOC_DATA_CONSUMERS.contains(&name) => {}
+            _ => merges.extend(opaque_heredoc_merges(body.text)),
         }
     }
     merges
@@ -195,7 +161,7 @@ fn github_merge_invocation(name: &str, args: &[&str]) -> Option<GithubMerge> {
         });
     }
     let graphql = if name == "gh" {
-        tokens.first() == Some(&"graphql")
+        gh_api_endpoint(tokens) == Some("graphql")
     } else {
         tokens.iter().any(|arg| arg.ends_with("/graphql"))
     };
@@ -211,6 +177,33 @@ fn github_merge_invocation(name: &str, args: &[&str]) -> Option<GithubMerge> {
             match_head: None,
             statement: statement(),
         });
+    }
+    None
+}
+
+fn gh_api_endpoint<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            return args.next();
+        }
+        let takes_next = if let Some(flag) = arg.strip_prefix("--") {
+            matches!(
+                flag,
+                "cache" | "field" | "header" | "hostname" | "input" | "jq" | "method"
+                    | "preview" | "raw-field" | "template"
+            )
+        } else if let Some(flags) = arg.strip_prefix('-').filter(|flags| !flags.is_empty()) {
+            flags
+                .bytes()
+                .position(|flag| b"FHqXpft=".contains(&flag))
+                .is_some_and(|index| index + 1 == flags.len() && flags.as_bytes()[index] != b'=')
+        } else {
+            return Some(arg);
+        };
+        if takes_next {
+            args.next();
+        }
     }
     None
 }
@@ -1155,10 +1148,17 @@ mod tests {
             "curl -sS -X PUT -H 'Authorization: token t' https://api.github.com/repos/acme/gabber/pulls/9/merge",
         );
         assert_eq!(curl.selector, MergeSelector::Number(9));
-        assert!(matches!(
-            only("gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"PR_x\"}) { clientMutationId } }'").selector,
-            MergeSelector::Unresolvable(_)
-        ));
+        for prefix in [
+            "",
+            "--hostname github.com ",
+            "--hostname=github.com -iX POST ",
+            "-HAccept:application/json ",
+        ] {
+            let command = format!(
+                "gh api {prefix}graphql -f query='mutation {{ mergePullRequest(input: {{pullRequestId: \"PR_x\"}}) {{ clientMutationId }} }}'"
+            );
+            assert!(matches!(only(&command).selector, MergeSelector::Unresolvable(_)));
+        }
         assert!(matches!(
             only("curl https://api.github.com/graphql --json '{\"query\":\"mutation { enablePullRequestAutoMerge }\"}'").selector,
             MergeSelector::Unresolvable(_)
@@ -1174,6 +1174,7 @@ mod tests {
             "gh api repos/acme/gabber/pulls/2546/merge",
             "gh api repos/acme/gabber/pulls/2546",
             "gh api -X PUT repos/acme/gabber/pulls/2546/requested_reviewers",
+            "gh api --template graphql /rate_limit -f query=mergePullRequest",
             "git merge factory/w",
             "echo 'gh pr merge 7; gh pr merge 8' > notes.md",
             "echo '$(gh pr merge 7)' | pbcopy",
@@ -1265,6 +1266,11 @@ mod tests {
         assert!(github_merges_in(tabbed).is_empty());
         let two = "git commit -F - <<A && cat <<B\ngh pr merge 1\nA\ngh pr merge 2\nB\n";
         assert!(github_merges_in(two).is_empty());
+        for quote in ['\'', '"'] {
+            let clipboard =
+                format!("printf {quote}snippet\nbash <<EOF\ngh pr merge 7\nEOF{quote} | wl-copy");
+            assert!(github_merges_in(&clipboard).is_empty());
+        }
 
         // A merge after the body, a shell-fed body, an interpreter's body
         // (code, not data), an unknown consumer, and an unterminated body are
@@ -1273,6 +1279,7 @@ mod tests {
         assert_eq!(only(after).selector, MergeSelector::Number(5));
         for command in [
             "bash <<'EOF'\ngh pr merge 6 --squash\nEOF",
+            "bash <<'EOF' -s -- 'first\nsecond'\ngh pr merge 6 --squash\nEOF",
             "ssh host <<EOF\ngh pr merge 6 --squash\nEOF",
             "sudo tee x <<EOF\ngh pr merge 6 --squash\nEOF",
             "python3 - <<'EOF'\nimport subprocess\nsubprocess.run([\"sh\", \"-c\", \"gh pr merge 6 --squash\"])\nEOF",
