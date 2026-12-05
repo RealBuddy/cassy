@@ -1,11 +1,12 @@
 //! One delivery's identity against its current target, for every merge gate.
 //!
-//! Its own effect is what merging it lands: the paths that differ across
-//! [`crate::qa_evidence::delivery_range`], which starts at the merge-base with
-//! the target while the delivery is parked, so the target's own movement is
-//! never charged to it. Its surface fingerprint hashes the rendered files of the
-//! tree that merge produces, so evidence bound to the pair survives a target
-//! move that leaves both alone.
+//! Its own effect is the source's diff from its merge-base with the target, so
+//! the target's own movement is never charged to it. Once it has landed, the
+//! target is read as it stood before the landing
+//! ([`crate::qa_evidence::delivery_range`]), and a landing that dropped or
+//! superseded content does not shrink what the delivery changed. Its surface
+//! fingerprint hashes the rendered files of the tree its merge produces, so
+//! evidence bound to the pair survives a target move that leaves both alone.
 use crate::mcp::tools::core::task::lifecycle::close_ops::freshest_target_ref;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -33,8 +34,9 @@ impl DeliveryIdentity {
     /// commit. `None` when Git cannot bound the delivery.
     pub fn measure(repo: &Path, source: &str, target: &str, recorded_base: Option<&str>) -> Option<Self> {
         let target = freshest_target_ref(repo, target);
-        let (base, head) = crate::qa_evidence::delivery_range(repo, source, &target, recorded_base)?;
-        let paths = git(repo, &["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", &base, &head, "--"])?
+        let (before, _) = crate::qa_evidence::delivery_range(repo, source, &target, recorded_base)?;
+        let base = git(repo, &["merge-base", &before, source])?;
+        let paths = git(repo, &["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", &base, source, "--"])?
             .lines()
             .map(str::to_owned)
             .collect();
@@ -83,7 +85,7 @@ mod tests {
             run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", path]);
         };
         run(&["init", "-q", "-b", "main"]);
-        commit("main", "src/lib.rs");
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "seed"]);
         run(&["branch", "lane"]);
         commit("lane", "hub-web/src/card.ts");
         let qa = crate::config::QaConfig {
