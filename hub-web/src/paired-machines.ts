@@ -176,15 +176,15 @@ export function renderPairedMachines(container: HTMLElement, rows: readonly Pair
     // cas-b01a: a lagging hub gets the button, when this pairing may manage the machine.
     // A press and a refusal each repaint the control at once, not at the next catalog tick.
     const paintVersion = () => {
-      const pressed = node.dataset.hubRestart === 'restarting' || node.dataset.hubRestart === 'failed' ? node.dataset.hubRestart : 'idle';
+      const pressed = node.dataset.restartPress === 'restarting' || node.dataset.restartPress === 'failed' ? node.dataset.restartPress : 'idle';
       const versionMarkup = machineVersionMarkup(row.runtime, row.latestRelease, row.connected ? 'Version unknown' : 'Version unknown until it connects', row.installed,
         options.restartHub && row.connected && row.fleet?.manage.allowed ? pressed : undefined);
       if (runtime.innerHTML !== versionMarkup) runtime.innerHTML = versionMarkup;
       const restart = runtime.querySelector<HTMLButtonElement>('[data-hub-restart]');
-      if (!restart) delete node.dataset.hubRestart;
+      if (!restart) delete node.dataset.restartPress;
       else restart.onclick = () => {
-        node.dataset.hubRestart = 'restarting'; paintVersion();
-        void options.restartHub!(row.id).catch(() => { node.dataset.hubRestart = 'failed'; paintVersion(); });
+        node.dataset.restartPress = 'restarting'; paintVersion();
+        void options.restartHub!(row.id).catch(() => { node.dataset.restartPress = 'failed'; paintVersion(); });
       };
     };
     paintVersion();
