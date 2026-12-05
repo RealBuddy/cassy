@@ -45,7 +45,7 @@ function buildState(row: ConversationRow): "current" | "restart_needed" | "unver
 }
 
 /** The binary installed on a machine: the newest its sessions or its hub reported. */
-export function installedVersion(rows: readonly ConversationRow[], machine?: LaneMachine): string | undefined {
+export function installedVersion(rows: readonly { installed_version?: string }[], machine?: { installed?: string }): string | undefined {
   let newest: string | undefined;
   for (const version of [machine?.installed, ...rows.map(row => row.installed_version)].map(clean)) {
     if (version && (!newest || isNewerRelease(newest, version))) newest = version;

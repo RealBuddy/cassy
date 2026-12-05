@@ -24,6 +24,7 @@ import "./styles.css";
 import "./glass.css";
 import { activityTime, filterConversationRows, groupConversationRows, machineActivityAt, machineName, plainActivity, type ConversationRow } from "./conversation-list";
 import { ProjectNavigation, sessionProjectKey } from "./project-navigation";
+import { installedVersion } from "./project-lanes";
 import { projectCrown, updateCrownCountdowns } from "./project-crown";
 import { paletteEnterTarget, sessionJumpCommandMarkup } from "./palette-commands";
 import { HistoryPageState, ConversationHistory, supervisorWorking, waitingQuestion } from "./conversation-history";
@@ -1586,6 +1587,12 @@ function conversationConnection(machineId: string, session: string | undefined):
  * that stream retries; otherwise the machine's own state. The footer's
  * session retries never lower it.
  */
+/** The binary installed on a machine: the newest its hub or its sessions reported. The hub's own
+ * reading is taken at connect, so a later install shows first on its sessions (cas-b01a). */
+function machineInstalledVersion(machineId: string): string | undefined {
+  return installedVersion(sessions.get(machineId) ?? [], { installed: machineInfo.get(machineId)?.installed_version });
+}
+
 /** Restart a machine's hub on its installed binary; its reconnect re-reads the version it runs (cas-b01a). */
 async function restartHub(machineId: string): Promise<void> {
   const connection = connections.get(machineId);
@@ -5202,7 +5209,7 @@ function renderConversationList(): void {
     return session?.liveness === "live" && !session.dormant && fleetControlGate(machines.get(row.machineId)?.scopes ?? [], "bestow-crown", location.origin).allowed;
   }, reload: row => { void reloadCassy(row); }, resume: row => { void resumeStandby(row); }, machines: [...machines.values()].map((machine) => {
     const state = reachableMachineState(machine.id);
-    return { id: machine.id, label: machine.label, online: state?.phase === "live", offlineSince: state && state.phase !== "live" ? state.connectingSince ?? state.since : undefined, runtime: machineInfo.get(machine.id)?.version, installed: machineInfo.get(machine.id)?.installed_version, latestRelease: latestRelease.version };
+    return { id: machine.id, label: machine.label, online: state?.phase === "live", offlineSince: state && state.phase !== "live" ? state.connectingSince ?? state.since : undefined, runtime: machineInfo.get(machine.id)?.version, installed: machineInstalledVersion(machine.id), latestRelease: latestRelease.version };
   }), restartHub, hubRestartDenied: id => {
     const gate = fleetControlGate(machines.get(id)?.scopes ?? [], "restart-hub", location.origin);
     return gate.allowed ? undefined : gate.reason;
@@ -6677,7 +6684,7 @@ function pairedMachineRows(): PairedMachineRow[] {
         : state?.phase === "failed" && state.fatal === true ? { cause: `This browser can't connect. ${fatalConnectionRecovery(state.reason)}` } : {}),
       lastSeen: updated ? `Last seen ${relativeTimestamp(Date.parse(updated))} · ${clockLabel(Date.parse(updated))}` : 'Not yet seen in this visit',
       runtime: machineInfo.get(machine.id)?.version,
-      installed: machineInfo.get(machine.id)?.installed_version,
+      installed: machineInstalledVersion(machine.id),
       latestRelease: latestRelease.version,
       // cas-d382: what this pairing may do to the fleet, and how to get the rest.
       fleet: { operate: fleetControlGate(machine.scopes, "add-workers", location.origin), manage: fleetControlGate(machine.scopes, "stop-worker", location.origin) } };

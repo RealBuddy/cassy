@@ -161,18 +161,20 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     test("HUB-J27 a supervisor reads Updating during an install, never Build unverified (cas-bacf)", journeyPart, async ({ page, journey }) => {
       const machine = { ...ATLAS, sessions: ATLAS.sessions.map(session => ({ ...session, harness: "claude" as const, mcp_version: "9.99.1", installed_version: "9.99.2", mcp_reload_needed: true, supervisor_build: { state: "updating" as const, version: "9.99.2" } })) };
       const hub = await journey.hub({ machines: [machine], paired: ["atlas"], commands: [PELICAN] });
-      const pill = () => conversationRow(page).getByTestId("supervisor-version");
-      await journey.stage("Mid-install the card says Updating to the new version", async () => {
+      // cas-b01a: the update is the machine's fact, on its line; the row keeps one quiet word.
+      const lane = () => conversationList(page).locator('[data-lane-state][data-machine="atlas"]');
+      const word = () => conversationRow(page).getByTestId("conversation-word");
+      await journey.stage("Mid-install the machine line states the update and the row its place in it", async () => {
         await journey.open();
-        await expect(pill()).toHaveText("Updating to 9.99.2");
-        await expect(conversationList(page)).not.toContainText("Build unverified");
+        await expect(lane()).toHaveAttribute("data-lane-state", "updating");
+        await expect(lane()).toHaveAttribute("data-update-version", "9.99.2");
+        await expect(word()).toHaveAttribute("data-build-state", "next");
       });
       await journey.stage("The card settles on the new build once its MCP registers", async () => {
         Object.assign(machine.sessions[0]!, { mcp_version: "9.99.2", mcp_reload_needed: false, mcp_loaded_at: "2026-12-05T14:03:00Z", supervisor_build: { state: "current" as const, version: "9.99.2" } });
         await hub.announceCatalog("atlas", { added: [PELICAN] });
-        await expect(pill()).toHaveText("9.99.2");
-        await expect(conversationList(page)).not.toContainText("Updating");
-        await expect(conversationList(page)).not.toContainText("Build unverified");
+        await expect(lane()).toHaveAttribute("data-lane-state", "steady");
+        await expect(word()).toHaveCount(0);
       });
     });
     test("HUB-J27 completed Claude turn accepts commands once and shows a compact native command receipt (cas-99e7)", journeyPart, async ({ page, journey }) => {
@@ -242,8 +244,9 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
       const machine = { ...ATLAS, sessions: ATLAS.sessions.map(session => ({ ...session, harness: "claude" as const, mcp_version: "9.99.1", installed_version: "9.99.2", mcp_reload_needed: true })) };
       const hub = await journey.hub({ machines: [machine], paired: ["atlas"], commands: [PELICAN] });
       const mutations = () => hub.frames.filter(frame => frame.kind === "SupervisorCommand");
-      const versionOnRow = (version: string | RegExp) => page.getByRole("navigation", { name: "Choose a supervisor", includeHidden: true })
-        .getByRole("button", { name: /^cas-src on /, includeHidden: true }).getByText(version);
+      // cas-b01a: a supervisor behind its machine's build says so in one word; a current one says nothing.
+      const rowWord = () => page.getByRole("navigation", { name: "Choose a supervisor", includeHidden: true })
+        .getByRole("button", { name: /^cas-src on /, includeHidden: true }).getByTestId("conversation-word");
       await journey.stage("See Reload Cassy on the older supervisor card without opening a menu", async () => {
         await journey.open();
         await expect(conversationList(page).getByRole("button", { name: "Reload Cassy", exact: true })).toBeVisible();
@@ -262,7 +265,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await expect(receipt.locator(".reload-wait")).toBeVisible();
         await captureReload(page, "waiting", viewport.width);
         // A phone now shows the conversation; the list row behind it keeps the old version.
-        await expect(versionOnRow("9.99.1")).toHaveCount(1);
+        await expect(rowWord()).toHaveAttribute("data-build-version", "9.99.1");
         machine.sessions[0]!.mcp_version = "9.99.2";
         machine.sessions[0]!.mcp_reload_needed = false;
         (machine.sessions[0] as { mcp_loaded_at?: string }).mcp_loaded_at = "2026-11-23T22:44:00Z";
@@ -270,8 +273,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await expect(toast(page, "Cassy reloaded: PID 2202")).toBeVisible();
         await expect(receipt).toHaveCount(0);
         await captureReload(page, "reloaded-toast", viewport.width);
-        // cas-8c4f: the card and the open conversation keep the loaded build and its Eastern load time.
-        await expect(versionOnRow("9.99.2")).toHaveCount(1);
+        // cas-8c4f: the open conversation keeps the loaded build and its Eastern load time; the row goes quiet.
+        await expect(rowWord()).toHaveCount(0);
         await expect(page.getByTestId("conversation-cassy")).toContainText("9.99.2");
         await expect(page.getByTestId("conversation-cassy")).toContainText("5:44 PM");
         await captureReload(page, "loaded-badge", viewport.width);
@@ -280,7 +283,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
       });
       await journey.stage("The loaded-build badge survives a Commander refresh", async () => {
         await page.reload();
-        await expect(versionOnRow("9.99.2")).toHaveCount(1);
+        await expect(rowWord()).toHaveCount(0);
         // A phone restores the open conversation over the list; a desktop shows both.
         if (await conversationRow(page).isVisible()) await conversationRow(page).click();
         await expect(page.getByTestId("conversation-cassy")).toContainText("9.99.2");
@@ -289,9 +292,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         expect(await inkOverlaps(page, "[data-testid=conversation-cassy]", "[data-testid=host-machine]")).toBe(false);
         expect(await wholeInView(page, "[data-testid=conversation-cassy]")).toBe(true);
         if (phone) await page.getByRole("button", { name: "‹ Conversations", exact: true }).click();
-        await expect(versionOnRow("9.99.2")).toBeVisible();
-        expect(await inkOverlaps(page, "[data-testid=supervisor-version]", ".conversation-row:has([data-testid=supervisor-version]) [data-testid=conversation-machine-name]")).toBe(false);
-        expect(await wholeInView(page, "[data-testid=supervisor-version]")).toBe(true);
+        await expect(rowWord()).toHaveCount(0);
         await captureReload(page, "badges-clear", viewport.width);
         if (phone) await conversationRow(page).click();
       });

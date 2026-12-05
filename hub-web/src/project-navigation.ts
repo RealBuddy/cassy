@@ -285,10 +285,9 @@ export class ProjectNavigation {
         for (const [id, lane] of lanes) {
           let kept = card.lanes.get(id);
           if (!kept) {
-            const node = document.createElement("div"); node.className = "project-lane"; node.dataset.testid = "project-lane"; node.setAttribute("role", "group");
+            const node = document.createElement("div"); node.className = "project-lane"; node.dataset.testid = "project-lane";
             kept = { node }; card.lanes.set(id, kept);
           }
-          kept.node.setAttribute("aria-label", `${lane.name}${lane.text ? `, ${lane.text}` : ""}`);
           this.paintLane(kept.node, kept, lane, options);
           leads.set(sorted.find(row => row.machineId === id)!.key, kept.node);
         }
