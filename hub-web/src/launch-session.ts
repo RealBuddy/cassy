@@ -739,7 +739,8 @@ export class LaunchSheet {
     this.projectMissing = false;
     this.clearRefusal(1);
     this.renderNotes();
-    if (this.machineId) void this.loadProfiles(this.machineId);
+    // An account the machine just refused stays out: another project doesn't sign it in.
+    if (this.machineId) void this.loadProfiles(this.machineId, true);
   }
 
   private renderAll(): void {
