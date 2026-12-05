@@ -1744,6 +1744,12 @@ fn refresh_all_projects_with_user_refresh(
     let _notices =
         crate::config::RetiredNoticeScope::begin(replay_retired_config_notices, cli.verbose);
     let started_at = Instant::now();
+    let mut live_daemons = (hub_restart.is_some() && !args.dry_run && args.render_fixture.is_none())
+        .then(super::factory::reexec::LiveDaemonUpdate::new);
+    #[cfg(target_os = "macos")]
+    if args.post_swap && let Some(live) = &mut live_daemons {
+        live.before_project_discovery();
+    }
     let mut discovery = discover_local_projects(current_cas_root);
     for project in std::mem::take(&mut discovery.projects) {
         if discovery.git_projects.contains(&project) {
@@ -1794,10 +1800,6 @@ fn refresh_all_projects_with_user_refresh(
     // including every project and every channel. Dry-run never reaps records.
     let runtime_inventory = crate::coordination::binding_repair::RuntimeSnapshot::capture(!args.dry_run);
     let names = findings::display_names(discovery.projects.iter().map(PathBuf::as_path));
-    // cas-e1e9: each running session re-execs right after its own project
-    // refreshes; the rest (failed or unmatched projects) re-exec at the end.
-    let mut live_daemons = (hub_restart.is_some() && !args.dry_run && args.render_fixture.is_none())
-        .then(super::factory::reexec::LiveDaemonUpdate::new);
     for (index, project) in discovery.projects.iter().enumerate() {
         live::set_activity(format!(
             "{} of {} · {}",
