@@ -22,8 +22,9 @@ pub(crate) const OVERRIDE_MARKER: &str = "CI HOLD OVERRIDE:";
 const ERROR_CAP: usize = 300;
 
 /// What a failed run failed on: the failing test files (jest/vitest `FAIL
-/// <file>`) or Rust test names, and the first error line.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// <file>`) or Rust test names, and the first error line. The default, with no
+/// files, stands for a red whose log names no failing test; it matches nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Signature {
     pub files: Vec<String>,
     pub first_error: Option<String>,
@@ -171,7 +172,9 @@ pub(crate) fn observe(cas_dir: &Path, session_name: &str, transport: &dyn CiTran
                         continue;
                     }
                 };
-                let Some(signature) = log.as_deref().and_then(Signature::from_log) else { continue };
+                // A log that names no failing test is a different failure: it is
+                // recorded, so it is read once and breaks the streak.
+                let signature = log.as_deref().and_then(Signature::from_log).unwrap_or_default();
                 if let Err(error) = record_failure(cas_dir, session_name, run, signature) {
                     tracing::warn!(%error, run = run.id, "deterministic-red state not recorded");
                 }
@@ -213,7 +216,7 @@ fn record_failure(cas_dir: &Path, session_name: &str, run: &CiRun, signature: Si
         let entry = &mut state.entries[index];
         let previous = entry.last_failed.replace(failed.clone());
         // A different failure is a new problem, not this one again.
-        let Some(previous) = previous.filter(|previous| previous.signature == signature) else {
+        let Some(previous) = previous.filter(|previous| !signature.files.is_empty() && previous.signature == signature) else {
             entry.hold = None;
             return None;
         };
@@ -367,9 +370,10 @@ pub(crate) fn merge_admission(
 
 /// The branches a `git push` run from `cwd` updates, resolved as Git resolves
 /// them: each refspec's destination (`HEAD` is the current branch), else the
-/// current branch's push destination. `None` when `args` are not a push; a
-/// `None` branch is every branch (`--all`, `--mirror`).
-fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<Option<String>>> {
+/// current branch's push destination, or every local branch (`--all`,
+/// `--mirror`). `None` when `args` are not a push; a destination Git itself
+/// cannot resolve is left out.
+fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
     // Git's own options come before its subcommand; some take a value.
     let mut index = 0;
     while let Some(word) = args.get(index).filter(|word| word.starts_with('-')) {
@@ -389,7 +393,10 @@ fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<Option<String>>> {
     let mut words = args[index + 1..].iter().copied();
     while let Some(word) = words.next() {
         match word {
-            "--all" | "--branches" | "--mirror" => return Some(vec![None]),
+            "--all" | "--branches" | "--mirror" => {
+                let branches = git(&["for-each-ref", "--format=%(refname)", "refs/heads"]).unwrap_or_default();
+                return Some(branches.lines().map(|branch| normalize(branch).to_string()).collect());
+            }
             "-o" | "--push-option" | "--repo" | "--receive-pack" | "--exec" => { words.next(); }
             "--" => positional.extend(words.by_ref()),
             _ if word.starts_with('-') => {}
@@ -401,9 +408,9 @@ fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<Option<String>>> {
     if refspecs.is_empty() {
         let push = git(&["rev-parse", "--symbolic-full-name", "@{push}"])
             .and_then(|tracking| Some(tracking.strip_prefix("refs/remotes/")?.split_once('/')?.1.to_string()));
-        return Some(vec![push.or_else(current)]);
+        return Some(push.or_else(current).into_iter().collect());
     }
-    Some(refspecs.iter().map(|spec| {
+    Some(refspecs.iter().filter_map(|spec| {
         let destination = spec.rsplit_once(':').map_or(*spec, |(_, dst)| dst).trim_start_matches('+');
         match destination {
             "HEAD" | "@" => current(),
@@ -429,7 +436,7 @@ pub(crate) fn shell_refusal(cas_dir: &Path, cwd: &Path, invocations: &[(String, 
         }
         let pushed = if name == "git" { push_destinations(&cwd, &words) } else { None };
         let hit = holds.iter().find(|hold| match (name.as_str(), words.as_slice()) {
-            ("git", _) => pushed.iter().flatten().any(|branch| branch.as_deref().is_none_or(|branch| branch == hold.branch)),
+            ("git", _) => pushed.iter().flatten().any(|branch| *branch == hold.branch),
             ("gh", ["run", "rerun", rest @ ..]) => {
                 rest.iter().any(|word| word.parse::<u64>().is_ok_and(|id| hold.run_ids.contains(&id)))
             }

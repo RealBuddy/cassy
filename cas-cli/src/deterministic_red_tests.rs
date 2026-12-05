@@ -139,6 +139,7 @@ fn identical_consecutive_red_runs_hold_the_branch_until_a_touching_fix_lands() {
     // cas-5d47: the destination Git resolves, not the words typed. The
     // checkout is on the held branch, so a bare push goes there.
     assert_eq!(shell(repo, "git push origin"), ["G-179"]);
+    assert_eq!(shell(repo, "git push --all origin"), ["G-179"]);
     assert_eq!(shell(Path::new("/"), format!("git -C {} push", repo.display()).as_str()), ["G-179"]);
     assert_eq!(codes(merge_admission(&root, repo, BRANCH, "unrelated", Some("cas-other")).err()), ["G-179"]);
 
