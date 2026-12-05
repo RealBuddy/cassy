@@ -5100,6 +5100,7 @@ journeys:
   - commander_dependencies
   owners:
   - hub-web/src/scheme.ts
+  - hub-web/src/theme-bootstrap.js
   - hub-web/src/appearanceFonts.ts
   - hub-web/src/cloud-brand.ts
   - hub-web/scripts/generate-tokens.mjs
