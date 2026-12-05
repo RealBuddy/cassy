@@ -205,23 +205,20 @@ pub(crate) fn review_content(core: &CasCore, req: &VerificationAddRequest) -> Re
     Ok(authored_content)
 }
 
-/// Production source only: tests, fixtures, docs, ledgers and generated output
-/// are not defects a follow-up task can fix in shipped behavior.
 fn is_production_source(file: &str) -> bool {
+    let test_word = |part: &str| part
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "test" | "tests" | "spec" | "fixture" | "fixtures"));
     let path = file.trim().to_ascii_lowercase();
     let mut parts = path.rsplit('/');
     let Some((stem, ext)) = parts.next().and_then(|name| name.rsplit_once('.')) else {
         return false;
     };
     matches!(ext, "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "sh" | "go")
-        && !stem
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| matches!(word, "test" | "tests" | "spec" | "fixture" | "fixtures"))
-        && !parts.any(|dir| matches!(dir, "tests" | "test" | "fixtures" | "e2e" | "docs" | "dist" | "node_modules"))
+        && !test_word(stem)
+        && !parts.any(|dir| test_word(dir) || matches!(dir, "e2e" | "docs" | "dist" | "node_modules"))
 }
 
-/// Only a correctness, edge-case or validation finding in production source
-/// earns a follow-up task; every other finding stays in the verdict text.
 fn files_followup(issue: &VerificationIssue) -> bool {
     let category = issue.category.trim().to_ascii_lowercase().replace('-', "_");
     matches!(category.as_str(), "correctness" | "missing_edge_case" | "missing_validation")
@@ -245,7 +242,6 @@ impl CasCore {
             }
         }
         if findings.is_empty() { return Ok(()); }
-        // The most urgent finding sets the task's triage labels and priority.
         let main = crate::finding_triage::main_journeys_for_task(&self.cas_root, source);
         let lead = findings.values().min_by_key(|issue| {
             issue.triage.priority(issue.triage.journey.as_ref().is_some_and(|id| main.contains(id))).0
@@ -1939,7 +1935,6 @@ mod lifecycle_friction_tests {
             assert!(followups[0].assignee.is_none());
             let saved: Vec<serde_json::Value> = followups[0].description.lines()
                 .filter_map(|line| serde_json::from_str(line).ok()).collect();
-            // The fixture-fidelity finding is a nit at every impact: it stays in the verdict.
             assert_eq!(saved.len(), 1, "{impact}");
             assert!(saved.iter().all(|issue| issue["impact"] == "improvement"));
             assert!(tasks.iter().all(|row| !row.id.contains("-finding-")), "{impact}");
@@ -1954,13 +1949,14 @@ mod lifecycle_friction_tests {
             {"file":"src/view.rs", "category":"todo_comment", "problem":"Comment narrates the code", "severity":"warning", "impact":"improvement"},
             {"file":"docs/guide.md", "category":"correctness", "problem":"Doc names a stale flag", "severity":"blocking", "impact":"correctness"},
             {"file":"src/view.rs", "category":"missing_edge_case", "problem":"Empty input panics", "severity":"blocking", "impact":"correctness"},
+            {"file":"src/hooks/handlers_tests/basic.rs", "category":"correctness", "problem":"Test helper skips a case", "severity":"blocking", "impact":"correctness"},
         ]);
         let request = serde_json::json!({"task_id":task.id, "dispatch_id":dispatch.id,
             "status":"rejected", "summary":"Review finding", "issues":serde_json::to_string(&findings).unwrap()});
         core.cas_verification_add(Parameters(serde_json::from_value(request).unwrap())).await.unwrap();
         let verdict = cas_store::get_verification_for_dispatch(&core.cas_root, &dispatch.id).unwrap().unwrap();
         assert_eq!(verdict.status, VerificationStatus::Approved);
-        assert_eq!(verdict.issues.len(), 3);
+        assert_eq!(verdict.issues.len(), 4);
         let store = core.open_task_store().unwrap();
         let followups: Vec<_> = store.list(None).unwrap().into_iter().filter(|row| row.id != task.id).collect();
         assert_eq!(followups.len(), 1);
@@ -1980,7 +1976,7 @@ mod lifecycle_friction_tests {
         assert!(files("cas-cli/src/mcp/latest.rs", "missing_validation"));
         assert!(files("hub-web/src/view.ts", "Missing-Edge-Case"));
         for file in ["docs/guide.md", "cas-cli/tests/view.rs", "cas-cli/src/qa_batch/production_tests.rs",
-            "scripts/test-policy.py", "hub-web/e2e/flow.journey.ts", "[REDACTED_PATH]", ".github/workflows/ci.yml"] {
+            "scripts/test-policy.py", "hub-web/e2e/flow.journey.ts", "cas-cli/src/hooks/handlers/handlers_tests/basic.rs", "web/src/__tests__/view.ts", "[REDACTED_PATH]", ".github/workflows/ci.yml"] {
             assert!(!files(file, "correctness"), "{file}");
         }
         assert!(!files("src/view.rs", "readability"));
