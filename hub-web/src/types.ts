@@ -84,6 +84,8 @@ export interface HubSession {
   mcp_loaded_at?: string;
   /** The Cassy binary installed on this supervisor's machine. */
   installed_version?: string;
+  /** When that binary was put in place: the start of an update's settling window (cas-b01a). */
+  installed_at?: string;
   mcp_reload_needed?: boolean;
   supervisor_build?: SupervisorBuildBadge;
   /** The project crown as this session's machine last saw it; older hubs omit it. */
