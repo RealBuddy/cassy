@@ -21,7 +21,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 LEDGER = "cas-cli/src/builtins/reference-history.json"
-SCRIPTS = ("gen-builtin-reference-history.sh", "regenerate-generated-artifacts.sh", "cas-merge-drivers.py")
+SCRIPTS = ("cas-mktemp.sh", "gen-builtin-reference-history.sh", "regenerate-generated-artifacts.sh", "cas-merge-drivers.py")
 
 
 class ReferenceHistoryMergeTests(unittest.TestCase):

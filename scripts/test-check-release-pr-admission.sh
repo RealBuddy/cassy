@@ -59,8 +59,11 @@ release_head() {
     "$@"
     commit release
 }
-version_bump() { mkdir -p changelog.d; sed -i 's/^version = "1.0.0"/version = "1.0.1"/' cas-cli/Cargo.toml; printf 'entry\n' >changelog.d/cas-1.md; }
-dependency_bump() { sed -i 's/^serde = "1"/serde = "2"/' cas-cli/Cargo.toml; }
+edit_manifest() {
+    sed "$1" cas-cli/Cargo.toml >cas-cli/Cargo.toml.new && mv cas-cli/Cargo.toml.new cas-cli/Cargo.toml
+}
+version_bump() { mkdir -p changelog.d; edit_manifest 's/^version = "1.0.0"/version = "1.0.1"/'; printf 'entry\n' >changelog.d/cas-1.md; }
+dependency_bump() { edit_manifest 's/^serde = "1"/serde = "2"/'; }
 code_edit() { printf 'sneaky\n' >cas-cli/src/a.rs; version_bump; }
 
 # check <name> <expected rc> <expected text in output> <base> <head> [env...]

@@ -2,6 +2,11 @@
 # Linux-only fixture: GNU tools, mount tables and /proc are the tested runner contracts.
 set -euo pipefail
 
+if [[ "$(uname -s)" != Linux ]]; then
+    printf 'SKIP runner cache pruning: Linux mount and /proc contracts\n'
+    exit 0
+fi
+
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/cas-mktemp.sh"
 pruner="$script_dir/prune-cassy-actions-cache.sh"
