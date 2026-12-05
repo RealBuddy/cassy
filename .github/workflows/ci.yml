@@ -204,7 +204,6 @@ jobs:
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           ROUTE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-          VERSION_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
         run: |
           route="$RUNNER_TEMP/mac-ci-route.sh"
           if git show "$ROUTE_BASE_SHA:scripts/mac-ci-route.sh" > "$route"; then
@@ -914,6 +913,11 @@ jobs:
       issues: read
       actions: read
     runs-on: ${{ needs.ci-diff.outputs.mac-runner == 'true' && fromJSON('["self-hosted","macOS","ARM64","cas-mac-runner"]') || 'ubuntu-latest' }}
+    concurrency:
+      group: >-
+        ${{ needs.ci-diff.outputs.mac-runner == 'true' && 'mac-release-and-journeys'
+        || format('hosted-journeys-{0}-{1}', github.run_id, matrix.shard) }}
+      queue: max
     timeout-minutes: 15
     strategy:
       # cas-e722: in the queue a red shard cancels its sibling, so the

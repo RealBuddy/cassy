@@ -4,3 +4,7 @@ self-hosted-runner:
     - cas-mac-release
     - cas-mac-runner
     - cas-ci-32core
+paths:
+  .github/workflows/{ci,release-prebuild}.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'

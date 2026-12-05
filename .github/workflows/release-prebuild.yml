@@ -350,8 +350,6 @@ jobs:
     steps:
       - run: echo "Mac release runner is online"
 
-  # Starting it at enqueue overlaps the slowest release build with the
-  # merge-queue tests.
   build-macos:
     name: Prebuild macOS ARM64
     needs: [pending-release, macos-route]
@@ -366,7 +364,10 @@ jobs:
     # job is the macOS compile on main.
     runs-on: ${{ fromJSON(needs.macos-route.outputs.runner) }}
     concurrency:
-      group: release-deps-macos-${{ github.event_name == 'push' && inputs.platform == '' && 'seed-main' || github.run_id }}
+      group: >-
+        ${{ needs.macos-route.outputs.mode == 'self-hosted' && 'mac-release-and-journeys'
+        || format('release-deps-macos-{0}', github.event_name == 'push' && inputs.platform == '' && 'seed-main' || github.run_id) }}
+      queue: max
       cancel-in-progress: false
     env:
       DEVELOPER_DIR: ${{ needs.macos-route.outputs.mode == 'self-hosted' && '/Applications/Xcode-26.3.0.app/Contents/Developer' || '/Applications/Xcode_26.3.app/Contents/Developer' }}
