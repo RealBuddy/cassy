@@ -7,6 +7,7 @@ import {
   type TranscriptRow,
   type TranscriptTheme,
 } from "./transcript";
+import { scrollRegion, type ScrollRegion } from "./scroll-region";
 
 /**
  * The pane's rows, as the transcript needs to see them. Implemented by the Raw
@@ -24,13 +25,18 @@ export interface TranscriptSource {
 /** Rows paged in when the reader reaches the top of the current screen. */
 const SCROLLBACK_PAGE_ROWS = 5;
 
+/** Box drawing encodes spatial relationships, so those rows keep their columns. */
+const isDiagram = (line: TranscriptLine): boolean => /[\u2500-\u257f]/u.test(line.text);
+
 export class TranscriptView {
   readonly element: HTMLElement;
 
   private readonly lines: HTMLElement;
   private readonly jump: HTMLButtonElement;
   private readonly source: TranscriptSource;
-  private readonly keys: string[] = [];
+  private readonly keys = new WeakMap<Element, string>();
+  private readonly regions = new WeakMap<Element, ScrollRegion>();
+  private readonly scroll: ScrollRegion;
   private following = true;
   private disposed = false;
 
@@ -41,7 +47,6 @@ export class TranscriptView {
     // A transcript is a log, not a live region that re-reads itself: screen
     // readers get the role without being interrupted on every streamed frame.
     this.element.setAttribute("role", "log");
-    this.element.tabIndex = 0;
     this.lines = document.createElement("div");
     this.lines.className = "transcript-lines";
     this.jump = document.createElement("button");
@@ -52,6 +57,8 @@ export class TranscriptView {
     this.jump.onclick = () => this.jumpToLatest();
     this.element.append(this.lines, this.jump);
     this.element.addEventListener("scroll", this.onScroll, { passive: true });
+    // The caller names the log; the transcript is a Tab stop only while it scrolls.
+    this.scroll = scrollRegion(this.element);
   }
 
   /** Re-reads the grid and repaints the lines whose content actually changed. */
@@ -62,53 +69,91 @@ export class TranscriptView {
     if (this.following) this.pinTail();
   }
 
+  /**
+   * Consecutive box-drawing lines share one scroll well and one Tab stop; every
+   * other line is a paragraph of the log. A node whose key is unchanged is kept,
+   * so a streaming repaint leaves the reader's selection and scroll alone.
+   */
   private renderLines(lines: readonly TranscriptLine[]): void {
-    const document = this.element.ownerDocument;
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index]!;
-      const key = transcriptLineKey(line);
-      const existing = this.lines.children[index] as HTMLElement | undefined;
-      if (existing && this.keys[index] === key) continue;
-      const node = existing ?? document.createElement("p");
-      node.className = line.blank ? "transcript-line blank" : "transcript-line";
-      // Box drawing encodes spatial relationships. Preserve those rows in a
-      // local scroll well; ordinary output keeps the reading column's wrap.
-      const diagram = /[\u2500-\u257f]/u.test(line.text);
-      node.classList.toggle("transcript-line--diagram", diagram);
-      if (diagram) {
-        node.tabIndex = 0;
-        node.setAttribute("aria-label", "Terminal diagram; scroll horizontally to read");
-      } else {
-        node.removeAttribute("tabindex");
-        node.removeAttribute("aria-label");
+    const blocks: TranscriptLine[][] = [];
+    for (const line of lines) {
+      const last = blocks[blocks.length - 1];
+      if (last && isDiagram(last[0]!) && isDiagram(line)) last.push(line);
+      else blocks.push([line]);
+    }
+    blocks.forEach((block, index) => {
+      if (!isDiagram(block[0]!)) {
+        this.paintLine(this.lines, index, block[0]!, false);
+        return;
       }
-      // The hanging indent is the whole point of the reflow: a wrapped
-      // continuation stays inside its own gutter instead of restarting at
-      // column 0 the way the squeezed grid did.
-      node.style.paddingLeft = !diagram && line.indent > 0 ? `${line.indent}ch` : "";
-      node.style.textIndent = !diagram && line.indent > 0 ? `-${line.indent}ch` : "";
-      node.replaceChildren(...line.segments.map((segment) => {
-        const span = document.createElement("span");
-        span.textContent = segment.text;
-        span.style.color = `rgb(${segment.foreground.r}, ${segment.foreground.g}, ${segment.foreground.b})`;
-        if (segment.background) {
-          span.style.backgroundColor = `rgb(${segment.background.r}, ${segment.background.g}, ${segment.background.b})`;
-        }
-        if (segment.bold) span.style.fontWeight = "600";
-        if (segment.italic) span.style.fontStyle = "italic";
-        const decoration = [segment.underline ? "underline" : "", segment.strikethrough ? "line-through" : ""]
-          .filter(Boolean)
-          .join(" ");
-        if (decoration) span.style.textDecoration = decoration;
-        return span;
-      }));
-      if (!existing) this.lines.append(node);
-      this.keys[index] = key;
+      const existing = this.lines.children[index] as HTMLElement | undefined;
+      const well = existing?.classList.contains("transcript-diagram") ? existing : this.newWell(existing);
+      block.forEach((line, row) => this.paintLine(well, row, line, true));
+      this.trim(well, block.length);
+    });
+    this.trim(this.lines, blocks.length);
+  }
+
+  /** A scroll well in the place of `existing`: one Tab stop for the diagram, named for what it is. */
+  private newWell(existing: HTMLElement | undefined): HTMLElement {
+    const well = this.element.ownerDocument.createElement("div");
+    well.className = "transcript-diagram";
+    this.regions.set(well, scrollRegion(well, { role: "region", name: "Terminal diagram" }));
+    this.place(this.lines, existing, well);
+    return well;
+  }
+
+  /** Paint `line` as the child of `parent` at `index`, reusing the node when it already shows it. */
+  private paintLine(parent: HTMLElement, index: number, line: TranscriptLine, diagram: boolean): void {
+    const document = this.element.ownerDocument;
+    const existing = parent.children[index] as HTMLElement | undefined;
+    const key = transcriptLineKey(line);
+    if (existing && this.keys.get(existing) === key) return;
+    const node = existing?.tagName === "P" ? existing : document.createElement("p");
+    node.className = ["transcript-line", line.blank ? "blank" : "", diagram ? "transcript-line--diagram" : ""].filter(Boolean).join(" ");
+    // The hanging indent is the whole point of the reflow: a wrapped
+    // continuation stays inside its own gutter instead of restarting at
+    // column 0 the way the squeezed grid did.
+    node.style.paddingLeft = !diagram && line.indent > 0 ? `${line.indent}ch` : "";
+    node.style.textIndent = !diagram && line.indent > 0 ? `-${line.indent}ch` : "";
+    node.replaceChildren(...line.segments.map((segment) => {
+      const span = document.createElement("span");
+      span.textContent = segment.text;
+      span.style.color = `rgb(${segment.foreground.r}, ${segment.foreground.g}, ${segment.foreground.b})`;
+      if (segment.background) {
+        span.style.backgroundColor = `rgb(${segment.background.r}, ${segment.background.g}, ${segment.background.b})`;
+      }
+      if (segment.bold) span.style.fontWeight = "600";
+      if (segment.italic) span.style.fontStyle = "italic";
+      const decoration = [segment.underline ? "underline" : "", segment.strikethrough ? "line-through" : ""]
+        .filter(Boolean)
+        .join(" ");
+      if (decoration) span.style.textDecoration = decoration;
+      return span;
+    }));
+    this.keys.set(node, key);
+    this.place(parent, existing, node);
+  }
+
+  /** Put `node` where `existing` was, or last when there was nothing there. */
+  private place(parent: HTMLElement, existing: HTMLElement | undefined, node: HTMLElement): void {
+    if (!existing) parent.append(node);
+    else if (existing !== node) {
+      this.release(existing);
+      existing.replaceWith(node);
     }
-    while (this.lines.children.length > lines.length) {
-      this.lines.lastElementChild?.remove();
-      this.keys.pop();
+  }
+
+  private trim(parent: HTMLElement, count: number): void {
+    while (parent.children.length > count) {
+      this.release(parent.lastElementChild!);
+      parent.lastElementChild!.remove();
     }
+  }
+
+  private release(node: Element): void {
+    this.regions.get(node)?.dispose();
+    this.regions.delete(node);
   }
 
   private pinTail(): void {
@@ -152,6 +197,8 @@ export class TranscriptView {
   dispose(): void {
     this.disposed = true;
     this.element.removeEventListener("scroll", this.onScroll);
+    this.scroll.dispose();
+    this.trim(this.lines, 0);
     this.element.remove();
   }
 }

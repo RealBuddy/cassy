@@ -245,16 +245,22 @@ main {
 
 .transcript-line.blank { min-height: .6em; }
 
-.transcript-line--diagram {
+/* Consecutive box-drawing lines share this one scroll well and one Tab stop. */
+.transcript-diagram {
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
-  white-space: pre;
-  overflow-wrap: normal;
   scrollbar-width: thin;
 }
 
-.transcript-line--diagram:focus-visible {
+.transcript-diagram:focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: calc(-1 * var(--focus-ring-width));
+}
+
+.transcript-line--diagram {
+  white-space: pre;
+  overflow-wrap: normal;
 }
 
 .transcript-jump {
@@ -1719,7 +1725,7 @@ dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
 @media print {
   html, body, #app { height: auto; overflow: visible; }
 
-  .conversation-stage, .transcript, .transcript-line, .attention-detail, .connection-log, .connection-log pre, .pair-details { height: auto; max-height: none; overflow: visible; }
+  .conversation-stage, .transcript, .transcript-diagram, .transcript-line, .attention-detail, .connection-log, .connection-log pre, .pair-details { height: auto; max-height: none; overflow: visible; }
 
   .transcript-line, .connection-log pre, .attention-payload pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 

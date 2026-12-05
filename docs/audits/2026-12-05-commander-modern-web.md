@@ -163,6 +163,8 @@ One helper for scrollable boxes: focusable only while it overflows, with a role 
 
 - **Retires (5):** A11Y-31, A11Y-33, A11Y-34, A11Y-35, A11Y-36
 
+Outcome (December 5, 2026, cas-a595): `hub-web/src/scroll-region.ts` (`scrollRegion`) is the one helper. A box it manages is a Tab stop (`tabindex="0"`) only while its content overflows, and carries its role and name only then; a box that fits keeps `tabindex="-1"`, so a repaint can still hand it focus back. A change to the box or its content re-measures it. Closed by it: A11Y-31 (consecutive box-drawing lines in Raw output share one `transcript-diagram` well named "Terminal diagram", so a 20-row diagram is one stop, and the lines inside carry no label), A11Y-33 (the thread is a `region` named "Conversation with <supervisor>" while it scrolls), A11Y-34 (a code frame's `.code-frame-content` and its `pre` are each a region named for the filename while they scroll; the content box is covered too because its 18rem cap is what scrolls a tall block), A11Y-35 and A11Y-36 (an opened detail is a region named for its file or its row while it scrolls). The evidence-table scroller moved onto the helper as well. A11Y-32 (the diagram line's `aria-label` on a paragraph) is gone with A11Y-31, since the paragraphs are no longer labelled; mechanism 4 has nothing left to do for it. Left as is: the Raw output log itself is named by its owner (`aria-label="Raw output"` in `main.ts`), so the helper manages only its Tab stop, and the image viewer's canvas, which pans and zooms rather than scrolls.
+
 ### 10. One shared tabs primitive
 
 One tablist module: arrows move focus, Enter, Space or click selects, each panel keeps its own selection, one selected-tab style with the forced-colors rule.
