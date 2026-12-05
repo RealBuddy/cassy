@@ -3523,9 +3523,9 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .project-card .conversation-avatar .supervisor-state { width: 8px; height: 8px; border-width: 1px; }
 .project-card .conversation-who { flex-wrap: nowrap; gap: var(--space-1); min-width: 0; overflow: hidden; white-space: nowrap; font: var(--weight-regular) var(--fs-meta)/1.35 var(--font-ui); }
 .conversation-role { flex: none; color: var(--ink); font-weight: var(--weight-medium); }
-/* cas-d898: in a narrow card the row's word and an unused Most recent slot give way; the supervisor name keeps its width and ellipsizes only when it alone exceeds the line (less its two gaps). */
+/* cas-d898: in a narrow card an unused Most recent slot gives way first, then the row's word; the supervisor name keeps its width and ellipsizes only when it alone exceeds the line (less its two gaps). */
 .project-card .conversation-role { max-width: calc(100% - var(--space-2)); overflow: hidden; text-overflow: ellipsis; }
-.project-card .conversation-session-slot[aria-hidden="true"] { flex: 0 1000 auto; min-width: 0; overflow: hidden; }
+.project-card .conversation-session-slot[aria-hidden="true"] { flex: 0 10000000 auto; min-width: 0; overflow: hidden; }
 /* The row's one quiet word: its build during an update, or a waiting ask. */
 .conversation-word { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-mid); font-size: var(--fs-xs); }
 .conversation-word.ask { color: var(--warn-text); }
@@ -3547,8 +3547,6 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .project-card-crown-machine, .team-crown-machine { flex: none; }
 .project-card-crown-machine::before, .team-crown-machine::before { content: "· "; }
 .team-head .team-crown { flex-basis: 100%; margin-top: var(--space-1); }
-/* A crowned or bestowable line is short: its unused Most recent slot gives way before the machine name. */
-.project-card .conversation-row.bestowable .conversation-session-slot[aria-hidden="true"], .project-card .conversation-who:has(> .project-crown) > .conversation-session-slot[aria-hidden="true"] { flex-shrink: 10000000; }
 /* A silent holder reads "name, crown, machine, passes in N min": on one line where it fits, else the countdown wraps under the name inside the avatar's height. The separator sits left of the clip edge at a line start, so a wrapped countdown starts clean. */
 .project-card .conversation-who:has(> .crown-countdown:not([data-crown-state="quiet"])) { flex-wrap: wrap; row-gap: 0; margin-left: -7px; clip-path: inset(0 0 0 5px); }
 .project-card .conversation-who:has(> .crown-countdown:not([data-crown-state="quiet"])) > .conversation-role { margin-left: 7px; }
