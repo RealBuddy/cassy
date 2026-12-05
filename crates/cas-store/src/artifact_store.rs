@@ -71,6 +71,13 @@ pub const ARTIFACT_REVOCATION_SCHEMA_STATEMENTS: &[&str] = &[
     )",
 ];
 
+pub const ARTIFACT_PREVIEW_SOURCE_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS artifact_preview_sources (
+        artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+        task_relative_path TEXT NOT NULL
+    )",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactRevocation {
     pub artifact_id: String,
@@ -178,12 +185,23 @@ impl SqliteArtifactStore {
         for statement in ARTIFACT_REVOCATION_SCHEMA_STATEMENTS {
             conn.execute(statement, [])?;
         }
+        for statement in ARTIFACT_PREVIEW_SOURCE_SCHEMA {
+            conn.execute(statement, [])?;
+        }
         Ok(())
     }
 
     /// Record a hashed local file. The row lands as `local`; nothing about
     /// Cloud has happened yet.
     pub fn record_local(&self, artifact: &NewArtifact) -> Result<PublishedArtifact> {
+        self.record_local_with_preview(artifact, None)
+    }
+
+    pub fn record_local_with_preview(
+        &self,
+        artifact: &NewArtifact,
+        task_relative_path: Option<&str>,
+    ) -> Result<PublishedArtifact> {
         if artifact.id.trim().is_empty() {
             return Err(StoreError::Parse(
                 "an artifact record requires an id".to_string(),
@@ -212,8 +230,9 @@ impl SqliteArtifactStore {
         }
 
         let created_at = Utc::now().to_rfc3339();
-        let conn = crate::shared_db::lock_connection_recovering(&self.conn)?;
-        conn.execute(
+        let mut conn = crate::shared_db::lock_connection_recovering(&self.conn)?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO artifacts
                  (id, task_id, name, mime, size_bytes, sha256, cloud_artifact_id,
                   status, cloud_url, slack_permalink, created_at)
@@ -228,6 +247,13 @@ impl SqliteArtifactStore {
                 created_at,
             ],
         )?;
+        if let Some(path) = task_relative_path {
+            tx.execute(
+                "INSERT INTO artifact_preview_sources (artifact_id, task_relative_path) VALUES (?1, ?2)",
+                params![artifact.id, path],
+            )?;
+        }
+        tx.commit()?;
 
         Ok(PublishedArtifact {
             id: artifact.id.clone(),
@@ -340,6 +366,15 @@ impl SqliteArtifactStore {
             artifact.revocation = revocation_with_conn(&conn, id)?;
         }
         Ok(row)
+    }
+
+    pub fn preview_source(&self, id: &str) -> Result<Option<String>> {
+        let conn = crate::shared_db::lock_connection_recovering(&self.conn)?;
+        Ok(conn.query_row(
+            "SELECT task_relative_path FROM artifact_preview_sources WHERE artifact_id = ?1",
+            [id],
+            |row| row.get(0),
+        ).optional()?)
     }
 
     /// Newest first, so `cas artifact list` leads with what was just published.
