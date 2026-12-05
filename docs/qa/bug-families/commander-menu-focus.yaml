@@ -1,4 +1,0 @@
-title: Commander menus move keyboard focus, dismiss and return it to the opener
-tasks: [cas-4cfb5]
-journeys: [HUB-J3, HUB-J9, HUB-J13, HUB-J17, HUB-J21, HUB-J27]
-invariants: [HUB-J3-GOAL, HUB-J9-GOAL, HUB-J13-GOAL, HUB-J17-GOAL, HUB-J17-FOCUS-CHOICES, HUB-J21-GOAL, HUB-J27-GOAL]
