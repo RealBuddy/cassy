@@ -467,26 +467,27 @@ Stopped-session draft regression (cas-45b8): type in two conversations, leave on
 
 #### Steps
 
-1. A paired controller enables launch from Commander — "+ New session" (named by its goal before the permission too) opens the sheet's grant view, which names the machine, confirms "Start new sessions", and opens the launch form without a new pairing
-2. The granted scope stays available — after reload "New session" opens the launch form instead of the grant view
-3. A running project attaches instead of starting again — Attach opens the existing session's conversation
-4. A launch refused by the machine says why — the machine's refusal (here, the CLI isn't logged in) is a plain heading and the next step, with the machine's own message behind a disclosure; Back keeps the choices
-5. Browse a launch folder and start a repository in it — folders open, only repository roots are selectable, and Start lands in the new session
-6. A long machine name fits the phone consent — the full name wraps in the grant button and confirmation; Close stays visible and the page does not scroll sideways
+1. A paired controller enables launch from Commander — "+ New session" (named by its goal before the permission too) opens the sheet with its machine line asking for the permission; one Allow, named for the machine, loads its projects without a new pairing
+2. The granted scope stays available — after reload "New session" opens on the project step with no permission ask
+3. A running project attaches instead of starting again — it has no radio; its Open button opens the existing session's conversation and nothing is started
+4. A launch refused by the machine stays on the step that caused it, with a button — the refusal (here, the account is signed out) shows on the supervisor step, the rail marks that step, focus lands on its first button, and no command is shown; Back keeps the chosen project
+5. Browse a launch folder and start a repository in it — Browse folders keeps the chosen project, folders open, only repository roots are selectable, and Start lands in the new session
+6. A long machine name fits the phone consent — the full name wraps in the Allow button; Cancel stays visible and the page does not scroll sideways
 
 #### Expected experience
 
-- One obvious New session action on the "Conversations" heading's row (Pair a machine sits with the appearance control above), and in the command palette; a paired controller can allow it on the chosen machine while a read-only device sees invitation instructions.
+- One obvious New session action on the "Conversations" heading's row (Pair a machine sits with the appearance control above), and in the command palette; a paired controller can allow it on the chosen machine while a read-only device is offered Pair again.
 - Nothing is started twice: a running project attaches.
-- A refusal names what to fix on which machine; it never reads as a lost pairing.
+- Project, then Start: two presses start with the defaults. Next is only for changing the supervisor, account or workers.
+- A refusal names what to fix on which machine, on the step that caused it, with a button; it never reads as a lost pairing and never shows a command.
 
 #### Edge paths
 
-- The hub refuses the scope at start (403): the sheet switches to the grant path.
+- The hub refuses the scope at start (403): the machine line asks for the permission again.
 - A read-only pairing cannot self-grant session launch; it needs a control invitation.
-- Keyboard focus moves from Allow to Confirm to the project search after grant, and a very long machine label stays readable on a phone.
+- Keyboard focus moves from Allow to the project filter after grant, and a very long machine label stays readable on a phone.
 - The session does not come up within 90 s: the sheet says it was started and may still be starting.
-- A machine without launch folders hides Browse.
+- A machine without launch folders hides Browse folders.
 - A machine hub starts the chosen project's supervisor, observes its first message and answers one reply (the separate real-hub part). Foreign CAS_ROOT isolation has its own Rust hardening regression.
 - A named-profile startup brief written to Teams before pane readiness retries its wake once ready, submits once and leaves one Teams body (the real queue/PTY regression for cas-dd2e).
 - The machine can't list a CLI's accounts: the step says so with Try again, and the launch uses the machine's default account.
