@@ -21,8 +21,6 @@ use serde::{Deserialize, Serialize};
 const DIR: &str = "factory-tools-ready";
 const MAX_FRONTS: usize = 32;
 
-/// How long a launch may await its first listing before its wakes are released.
-/// A client that lists lazily or never would otherwise stay gated indefinitely.
 pub(crate) const LISTING_DEADLINE: Duration = Duration::from_secs(300);
 
 /// Request ids the stable front uses for its own catalog probe, which runs before
@@ -191,7 +189,6 @@ pub(crate) fn await_listing(cas_root: &Path, session: &str, worker: &str) {
 
 const AWAITING: &str = "awaiting";
 
-/// A launch still awaiting its first listing after `LISTING_DEADLINE`.
 fn listing_overdue(path: &Path) -> bool {
     let Ok(file) = File::open(path) else { return false };
     let age = file.metadata().and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok());
@@ -203,7 +200,6 @@ fn listing_overdue(path: &Path) -> bool {
 /// Whether the worker's current MCP server has listed its tools. An awaiting
 /// record, or one left by a server that has since exited, does not count; no
 /// record at all is a worker this daemon did not launch, whose tools are listed.
-/// A launch that listed nothing within `LISTING_DEADLINE` counts as listed.
 pub(crate) fn tools_listed(cas_root: &Path, session: &str, worker: &str, pid_alive: impl Fn(u32) -> bool) -> bool {
     let Some(path) = marker(cas_root, session, worker) else { return true };
     if listing_overdue(&path) {
