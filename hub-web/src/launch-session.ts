@@ -738,12 +738,10 @@ export class LaunchSheet {
     if (!target) return;
     this.selection = { target, name: input.dataset.launchName ?? input.value, path: input.dataset.launchPath ?? "" };
     for (const other of this.dialog!.querySelectorAll<HTMLInputElement>(`input[name="${input.name === "launch-project" ? "launch-folder" : "launch-project"}"]`)) other.checked = false;
-    // The recommended account is per project, so an earlier hand-picked one no longer stands.
     this.accounts = {};
     this.clearProjectMissing();
     this.clearRefusal(1);
     this.renderNotes();
-    // An account the machine just refused stays out: another project doesn't sign it in.
     if (this.machineId) void this.loadProfiles(this.machineId, true);
   }
 
@@ -868,7 +866,7 @@ export class LaunchSheet {
     const { projects, browse_roots: roots } = this.catalog.data;
     const shown = filterProjects(projects, this.query);
     const selected = this.selection?.target.kind === "project" ? this.selection.target.id : undefined;
-    this.fill(list, !projects.length ? empty(`No projects on ${this.label()} yet.${roots.length ? "" : " Run Cassy in a project on the machine once and it appears here."}`)
+    this.fill(list, !projects.length ? empty(`No projects on ${this.label()} yet.`)
       : !shown.length ? empty(`No project matches “${this.query}”.`)
       : shown.filter((project) => !project.running_session).map((project) => projectRowMarkup(project, project.id === selected)).join(""));
     // One session per project: a running one is opened, not started again.

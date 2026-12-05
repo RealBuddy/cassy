@@ -184,32 +184,25 @@ test("HUB-J13 recover from a refused launch by browsing a folder", journeyPart, 
     await sheet.getByRole("radio", { name: /old-notes/ }).check();
     // The project's accounts are in before Start, so the launch names the default account.
     await expect(accounts(sheet)).toHaveAttribute("data-state", "list");
-    // The usual path: a project, then Start, without leaving step 1.
     await expect(railStep(sheet, 1)).toHaveAttribute("data-state", "current");
     await footer(sheet, "Start").tap();
-    // The machine refused the account: the sheet moves to the supervisor step and marks it in the rail.
     const note = sheet.locator('[data-launch-note="2"]');
     await expect(note).toBeVisible();
     await expect(railStep(sheet, 2)).toHaveAttribute("data-state", "current");
     await expect(railStep(sheet, 2)).toHaveAttribute("data-warn");
     await expect(machineLine(sheet)).toHaveAttribute("data-state", "ok");
-    // Its buttons act from here: sign the account in, or use another one.
     await expect(note.locator('[data-launch-action="sign-in"]')).toBeFocused();
     await expect(note.locator('[data-launch-action="use-account"]')).toHaveAttribute("data-account", "support@petrastella.io");
-    // The refused account is no longer a choice.
     await expect(sheet.locator('input[name="launch-account"][value="main"]')).toHaveCount(0);
-    // No command to retype anywhere on the sheet, and none of the machine's own message.
     await expect(sheet.locator("code, pre")).toHaveCount(0);
     await expect(sheet).not.toContainText("claude /login");
     expect(hub.launches.at(-1)?.body).toEqual({ target: target("p-old"), supervisor_cli: "claude", profile: "main" });
-    // Going back keeps the project that was chosen.
     await footer(sheet, "Back").tap();
     await expect(sheet.getByRole("radio", { name: /old-notes/ })).toBeChecked();
   });
 
   await journey.stage("Browse a launch folder and start a repository in it", async () => {
     await sheet.getByRole("button", { name: "Browse folders", exact: true }).tap();
-    // Browsing never drops the chosen project (TAB-10): Start is still ready.
     await expect(footer(sheet, "Start")).toBeEnabled();
     await sheet.getByRole("button", { name: /clients/ }).tap();
     await expect(sheet.getByRole("navigation", { name: "Folder", exact: true })).toContainText("clients");
