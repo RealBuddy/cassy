@@ -153,11 +153,12 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
         status=1
         continue
     fi
+    source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh" || exit 1
     printf 'pre-push: running fast rows on %s (base %s)\n' "${local_sha:0:12}" "$base" >&2
     # The gate's guardian removes its scratch tree on exit. Keep each push
     # attempt's complete diagnostics outside that tree, even if the gate exits
     # before it can write a receipt. A later attempt must not overwrite it.
-    if ! mkdir -p "$receipts" || ! attempt_logs="$(mktemp -d "$receipts/$local_sha.logs.XXXXXX")"; then
+    if ! mkdir -p "$receipts" || ! attempt_logs="$(cas_mktemp -d "$receipts/$local_sha.logs.XXXXXX")"; then
         printf 'pre-push: refused: cannot create durable fast-row logs for %s\n' "${local_sha:0:12}" >&2
         status=1
         continue

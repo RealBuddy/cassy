@@ -4,6 +4,7 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 guard="$script_dir/check-portable-x86_64-isa.sh"
 dependency_guard="$script_dir/check-portable-x86_64-dependencies.sh"
 blake3_build_guard="$script_dir/check-blake3-no-avx512-build.sh"
@@ -17,7 +18,7 @@ if ! release_portable_x86_64_linux_cc; then
   exit 2
 fi
 compiler=("${RELEASE_PORTABLE_X86_64_CC[@]}")
-tmpdir="$(mktemp -d)"
+tmpdir="$(cas_mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
 if [[ "$#" -gt 1 ]]; then

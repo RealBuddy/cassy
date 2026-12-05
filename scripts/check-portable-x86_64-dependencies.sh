@@ -3,12 +3,13 @@
 # CAS even when another provider is selected at runtime.
 
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 usage() {
   echo "Usage: scripts/check-portable-x86_64-dependencies.sh [--tree-file <cargo-tree-output>]" >&2
 }
 
-tmpdir="$(mktemp -d)"
+tmpdir="$(cas_mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 tree_file="$tmpdir/cargo-tree.txt"
 

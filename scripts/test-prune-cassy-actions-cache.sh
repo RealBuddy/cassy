@@ -3,9 +3,10 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 pruner="$script_dir/prune-cassy-actions-cache.sh"
 mount_guard="$script_dir/check-cassy-actions-cache-mount.sh"
-fixture_root="$(mktemp -d)"
+fixture_root="$(cas_mktemp -d)"
 trap 'rm -rf "$fixture_root"' EXIT
 
 cache_root="$fixture_root/cache"

@@ -31,6 +31,7 @@ runner_labels=cas-ci-32core,trusted-branches
 registration="${RUNNER_REGISTRATION:-org}"
 light=false
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$repo_root/scripts/cas-mktemp.sh"
 # shellcheck source=scripts/cassy-actions-runner-registration.sh
 source "$repo_root/scripts/cassy-actions-runner-registration.sh"
 pruner_source="$repo_root/scripts/prune-cassy-actions-cache.sh"
@@ -106,7 +107,7 @@ if "$light"; then
         exit 1
     fi
     install -d -o "$runner_user" -g "$runner_user" -m 0750 "$runner_dir"
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(cas_mktemp -d)"
     chmod 0755 "$tmp_dir"
     trap 'gate_exit "$?" "[W-66]"; rm -rf "$tmp_dir"' EXIT
     curl --fail --location --proto '=https' --tlsv1.2 "$runner_url_archive" -o "$tmp_dir/$runner_archive"
@@ -153,7 +154,7 @@ if ! mountpoint -q "$runner_root/cache"; then
 fi
 "$mount_guard_source"
 
-tmp_dir="$(mktemp -d)"
+tmp_dir="$(cas_mktemp -d)"
 chmod 0755 "$tmp_dir"
 trap 'gate_exit "$?" "[W-66]"; rm -rf "$tmp_dir"' EXIT
 curl --fail --location --proto '=https' --tlsv1.2 "$runner_url_archive" -o "$tmp_dir/$runner_archive"

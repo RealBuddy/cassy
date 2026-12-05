@@ -2,8 +2,9 @@
 # Behavioral usage fixtures for the shipped human-assisted repro template.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$repo_root/scripts/cas-mktemp.sh"
 template="$repo_root/cas-cli/src/builtins/skills/cas-diagnosing-bugs/scripts/hitl-loop.template.sh"
-scratch="$(mktemp -d)"
+scratch="$(cas_mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 pass=0
 

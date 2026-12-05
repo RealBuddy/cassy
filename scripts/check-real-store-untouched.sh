@@ -42,6 +42,7 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$REPO_ROOT/scripts/cas-mktemp.sh"
 # shellcheck source=scripts/release-portable.sh
 source "$REPO_ROOT/scripts/release-portable.sh"
 CARGO="${CARGO:-cargo}"
@@ -125,7 +126,7 @@ if ! command -v sqlite3 >/dev/null 2>&1; then
     exit 1
 fi
 
-tmpdir="$(mktemp -d)"
+tmpdir="$(cas_mktemp -d)"
 trap 'rm -rf "${tmpdir}"' EXIT
 
 echo "Protecting ${#present_dbs[@]} real store(s):"

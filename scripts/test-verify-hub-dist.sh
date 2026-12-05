@@ -2,8 +2,9 @@
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$script_dir/cas-mktemp.sh"
 verify_script="$script_dir/verify-hub-dist.sh"
-scratch_dir=$(mktemp -d "${TMPDIR:-/tmp}/verify-dist.XXXXXX")
+scratch_dir=$(cas_mktemp -d "${TMPDIR:-/tmp}/verify-dist.XXXXXX")
 trap 'rm -rf "$scratch_dir"' EXIT
 
 origin_index="$scratch_dir/origin-index.html"

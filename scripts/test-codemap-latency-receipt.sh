@@ -3,8 +3,9 @@
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 receipt="$script_dir/codemap-latency-receipt.sh"
-tmp="$(mktemp -d)"
+tmp="$(cas_mktemp -d)"
 fixture_repo="$tmp/repo"
 named_worktree=""
 named_branch=""

@@ -38,6 +38,8 @@ gate_exit() {
 trap 'gate_exit "$?" "[C-37]"' EXIT
 
 
+gate_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$gate_script_dir/cas-mktemp.sh"
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
@@ -138,7 +140,7 @@ learn() {
         }
     done
     for path in "$failure_log_rel"; do
-        before="$(mktemp)"
+        before="$(cas_mktemp)"
         cp "$path" "$before"
         printf '%s\n' "$entry" >>"$path"
         printf '%s\n' "--- $path"
@@ -284,7 +286,6 @@ cd "$repo_root"
 
 # cas-fed5: portable host helpers (stat device, sha256sum, Cargo bin on PATH),
 # so the gate runs on stock macOS without GNU coreutils shims.
-gate_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/release-portable.sh
 source "$gate_script_dir/release-portable.sh"
 # shellcheck source=scripts/release-test-env.sh
@@ -376,7 +377,7 @@ fi
 export CAS_INIT_TIMEOUT_SECS
 readonly init_timeout_origin
 
-tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/cas-release-gate.XXXXXX")"
+tmp_dir="$(cas_mktemp -d "${TMPDIR:-/tmp}/cas-release-gate.XXXXXX")"
 register_scratch() {
     python3 "$repo_root/scripts/release_scratch.py" --owner-dir "$CAS_RELEASE_GATE_SCRATCH_RUN_DIR" \
         --path "$1" register
@@ -729,7 +730,7 @@ check_scratch_base() {
     }
     parent_writable="${CAS_RELEASE_GATE_PARENT_WRITABLE:-}"
     if [[ -z "$parent_writable" ]]; then
-        probe_file="$(mktemp "$parent/.cas-release-gate-write.XXXXXX" 2>/dev/null || true)"
+        probe_file="$(cas_mktemp "$parent/.cas-release-gate-write.XXXXXX" 2>/dev/null || true)"
         if [[ -n "$probe_file" ]]; then
             rm -f "$probe_file"
             parent_writable=1
@@ -1511,7 +1512,7 @@ check_archive_mode() {
     archive_base="$scratch_base"
     mkdir -p "$(dirname "$archive_base")"
     assert_no_cas_ancestor "$archive_base" || return 1
-    archive_dir="$(mktemp -d "${archive_base}.XXXXXX")"
+    archive_dir="$(cas_mktemp -d "${archive_base}.XXXXXX")"
     register_scratch "$archive_dir" || { rm -rf "$archive_dir"; return 1; }
     archive="$archive_dir/suite.tar.zst"
     remap="$archive_dir/workspace-remap"
@@ -1621,7 +1622,7 @@ check_snapshot_portability() {
     # the default on every host, an uncleaned run would accumulate there for
     # everyone, including once per self-test fixture.
     local deep_root deep_tmp
-    deep_root="$(mktemp -d "${deep_base}.snap.XXXXXX")"
+    deep_root="$(cas_mktemp -d "${deep_base}.snap.XXXXXX")"
     register_scratch "$deep_root" || { rm -rf "$deep_root"; return 1; }
     deep_tmp="$deep_root/$(printf 'deep-temp-path-%.0s' {1..12})"
     mkdir -p "$deep_tmp"
@@ -1823,7 +1824,7 @@ registry_validator() {
             return 0
         fi
     done
-    dir="$(mktemp -d "${TMPDIR:-/tmp}/cas-registry-validator.XXXXXX")" || return 1
+    dir="$(cas_mktemp -d "${TMPDIR:-/tmp}/cas-registry-validator.XXXXXX")" || return 1
     printf 'journey-catalog: installing the released cas validator into %s\n' "$dir" >&2
     CAS_INSTALL_DIR="$dir" CAS_WIRE_PATH=0 bash "${CAS_VALIDATOR_INSTALLER:-scripts/cas-install.sh}" >&2 || return 1
     "$dir/cas" qa journeys --help >/dev/null 2>&1 || return 1

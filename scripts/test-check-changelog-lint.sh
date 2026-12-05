@@ -6,9 +6,10 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 repo_root="$(cd "$script_dir/.." && pwd)"
 check="$script_dir/check-changelog-lint.sh"
-tmp="$(mktemp -d)"
+tmp="$(cas_mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 pass=0

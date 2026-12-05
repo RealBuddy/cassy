@@ -13,8 +13,9 @@ set -euo pipefail
 unset $(git rev-parse --local-env-vars)
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 publish="$script_dir/release-publish.sh"
-tmp="$(mktemp -d)"
+tmp="$(cas_mktemp -d)"
 cleanup() {
     local status=$?
     trap - EXIT

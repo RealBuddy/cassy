@@ -212,6 +212,7 @@ test-scoped-selftest:
 # migration-snapshot suite went stale for five days (cas-66ee). Keep this list
 # exhaustive — if you add a scripts/test-*.sh, wire it into a lane here.
 test-ci-tiers:
+	cd .. && python3 scripts/test-script-mktemp.py
 	cd .. && bash scripts/test-cassy-actions-runner-registration.sh
 	cd .. && bash scripts/test-prune-cassy-actions-cache.sh
 	cd .. && bash scripts/test-cassy-actions-cache-job-lock.sh

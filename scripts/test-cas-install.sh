@@ -7,11 +7,12 @@ set -euo pipefail
 unset GITHUB_TOKEN GH_TOKEN
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 # shellcheck source=scripts/release-portable.sh
 source "$script_dir/release-portable.sh"
 release_portable_define_sha256sum
 installer="$script_dir/cas-install.sh"
-tmpdir="$(mktemp -d)"
+tmpdir="$(cas_mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
 mkdir -p "$tmpdir/bin" "$tmpdir/install" "$tmpdir/archive"

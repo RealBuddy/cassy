@@ -3,8 +3,9 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 classifier="$script_dir/classify-fast-admission.sh"
-tmp="$(mktemp -d)"
+tmp="$(cas_mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 repo="$tmp/repo"

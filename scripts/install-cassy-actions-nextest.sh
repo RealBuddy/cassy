@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 version=0.9.152
 asset="cargo-nextest-$version-x86_64-unknown-linux-gnu"
@@ -7,7 +8,7 @@ release="https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$
 # The downloaded archive and its checksum are kept per version; every run re-checks them
 # before extracting, so a missing or damaged cache entry only costs a download.
 cache="${RUNNER_TOOL_CACHE:-$HOME/.cache}/cassy-nextest/$version"
-destination="$(mktemp -d "${RUNNER_TEMP:?}/nextest.XXXXXX")"
+destination="$(cas_mktemp -d "${RUNNER_TEMP:?}/nextest.XXXXXX")"
 cd "$destination"
 if cp -- "$cache/$asset.tar.gz" "$cache/$asset.sha256" . 2>/dev/null && sha256sum --check --status "$asset.sha256"; then
     echo "Using cached nextest $version from $cache"

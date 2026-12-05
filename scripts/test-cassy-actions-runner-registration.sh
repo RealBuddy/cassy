@@ -2,6 +2,7 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 # shellcheck source=scripts/cassy-actions-runner-registration.sh
 source "$script_dir/cassy-actions-runner-registration.sh"
 
@@ -28,7 +29,7 @@ assert_group_args org --runnergroup cassy-public-trusted
 assert_group_args repo
 printf 'PASS repository runner registration omits the organization-only runner group\n'
 
-fixture="$(mktemp -d)"
+fixture="$(cas_mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 cat >"$fixture/id" <<'EOF'
 #!/usr/bin/env bash

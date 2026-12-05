@@ -4,8 +4,9 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 guard="$script_dir/check-release-migration-snapshots.sh"
-tmpdir="$(mktemp -d)"
+tmpdir="$(cas_mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
 repo="$tmpdir/repo"

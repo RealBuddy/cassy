@@ -87,6 +87,7 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$REPO_ROOT/scripts/cas-mktemp.sh" || exit 1
 CARGO="${CARGO:-cargo}"
 CARGO_CMD="${CARGO_CMD:-nextest run}"
 
@@ -161,11 +162,11 @@ fi
 if [[ -n "${SCOPED_TEST_LOG:-}" ]]; then
     log="${SCOPED_TEST_LOG}"
     : >"${log}"
-    clean_log="$(mktemp)"
+    clean_log="$(cas_mktemp)"
     trap 'rm -f "${clean_log}"' EXIT
 else
-    log="$(mktemp)"
-    clean_log="$(mktemp)"
+    log="$(cas_mktemp)"
+    clean_log="$(cas_mktemp)"
     trap 'rm -f "${log}" "${clean_log}"' EXIT
 fi
 

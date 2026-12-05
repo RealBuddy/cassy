@@ -10,7 +10,8 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-tmpdir="$(mktemp -d)"
+source "$repo_root/scripts/cas-mktemp.sh"
+tmpdir="$(cas_mktemp -d)"
 server_pid=""
 script_pid=""
 

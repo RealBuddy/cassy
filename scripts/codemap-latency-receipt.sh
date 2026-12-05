@@ -7,6 +7,7 @@
 set -uo pipefail
 
 # shellcheck source=scripts/release-portable.sh
+source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release-portable.sh"
 
 usage() {
@@ -140,7 +141,7 @@ validate_budget CODEMAP_DOCS_ONLY_BUDGET_SECONDS "$docs_only_budget" "$canonical
 temp_suffix=XX
 temp_suffix="${temp_suffix}XX"
 temp_suffix="${temp_suffix}XX"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/codemap-latency.${temp_suffix}")" || exit 2
+tmp="$(cas_mktemp -d "${TMPDIR:-/tmp}/codemap-latency.${temp_suffix}")" || exit 2
 probe_worktree=""
 cleanup() {
     if [[ -n "$probe_worktree" ]]; then

@@ -107,7 +107,7 @@ class FastRows(unittest.TestCase):
         self.repo = Path(self.scratch.name) / "repo"
         self.repo.mkdir()
         self.write(".gitignore", "/cargo-called\n")
-        for helper in ("release-gate.sh", "release_scratch.py", "release-portable.sh", "release-test-env.sh", "release-integration-gates.py", "cas-test-targets.py",
+        for helper in ("release-gate.sh", "cas-mktemp.sh", "release_scratch.py", "release-portable.sh", "release-test-env.sh", "release-integration-gates.py", "cas-test-targets.py",
                        "check-workflow-run-interpolation.py", "check-changed-markdown.py", "markdownlint.py",
                        "check-builtin-doc-hygiene.py", "check-design-paths.py", "builtin-doc-hygiene.json",
                        "check-test-env.py", "rust_test_source.py",

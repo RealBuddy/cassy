@@ -10,7 +10,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tmp="$(mktemp -d)"
+source "$script_dir/cas-mktemp.sh"
+tmp="$(cas_mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 pass=0
 fail=0

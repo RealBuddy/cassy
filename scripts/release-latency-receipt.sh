@@ -13,6 +13,7 @@
 # An overrun is evidence, not a reason to strand an already-published release.
 # Missing or incoherent measurements still fail; overruns warn and record false.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 # shellcheck source=scripts/release-portable.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release-portable.sh"
@@ -87,7 +88,7 @@ if [[ -z "$run_dir" ]]; then
     fi
 fi
 
-receipt_output="$(mktemp)"
+receipt_output="$(cas_mktemp)"
 trap 'rm -f "$receipt_output"' EXIT
 
 intervention_count() {
@@ -237,11 +238,11 @@ fi
 
 if [[ -n "$run_dir" && "$start_kind" != tag-push ]]; then
     mkdir -p "$run_dir"
-    main_landed_tmp="$(mktemp "$run_dir/.main.landed.epoch.XXXXXX")"
+    main_landed_tmp="$(cas_mktemp "$run_dir/.main.landed.epoch.XXXXXX")"
     printf '%s\n' "$main_landed_epoch" >"$main_landed_tmp"
     mv "$main_landed_tmp" "$run_dir/main.landed.epoch"
     if [[ -n "$gate_green_epoch" ]]; then
-        gate_green_tmp="$(mktemp "$run_dir/.gate.green.epoch.XXXXXX")"
+        gate_green_tmp="$(cas_mktemp "$run_dir/.gate.green.epoch.XXXXXX")"
         printf '%s\n' "$gate_green_epoch" >"$gate_green_tmp"
         mv "$gate_green_tmp" "$run_dir/gate.green.epoch"
     fi
@@ -332,7 +333,7 @@ python3 "$(dirname "${BASH_SOURCE[0]}")/release-metrics.py" "${run_dir:-}" "$end
 
 if [[ "$persist_receipt" == true && -n "$run_dir" ]]; then
     mkdir -p "$run_dir"
-    receipt_tmp="$(mktemp "$run_dir/.release-latency.receipt.XXXXXX")"
+    receipt_tmp="$(cas_mktemp "$run_dir/.release-latency.receipt.XXXXXX")"
     cat "$receipt_output" >"$receipt_tmp"
     mv "$receipt_tmp" "$run_dir/release-latency.receipt"
 fi

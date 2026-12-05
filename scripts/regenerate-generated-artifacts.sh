@@ -15,6 +15,7 @@
 # stale. A failure prints one summary line first with retained log paths
 # (Cassy's merge warning quotes the first line), then the logs, and exits non-zero.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 old=${1:?pre-merge head}
 new=${2:?merged head}
 
@@ -103,7 +104,7 @@ regenerate_reference_history() {
   done
 }
 
-logs=$(mktemp -d)
+logs=$(cas_mktemp -d)
 steps=(hub-web/dist reference-history)
 failed=()
 failed_steps=()

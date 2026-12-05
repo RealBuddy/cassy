@@ -178,7 +178,7 @@ complete_timer() {
     else
         replacement="Installed on $host $(iso "$installed_at")."
     fi
-    notes="$(mktemp)"
+    notes="$(mktemp "${TMPDIR:-/tmp}/cassy-publish-notes.XXXXXX")"
     REPLACEMENT="$replacement" INSTALLED_AT="$installed_at" perl -pe '
         s/Installed: pending\./$ENV{REPLACEMENT}/;
         s/(<!-- cas-release-timer [^>]*?) -->/$1 installed=$ENV{INSTALLED_AT} -->/;

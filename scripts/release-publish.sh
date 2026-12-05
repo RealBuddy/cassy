@@ -21,6 +21,7 @@
 # Environment: GITHUB_REPOSITORY (owner/repo), GH_BIN (default gh),
 # RELEASE_PUBLISH_NOW (epoch override for tests).
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 version=""
 sha=""
@@ -62,7 +63,7 @@ if "$gh_bin" release view "$tag" --repo "$repo" >/dev/null 2>&1; then
 fi
 
 # 2. Notes: the CHANGELOG section, then the timer.
-notes="${notes_out:-$(mktemp)}"
+notes="${notes_out:-$(cas_mktemp)}"
 awk -v version="$version" '
     $0 ~ "^## \\[" version "\\]" { in_section = 1; next }
     in_section && /^## \[/ { exit }

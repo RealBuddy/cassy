@@ -10,6 +10,7 @@
 # but no recovery receipt: retain those and hidden traces in one upload.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$repo_root/scripts/cas-mktemp.sh"
 cd "$repo_root"
 
 # @actions/glob is a locked devDependency of hub-web (the line actions/
@@ -41,7 +42,7 @@ print(json.dumps({"path": str(inputs["path"]).replace("${{ matrix.shard }}", "3"
 PY
 )"
 
-work="$(mktemp -d)"
+work="$(cas_mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tree/hub-web/e2e/.results/reconnect.journey.ts-HUB-J11-journeys"
 printf 'PK' > "$work/tree/hub-web/e2e/.results/reconnect.journey.ts-HUB-J11-journeys/trace.zip"

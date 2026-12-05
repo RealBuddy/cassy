@@ -681,11 +681,12 @@ time.sleep(60)
             with self.subTest(signal=sig):
                 ready = self.root / ('ready-' + str(sig))
                 script = self.root / 'fixture.sh'
-                script.write_text('set -eu\nbase=$(mktemp -d "$CAS_RELEASE_GATE_HOME_DIR.XXXXXX")\n'
+                script.write_text('set -eu\nsource "$TEMP_HELPER"\nbase=$(cas_mktemp -d "$CAS_RELEASE_GATE_HOME_DIR.XXXXXX")\n'
                     'python3 "$HELPER" --owner-dir "$CAS_RELEASE_GATE_SCRATCH_RUN_DIR" --path "$base" register\n'
                     'mkdir "$base/extract"\nprintf "%s" "$base" > "$READY.tmp"\nmv "$READY.tmp" "$READY"\n'
                     'exec python3 -c "import time;time.sleep(60)"\n')
-                env = dict(self.env, CAS_RELEASE_GATE_HOME_DIR=str(self.base), HELPER=str(Path(scratch.__file__).resolve()), READY=str(ready))
+                env = dict(self.env, CAS_RELEASE_GATE_HOME_DIR=str(self.base), HELPER=str(Path(scratch.__file__).resolve()),
+                           TEMP_HELPER=str(Path(__file__).resolve().with_name('cas-mktemp.sh')), READY=str(ready))
                 process = subprocess.Popen([sys.executable, str(Path(scratch.__file__).resolve()), '--repo', str(self.repo), '--base', str(self.base), 'guard', '--', 'bash', str(script)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 try:
                     self.wait_until(ready.exists)

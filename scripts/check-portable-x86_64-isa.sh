@@ -6,6 +6,7 @@
 # in executable code is a release-blocking portability defect.
 
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 usage() {
   echo "Usage: scripts/check-portable-x86_64-isa.sh <x86_64-elf-or-archive>" >&2
@@ -43,8 +44,8 @@ if ! "$objdump" -f -- "$artifact" 2>/dev/null | grep -qF 'architecture: i386:x86
   exit 2
 fi
 
-disassembly="$(mktemp)"
-offenders="$(mktemp)"
+disassembly="$(cas_mktemp)"
+offenders="$(cas_mktemp)"
 trap 'rm -f "$disassembly" "$offenders"' EXIT
 
 if ! LC_ALL=C "$objdump" -d --insn-width=15 -- "$artifact" >"$disassembly"; then

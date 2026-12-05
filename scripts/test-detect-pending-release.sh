@@ -13,8 +13,9 @@ set -euo pipefail
 unset $(git rev-parse --local-env-vars)
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 detect="$script_dir/detect-pending-release.sh"
-tmp="$(mktemp -d)"
+tmp="$(cas_mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 pass=0

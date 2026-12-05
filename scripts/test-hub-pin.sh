@@ -16,8 +16,9 @@ if [[ "$(uname -s)" != Linux ]]; then
 fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 pin="$script_dir/hub-pin.sh"
-tmp="$(mktemp -d)"
+tmp="$(cas_mktemp -d)"
 hub_pids="$tmp/hub-pids"
 cleanup() {
     if [[ -f "$hub_pids" ]]; then

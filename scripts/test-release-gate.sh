@@ -7,6 +7,7 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/cas-mktemp.sh"
 # shellcheck source=scripts/release-portable.sh
 source "$script_dir/release-portable.sh"
 release_portable_define_sha256sum
@@ -14,7 +15,7 @@ gate="${RELEASE_GATE_TEST_GATE:-$script_dir/release-gate.sh}"
 # cas-db34: the physical spelling. macOS's $TMPDIR is under /var, a symlink
 # to /private/var, and the gate reports the resolved checkout path; fixtures
 # compare against that spelling.
-tmp="$(cd "$(mktemp -d)" && pwd -P)"
+tmp="$(cd "$(cas_mktemp -d)" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
 
 # Pin the real ELF compiler before fixtures replace ZIG/PATH with an echo-only
@@ -137,7 +138,7 @@ path.write_text(path.read_text().replace("scratch = clone_scratch(os.environ, ro
     "snapshot = memory_snapshot()",
     "snapshot = {'total_bytes': 64 * GIB, 'available_bytes': 60 * GIB, 'source': 'fixture'}"))
 PY_SCRATCH
-    cp "$script_dir/release-portable.sh" "$repo/scripts/release-portable.sh"
+    cp "$script_dir/release-portable.sh" "$script_dir/cas-mktemp.sh" "$repo/scripts/"
     cp "$script_dir/release_env.py" "$repo/scripts/release_env.py"
     cp "$script_dir/release-binary-artifact.py" "$repo/scripts/release-binary-artifact.py"
     # cas-e719: the smoke itself has its own self-test and real-binary test;

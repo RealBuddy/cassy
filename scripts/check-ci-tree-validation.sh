@@ -2,6 +2,7 @@
 # Heavy main-push jobs consume the same exact-tree queue proof as Fast
 # Validation. Missing, failed or ambiguous queue evidence always runs the work.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 output="${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
 printf 'run-heavy=true\n' >>"$output"
@@ -14,7 +15,7 @@ fi
 # Keep one receipt validator: the queue publishes merge-queue-validated-tree-*,
 # and the validator checks that its workflow completed successfully. The old
 # PR marker could never be published after heavy jobs moved off PR events.
-proof="$(mktemp)"
+proof="$(cas_mktemp)"
 trap 'rm -f "$proof"' EXIT
 validator="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-ci-merge-queue-validation.sh"
 if ! GITHUB_OUTPUT="$proof" "$validator"; then
