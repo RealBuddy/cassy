@@ -37,7 +37,7 @@ const closePairedMachines = (page: Page) => page.getByRole("button", { name: "Cl
 const webBuild = (page: Page) => page.getByTitle("Web client release and build", { exact: true });
 // The palette stays mounted while closed, so it is found hidden or shown.
 const commandPalette = (page: Page) => page.getByRole("dialog", { name: "Commands", exact: true, includeHidden: true });
-const paletteCommands = (page: Page) => commandPalette(page).getByTestId("palette-commands").getByRole("button");
+const paletteCommands = (page: Page) => commandPalette(page).getByRole("menuitem").or(commandPalette(page).getByRole("menuitemradio"));
 const paletteHeadings = (page: Page) => commandPalette(page).getByTestId("palette-group-heading");
 // As in the list, the command Enter runs and the open one are marked only by data attributes.
 const paletteEnterTarget = (page: Page) => commandPalette(page).locator('[data-enter-target="true"]');
@@ -239,8 +239,10 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
   // Ctrl/Cmd+K lands in the list search; pressed again from there, it opens
   // the command palette.
   const openPaletteFromKeyboard = async () => {
-    await page.keyboard.press("ControlOrMeta+k");
-    await expect(search).toBeFocused();
+    if (!await search.evaluate(element => element === document.activeElement)) {
+      await page.keyboard.press("ControlOrMeta+k");
+      await expect(search).toBeFocused();
+    }
     await page.keyboard.press("ControlOrMeta+k");
     await expect(filter).toBeFocused();
   };
@@ -448,27 +450,36 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     // Only session commands sit under Conversations; groups carry no test id, so their data-palette-group names them.
     await expect(palette.getByTestId("palette-commands").locator('[data-palette-group="conversations"] button:not([data-palette-session])')).toHaveCount(0);
     await expect(palette.getByTestId("palette-commands").locator('[data-palette-group="machines"]')).toContainText(/\S/);
-    await expect(palette.getByRole("button", { name: /Dismiss all info/ })).toHaveCount(0);
+    await expect(palette.getByRole("menuitem", { name: /Dismiss all info/ })).toHaveCount(0);
     // cas-0546: Conversations is the only surface. No command opens a
     // terminal, shows worker panes or takes control; Advanced holds only the
     // dormant-session switch.
-    await expect(palette.getByRole("button", { name: /terminal|worker panes|control/i, includeHidden: true })).toHaveCount(0);
+    await expect(palette.getByRole("menuitem", { name: /terminal|worker panes|control/i, includeHidden: true })).toHaveCount(0);
     // Advanced is the palette's one disclosure group.
-    await expect(palette.getByRole("group").getByRole("button", { includeHidden: true })).toHaveText([/^Show dormant sessions/]);
+    await expect(palette.locator('[data-palette-group="advanced"]').getByRole("menuitem", { includeHidden: true })).toHaveText([/^Show dormant sessions/]);
     await filter.fill("dormant");
-    await expect(palette.getByRole("button", { name: /Show dormant sessions/ })).toBeVisible();
-    // cas-537f: "light" matches a conversation and an appearance; the one
-    // Enter runs is marked, and named as the filter's active descendant.
+    await expect(palette.getByRole("menuitem", { name: /Show dormant sessions/ })).toBeVisible();
     await filter.fill("light");
     const enterTarget = paletteEnterTarget(page);
     await expect(enterTarget).toHaveCount(1);
     await expect(enterTarget).toBeVisible();
-    await expect(filter).toHaveAttribute("aria-activedescendant", (await enterTarget.getAttribute("id"))!);
     // The hint is drawn with empty alternative text, so it is seen and not
     // read into the command's name (cas-d4a9).
     expect(await enterTarget.evaluate((node) => getComputedStyle(node, "::after").content), "the Enter hint").toBe('"Enter ↵" / ""');
     expect(await spokenName('#command-palette .palette-command[data-enter-target="true"]'), "the command's spoken name").not.toContain("Enter");
     expect(await enterTarget.ariaSnapshot(), "the command's aria snapshot").not.toContain("Enter");
+    const choices = paletteCommands(page);
+    await filter.press("ArrowDown");
+    await expect(enterTarget).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(choices.last()).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(choices.nth(0)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(choices.nth(1)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await expect(filter).toBeFocused();
     // A project name finds its session too, and the row names that project.
     const rows = paletteCommands(page);
     await filter.fill("gabber");
@@ -483,8 +494,8 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     const commands = paletteCommands(page);
     await expect(commands.visible()).toHaveCount(1);
     await expect(commands.visible().first()).toContainText("gabber-studio");
-    await expect(page.getByRole("button", { name: /Appearance · Dark/ })).toBeHidden();
-    await page.getByRole("button", { name: /Jump to gabber-studio/ }).click();
+    await expect(page.getByRole("menuitemradio", { name: /Appearance · Dark/ })).toBeHidden();
+    await page.getByRole("menuitem", { name: /Jump to gabber-studio/ }).click();
     await expect(commandPalette(page)).toBeHidden();
     await expect(page.getByRole("button", { name: "Send to the gabber-studio supervisor", exact: true })).toBeVisible();
     await expect(headerTitle(page)).toHaveText("gabber-studio");
@@ -506,6 +517,8 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     await filter.fill(PELICAN);
     await filter.dispatchEvent("keydown", { key: "Enter", isComposing: true });
     await expect(filter).toBeFocused();
+    await filter.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+    await expect(filter).toBeFocused();
     await filter.press("Enter");
     // Enter in the filter picks the leading "Jump to" row; the palette must
     // close with it rather than keep the modal up over the opened session.
@@ -524,7 +537,7 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     await openPaletteFromKeyboard();
     await filter.fill(OTTER);
     await filter.press("ArrowDown");
-    await expect(page.getByRole("button", { name: /Jump to gabber-studio/ })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: /Jump to gabber-studio/ })).toBeFocused();
     await expect(filter).toHaveValue(OTTER);
     await page.keyboard.press("Enter");
     await expect(commandPalette(page)).toBeHidden();
@@ -547,7 +560,7 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     await openPaletteFromKeyboard();
     await filter.fill(PELICAN);
     await filter.press("ArrowDown");
-    const row = page.getByRole("button", { name: /Jump to cas-src/ });
+    const row = page.getByRole("menuitem", { name: /Jump to cas-src/ });
     await expect(row).toBeFocused();
     // Any render while the row has focus must leave the palette alone.
     hub.supervisorSays(OTTER, "Still here.", { kind: "status" });
@@ -587,6 +600,7 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     await expect(noMatch).toBeVisible();
     await page.getByRole("button", { name: "Close command palette" }).click();
     await expect(palette).toBeHidden();
+    await expect(page.getByRole("searchbox", { name: "Search conversations" })).toBeFocused();
     await reopen();
     // A setting row closes it the same way.
     await filter.fill("Appearance · Light");
@@ -618,7 +632,6 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     const enterTarget = paletteEnterTarget(page);
     await expect(enterTarget).toHaveCount(1);
     await expect(enterTarget).toContainText("gabber-studio");
-    await expect(filter).toHaveAttribute("aria-activedescendant", (await enterTarget.getAttribute("id"))!);
     await filter.press("Enter");
     await expect(palette).toBeHidden();
     await expect(page.getByRole("button", { name: "Send to the gabber-studio supervisor", exact: true })).toBeVisible();
@@ -642,7 +655,7 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     await expect(palette).toBeHidden();
     await page.getByRole("button", { name: "Appearance & commands" }).click();
     await expect(palette).toBeVisible();
-    await palette.getByRole("button", { name: /Paired machines/ }).click();
+    await palette.getByRole("menuitem", { name: /Paired machines/ }).click();
     await expect(paired).toBeVisible();
     await expect(palette).toBeHidden();
     // cas-5e8b: the chips clear the description, Close is a 40px circle and

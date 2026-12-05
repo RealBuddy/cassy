@@ -195,7 +195,7 @@ describe("the rail's controls draw that state (cas-a474)", () => {
     expect(stop.getAttribute("aria-disabled")).toBe("true");
     expect(view.querySelector(`#${stop.getAttribute("aria-describedby")!}`)?.textContent).toBeTruthy();
     // A separator sets the destructive items apart.
-    expect(view.querySelector('[role="separator"]')).not.toBeNull();
+    expect(view.querySelector("hr")).not.toBeNull();
   });
 
   it("draws the inline confirmation with Cancel first and ignores a double-click's second press", () => {
@@ -304,12 +304,12 @@ describe("S6 phone controls", () => {
     const allowed = taskControls(document, { ...context([...CONTROL, "factory-operate"], state, { toggleAssign, choose }), phone: true }, ready)!;
     expect(allowed.querySelectorAll(":scope > button")).toHaveLength(1);
     expect(allowed.querySelector("button")?.getAttribute("aria-label")).toBeTruthy();
-    allowed.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click();
+    allowed.querySelector<HTMLButtonElement>(".fleet-ops-task-action button")!.click();
     expect(toggleAssign).toHaveBeenCalledWith("task:cas-2001"); expect(choose).not.toHaveBeenCalled();
     const denied = taskControls(document, { ...context(CONTROL, state, { toggleAssign }), phone: true }, ready)!;
-    denied.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click();
+    denied.querySelector<HTMLButtonElement>(".fleet-ops-task-action button")!.click();
     expect(toggleAssign).toHaveBeenCalledTimes(1);
-    expect(denied.querySelector('[role="menuitem"]')?.getAttribute("aria-disabled")).toBe("true");
+    expect(denied.querySelector(".fleet-ops-task-action button")?.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("searches idle workers locally, recovers from no match and keeps the query across redraw", () => {
@@ -318,11 +318,11 @@ describe("S6 phone controls", () => {
     const view = taskControls(document, ctx, ready)!;
     const search = view.querySelector<HTMLInputElement>('input[type="search"]')!;
     search.value = "absent"; search.dispatchEvent(new Event("input"));
-    expect(view.querySelector<HTMLElement>('[role="menuitem"]')?.hidden).toBe(true);
+    expect(view.querySelector<HTMLElement>(".fleet-ops-picker .fleet-ops-item")?.hidden).toBe(true);
     expect(view.querySelector<HTMLElement>(".fleet-ops-no-match")?.hidden).toBe(false);
     expect(taskControls(document, ctx, ready)!.querySelector<HTMLInputElement>("input")?.value).toBe("absent");
     search.value = "quiet"; search.dispatchEvent(new Event("input"));
-    expect(view.querySelector<HTMLElement>('[role="menuitem"]')?.hidden).toBe(false);
+    expect(view.querySelector<HTMLElement>(".fleet-ops-picker .fleet-ops-item")?.hidden).toBe(false);
     expect(ctx.on.choose).not.toHaveBeenCalled();
     state.closeMenus(); expect(state.pickerQuery).toBe("");
   });

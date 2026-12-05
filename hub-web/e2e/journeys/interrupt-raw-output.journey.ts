@@ -93,7 +93,7 @@ test("HUB-J18 interrupt or read the supervisor from its conversation", async ({ 
     // Nor does the palette offer one.
     await page.getByRole("button", { name: "Appearance & commands" }).click();
     await expect(commandPalette(page)).toBeVisible();
-    await expect(commandPalette(page).getByRole("button", { name: /terminal/i, includeHidden: true })).toHaveCount(0);
+    await expect(commandPalette(page).getByRole("menuitem", { name: /terminal/i, includeHidden: true })).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(commandPalette(page)).toBeHidden();
   });

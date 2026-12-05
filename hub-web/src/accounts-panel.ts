@@ -1,9 +1,10 @@
 import { AccountUsageChecks, type CheckAccountUsage } from "./account-usage-check";
-import { exclusionText, fillMeters, localReadLine, meterMarkup, pickReason, readings, type PickReason, type WindowReading } from "./account-meters";
+import { exclusionText, fillMeters, meterMarkup, NOT_ON_HUB, pickReason, readAge, readings, unreachableLine, type PickReason, type WindowReading } from "./account-meters";
 import "./accounts-panel.css";
 import { escapeHtml } from "./cloud-brand";
 import { bindForm, fieldFeedback, isComposingKey } from "./form-submit";
 import { accountLoginCommand } from "./launch-session";
+import { menuButton, menuButtonAttributes, menuList, watchMenu } from "./menu";
 import { accountTime, type AccountChange, type AccountOperation, type AccountRow, type AccountsCatalog, type GatewayInventory } from "./accounts-model";
 import { FACTORY_MANAGE_SCOPE, scopeGrantCommand } from "./pairing-scopes";
 import { HARNESS_NAME, providerAvatarMarkup } from "./provider-mark";
@@ -89,7 +90,7 @@ export class AccountsSheet {
   /** One editor, moved into the card (or cleanup banner) it acts on. */
   private form!: HTMLFormElement;
   private generation = 0;
-  private focusTarget?: { machine: string; account: string; operation: string };
+  private focusTarget?: { machine: string; account: string };
   private readonly usageChecks: AccountUsageChecks;
   constructor(private readonly host: AccountsHost, private readonly doc: Document = document) {
     this.usageChecks = new AccountUsageChecks((...args) => host.checkUsage(...args), () => this.dialog, () => {
@@ -185,6 +186,27 @@ export class AccountsSheet {
   }
   private render(machine: AccountsMachine, body: HTMLElement, catalog: AccountsCatalog): void {
     body.innerHTML = this.rows(machine, catalog); fillMeters(body); this.placeEditor();
+    for (const row of body.querySelectorAll<HTMLElement>(".accounts-more")) {
+      const trigger = row.querySelector<HTMLButtonElement>(".accounts-more-toggle")!;
+      const popup = row.querySelector<HTMLElement>(".accounts-menu-popup")!;
+      const list = menuList(popup.querySelector<HTMLElement>(".accounts-menu")!);
+      let stopWatching: (() => void) | undefined;
+      const close = (restore: boolean) => {
+        stopWatching?.();
+        popup.hidden = true;
+        if (restore) trigger.focus({ preventScroll: true });
+      };
+      menuButton(trigger, false, (enter, forceOpen) => {
+        if (!popup.hidden) { if (forceOpen) list.focus(enter); else close(true); return; }
+        popup.hidden = false;
+        list.refresh();
+        stopWatching = watchMenu(popup, trigger, close);
+        if (enter) list.focus(enter);
+      });
+      popup.addEventListener("click", (event) => {
+        if ((event.target as Element).closest("button:not(:disabled)")) close(true);
+      }, { capture: true });
+    }
   }
   private notice(text: string): void { this.$(".accounts-notice").textContent = text; }
   private machineBody(id: string): HTMLElement | undefined {
@@ -230,7 +252,8 @@ export class AccountsSheet {
     const source = catalog.quota_source;
     const from = source?.state === "hub" ? " · from the hub" : "";
     // Said once, above the ledger; each cell is a muted dash. The transport error stays on the machine.
-    const unreachable = source?.state === "unreachable" ? `<p class="accounts-flag" data-testid="accounts-hub-unreachable" role="status">Hub unreachable. Usage is hidden until it answers.</p>` : "";
+    const lastRead = source?.last_read_at ? readAge(source.last_read_at) : undefined;
+    const unreachable = source?.state === "unreachable" ? `<p class="accounts-flag" data-testid="accounts-hub-unreachable" role="status">Hub unreachable${lastRead ? ` · last ${escapeHtml(lastRead)}` : ""}. Usage is hidden until it answers.</p>` : "";
     const banner = cleanup.length ? `<div class="accounts-cleanup-banner" data-testid="accounts-cleanup-banner" role="note"><p><strong>${cleanup.length} to clean up</strong> · stale logins and duplicates</p><button type="button" data-cleanup data-machine="${escapeHtml(machine.id)}"${why ? ` disabled title="${escapeHtml(why)}"` : ""}>Clean up</button></div>` : "";
     const summary = `<div class="accounts-summary" data-quota-source="${escapeHtml(source?.state ?? "off")}"><p class="accounts-quiet">${catalog.accounts.length} account${catalog.accounts.length === 1 ? "" : "s"}${from}${observed && source?.state !== "unreachable" ? ` · <span class="accounts-nowrap">read ${escapeHtml(readTime(observed))}</span>` : ""}</p>${banner}${unreachable}</div>`;
     const groups = PROVIDERS.map(([provider, label]) => {
@@ -254,11 +277,11 @@ export class AccountsSheet {
     return `<div class="accounts-grant" data-testid="accounts-grant" role="note"><p><strong>Read-only on ${escapeHtml(machine.label)}.</strong> Removing, disabling, renaming and choosing the default need manage access. Run this on ${escapeHtml(machine.label)}, then open the link it prints here:</p><div class="accounts-login"><code>${escapeHtml(command)}</code><button type="button" data-grant-command="${escapeHtml(command)}">Copy command</button></div></div>`;
   }
 
-  /** The readings a row draws: an explicit check's, else the listed ones. */
+  /** The readings a row draws: an explicit check's, else the listed ones. Both come from the same reader. */
   private shown(machine: AccountsMachine, account: AccountRow): WindowReading[] {
     const checked = this.usageChecks.result(machine.id, account.key);
-    // With a hub configured, this machine's own check isn't the shared number: it draws muted, named.
-    return readings(checked?.windows ?? account.windows, checked ? checked.observed_at : account.usage_observed_at, Date.now(), checked ? undefined : account.usage_source, checked && account.usage_source ? machine.label : undefined);
+    return checked ? readings(checked.windows, checked.observed_at, Date.now(), checked.usage_source, checked.usage_last_read_at)
+      : readings(account.windows, account.usage_observed_at, Date.now(), account.usage_source, this.catalogs.get(machine.id)?.quota_source?.last_read_at);
   }
 
   /** Other paired machines holding the same login, by provider and login name. */
@@ -280,7 +303,6 @@ export class AccountsSheet {
     const lowTag = !reason ? "" : reason.low ? `<span class="accounts-flag accounts-why" data-testid="account-low-pick">${escapeHtml(reason.text)}</span>` : `<span class="accounts-sub accounts-why" data-testid="account-pick-reason">${escapeHtml(reason.text)}</span>`;
     const others = this.elsewhere(machine, account);
     const lives = others.length ? `<span class="accounts-sub" data-testid="account-elsewhere">also on ${escapeHtml(others.join(", "))}</span>` : "";
-    // With a hub configured, a number that isn't the hub's says whose it is.
     // The profile, not its folder: the folder repeats the email; the whole path is the tooltip.
     const profile = account.name !== account.display_name && account.provider !== "grok" ? `<code class="accounts-sub" title="${escapeHtml(account.location ?? account.key)} on ${escapeHtml(machine.label)}">${escapeHtml(account.name)}</code>` : "";
     // Why the recommender skips this login, in the same words New session uses.
@@ -293,20 +315,22 @@ export class AccountsSheet {
       return `<button type="button" ${attrs} data-operation="${op}"${this.pending || reason !== null ? ` disabled title="${escapeHtml(reason ?? "Unavailable")}"` : ""}>${ACTIONS[op]}</button>`;
     };
     const reasons = [...new Set([account.capabilities.remove, account.capabilities.rename].filter(Boolean))].join(" · ");
-    const actions = grok ? "" : `<div class="accounts-actions" role="group" aria-label="Actions for ${escapeHtml(account.display_name)}">${this.usageChecks.markup(machine.id, account.key)}<details class="accounts-more" data-testid="account-actions"><summary aria-label="More actions for ${escapeHtml(account.display_name)}" title="More actions">⋯</summary><div class="accounts-menu">${this.usageChecks.markup(machine.id, account.key, "menu")}${operations.map(button).join("")}${reasons ? `<p class="accounts-quiet" data-testid="accounts-readonly">${escapeHtml(reasons)}</p>` : ""}</div></details></div>`;
+    const label = `More actions for ${escapeHtml(account.display_name)}`;
+    const actions = grok ? "" : `<div class="accounts-actions" role="group" aria-label="Actions for ${escapeHtml(account.display_name)}">${this.usageChecks.markup(machine.id, account.key)}<div class="accounts-more" data-testid="account-actions"><button type="button" class="accounts-more-toggle" ${menuButtonAttributes} aria-label="${label}" title="More actions">⋯</button><div class="accounts-menu-popup" hidden><div class="accounts-menu" aria-label="${label}">${this.usageChecks.markup(machine.id, account.key, "menu")}${operations.map(button).join("")}</div>${reasons ? `<p class="accounts-quiet" data-testid="accounts-readonly">${escapeHtml(reasons)}</p>` : ""}</div></div></div>`;
     const loggedIn = account.login_state === "logged_in";
     const cells = grok ? `<div class="accounts-cell accounts-span"><p class="accounts-quiet" data-testid="accounts-readonly">Grok uses one account and doesn't report usage.</p></div>`
       : !loggedIn && !checked ? `<div class="accounts-cell accounts-span"><p class="accounts-quiet">Not read · ${account.login_state === "stale_login" ? "stale login" : "logged out"}</p><div class="accounts-login"><code>${escapeHtml(accountLoginCommand(account.provider, account.name))}</code><button type="button" ${attrs} data-login aria-label="Copy login command for ${escapeHtml(account.display_name)}">Copy</button></div></div>`
       // A duplicate is the same login twice: say so and offer the fix, rather than repeat its twin's meters.
       : account.duplicate_of ? `<div class="accounts-cell accounts-span accounts-duplicate"><p class="accounts-quiet" data-duplicate-of>Same login as ${duplicateName(account.duplicate_of, accounts)}</p>${grok ? "" : button("remove")}</div>`
-      : !checked && account.usage_source === "local" ? `<div class="accounts-cell accounts-span" data-testid="account-local-read"><p class="accounts-quiet">${escapeHtml(localReadLine(shown, account.usage_observed_at))}</p></div>`
+      : shown.every(reading => reading.kind === "off_hub") ? `<div class="accounts-cell accounts-span" data-testid="account-not-on-hub"><p class="accounts-quiet">${NOT_ON_HUB}</p></div>`
+      : checked && shown.every(reading => reading.kind === "unreachable") ? `<div class="accounts-cell accounts-span" data-testid="account-hub-unreachable"><p class="accounts-quiet accounts-flag">${escapeHtml(unreachableLine(shown))}</p></div>`
       : shown.map(reading => `<div class="accounts-cell" data-col="${reading.slot}">${meterMarkup(reading, { labelled: true })}</div>`).join("");
     return `<li class="accounts-row${needsCleanup(account) ? " needs-cleanup" : ""}${next ? " is-next" : ""}" data-testid="account-row" data-account-key="${escapeHtml(account.key)}" data-login-state="${escapeHtml(account.login_state)}"><div class="accounts-who">${providerAvatarMarkup({ harness: account.provider, fallback: account.provider.slice(0, 2).toUpperCase(), size: "row" })}<div class="accounts-name"><strong title="${escapeHtml(account.location ? `${account.location} on ${machine.label}` : account.key)}">${escapeHtml(account.display_name)}</strong><span class="sr-only"> (${escapeHtml(account.key)})${lookalike}</span><span class="accounts-subline">${sub}</span></div>${actions}</div>${cells}</li>`;
   }
 
   private begin(machine: AccountsMachine, account: AccountRow, operation: AccountOperation): void {
     if (!machine.scopes.includes("factory-manage") || account.capabilities[operation] !== null) return;
-    this.focusTarget = { machine: machine.id, account: account.key, operation };
+    this.focusTarget = { machine: machine.id, account: account.key };
     if (operation === "enable" || operation === "set_default") { void this.mutate(machine, [{ operation, account: account.key }]); return; }
     this.edit = { machine, account, operation };
     const form = this.editor(); form.hidden = false;
@@ -377,9 +401,7 @@ export class AccountsSheet {
     await this.load(machine); this.focusRow();
   }
   private focusRow(): void {
-    const target = [...this.dialog!.querySelectorAll<HTMLButtonElement>("[data-operation]")].find(button => !button.disabled && button.dataset.machine === this.focusTarget?.machine && button.dataset.account === this.focusTarget?.account && button.dataset.operation === this.focusTarget?.operation);
-    const menu = target?.closest("details");
-    if (menu) menu.open = true;
-    (target ?? this.$<HTMLButtonElement>("[data-accounts-close]")).focus();
+    const target = [...this.dialog!.querySelectorAll<HTMLElement>("[data-account-key]")].find(row => row.closest("section[data-machine]")?.getAttribute("data-machine") === this.focusTarget?.machine && row.dataset.accountKey === this.focusTarget?.account);
+    (target?.querySelector<HTMLButtonElement>(".accounts-more-toggle") ?? this.$<HTMLButtonElement>("[data-accounts-close]")).focus();
   }
 }

@@ -67,6 +67,7 @@ for (const [width, colorScheme, part] of [[1280, "light", false], [390, "dark", 
       await journey.stage("Commander is the current app", async () => {
         await journey.open();
         await expect(switcher).toBeHidden();
+        expect(await apps.evaluate(button => button.nextElementSibling?.id)).toBe("app-switcher");
         await openApps();
         await expect(switcher.locator('[aria-current="page"]').getByText("Commander", { exact: true })).toHaveText("Commander");
         await expect(switcher.getByRole("link", { name: "Explorer (opens in a new tab)" })).toBeVisible();

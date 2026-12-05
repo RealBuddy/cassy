@@ -64,7 +64,7 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
       expect(input.value).toBe("");
       expect(document.querySelector(".accounts-editor h3")!.textContent).toBe("");
       expect(document.querySelector(".accounts-explanation")!.textContent).toBe("");
-      expect(document.activeElement).toBe(document.querySelector('[data-operation="remove"]'));
+      expect(document.activeElement).toBe(document.querySelector('[data-testid="account-actions"] > button'));
       expect(host.change).not.toHaveBeenCalled();
       click('[data-operation="remove"]');
       input.value = "closed confirmation";
@@ -229,17 +229,23 @@ it("an unreachable hub shows no capacity number, and a recommended account under
   expect(meters.some(meter => meter.hasAttribute("data-left"))).toBe(false);
 });
 
-it("draws a ↻ check taken while a hub is configured as this machine's own, muted and named, never as the shared number", async () => {
+it("with the home gateway on, a login it doesn't hold shows no number, and a ↻ check draws the gateway's reading", async () => {
   const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
-  const shared: AccountRow = { ...row, key: "claude:work", name: "work", login_state: "logged_in", usage_source: "hub", usage_observed_at: at(-5), windows: [{ name: "weekly", used_percent: 20, resets_at: at(2 * 1440) }] };
-  const { host } = setup(false, shared);
-  const check = vi.fn().mockResolvedValue({ checked_at: at(0), observed_at: at(-2), source: "native snapshot", reason: null, windows: [{ name: "weekly", used_percent: 30, resets_at: at(2 * 1440) }] });
+  const offHub: AccountRow = { ...row, key: "claude:work", name: "work", login_state: "logged_in", usage_source: "not_on_hub", usage_observed_at: null, windows: [] };
+  const { host } = setup(false, offHub, async () => ({ accounts: [offHub], quota_source: { state: "hub" } }));
+  const check = vi.fn().mockResolvedValue({ checked_at: at(0), observed_at: at(-2), source: "home gateway", reason: null, usage_source: "hub", windows: [{ name: "weekly", used_percent: 30, resets_at: at(2 * 1440) }] });
   Object.assign(host, { checkUsage: check });
   await settle();
-  expect(document.querySelector('[data-testid="account-meter"][data-window="week"]')!.getAttribute("data-state")).toBe("live");
+  expect(document.querySelector('[data-testid="account-not-on-hub"]')).not.toBeNull();
+  expect(document.querySelector('[data-testid="account-meter"][data-left]')).toBeNull();
   document.querySelector<HTMLButtonElement>('[data-testid="account-refresh"]')!.click();
-  await vi.waitFor(() => expect(document.querySelector('[data-testid="account-meter"][data-window="week"]')!.getAttribute("data-state")).toBe("local"));
-  const meter = document.querySelector<HTMLElement>('[data-testid="account-meter"][data-window="week"]')!;
-  expect(meter.dataset.left).toBe("70");
-  expect(meter.getAttribute("aria-label")).toContain("Soundwave");
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="account-meter"][data-window="week"]')?.getAttribute("data-state")).toBe("live"));
+  expect(document.querySelector<HTMLElement>('[data-testid="account-meter"][data-window="week"]')!.dataset.left).toBe("70");
+  expect(document.querySelector('[data-testid="account-not-on-hub"]')).toBeNull();
+
+  check.mockResolvedValueOnce({ checked_at: at(0), observed_at: null, source: "home gateway", reason: "Home gateway unreachable (ConnectionFailed)", usage_source: "hub_unreachable", usage_last_read_at: at(-30), windows: [] });
+  document.querySelector<HTMLButtonElement>('[data-testid="account-refresh"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="account-hub-unreachable"]')).not.toBeNull());
+  expect(document.querySelector('[data-testid="account-hub-unreachable"]')!.textContent).toMatch(/\b30\b/);
+  expect(document.querySelector('[data-testid="account-meter"][data-left]')).toBeNull();
 });

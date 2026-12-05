@@ -142,7 +142,7 @@ pub(super) async fn check_usage<R: SessionReadModel>(
             // Resolve an alias from discovery; never turn browser input into a path.
             let accounts = crate::account_registry::discover_with(provider, &home, false, |_, _| crate::account_registry::LoginState::Unknown)?;
             if let Some(account) = accounts.into_iter().find(|account| format!("{}:{}", provider.name(), account.name) == query.account) {
-                return Ok::<_, anyhow::Error>(Some(crate::cli::limits::check_account_usage(provider, &account.folder)));
+                return Ok::<_, anyhow::Error>(Some(crate::cli::limits::check_account_usage(&home, provider, &account.folder)));
             }
         }
         Ok(None)
