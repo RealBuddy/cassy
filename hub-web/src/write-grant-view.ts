@@ -49,9 +49,6 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
   const panel = document.createElement("form");
   panel.className = "fleet-ops-panel write-grant";
   panel.dataset.testid = "write-grant";
-  // cas-4cf2: the visible title is the accessible name; a phone sheet names
-  // its close button for the panel. cas-68d0 F01: an h3 under the rail's h2,
-  // naming the form by reference so the name is spoken once.
   panel.setAttribute("aria-labelledby", WRITE_ACCESS_TITLE_ID);
   panel.dataset.closeLabel = "Close write access";
   const title = document.createElement("h3");

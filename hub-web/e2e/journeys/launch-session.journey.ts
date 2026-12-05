@@ -70,8 +70,9 @@ for (const [width, colorScheme, phone] of [[1280, "light", false], [390, "dark",
       await journey.stage("Wrong capitalization gets an error in the account card", async () => {
         await page.getByRole("button", { name: "Accounts", exact: true }).click();
         const dialog = page.getByRole("dialog", { name: "Accounts", exact: true });
-        await dialog.getByLabel("More actions for work", { exact: true }).click();
-        await dialog.getByRole("button", { name: "Remove", exact: true }).click();
+        await dialog.getByRole("button", { name: "More actions for work", exact: true }).click();
+        await dialog.getByRole("menu", { name: "More actions for work", exact: true })
+          .getByRole("menuitem", { name: "Remove", exact: true }).click();
         await confirmation.fill("Claude:work");
         if (phone) await editor.getByRole("button", { name: "Confirm", exact: true }).click();
         else await confirmation.press("Enter");

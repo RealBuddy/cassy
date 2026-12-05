@@ -55,7 +55,6 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
     const input = document.querySelector<HTMLInputElement>(".accounts-editor input")!;
     const confirm = document.querySelector<HTMLButtonElement>("[data-accounts-confirm]")!;
     if (operation === "remove") {
-      // cas-b2e9: the confirmation sits in the acting card.
       expect(input.closest(".accounts-row")!.querySelector(`[data-account="${row.key}"]`)).not.toBeNull();
       expect(input.required).toBe(true);
       expect(confirm.disabled).toBe(false);

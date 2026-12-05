@@ -147,7 +147,6 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
     expect(refused.draft).toMatchObject({ path: "~/soundwave-config/docs/requests", reason: "INGEST request files" });
   });
 
-  // cas-5020: focus goes to the receipt's next action, not the status line.
   it("moves focus to a control, not the status line, after a result", async () => {
     const granted = filled();
     granted.review();
