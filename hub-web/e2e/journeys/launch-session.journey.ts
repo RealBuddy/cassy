@@ -158,7 +158,8 @@ test("HUB-J13 recover from a refused launch by browsing a folder", journeyPart, 
     await footer(sheet, "Start").tap();
     await expect(sheet).toBeHidden({ timeout: 15_000 });
     await expect(page.getByRole("button", { name: "Send to the acme-portal supervisor", exact: true })).toBeVisible();
-    expect(hub.launches.at(-1)?.body).toEqual({ target: { kind: "browse", root_id: "root-code", path: "clients/acme-portal" }, supervisor_cli: "claude", profile: "main" });
+    // The account the machine just refused stays out for the next project too; the recommended one goes instead.
+    expect(hub.launches.at(-1)?.body).toEqual({ target: { kind: "browse", root_id: "root-code", path: "clients/acme-portal" }, supervisor_cli: "claude", profile: "support@petrastella.io" });
   });
 });
 
