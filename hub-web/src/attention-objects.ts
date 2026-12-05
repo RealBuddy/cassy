@@ -1,4 +1,5 @@
 import { sentMessageLabel } from "./sent-attachments";
+import { fieldFeedback, isComposingKey } from "./form-submit";
 import { BLOCKER_HINT } from "./context-rail";
 import { registerTurnRenderer, renderBody, type SecretAutoDelete, type TurnRenderContext } from "./conversation-view";
 import { blockerEvidence } from "./thread-model";
@@ -213,6 +214,7 @@ export function renderSecretObject(reply: OperatorReply, context: TurnRenderCont
     const form = document.createElement("div"); form.className = "secret-form";
     const input = document.createElement("input");
     input.type = "password"; input.className = "secret-value";
+    input.required = true;
     input.autocomplete = "off"; input.spellcheck = false;
     input.setAttribute("autocapitalize", "off"); input.setAttribute("autocorrect", "off");
     for (const [name, value] of [["data-1p-ignore", ""], ["data-lpignore", "true"], ["data-bwignore", "true"], ["data-form-type", "other"]]) input.setAttribute(name!, value!);
@@ -251,14 +253,16 @@ export function renderSecretObject(reply: OperatorReply, context: TurnRenderCont
       }
     };
     const submit = (): void => {
-      if (!input.value.trim()) { status.textContent = "Paste the value first."; input.focus(); return; }
+      if (save.disabled) return;
+      if (!input.value.trim()) { fieldFeedback(input).show("Paste the value first."); return; }
       const choice = expiry.value as SecretAutoDelete | "";
       void send(choice ? { value: input.value, auto_delete: choice } : { value: input.value });
     };
     save.onclick = submit;
-    input.onkeydown = (event) => { if (event.key === "Enter") { event.preventDefault(); submit(); } };
+    input.onkeydown = (event) => { if (event.key === "Enter" && !isComposingKey(event)) { event.preventDefault(); submit(); } };
     decline.onclick = () => { void send({ decline: true }); };
     form.append(input, expiry, save, decline);
+    fieldFeedback(input, form.lastElementChild!);
     foot.append(form, status);
   }
   object.append(body, foot);

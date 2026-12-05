@@ -256,7 +256,6 @@ describe("LaunchSheet", () => {
     s.open();
     await flush();
     const start = dialog().querySelector<HTMLButtonElement>('[data-launch-action="start"]')!;
-    expect(start.getAttribute("aria-disabled")).toBe("true");
     const radio = dialog().querySelector<HTMLInputElement>('input[name="launch-project"]')!;
     radio.checked = true;
     radio.dispatchEvent(new Event("change", { bubbles: true }));
@@ -315,11 +314,13 @@ describe("LaunchSheet", () => {
     const radio = dialog().querySelector<HTMLInputElement>('input[name="launch-project"]')!;
     radio.checked = true;
     radio.dispatchEvent(new Event("change", { bubbles: true }));
-    (dialog().querySelector('input[name="launch-workers"]') as HTMLInputElement).value = "40";
+    const workers = dialog().querySelector<HTMLInputElement>('input[name="launch-workers"]')!;
+    workers.value = "99";
     dialog().querySelector<HTMLButtonElement>('[data-launch-action="start"]')!.click();
     await flush();
     expect(calls.launches).toEqual([]);
-    expect((dialog().querySelector(".launch-invalid") as HTMLElement).hidden).toBe(false);
+    expect(workers.getAttribute("aria-invalid")).toBe("true");
+    expect(workers.getAttribute("aria-describedby")).toContain("launch-workers-hint");
   });
 
   it("browses a launch root: folders open, only repositories are selectable", async () => {

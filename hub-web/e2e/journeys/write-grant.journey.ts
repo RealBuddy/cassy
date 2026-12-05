@@ -50,9 +50,7 @@ for (const [width, colorScheme, part] of [[1280, "light", false], [390, "dark", 
         // cas-4cf2: a visible title matching the accessible name, what the
         // grant does, and on a phone where it acts and a close named for it.
         await expect(panel.getByRole("heading", { level: 3, name: "Write access outside the worktree" })).toBeVisible();
-        // cas-68d0 F01: the name is announced once: by the group at 1280, by
-        // the phone sheet's dialog at 390, never also by an inner group.
-        await expect(page.getByRole("group", { name: "Write access outside the worktree" })).toHaveCount(width === 390 ? 0 : 1);
+        await expect(page.getByRole("form", { name: "Write access outside the worktree" })).toHaveCount(width === 390 ? 0 : 1);
         await expect(panel.getByTestId("write-grant-lead")).toBeVisible();
         if (width === 390) {
           await expect(panel.getByText(/^cas-src on /)).toBeVisible();
@@ -66,31 +64,28 @@ for (const [width, colorScheme, part] of [[1280, "light", false], [390, "dark", 
         await expect(panel.getByRole("checkbox", { name: "delete" })).not.toBeChecked();
       });
       await journey.stage("An incomplete grant says what is missing", async () => {
-        const missing = "Enter the folder to grant, as an absolute path or ~/…";
-        // cas-1380: record what the live region says, as a screen reader hears it.
-        await announcer.evaluate((region) => {
-          const heard: string[] = [];
-          (window as unknown as { heardGrant: string[] }).heardGrant = heard;
-          new MutationObserver(() => { if (region.textContent) heard.push(region.textContent); })
-            .observe(region, { childList: true, characterData: true, subtree: true });
-        });
-        const heard = () => page.evaluate(() => (window as unknown as { heardGrant: string[] }).heardGrant);
-        await panel.getByRole("button", { name: "Review grant" }).click();
-        await expect(grantResult(page)).toHaveText(missing);
-        // cas-5020: focus goes to the field that is missing, not the line.
-        await expect(panel.getByRole("textbox", { name: "Folder" })).toBeFocused();
-        await expect(announcer).toHaveText(missing);
-        await expect.poll(heard, { message: "a first refusal is announced once" }).toEqual([missing]);
-        // cas-1380: the same refusal again is announced again.
-        await panel.getByRole("button", { name: "Review grant" }).click();
-        await expect.poll(heard, { message: "a repeated refusal is announced again" }).toEqual([missing, missing]);
-        await expect(announcer).toHaveText(missing);
+        const folder = panel.getByRole("textbox", { name: "Folder" });
+        const review = panel.getByRole("button", { name: "Review grant" });
+        await review.click();
+        await expect(folder).toHaveAttribute("aria-invalid", "true");
+        const alert = panel.locator(`[id="${await folder.getAttribute("aria-describedby")}"]`);
+        await expect(alert).toHaveAttribute("role", "alert");
+        await expect(alert).not.toBeEmpty();
+        await expect(folder).toHaveAccessibleDescription((await alert.textContent())!);
+        await expect(folder).toBeFocused();
+        const announcedText = await alert.evaluateHandle(node => node.firstChild);
+        await folder.press("Enter");
+        expect(await alert.evaluate((node, previous) => node.firstChild !== previous, announcedText)).toBe(true);
+        await announcedText.dispose();
+        await folder.fill("~/soundwave-config/docs/requests");
+        await expect(folder).toHaveAttribute("aria-invalid", "false");
+        await expect(alert).toBeEmpty();
         expect(hub.writeGrants).toHaveLength(0);
       });
       await journey.stage("Review, confirm and see the receipt", async () => {
-        await panel.getByRole("textbox", { name: "Folder" }).fill("~/soundwave-config/docs/requests");
-        await panel.getByRole("textbox", { name: "Reason" }).fill("INGEST request files");
-        await panel.getByRole("button", { name: "Review grant" }).click();
+        const reason = panel.getByRole("textbox", { name: "Reason" });
+        await reason.fill("INGEST request files");
+        await reason.press("Enter");
         const confirm = rail.getByRole("alertdialog", { name: "Confirm write access" });
         // cas-42c0: Escape backs out of the confirmation to the form, with
         // focus on Review grant, and sends nothing.

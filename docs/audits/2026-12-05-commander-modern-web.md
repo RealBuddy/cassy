@@ -103,6 +103,7 @@ Every form-like flow is a real form with a submit button. One helper shows the e
 
 - **Retires (27):** FORM-02, FORM-05, FORM-07, FORM-41, FORM-61, FORM-79, FORM-80, VAL-02, VAL-03, VAL-06, VAL-09, VAL-10, VAL-11, REQ-03, REQ-05, REQ-06, REQ-07, REQ-12, REQ-13, ERR-01, ERR-04, ERR-06, ERR-07, ERR-09, ERR-11, ERR-12, ERR-14
 - **Also covers, no visible effect (4):** FORM-03, FORM-06, FORM-08, FORM-81
+- **FORM-06 deliberate exception (cas-5882):** Secret entry stays out of a native form so browsers and password managers are not prompted to save a secret. It uses the shared field feedback and composition guard.
 
 ### 2. One shared field helper
 

@@ -14,6 +14,7 @@ import type { AccountWindow, UsageSource } from "./accounts-model";
 //   POST /v1/sessions {target, supervisor_cli, workers?}
 //        202/200 {session, attached} · error {error, detail} · 403 scope_denied
 import { escapeHtml, projectTitle } from "./cloud-brand";
+import { bindForm, fieldFeedback } from "./form-submit";
 import { LAUNCH_SCOPE, canEnableSessionLaunch, launchGrantCommand } from "./pairing-scopes";
 import { BROWSER_BLOCKED, BROWSER_UNSUPPORTED, CANT_REACH_RETRYING, NEEDS_PAIRING, UNSTEADY } from "./connection-state";
 import type { Scope } from "./types";
@@ -329,7 +330,7 @@ export function launchSheetMarkup(): string {
   <div class="launch-flow">
     <header class="launch-head"><h2 id="launch-title">New session</h2><button type="button" class="launch-close" data-launch-action="close" aria-label="Close new session">×</button></header>
     <label class="launch-machine" data-launch-machine-field>Machine<select name="launch-machine"></select></label>
-    <section class="launch-view" data-testid="launch-view" data-launch-view="form" aria-labelledby="launch-title">
+    <form class="launch-view" data-testid="launch-view" data-launch-view="form" aria-labelledby="launch-title">
       <section class="launch-plan" data-testid="launch-plan" aria-label="This session" aria-live="polite"><div data-plan="project"><p class="launch-plan-k">Project</p><p class="launch-plan-v"></p></div><div data-plan="supervisor"><p class="launch-plan-k"></p><p class="launch-plan-v"></p><p class="launch-plan-meta"></p></div><div data-plan="workers"><p class="launch-plan-k">Workers</p><p class="launch-plan-v"></p></div></section>
       <fieldset class="launch-project">
         <legend>Project</legend>
@@ -339,22 +340,21 @@ export function launchSheetMarkup(): string {
         </div>
         <div id="launch-panel-known" role="tabpanel" aria-labelledby="launch-tab-known" class="launch-panel">
           <input type="search" name="launch-query" aria-label="Filter projects" placeholder="Filter projects" autocomplete="off">
-          <div class="launch-list" data-launch-list="known" role="radiogroup" aria-label="Projects"></div>
+          <div class="launch-list" data-launch-list="known" role="radiogroup" aria-label="Projects" aria-required="true"></div>
         </div>
         <div id="launch-panel-browse" role="tabpanel" aria-labelledby="launch-tab-browse" class="launch-panel" hidden>
           <nav class="launch-crumbs" aria-label="Folder"></nav>
-          <div class="launch-list" data-launch-list="browse" role="radiogroup" aria-label="Folders"></div>
+          <div class="launch-list" data-launch-list="browse" role="radiogroup" aria-label="Folders" aria-required="true" tabindex="-1"></div>
         </div>
       </fieldset>
       <div class="launch-options">
       <fieldset class="launch-cli" aria-describedby="launch-cli-hint"><legend>Supervisor</legend><div class="launch-cli-options">${clis}</div><small id="launch-cli-hint" class="field-hint">Which assistant runs the supervisor.</small></fieldset>
       <fieldset class="launch-account" hidden><legend>Account</legend><div class="launch-account-body" data-launch-accounts></div></fieldset>
-      <label class="launch-workers"><span>Workers <span class="launch-optional">(optional)</span></span><input name="launch-workers" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="None" aria-describedby="launch-workers-hint"><small id="launch-workers-hint" class="field-hint">Up to 16. None starts the supervisor alone.</small></label>
+      <div class="launch-workers"><label for="launch-workers">Workers <span class="launch-optional">(optional)</span></label><input id="launch-workers" name="launch-workers" type="text" inputmode="numeric" autocomplete="off" placeholder="None" aria-describedby="launch-workers-hint"><small id="launch-workers-hint" class="field-hint">Up to 16. None starts the supervisor alone.</small></div>
       <fieldset class="launch-route" data-testid="launch-route" aria-describedby="launch-route-scope" hidden><legend>Workers' model traffic</legend><div class="launch-cli-options"><label class="launch-cli-option"><input type="radio" name="launch-route" value="direct"><span>Direct</span></label><label class="launch-cli-option"><input type="radio" name="launch-route" value="gateway"><span>Home gateway</span></label></div><div class="launch-route-line"><small id="launch-route-scope" class="field-hint"></small><details class="launch-route-more" hidden><summary aria-label="About the home gateway" title="About the home gateway">ⓘ</summary><small class="field-hint launch-route-note"></small></details></div><small class="field-hint launch-route-warn" role="status" hidden></small></fieldset>
       </div>
-      <p class="launch-invalid" role="alert" hidden></p>
-      <div class="dialog-actions launch-actions"><p class="launch-summary" aria-live="polite"></p><button type="button" data-launch-action="close">Cancel</button><button type="button" class="primary" data-launch-action="start" aria-disabled="true">Start</button></div>
-    </section>
+      <div class="dialog-actions launch-actions"><p class="launch-summary" aria-live="polite"></p><button type="button" data-launch-action="close">Cancel</button><button type="submit" class="primary" data-launch-action="start">Start</button></div>
+    </form>
     <section class="launch-view launch-grant" data-testid="launch-view" data-launch-view="grant" hidden>
       <p class="launch-lead" data-testid="launch-lead"></p>
       <p class="launch-grant-error" role="alert" hidden></p>
@@ -436,7 +436,7 @@ export class LaunchSheet {
     this.route = undefined;
     this.query = "";
     (this.$("input[name=launch-workers]") as HTMLInputElement).value = "";
-    this.$(".launch-invalid").hidden = true;
+    fieldFeedback(this.$("#launch-workers")).clear();
     this.selectMachine(chosen?.id);
     if (!dialog.open) dialog.showModal();
     this.focusFirst();
@@ -465,6 +465,10 @@ export class LaunchSheet {
   }
 
   private bind(dialog: HTMLDialogElement): void {
+    const form = dialog.querySelector<HTMLFormElement>('form[data-launch-view="form"]')!;
+    fieldFeedback(this.$("#launch-workers"), this.$("#launch-workers-hint"));
+    for (const list of form.querySelectorAll<HTMLElement>("[data-launch-list]")) fieldFeedback(list, list.previousElementSibling ?? list);
+    bindForm(form, () => { void this.start(); });
     dialog.addEventListener("close", () => {
       this.launchGeneration += 1;
       this.stopTicker();
@@ -476,7 +480,6 @@ export class LaunchSheet {
       const target = event.target as HTMLElement;
       const action = target.closest<HTMLElement>("[data-launch-action]")?.dataset.launchAction;
       if (action === "close") { this.close(); return; }
-      if (action === "start") { void this.start(); return; }
       if (action === "allow") { void this.grant(); return; }
       if (action === "back") { this.showView("form"); this.focusFirst(); return; }
       if (action === "copy") { void this.copyCommand(target.closest<HTMLButtonElement>("button")!); return; }
@@ -498,8 +501,8 @@ export class LaunchSheet {
     });
     dialog.addEventListener("input", (event) => {
       const target = event.target as HTMLInputElement;
-      if (target.name === "launch-query") { this.query = target.value; this.renderKnown(); return; }
-      if (target.name === "launch-workers") { this.$(".launch-invalid").hidden = true; this.syncActions(); }
+      if (target.name === "launch-query") { this.query = target.value; this.clearProjectFeedback(); this.renderKnown(); return; }
+      if (target.name === "launch-workers") this.syncActions();
     });
     dialog.addEventListener("keydown", (event) => {
       // Arrow keys move between the two tabs, as a tablist does.
@@ -531,6 +534,7 @@ export class LaunchSheet {
     this.browsePath = "";
     this.selection = undefined;
     this.mode = "known";
+    this.clearProjectFeedback();
     const machine = this.machine();
     if (!this.cliChosen) this.cli = defaultSupervisorCli(machine);
     this.renderMachines();
@@ -723,6 +727,7 @@ export class LaunchSheet {
 
   private setMode(mode: Mode): void {
     if (this.mode === mode) return;
+    this.clearProjectFeedback();
     this.mode = mode;
     this.selection = undefined;
     this.renderAll();
@@ -769,7 +774,7 @@ export class LaunchSheet {
     this.selection = { target, name: input.dataset.launchName ?? input.value, path: input.dataset.launchPath ?? "" };
     if (this.machineId) void this.loadProfiles(this.machineId, true);
     this.syncChecked();
-    this.$(".launch-invalid").hidden = true;
+    this.clearProjectFeedback();
     this.syncActions();
   }
 
@@ -938,8 +943,7 @@ export class LaunchSheet {
     const start = this.$('[data-launch-action="start"]');
     const summary = this.$(".launch-summary");
     const machine = this.machine();
-    const ready = Boolean(this.selection && machine && launchUsable(machine));
-    start.setAttribute("aria-disabled", String(!ready));
+    start.setAttribute("aria-disabled", String(!launchUsable(machine)));
     const workers = parseWorkers((this.$("input[name=launch-workers]") as HTMLInputElement).value);
     // One line by Start: the plan strip above carries the detail.
     summary.textContent = this.selection && machine
@@ -949,20 +953,22 @@ export class LaunchSheet {
     this.syncPlan();
   }
 
+  private clearProjectFeedback(): void {
+    for (const list of this.dialog!.querySelectorAll<HTMLElement>("[data-launch-list]")) fieldFeedback(list).clear();
+  }
+
   private async start(): Promise<void> {
     const machine = this.machine();
-    if (!machine || !this.selection) {
-      const invalid = this.$(".launch-invalid");
-      invalid.textContent = "Choose a project first.";
-      invalid.hidden = false;
+    if (this.view !== "form" || !machine || !launchUsable(machine)) return;
+    if (!this.selection) {
+      const list = this.$(`[data-launch-list="${this.mode}"]`);
+      const focus = this.mode === "known" ? this.$('[name="launch-query"]') : list.querySelector<HTMLElement>("input, button") ?? list;
+      fieldFeedback(list).show("Choose a project first.", focus);
       return;
     }
     const workers = parseWorkers((this.$("input[name=launch-workers]") as HTMLInputElement).value);
     if (!workers.ok) {
-      const invalid = this.$(".launch-invalid");
-      invalid.textContent = workers.message;
-      invalid.hidden = false;
-      (this.$("input[name=launch-workers]") as HTMLInputElement).focus();
+      fieldFeedback(this.$("#launch-workers")).show(workers.message);
       return;
     }
     const generation = ++this.launchGeneration;

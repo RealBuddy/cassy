@@ -1,3 +1,5 @@
+import { isComposingKey } from "./form-submit";
+
 /** Fixed semantic controls; the hub and daemon independently enforce this list. */
 export type SupervisorCommand = "compact" | "clear" | "model" | "usage" | "exit" | "finish" | "standby" | "mcp";
 export type CommandKey = "previous" | "next" | "select" | "cancel";
@@ -78,7 +80,7 @@ export class SlashCommands {
     }, { signal: this.events.signal });
     window.addEventListener("resize", () => this.positionDropdown(), { signal: this.events.signal });
     input.addEventListener("keydown", event => {
-      if (event.isComposing) return;
+      if (isComposingKey(event)) return;
       if (event.key === "Escape" && !this.panel.hidden) { event.preventDefault(); this.close(); }
       if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !this.panel.hidden) {
         const listed = [...this.panel.querySelectorAll<HTMLButtonElement>("[data-supervisor-command]")];

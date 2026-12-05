@@ -39,7 +39,7 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
   it("reviews a grant, confirms, and sends the hub's body", () => {
     const state = filled();
     state.draft.modes.add("delete");
-    expect(state.review()).toBe(true);
+    expect(state.review()).toBeUndefined();
     expect(state.stage).toBe("confirm-grant");
     expect(state.question()).toContain("cas-1169");
     expect(state.grantBody()).toEqual({
@@ -55,9 +55,9 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
   it("does not open the confirmation for an incomplete grant", () => {
     const state = new WriteGrantState();
     state.reset(tasks);
-    expect(state.review()).toBe(false);
+    expect(state.review()).toMatchObject({ field: "path" });
     expect(state.stage).toBe("editing");
-    expect(state.result).toMatchObject({ tone: "error", });
+    expect(state.result).toBeUndefined();
   });
 
   it("records a receipt from the hub's answer, and the hub's refusal in words", async () => {
@@ -97,9 +97,10 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
   // ("scope-mismatch"); that is a permission refusal, not a lost pairing.
 
   it("renders the form, the confirmation and the receipt", () => {
-    const handlers: WriteAccessHandlers = { changed: vi.fn(), review: vi.fn(), revoke: vi.fn(), confirm: vi.fn(), cancel: vi.fn() };
+    const handlers: WriteAccessHandlers = { reviewed: vi.fn(), confirm: vi.fn(), cancel: vi.fn() };
     const state = filled();
     let panel = writeAccessPanel(document, { state, tasks, on: handlers });
+    document.body.replaceChildren(panel);
     const task = panel.querySelector<HTMLSelectElement>("select.write-grant-task")!;
     expect([...task.options].map((option) => option.value)).toEqual(["cas-1169", "cas-2001"]);
     const options = [...panel.querySelectorAll<HTMLOptionElement>(".write-grant-task option")];
@@ -110,13 +111,12 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
     path.value = "~/other";
     path.dispatchEvent(new Event("input"));
     expect(state.draft.path).toBe("~/other");
-    expect(handlers.changed).toHaveBeenCalled();
     const modes = [...panel.querySelectorAll<HTMLInputElement>("input.write-grant-mode")];
     expect(modes.map((mode) => [mode.value, mode.checked])).toEqual([["create", true], ["edit", true], ["delete", false]]);
     panel.querySelector<HTMLButtonElement>("button.write-grant-review")!.click();
-    expect(handlers.review).toHaveBeenCalled();
+    expect(handlers.reviewed).toHaveBeenCalled();
+    panel.remove();
 
-    state.review();
     panel = writeAccessPanel(document, { state, tasks, on: handlers });
     const confirm = panel.querySelector(".write-grant-confirm")!;
     expect(confirm.getAttribute("role")).toBe("alertdialog");
@@ -147,25 +147,8 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
     expect(refused.draft).toMatchObject({ path: "~/soundwave-config/docs/requests", reason: "INGEST request files" });
   });
 
-  // cas-5020: focus never lands on the status line (it drew the browser's
-  // default outline through its text). It goes to the control that fixes a
-  // refusal, or to the receipt's next action, and the status is announced.
+  // cas-5020: focus goes to the receipt's next action, not the status line.
   it("moves focus to a control, not the status line, after a result", async () => {
-    const state = new WriteGrantState();
-    state.reset(tasks);
-    state.review();
-    expect(focusAfterResult(state)).toBe("header:grant-path");
-    state.draft.path = "~/x";
-    state.review();
-    expect(focusAfterResult(state)).toBe("header:grant-reason");
-    state.draft.reason = "why";
-    state.draft.modes.clear();
-    state.review();
-    expect(focusAfterResult(state)).toBe("header:grant-mode:create");
-    state.draft.task = "";
-    state.askRevoke();
-    expect(focusAfterResult(state)).toBe("header:grant-task");
-
     const granted = filled();
     granted.review();
     await sendWriteGrant(granted, vi.fn<WriteGrantSend>().mockResolvedValue({ grant: { path: "/x", modes: ["create"] } }), "grant");
@@ -179,7 +162,7 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
     await sendWriteGrant(refused, vi.fn<WriteGrantSend>().mockRejectedValue(new HubRequestError("no", 400, "invalid_write_grant", "task is closed")), "grant");
     expect(focusAfterResult(refused, "grant")).toBe("header:grant-review");
 
-    const panel = writeAccessPanel(document, { state: granted, tasks, on: { changed: vi.fn(), review: vi.fn(), revoke: vi.fn(), confirm: vi.fn(), cancel: vi.fn() } });
+    const panel = writeAccessPanel(document, { state: granted, tasks, on: { reviewed: vi.fn(), confirm: vi.fn(), cancel: vi.fn() } });
     const line = panel.querySelector<HTMLElement>(".write-grant-result")!;
     expect(line.getAttribute("role")).toBe("status");
     expect(line.hasAttribute("tabindex")).toBe(false);
@@ -193,7 +176,7 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
   it("keeps the receipt's task id in one unbreakable span", () => {
     const state = filled();
     state.result = { tone: "ok", text: "Write access granted for cas-1169: /x (create+edit) until the task closes.", task: "cas-1169" };
-    const receipt = writeAccessPanel(document, { state, tasks, on: { changed: vi.fn(), review: vi.fn(), revoke: vi.fn(), confirm: vi.fn(), cancel: vi.fn() } }).querySelector(".write-grant-result")!;
+    const receipt = writeAccessPanel(document, { state, tasks, on: { reviewed: vi.fn(), confirm: vi.fn(), cancel: vi.fn() } }).querySelector(".write-grant-result")!;
     expect(receipt.textContent).toContain("cas-1169");
     expect(receipt.querySelector(".write-grant-id")?.textContent).toBe("cas-1169");
   });
@@ -201,7 +184,7 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
   // cas-4cf2: a visible title that matches the accessible name, what the
   // grant does, where it acts on a phone, and a close button named for it.
   it("titles the panel, says what it does and where, and names the phone sheet's close button for it", () => {
-    const on: WriteAccessHandlers = { changed: vi.fn(), review: vi.fn(), revoke: vi.fn(), confirm: vi.fn(), cancel: vi.fn() };
+    const on: WriteAccessHandlers = { reviewed: vi.fn(), confirm: vi.fn(), cancel: vi.fn() };
     const state = filled();
     const panel = writeAccessPanel(document, { state, tasks, on, where: "cas-src on Atlas" });
     const title = panel.querySelector(".write-grant-title")!;

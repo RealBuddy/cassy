@@ -5,12 +5,11 @@
  */
 
 import type { FleetTask } from "./fleet-ops";
+import { bindForm, fieldFeedback } from "./form-submit";
 import { WRITE_MODES, type WriteGrantState } from "./write-grant";
 
 export interface WriteAccessHandlers {
-  changed(): void;
-  review(): void;
-  revoke(): void;
+  reviewed(): void;
   confirm(): void;
   cancel(): void;
 }
@@ -35,7 +34,7 @@ export function labelled(document: Document, text: string, control: HTMLElement)
   return label;
 }
 
-function button(document: Document, text: string, className: string, focusKey: string, onclick: () => void): HTMLButtonElement {
+function button(document: Document, text: string, className: string, focusKey: string, onclick: (() => void) | null): HTMLButtonElement {
   const node = document.createElement("button");
   node.type = "button";
   node.className = className;
@@ -47,13 +46,12 @@ function button(document: Document, text: string, className: string, focusKey: s
 
 export function writeAccessPanel(document: Document, context: WriteAccessContext): HTMLElement {
   const { state, on } = context;
-  const panel = document.createElement("div");
+  const panel = document.createElement("form");
   panel.className = "fleet-ops-panel write-grant";
   panel.dataset.testid = "write-grant";
-  panel.setAttribute("role", "group");
   // cas-4cf2: the visible title is the accessible name; a phone sheet names
   // its close button for the panel. cas-68d0 F01: an h3 under the rail's h2,
-  // naming the group by reference so the name is spoken once.
+  // naming the form by reference so the name is spoken once.
   panel.setAttribute("aria-labelledby", WRITE_ACCESS_TITLE_ID);
   panel.dataset.closeLabel = "Close write access";
   const title = document.createElement("h3");
@@ -91,20 +89,22 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
   } else {
     const task = document.createElement("select");
     task.className = "write-grant-task";
+    task.required = true;
     for (const item of context.tasks) task.append(new Option(`${item.title?.trim() || "Untitled task"} · ${item.id}`, item.id));
     task.value = state.draft.task;
     task.dataset.fleetFocus = "header:grant-task";
-    task.onchange = () => { state.draft.task = task.value; on.changed(); };
+    task.onchange = () => { state.draft.task = task.value; };
 
     const path = document.createElement("input");
     path.className = "write-grant-path";
     path.type = "text";
+    path.required = true;
     path.placeholder = "~/folder/outside/the/worktree";
     path.autocapitalize = "off";
     path.spellcheck = false;
     path.value = state.draft.path;
     path.dataset.fleetFocus = "header:grant-path";
-    path.oninput = () => { state.draft.path = path.value; on.changed(); };
+    path.oninput = () => { state.draft.path = path.value; };
 
     const modes = document.createElement("fieldset");
     modes.className = "write-grant-modes";
@@ -121,7 +121,6 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
       box.onchange = () => {
         if (box.checked) state.draft.modes.add(mode);
         else state.draft.modes.delete(mode);
-        on.changed();
       };
       const label = document.createElement("label");
       label.append(box, ` ${mode}`);
@@ -131,18 +130,31 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
     const reason = document.createElement("input");
     reason.className = "write-grant-reason";
     reason.type = "text";
+    reason.required = true;
     reason.placeholder = "Why: recorded on the task";
     reason.value = state.draft.reason;
     reason.dataset.fleetFocus = "header:grant-reason";
-    reason.oninput = () => { state.draft.reason = reason.value; on.changed(); };
+    reason.oninput = () => { state.draft.reason = reason.value; };
 
     const actions = document.createElement("div");
     actions.className = "write-grant-actions";
-    actions.append(
-      button(document, "Review grant", "write-grant-review primary", "header:grant-review", () => on.review()),
-      button(document, "Revoke…", "write-grant-revoke", "header:grant-revoke", () => on.revoke()),
-    );
+    const review = button(document, "Review grant", "write-grant-review primary", "header:grant-review", null);
+    review.type = "submit";
+    const revoke = button(document, "Revoke…", "write-grant-revoke", "header:grant-revoke", () => {
+      const issue = state.askRevoke();
+      if (issue) fieldFeedback(task).show(issue.message);
+      else on.reviewed();
+    });
+    actions.append(review, revoke);
     panel.append(labelled(document, "Task", task), labelled(document, "Folder", path), modes, labelled(document, "Reason", reason), actions);
+    const firstMode = modes.querySelector<HTMLInputElement>("input")!;
+    const feedback = { task: fieldFeedback(task), path: fieldFeedback(path), modes: fieldFeedback(firstMode, modes), reason: fieldFeedback(reason) };
+    modes.addEventListener("change", feedback.modes.clear);
+    bindForm(panel, () => {
+      const issue = state.review();
+      if (issue) feedback[issue.field].show(issue.message);
+      else on.reviewed();
+    });
   }
 
   if (state.result) {
@@ -161,6 +173,10 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
       line.append(state.result.text.slice(0, at), id, state.result.text.slice(at + state.result.task!.length));
     }
     panel.append(line);
+    if (state.result.tone === "error") panel.oninput = panel.onchange = () => {
+      state.result = undefined;
+      line.remove();
+    };
   }
   return panel;
 }
