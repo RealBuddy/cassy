@@ -1,5 +1,10 @@
+use std::time::Duration;
+
 use crate::mcp::tools::core::imports::*;
 use cas_types::{Entry, MemoryTier};
+use tokio::sync::oneshot;
+
+const BM25_REINDEX_BUDGET: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Default)]
 struct EntryCorpusStats {
@@ -757,80 +762,198 @@ impl CasCore {
         Parameters(req): Parameters<ReindexRequest>,
     ) -> Result<CallToolResult, McpError> {
         let mut results = Vec::new();
+        let mut indexed_documents = None;
 
         if req.bm25 || !req.embeddings {
-            // Rebuild BM25 index
-            let store = self.open_store()?;
-            let entries = store.list().unwrap_or_default();
-
-            let task_store = self.open_task_store()?;
-            let tasks = task_store.list(None).unwrap_or_default();
-
-            let rule_store = self.open_rule_store()?;
-            let rules = rule_store.list().unwrap_or_default();
-
-            let skill_store = self.open_skill_store()?;
-            let skills = skill_store.list(None).unwrap_or_default();
-
-            let index_dir = crate::hybrid_search::tantivy_index_dir(&self.cas_root);
-            // Rebuild only the current schema-versioned directory. Older
-            // binaries use the pre-versioned path and cannot be affected by
-            // this explicit rebuild.
-            match SearchIndex::rebuild(&index_dir) {
-                Ok(search) => {
-                    let mut indexed = 0;
-                    for entry in &entries {
-                        if search.index_entry(entry).is_ok() {
-                            indexed += 1;
-                        }
-                    }
-                    for task in &tasks {
-                        if search.index_task(task).is_ok() {
-                            indexed += 1;
-                        }
-                    }
-                    for rule in &rules {
-                        if search.index_rule(rule).is_ok() {
-                            indexed += 1;
-                        }
-                    }
-                    for skill in &skills {
-                        if search.index_skill(skill).is_ok() {
-                            indexed += 1;
-                        }
-                    }
-                    let config = crate::config::Config::load(&self.cas_root).ok();
-                    let configured_artifacts_root = config
-                        .as_ref()
-                        .and_then(|config| config.factory().artifacts_root);
-                    let artifacts_root = crate::config::project_factory_artifacts_root(&self.cas_root, &crate::config::resolved_factory_artifacts_root(
-                        configured_artifacts_root.as_deref(),
-                    ));
-                    let artifacts = crate::hybrid_search::artifacts::discover_all_task_artifacts(
-                        &artifacts_root,
-                    );
-                    match search.index_artifacts(&artifacts) {
-                        Ok(count) => indexed += count,
-                        Err(error) => {
-                            tracing::warn!(error = %error, "artifact backfill indexing failed")
-                        }
-                    }
-                    let _ = std::fs::remove_file(crate::hybrid_search::tantivy_rebuild_marker(
-                        &self.cas_root,
-                    ));
-                    results.push(format!("BM25: Indexed {indexed} documents"));
-                }
-                Err(e) => results.push(format!("BM25: Failed - {e}")),
-            }
+            let core = self.clone();
+            let indexed = run_bm25_reindex(BM25_REINDEX_BUDGET, move |begin_publication| {
+                core.rebuild_bm25(|| begin_publication.send(()).is_ok())
+            })
+            .await?;
+            results.push(format!("BM25: Indexed {indexed} documents"));
+            indexed_documents = Some(indexed);
         }
 
         if req.embeddings {
             results.push("Embeddings: Skipped (semantic search is now cloud-only)".to_string());
         }
 
-        Ok(Self::success(format!(
-            "Reindex complete:\n{}",
-            results.join("\n")
-        )))
+        let mut response = Self::success(format!("Reindex complete:\n{}", results.join("\n")));
+        if let Some(indexed) = indexed_documents {
+            response.structured_content = Some(serde_json::json!({"indexed_documents": indexed}));
+        }
+        Ok(response)
+    }
+
+    fn rebuild_bm25(&self, begin_publication: impl FnOnce() -> bool) -> Result<usize, McpError> {
+        let search = self.open_search_index()?;
+        let entries = self.open_store()?;
+        let tasks = self.open_task_store()?;
+        let rules = self.open_rule_store()?;
+        let skills = self.open_skill_store()?;
+        let configured_artifacts_root = crate::config::Config::load(&self.cas_root)
+            .ok()
+            .and_then(|config| config.factory().artifacts_root);
+        let artifacts_root = crate::config::project_factory_artifacts_root(
+            &self.cas_root,
+            &crate::config::resolved_factory_artifacts_root(configured_artifacts_root.as_deref()),
+        );
+        let indexed = search
+            .replace_store_documents(
+                entries.as_ref(),
+                tasks.as_ref(),
+                rules.as_ref(),
+                skills.as_ref(),
+                &artifacts_root,
+                begin_publication,
+            )
+            .map_err(|error| {
+                Self::error(
+                    ErrorCode::INTERNAL_ERROR,
+                    format!("BM25 reindex failed: {error}"),
+                )
+            })?;
+        let _ = std::fs::remove_file(crate::hybrid_search::tantivy_rebuild_marker(&self.cas_root));
+        Ok(indexed)
+    }
+}
+
+async fn run_bm25_reindex(
+    budget: Duration,
+    rebuild: impl FnOnce(oneshot::Sender<()>) -> Result<usize, McpError> + Send + 'static,
+) -> Result<usize, McpError> {
+    let (begin_publication, mut publication) = oneshot::channel();
+    let mut job = tokio::task::spawn_blocking(move || rebuild(begin_publication));
+    match tokio::time::timeout(budget, &mut job).await {
+        Ok(result) => result.map_err(|error| {
+            CasCore::error(
+                ErrorCode::INTERNAL_ERROR,
+                format!("BM25 reindex worker failed: {error}"),
+            )
+        })?,
+        Err(_) => {
+            publication.close();
+            job.abort();
+            let (status, message) = if publication.try_recv().is_ok() {
+                (
+                    "publication_unconfirmed",
+                    "BM25 reindex timed out during publication. Searches can see the previous index or the complete replacement.",
+                )
+            } else {
+                (
+                    "not_published",
+                    "BM25 reindex timed out before publication. The previous index remains available. Retry reindex to rebuild it.",
+                )
+            };
+            Err(McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::Borrowed(message),
+                data: Some(serde_json::json!({"code": "bm25_reindex_timeout", "status": status})),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::tools::service::CasService;
+    use crate::test_support::TestEnvGuard;
+    use cas_types::{Rule, Skill, Task};
+
+    #[tokio::test]
+    async fn task_heavy_bm25_timeout_preserves_live_index_and_retry_replaces_it() {
+        const TASK_COUNT: u64 = 9_000;
+
+        let env = TestEnvGuard::temp_home();
+        let root = env.home().join(".cas");
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        let index = core.open_search_index().unwrap();
+        index
+            .index_task(&Task::new("cas-beef".into(), "Previous index".into()))
+            .unwrap();
+
+        let tasks = core.open_task_store().unwrap();
+        for number in 0..TASK_COUNT {
+            tasks
+                .add(&Task::new(
+                    format!("cas-{number:04x}"),
+                    format!("Replacement task {number}"),
+                ))
+                .unwrap();
+        }
+        core.open_store()
+            .unwrap()
+            .add(&Entry::new("mem-reindex".into(), "Reindexed entry".into()))
+            .unwrap();
+        core.open_rule_store()
+            .unwrap()
+            .add(&Rule::new("rule-reindex".into(), "Reindexed rule".into()))
+            .unwrap();
+        core.open_skill_store()
+            .unwrap()
+            .add(&Skill::new(
+                "skill-reindex".into(),
+                "Reindexed skill".into(),
+            ))
+            .unwrap();
+        let artifact_dir = crate::config::project_factory_artifacts_root(
+            &root,
+            &env.home().join(".cas/artifacts"),
+        )
+        .join("cas-0000");
+        std::fs::create_dir_all(&artifact_dir).unwrap();
+        std::fs::write(artifact_dir.join("proof.txt"), "Reindexed artifact").unwrap();
+
+        let (staged, staged_rx) = oneshot::channel();
+        let (resume, resume_rx) = oneshot::channel();
+        let (finished, finished_rx) = oneshot::channel();
+        let rebuilding_core = core.clone();
+        let call = tokio::spawn(run_bm25_reindex(BM25_REINDEX_BUDGET, move |publication| {
+            let result = rebuilding_core.rebuild_bm25(|| {
+                staged.send(()).unwrap();
+                resume_rx.blocking_recv().is_ok() && publication.send(()).is_ok()
+            });
+            let _ = finished.send(result.is_err());
+            result
+        }));
+        staged_rx.await.unwrap();
+        assert_eq!(index.count_documents(DocType::Task).unwrap(), 1);
+
+        tokio::time::pause();
+        tokio::time::advance(BM25_REINDEX_BUDGET).await;
+        let error = call.await.unwrap().unwrap_err().data.unwrap();
+        tokio::time::resume();
+        resume.send(()).unwrap();
+        assert!(finished_rx.await.unwrap());
+        assert_eq!(error["code"], "bm25_reindex_timeout");
+        assert_eq!(error["status"], "not_published");
+        assert_eq!(index.count_documents(DocType::Task).unwrap(), 1);
+
+        let service = CasService::new(
+            core,
+            #[cfg(feature = "mcp-proxy")]
+            None,
+        );
+        let request = serde_json::from_value(serde_json::json!({
+            "action": "reindex",
+            "bm25": true,
+        }))
+        .unwrap();
+        let answer = service.system(Parameters(request)).await.unwrap();
+        assert_ne!(answer.is_error, Some(true));
+        assert_eq!(
+            answer.structured_content.unwrap()["indexed_documents"],
+            TASK_COUNT + 4
+        );
+        for (kind, count) in [
+            (DocType::Task, TASK_COUNT),
+            (DocType::Entry, 1),
+            (DocType::Rule, 1),
+            (DocType::Skill, 1),
+            (DocType::Artifact, 1),
+        ] {
+            assert_eq!(index.count_documents(kind).unwrap(), count, "{kind:?}");
+        }
     }
 }

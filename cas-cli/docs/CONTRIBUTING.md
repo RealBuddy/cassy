@@ -2424,7 +2424,18 @@ requested session and final mutation outcome. Do not retry while it is running.
 Factory merge and task-close handlers run synchronous Git/store work on the
 blocking pool. Once publication or the checked Closed/AwaitingMerge disposition
 commits, the response adds no post-commit grace: it names that outcome while
-close follow-up, dispatch and notes finish in the background. A committed park
+close follow-up, dispatch and notes finish in the background. A merge with
+`task_id` shares one receipt across identical requests while the attempt is
+active, including across local MCP backends. The early reply gives
+`receipt_id` and `receipt_path` within the merge's five-second response
+budget. Read that JSON file for the outcome. Confirmed publication records
+the commit and push state before task close. The receipt later includes the
+handler result, close outcome, and phase timings. If the backend disappears
+before it saves an outcome, the next identical request marks the abandoned
+receipt `interrupted` without starting another merge. If the outcome is
+`UNKNOWN`, check the current target and task before retrying.
+
+A committed park
 is still awaiting merge. Gate/audit writes alone do not certify a close, and a
 close still evaluating gates reports `IN_PROGRESS` at its deadline. Retained
 closes return a normal, non-error MCP result with structured `mutation_outcome`,
@@ -3552,6 +3563,16 @@ workflow/actions and runner inputs. Missing, failed, expired or mismatched proof
 executes normally. Archive consumers require the original producer artifact.
 The full-set collector still requires every selected job and repair publication;
 a per-job receipt alone never authorizes release publication.
+
+Scoped PR jobs can opt in to `.github/actions/full-gate-job` reuse with
+`pr-inputs`, a JSON array of literal paths covering every repository input.
+Bind any other effective inputs through `binding`. Use it for hosted jobs on
+same-repository PRs whose inputs can be compared and whose consumers only need
+the check result. The receipt also binds the PR base, workflow and action bytes,
+and runner image. CI verifies the prior run's successful job and receipt against
+that job's checkout and the new tip.
+The Commander web and Slack bridge jobs use this path. The current scoped
+validation check still requires success from each selected job.
 
 Workers run capped compile checks and named tests; missing local receipts warn at
 park. The full suite runs once on the landing tree in the merge queue. Ordinary
