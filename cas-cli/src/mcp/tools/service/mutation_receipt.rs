@@ -18,6 +18,8 @@ pub(crate) struct Receipt {
     action: String,
     task_id: Option<String>,
     pub commit: OnceLock<Commit>,
+    pub(super) merge_response: OnceLock<super::merge_response::MutationResponseReceipt>,
+    pub(super) merge_unconfirmed: std::sync::atomic::AtomicBool,
     pub spawn: OnceLock<SpawnAdmission>,
     /// cas-b1dd: when the request's own terminal mutation committed (a
     /// task's Closed write, a note append). An intermediate write (a gate
@@ -44,6 +46,8 @@ impl Receipt {
             action: action.into(),
             task_id: task_id.map(str::to_string),
             commit: OnceLock::new(),
+            merge_response: OnceLock::new(),
+            merge_unconfirmed: std::sync::atomic::AtomicBool::new(false),
             spawn: OnceLock::new(),
             terminal: OnceLock::new(),
             close_gate_deadline: OnceLock::new(),
@@ -275,7 +279,7 @@ pub(crate) fn merge_committed(commit: &str, target: &str, push_state: &str) {
     if let Some(receipt) = current()
         && receipt.action == "worktree_merge"
     {
-        let _ = receipt.commit.set(Commit {
+        let published = receipt.commit.set(Commit {
             description: format!(
                 "merge {commit} into {target}; push: {push_state}; the task close and \
                  verifier dispatch after it continue, and their result is recorded as a \
@@ -283,6 +287,12 @@ pub(crate) fn merge_committed(commit: &str, target: &str, push_state: &str) {
             ),
             notification_id: None,
         });
+        if published.is_ok()
+            && let Some(response) = receipt.merge_response.get()
+            && let Some(commit) = receipt.commit.get()
+        {
+            response.merge_published(&receipt, &commit.description);
+        }
         let _ = receipt.terminal.set(std::time::Instant::now());
     }
 }
@@ -301,6 +311,15 @@ pub(crate) fn merge_followup(outcome: &str) {
         } else {
             outcome.to_string()
         });
+    }
+}
+
+pub(crate) fn merge_outcome_unconfirmed() {
+    if let Some(receipt) = current()
+        && receipt.tool == "factory"
+        && receipt.action == "worktree_merge"
+    {
+        receipt.merge_unconfirmed.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

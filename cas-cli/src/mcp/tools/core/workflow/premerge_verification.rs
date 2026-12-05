@@ -3673,7 +3673,7 @@ pub(crate) mod tests {
             }).await.unwrap()
         };
         let answer = service.call_with_deadline_and_grace("factory", arguments.as_object(),
-            std::time::Duration::from_millis(20), std::time::Duration::ZERO, future).await;
+            std::time::Duration::from_millis(500), std::time::Duration::ZERO, future).await;
         let pending = answer.as_ref().ok().and_then(|answer| answer.structured_content.as_ref())
             .and_then(|data| data["receipt_path"].as_str())
             .and_then(|path| std::fs::read(path).ok())

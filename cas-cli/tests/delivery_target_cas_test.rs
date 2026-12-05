@@ -1271,6 +1271,80 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
 // Regressions
 // =============================================================================
 
+#[tokio::test]
+async fn transactional_merge_retry_reuses_receipt_while_git_push_waits() {
+    use std::time::Duration;
+
+    let mut env = TestEnvGuard::temp_home();
+    let fixture = arm_delivery("slowgit", "slow-git", &mut env).await;
+    let repo = &fixture.repo.root;
+    let _dir = env.enter_dir(repo);
+    let git_dir = repo.join(".git");
+    let remote = git_dir.join("test-origin.git");
+    let before = git_stdout(&remote, &["rev-parse", "main"]);
+    let entered = git_dir.join("push-entered");
+    let release = git_dir.join("push-release");
+    cas::test_paths::warm_stub(&git_dir.join("hooks/pre-push"), &format!(
+        r#"#!/bin/sh
+printf '%s\n' "$PWD" >> '{}'
+attempt=0
+while [ "$attempt" -lt 300 ]; do
+    test ! -f '{}' || exit 0
+    attempt=$((attempt + 1))
+    sleep 0.05
+done
+exit 1
+"#,
+        entered.display(), release.display(),
+    ));
+    let request = {
+        let mut merge = coord_req("worktree_merge");
+        merge.id = Some(fixture.receipt.source_branch.clone());
+        merge.task_id = Some(fixture.task_id.clone());
+        merge.allow_trunk = Some(true);
+        merge.cleanup = Some(false);
+        merge
+    };
+    let supervisor = delivery_service(&fixture.cas_root, &fixture.supervisor_id);
+    let answer = supervisor.factory_with_budget_for_testing(
+        request.clone(), Duration::from_secs(1), Duration::ZERO,
+    ).await;
+    let entered_push = tokio::time::timeout(Duration::from_secs(10), async {
+        while !entered.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await;
+    let retrying_supervisor = delivery_service(&fixture.cas_root, &fixture.supervisor_id);
+    let replay = retrying_supervisor.factory_with_budget_for_testing(
+        request, Duration::from_secs(1), Duration::ZERO,
+    ).await;
+    let held = git_stdout(&remote, &["rev-parse", "main"]);
+    std::fs::write(release, []).unwrap();
+
+    entered_push.expect("the held Git helper must be on the real publication path");
+    assert_eq!(held, before);
+    let answer = answer.unwrap();
+    let pending = answer.structured_content.as_ref().unwrap();
+    let replay = replay.unwrap().structured_content.unwrap();
+    assert_eq!(pending["mutation_outcome"], "IN_PROGRESS");
+    assert_eq!(pending["receipt_id"], replay["receipt_id"]);
+    assert_eq!(pending["receipt_path"], replay["receipt_path"]);
+    assert_eq!(replay["mutation_outcome"], "IN_PROGRESS");
+    let (_, receipt) = merge_outcome::completed(&fixture.cas_root, &fixture.task_id, answer).await;
+    let receipt = receipt.unwrap();
+    let merged = git_stdout(&remote, &["rev-parse", "main"]);
+    assert_eq!(receipt["mutation_outcome"], "COMMITTED");
+    assert!(receipt["commit"].as_str().unwrap().contains(&merged));
+    assert_eq!(git_stdout(&remote, &["rev-parse", "main^1"]), before);
+    assert!(cas_git_is_ancestor(repo, &fixture.receipt.commit_sha, &merged));
+    assert_eq!(std::fs::read_to_string(entered).unwrap().lines().count(), 1);
+    let receipts = std::fs::read_dir(fixture.cas_root.join("merge-receipts")).unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "json"))
+        .count();
+    assert_eq!(receipts, 1);
+}
+
 /// cas-5a7e: the transactional path records its published merge before its
 /// internal close. Stretch that close on the real MCP response path: the
 /// caller must receive the merge receipt promptly, then find the close's
