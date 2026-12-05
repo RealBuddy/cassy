@@ -323,10 +323,10 @@ export function conversationListState(storageLoaded: boolean, machines: readonly
   return { kind: "text", text: conversationEmptyText(true, machines.length) };
 }
 
-/** Three placeholder rows in the list's own geometry, announced once as loading. */
+/** Three placeholder rows in the list's own geometry; "loading" is not announced. */
 export function conversationSkeletonMarkup(): string {
   const row = '<span class="conversation-skeleton-row" aria-hidden="true"><span class="conversation-skeleton-avatar"></span><span class="conversation-skeleton-lines"><span></span><span></span></span></span>';
-  return `<div class="conversation-skeleton" role="status"><span class="sr-only">Loading your conversations…</span>${row}${row}${row}</div>`;
+  return `<div class="conversation-skeleton"><span class="sr-only">Loading your conversations…</span>${row}${row}${row}</div>`;
 }
 
 /**

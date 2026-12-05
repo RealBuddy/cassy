@@ -1,4 +1,5 @@
 import type { AccountEnrollment } from "./installation-access";
+import { announceTo } from "./live-region";
 import type { StoredMachine } from "./types";
 
 export interface InstallationSummary {
@@ -52,7 +53,10 @@ export async function openInstallationInventory(doc: Document, machine: StoredMa
   const body = doc.createElement("section"); body.className = "installation-inventory-body";
   const title = doc.createElement("h2"); title.id = "installation-inventory-title"; title.textContent = `${machine.label} browser installations`;
   const lead = doc.createElement("p"); lead.textContent = "Re-pairing updates this browser's installation. Revoke only the device you recognize.";
-  const status = doc.createElement("p"); status.setAttribute("role", "status"); status.textContent = "Loading installations…";
+  // The one status line is in the sheet from the start and empty: the result is
+  // written into it, and "Loading" is plain text in the list, not announced.
+  const status = doc.createElement("p"); status.setAttribute("role", "status");
+  const say = (text: string) => announceTo(status, text, { repeat: true });
   const list = doc.createElement("div"); list.className = "installation-inventory-list";
   const actions = doc.createElement("div"); actions.className = "dialog-actions";
   const close = doc.createElement("button"); close.type = "button"; close.textContent = "Close";
@@ -64,10 +68,11 @@ export async function openInstallationInventory(doc: Document, machine: StoredMa
   dialog.showModal();
   // cas-0dcf: a failed list says which list failed, in a sentence, and offers Retry.
   const retry = doc.createElement("button"); retry.type = "button"; retry.textContent = "Retry";
-  retry.onclick = () => { retry.remove(); status.textContent = "Loading installations…"; void load(); };
-  const load = async () => { try {
+  retry.onclick = () => { retry.remove(); void load(); };
+  const load = async () => { say(""); list.textContent = "Loading installations…"; try {
     const devices = await client.request<InstallationSummary[]>("GET", "/v1/auth/devices");
-    status.textContent = machine.scopes.includes("hub-admin") ? `${devices.length} installations. ${devices.filter((device) => device.account_enrollment?.state === "enrolled").length} in your operator inbox.` : "This browser's access. Viewing other installations requires hub admin permission.";
+    list.replaceChildren();
+    say(machine.scopes.includes("hub-admin") ? `${devices.length} installations. ${devices.filter((device) => device.account_enrollment?.state === "enrolled").length} in your operator inbox.` : "This browser's access. Viewing other installations requires hub admin permission.");
     devices.sort((a, b) => Number(b.device_id === machine.deviceId) - Number(a.device_id === machine.deviceId));
     for (const device of devices) {
       const row = doc.createElement("section"); row.className = "installation-inventory-row"; row.dataset.testid = "installation-inventory-row";
@@ -98,10 +103,10 @@ export async function openInstallationInventory(doc: Document, machine: StoredMa
           try {
             await client.request("POST", `/v1/auth/devices/${encodeURIComponent(device.device_id)}/revoke`);
             access.textContent = "Revoked";
-            status.textContent = `Revoked ${label}. Its live connections are closing.`;
+            say(`Revoked ${label}. Its live connections are closing.`);
             if (device.device_id === machine.deviceId) { await onOwnRevoke(); dialog.close(); }
             else { revoke.textContent = "Revoked"; }
-          } catch (error) { revoke.disabled = false; status.textContent = error instanceof Error ? `Revoking ${label} failed. ${sentence(error.message)}` : "Revocation failed. Retry when the hub is reachable."; }
+          } catch (error) { revoke.disabled = false; say(error instanceof Error ? `Revoking ${label} failed. ${sentence(error.message)}` : "Revocation failed. Retry when the hub is reachable."); }
         };
         row.append(revoke);
       }
@@ -109,7 +114,8 @@ export async function openInstallationInventory(doc: Document, machine: StoredMa
     }
   } catch (error) {
     const machineName = machine.label.split(" · ")[0]?.trim() || machine.label;
-    status.textContent = `${machineName} didn't return its browser installations.${error instanceof Error && error.message ? ` ${sentence(error.message)}` : ""}`;
+    list.replaceChildren();
+    say(`${machineName} didn't return its browser installations.${error instanceof Error && error.message ? ` ${sentence(error.message)}` : ""}`);
     actions.prepend(retry);
   } };
   await load();

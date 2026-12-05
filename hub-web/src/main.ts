@@ -77,7 +77,7 @@ import { fleetControlGate } from "./fleet-permissions";
 import { FleetOpsState, UNDO_WINDOW_MS, newOperationId, requestMergeAction as requestMergeActionFor, type FleetAction, type FleetAgent, type FleetTask } from "./fleet-ops";
 import { phoneFleetNotice, agentControls, headerControls, taskControls, undoBar, resultBar, type FleetHeaderPanel, type FleetOpsViewContext } from "./fleet-ops-view";
 import { WriteGrantState, focusAfterResult, sendWriteGrant } from "./write-grant";
-import { announceTo, type AnnounceOptions } from "./live-region";
+import { announce, announceTo, openModalDialog, type AnnounceOptions } from "./live-region";
 import { runFleetOperation } from "./fleet-ops-request";
 import { detectSpeechInput, focusAfterDictation, SpeechDictationController, type SpeechInputCapability, type SpeechInputState } from "./speech-input";
 import { clearStoredSelection, forgetMachine, loadStoredSelection, pairedSessionToOpen, restorableSession, saveStoredSelection, selectionAfterPairing, selectSelection, type SelectionState, type SelectionStorage, type SessionSelection } from "./session-selection";
@@ -218,7 +218,7 @@ async function reloadCassy(row: ConversationRow): Promise<void> {
     runPendingReload(row.machineId, row.session);
   } catch (error) {
     if (pendingReload?.machineId === row.machineId && pendingReload.session === row.session) pendingReload = undefined;
-    toast(String(error)); renderConversationList();
+    toast(String(error), { failure: true }); renderConversationList();
   }
 }
 /** The operator's first message resumes a standby session: its supervisor brings the workers back and reloads its handoff (cas-0699). */
@@ -231,7 +231,7 @@ async function resumeStandby(row: ConversationRow): Promise<void> {
     await submitSupervisorMessage({ text: STANDBY_RESUME_MESSAGE });
     void connections.get(row.machineId)?.refreshSessions();
   } catch (error) {
-    toast(String(error));
+    toast(String(error), { failure: true });
   }
 }
 function runPendingReload(machineId: string, session: string): void {
@@ -247,7 +247,7 @@ function runPendingReload(machineId: string, session: string): void {
   // The row's Restart and reload button is the Codex confirmation (cas-8c4f).
   void supervisorCommandSession(machineId, session).run("mcp", current.harness === "codex")
     .then(() => countUsage("supervisor.command"))
-    .catch(error => { toast(String(error)); renderConversationList(); });
+    .catch(error => { toast(String(error), { failure: true }); renderConversationList(); });
 }
 function bindSlashCommands(input: HTMLTextAreaElement): void {
   const machineId = selectedMachineId; const session = selectedSession;
@@ -677,8 +677,8 @@ function mountConversation(key: string, mount: HTMLElement): void {
       // says Retry will go through once this reads live (cas-d15c).
       sessionLive: () => conversationConnection(threadMachineId, threadSession)?.phase === "live",
       commandReceipts: () => supervisorCommandSession(threadMachineId, threadSession).visibleReceipts,
-      commandDismiss: ref => { void supervisorCommandSession(threadMachineId, threadSession).dismiss(ref).catch(error => toast(String(error), { thread: threadKey })); },
-      commandStep: (ref, key) => { void supervisorCommandSession(threadMachineId, threadSession).step(ref, key).catch(error => toast(String(error), { thread: threadKey })); },
+      commandDismiss: ref => { void supervisorCommandSession(threadMachineId, threadSession).dismiss(ref).catch(error => toast(String(error), { thread: threadKey, failure: true })); },
+      commandStep: (ref, key) => { void supervisorCommandSession(threadMachineId, threadSession).step(ref, key).catch(error => toast(String(error), { thread: threadKey, failure: true })); },
       // cas-1730 (cas-008f N01): while another device holds control and this
       // one cannot force a takeover, the refused message names that device
       // and says to take control once it is released, as the composer does.
@@ -1053,7 +1053,7 @@ function createConnection(machine: StoredMachine): HubConnectionSupervisor {
       attachStates.set(key, state);
       if (state.phase === "live") queueMicrotask(() => runPendingReload(machine.id, session));
       else if ((state.phase === "failed" || state.phase === "backoff") && pendingReload?.machineId === machine.id && pendingReload.session === session) {
-        pendingReload = undefined; toast("Reload Cassy was not sent. Try again once connected."); renderConversationList();
+        pendingReload = undefined; toast("Reload Cassy was not sent. Try again once connected.", { failure: true }); renderConversationList();
       }
       // cas-ff22: answers in flight on the old socket never come; a live
       // attach re-reads the newest work of whatever shows it.
@@ -1464,7 +1464,7 @@ function openAccounts(): void {
   }));
   void accountsSheet.then(sheet => sheet.open()).catch(() => {
     accountsSheet = undefined;
-    toast("Could not open Accounts. Try again or reload Commander.");
+    toast("Could not open Accounts. Try again or reload Commander.", { failure: true });
   });
 }
 
@@ -1480,7 +1480,7 @@ function openQuality(): void {
   qualityTarget = { machineId, session };
   void qualitySheet.then(sheet => sheet.open(conversationLabel(machineId, session))).catch(() => {
     qualitySheet = undefined;
-    toast("Could not open Quality. Try again or reload Commander.");
+    toast("Could not open Quality. Try again or reload Commander.", { failure: true });
   });
 }
 let qualityTarget: { machineId: string; session: string } | undefined;
@@ -2755,7 +2755,7 @@ async function interruptSupervisor(): Promise<void> {
     }
     const took = holder ? `Took control from ${holder}. ` : "";
     if (!sendControl(machine.id, session, { InterruptPane: { pane_id: paneId } })) {
-      if (took) toast(`${took}The interrupt didn't go through; try again once the conversation is live.`, { thread: key });
+      if (took) toast(`${took}The interrupt didn't go through; try again once the conversation is live.`, { thread: key, failure: true });
       return;
     }
     countUsage("supervisor.control");
@@ -3096,8 +3096,9 @@ function dismissToast(): void {
   toastScope = undefined;
   if (!output) return;
   output.classList.remove("visible");
-  // Hidden text in a status region is still read and still in the tree.
-  output.textContent = "";
+  if (typeof output.hidePopover === "function" && output.matches(":popover-open")) output.hidePopover();
+  // Hidden text is still in the accessibility tree.
+  output.replaceChildren();
 }
 
 /** Retire a scoped toast whose conversation is no longer open or whose state has ended. */
@@ -3107,23 +3108,58 @@ function retireStaleToast(): void {
   if ((toastScope.thread !== undefined && toastScope.thread !== open) || toastScope.until?.()) dismissToast();
 }
 
-function toast(message: string, scope?: { thread?: string; until?: () => boolean }): void {
+/** The toast sits where the operator can see it: in the open modal dialog's top layer, else the page. */
+function seatToast(output: HTMLElement): void {
+  const host = openModalDialog() ?? document.body;
+  if (output.parentElement !== host) host.append(output);
+  // In the top layer the toast clears any dialog and the phone's own chrome; an
+  // engine without popovers keeps the stylesheet's fixed placement.
+  if (typeof output.showPopover === "function" && !output.matches(":popover-open")) output.showPopover();
+}
+
+/**
+ * A toast is what is seen; what is heard is the announcer's (cas-5e11). A
+ * failure, like "Copy failed" or a refused send, stays until the operator
+ * dismisses it and is spoken assertively; anything else is polite and expires.
+ */
+function toast(message: string, scope?: { thread?: string; until?: () => boolean; failure?: boolean }): void {
   let output = document.querySelector<HTMLElement>("#toast");
   if (!output) {
-    output = document.createElement("div");
-    output.id = "toast";
-    output.setAttribute("role", "status");
-    output.setAttribute("aria-label", "Notice");
-    document.body.append(output);
+    const created = document.createElement("div");
+    created.id = "toast";
+    created.setAttribute("role", "status");
+    created.setAttribute("aria-label", "Notice");
+    created.setAttribute("aria-live", "off");
+    created.setAttribute("popover", "manual");
+    // A dialog that closes takes its toast with it; the toast goes back to the page.
+    document.addEventListener("close", (event) => {
+      if (!(event.target instanceof HTMLDialogElement) || !event.target.contains(created)) return;
+      document.body.append(created);
+      if (created.classList.contains("visible")) seatToast(created);
+    }, true);
+    output = created;
   }
-  output.textContent = message;
+  const failure = scope?.failure === true;
+  output.replaceChildren(message);
+  if (failure) {
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "toast-dismiss";
+    dismiss.setAttribute("aria-label", "Dismiss notice");
+    dismiss.onclick = dismissToast;
+    output.append(dismiss);
+  }
+  output.classList.toggle("failure", failure);
   toastScope = scope;
-  placeToastClearOfBanner(output);
+  seatToast(output);
+  if (openModalDialog()) { output.style.removeProperty("top"); output.style.removeProperty("right"); } else placeToastClearOfBanner(output);
   output.classList.add("visible");
+  announce(message, { assertive: failure, repeat: true });
   if (toastTimer !== undefined) window.clearTimeout(toastTimer);
-  // Expiry retires the announcement too: an opacity-zero live region must
-  // not keep an old connection claim in the accessibility tree.
-  toastTimer = window.setTimeout(dismissToast, 3200);
+  toastTimer = undefined;
+  // Expiry retires the toast from the accessibility tree too: an opacity-zero
+  // notice must not keep an old connection claim there.
+  if (!failure) toastTimer = window.setTimeout(dismissToast, 3200);
 }
 
 /** The re-pair command shown under the status that introduces it (cas-093d F02). */
@@ -4260,7 +4296,7 @@ function settleSendsForStoppedSessions(machine: StoredMachine, listed: readonly 
     if (messageDelivery?.session === key && retiredIds.has(messageDelivery.clientRef)) messageDelivery = undefined;
     if (messageStatus?.session === key && !heldSends.get(key)?.length) messageStatus = undefined;
   }
-  if (unsent) toast(`${unsent === 1 ? "1 waiting message was" : `${unsent} waiting messages were`} not sent because the session stopped. Saved on this browser.`);
+  if (unsent) toast(`${unsent === 1 ? "1 waiting message was" : `${unsent} waiting messages were`} not sent because the session stopped. Saved on this browser.`, { failure: true });
   void persistPendingSends();
 }
 
@@ -4292,7 +4328,7 @@ async function saveStoppedDraft(machine: StoredMachine, key: string, draft: Draf
     // Keep the original draft for the next catalog/reload to try again. The
     // in-memory notice still lets the operator copy it before leaving.
     item.detail = "Browser storage could not save this draft. Keep this page open and copy the words from Details.";
-    toast("Could not save the stopped session's draft. Copy it from Saved messages before leaving this page.");
+    toast("Could not save the stopped session's draft. Copy it from Saved messages before leaving this page.", { failure: true });
   } finally {
     savingStoppedDrafts.delete(draft.id);
     render();
@@ -4787,6 +4823,9 @@ function render(captureDraft = true, stoppedSelection = false): void {
   // pairing step; the operator keeps their place in it rather than the
   // dialog's autofocus pulling them back to the top (cas-207a).
   const pairPlace = pairDialogWasOpen && pairingView === lastPairingView ? pairDialogPlace() : undefined;
+  // A notice standing inside the pairing dialog outlives the dialog's rebuild.
+  const standingToast = document.querySelector<HTMLElement>("#toast");
+  if (standingToast && app.contains(standingToast)) document.body.append(standingToast);
   // The open conversation's grid (its thread, connection card and hidden pane
   // host) survives a rebuild, so a heartbeat never remounts the thread.
   const preservedGrid = selectedThreadKey && currentGrid?.dataset.sessionKey === selectedThreadKey ? currentGrid : undefined;
@@ -4841,7 +4880,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
   // A toast raised before the shell changed (a conversation opening while
   // "connected" is up) follows the new layout rather than covering a heading.
   const visibleToast = document.querySelector<HTMLElement>("#toast.visible");
-  if (visibleToast) placeToastClearOfBanner(visibleToast);
+  if (visibleToast) { seatToast(visibleToast); placeToastClearOfBanner(visibleToast); }
   restoreMessageDraft();
   if (composerWasFocused) queueMicrotask(() => document.querySelector<HTMLTextAreaElement>("#message-text")?.focus());
   if (threadWasFocused && !composerWasFocused) landFocus([focusTargets.thread], { keep: true, waitMs: 500 });
@@ -6490,8 +6529,7 @@ function bindEvents(): void {
     }),
     cancelPendingPairing,
   );
-  // cas-093d F02: the re-pair command's Copy, announced inside the dialog
-  // (a toast outside a modal dialog is not read).
+  // cas-093d F02: the re-pair command's Copy, announced inside the dialog.
   for (const copy of document.querySelectorAll<HTMLButtonElement>("#pair-dialog .pair-command-copy")) {
     copy.onclick = () => {
       const status = copy.parentElement?.querySelector<HTMLElement>(".pair-command-status");
@@ -6509,7 +6547,7 @@ function bindEvents(): void {
     // phone screen is the error-prone step in this whole flow.
     void navigator.clipboard.writeText(pairCopy.dataset.pairCommand ?? "")
       .then(() => toast("Command copied"))
-      .catch(() => toast("Copy failed — type the command shown above"));
+      .catch(() => toast("Copy failed — type the command shown above", { failure: true }));
   };
   // cas-a56c: the code goes to whoever runs the machine, through the phone's
   // share sheet or, failing that, the clipboard; the result is said in the dialog.
@@ -6589,7 +6627,7 @@ function bindEvents(): void {
       // A pairing failure is stated inside the dialog beside Pair; a toast
       // behind the backdrop only duplicated it. Anything else still surfaces.
       if (error instanceof PairingExchangeError) return;
-      toast(error instanceof Error ? error.message : "Pairing failed");
+      toast(error instanceof Error ? error.message : "Pairing failed", { failure: true });
     });
   };
   bindSpeechComposer();
@@ -6846,7 +6884,7 @@ async function forgetPairedMachine(id: string): Promise<void> {
     if (machine) await sendJournal.purge(id, credentialFence(machine));
     await catalog.remove(id);
   }
-  catch { if (error) { error.hidden = false; error.textContent = 'Could not remove this pairing. Try again.'; } else toast('Could not remove this pairing. Try again.'); return; }
+  catch { if (error) { error.hidden = false; error.textContent = 'Could not remove this pairing. Try again.'; } else toast('Could not remove this pairing. Try again.', { failure: true }); return; }
   connections.get(id)?.stop(); firstConnections.forget(id);
   connections.delete(id); machines.delete(id); sessions.delete(id); cachedCatalogs.delete(id);
   if (previewedSession?.machineId === id) previewedSession = undefined;

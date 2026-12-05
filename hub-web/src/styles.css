@@ -1098,7 +1098,7 @@ main {
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) { .skip-link { display: none; } }
 /* Appended to body, past the app's full-height shell: fixed so a screen-reader
    region cannot make the page scroll (it added 15 px to every page). */
-#fleet-ops-announcer { position: fixed; top: 0; margin: 0; }
+#fleet-ops-announcer, .sr-only[data-announcer] { position: fixed; top: 0; margin: 0; }
 .sr-only {
   position: absolute;
   width: var(--line-width);
@@ -1666,6 +1666,13 @@ dialog form > *,
 }
 
 #toast.visible { opacity: 1; transform: none; }
+
+/* In the top layer (a popover) the browser centres the box and borders it; the
+   toast keeps the placement above, and a failure takes a Dismiss. */
+:where(#toast[popover]) { left: auto; bottom: auto; width: auto; height: auto; margin: 0; overflow: visible; border-inline: 0; border-bottom: 0; }
+#toast.failure.visible { pointer-events: auto; }
+.toast-dismiss { min-width: var(--button-height); min-height: var(--button-height); margin-block: calc(-1 * var(--space-2)); margin-inline: var(--space-2) calc(-1 * var(--space-2)); vertical-align: middle; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+.toast-dismiss::before { content: "×"; font-size: var(--fs-lg); }
 
 /* == Phone layout == */
 /* The phone rule, kept identical to PHONE_MEDIA_QUERY in viewport.ts. A

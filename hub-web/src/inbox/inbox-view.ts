@@ -7,6 +7,7 @@
 // safe markdown renderer. Copy follows docs/design: plain words first, the
 // consequence before the mechanism.
 
+import { announce } from "../live-region";
 import { renderMarkdown } from "../markdown-renderer";
 import { relativeTimestamp } from "../time";
 import { commandStatusLabel } from "./commands";
@@ -95,6 +96,8 @@ export class InboxView {
   private busy = false;
   private status = "";
   private statusError = false;
+  /** The drawn body; the dialog's announcer region sits beside it and survives every redraw. */
+  private body?: HTMLElement;
   private readonly replyDrafts = new Map<string, string>();
 
   constructor(private readonly controller: OperatorInboxController, private readonly deps: InboxViewDeps) {
@@ -191,9 +194,14 @@ export class InboxView {
       if (requests) body.append(requests);
     }
     body.append(this.stateMarkup(state));
-    if (this.status) body.append(el("p", { class: "operator-inbox-status", "data-testid": "operator-inbox-status", role: this.statusError ? "alert" : "status" }, this.status));
+    if (this.status) body.append(el("p", { class: "operator-inbox-status", "data-testid": "operator-inbox-status" }, this.status));
     if (state.kind !== "ready") this.replyDrafts.clear();
-    this.dialog.replaceChildren(body);
+    if (this.body?.parentElement === this.dialog) this.body.replaceWith(body);
+    else this.dialog.prepend(body);
+    this.body = body;
+    // Spoken from the dialog's own persistent region, not from a node built filled
+    // inside the redraw (cas-5e11); the same text is not spoken again.
+    announce(this.status, { assertive: this.statusError });
     for (const details of this.dialog.querySelectorAll<HTMLDetailsElement>(".machine-presence details")) details.open = expanded.has(details.id);
     if (focusedId) {
       const next = this.dialog.ownerDocument.getElementById(focusedId);
@@ -273,7 +281,7 @@ export class InboxView {
       section.append(this.threadMarkup(selected));
     } else if (threads.length === 0) {
       if (snapshot?.replay?.kind === "loading") {
-        section.append(el("p", { class: "operator-inbox-empty", "data-testid": "operator-inbox-empty", role: "status" }, "Loading inbox history…"));
+        section.append(el("p", { class: "operator-inbox-empty", "data-testid": "operator-inbox-empty" }, "Loading inbox history…"));
       } else if (snapshot?.replay?.kind !== "unavailable") {
         section.append(el("p", { class: "operator-inbox-empty" }, "No messages yet. Supervisor messages from enrolled machines appear here, including ones sent while this browser was away."));
       }

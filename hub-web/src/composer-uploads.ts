@@ -1,4 +1,5 @@
 import "./composer-uploads.css";
+import { announce } from "./live-region";
 import { sentAttachmentFiles, sentAttachmentReference } from "./sent-attachments";
 
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -122,10 +123,14 @@ export class ComposerUploads {
       if (entry.preview) { const preview = document.createElement("pre"); preview.textContent = entry.preview; chip.append(preview); }
       list.append(chip);
     }
-    const status = document.createElement("p"); status.setAttribute("role", "status");
-    status.textContent = this.error || (this.sending ? this.progressText() : this.files.length ? "Files stay here through reconnects. Send before closing this page." : "");
+    const status = document.createElement("p");
+    const said = this.error || (this.sending ? this.progressText() : this.files.length ? "Files stay here through reconnects. Send before closing this page." : "");
+    status.textContent = said;
     if (this.error) { status.className = "upload-error"; status.dataset.testid = "upload-error"; }
     strip.append(status);
+    // This line is redrawn with the strip, so it is not the live region (cas-5e11):
+    // the announcer says an error at once and the standing note once; progress is the bar's.
+    announce(this.sending ? "" : said, { assertive: this.error !== "" });
     if (this.sending && this.progress) {
       const progress = document.createElement("progress");
       progress.max = 100; progress.value = Math.floor(this.progress.fraction * 100);
