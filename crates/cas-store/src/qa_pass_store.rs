@@ -859,6 +859,20 @@ pub fn satisfying_qa_passes(cas_dir: &Path, task_id: &str) -> Result<Vec<QaPass>
     list_filtered(cas_dir, task_id, true)
 }
 
+/// GH #2833: whether any task's open (pending or claimed, not yet past its
+/// deadline) round is walking exactly `head`.
+pub fn qa_walk_open_on_head(cas_dir: &Path, head: &str, now: DateTime<Utc>) -> Result<bool> {
+    let conn = open_conn(cas_dir)?;
+    let conn = crate::shared_db::lock_connection(&conn)?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM qa_passes WHERE bound_head = ?1 AND state IN ('pending', 'claimed')"
+    ))?;
+    let rows = stmt
+        .query_map(params![head], parse_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.iter().any(|pass| pass.deadline_at > now))
+}
+
 /// All rounds for a task, newest first.
 pub fn list_qa_passes(cas_dir: &Path, task_id: &str) -> Result<Vec<QaPass>> {
     list_filtered(cas_dir, task_id, false)

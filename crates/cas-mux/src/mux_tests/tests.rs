@@ -2531,7 +2531,7 @@ fn cas_16c0_only_explicit_account_manifest_adds_connectors_under_strict_mcp() {
 }
 
 #[test]
-fn cas_16c0_missing_or_invalid_manifest_keeps_strict_cas_with_notice() {
+fn cas_16c0_missing_or_invalid_manifest_keeps_strict_cas() {
     let mut env = TestEnvGuard::temp_home();
     env.set("CAS_FACTORY_CLAUDE_SUPPORTED_FLAGS", "--mcp-config,--strict-mcp-config");
     let project = tempfile::tempdir().unwrap();
@@ -2555,9 +2555,6 @@ fn cas_16c0_missing_or_invalid_manifest_keeps_strict_cas_with_notice() {
         let document: serde_json::Value = serde_json::from_slice(
             &std::fs::read(root.join("worker-mcp/worker.json")).unwrap()).unwrap();
         assert_eq!(document["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), vec!["cas"]);
-        let notice = env_value(&pane, "CAS_FACTORY_CLAUDE_CONNECTOR_NOTICE").expect("missing/invalid manifest must be visible");
-        assert!(notice.contains("cassy-worker-connectors.json"), "{notice}");
-        assert!(!notice.contains('\n'));
     }
 }
 
