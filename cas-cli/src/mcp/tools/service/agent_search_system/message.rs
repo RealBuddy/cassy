@@ -4523,8 +4523,6 @@ impl CasService {
             }
         };
 
-        // cas-2c5f: stage-based report is additive; legacy status string is
-        // preserved on the first line for older clients/scripts.
         let report = queue
             .message_delivery_report(notification_id)
             .map_err(|error| {
@@ -4672,8 +4670,13 @@ impl CasService {
                 } else { r.target.clone() };
                 let wake_cost_line = crate::supervisor_message_wakes::report(&self.inner.cas_root, &wake_target)
                     .unwrap_or_else(|error| format!("directed_message_wake_cost: unavailable ({error})\n"));
+                let headline_status = if r.stage == cas_store::DeliveryStage::Suppressed {
+                    r.stage.to_string()
+                } else {
+                    r.legacy_status.to_string()
+                };
                 Ok(Self::success(format!(
-                    "Message {notification_id} status: {}\n\
+                    "Message {notification_id} status: {headline_status}\n\
                      {verdict_line}\
                      {wake_cost_line}\
                      stage: {}  pending_reason: {}  wake: {}  wake_attempt: {}  wake_gate_declines: {}  \
@@ -4684,7 +4687,6 @@ impl CasService {
                      {pending_deadline_line}\
                      {undelivered_line}\
                      {json}",
-                    r.legacy_status,
                     r.stage,
                     reason,
                     r.wake,

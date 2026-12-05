@@ -1317,8 +1317,7 @@ impl CasService {
                 }
                 "worktree_merge" => {
                     // `task_id` binds a delivery merge to its immutable task
-                    // receipt. Legacy override fields are accepted so old
-                    // clients get the usual CI refusal and recovery guidance.
+                    // receipt.
                     Some(&[
                         "action",
                         "id",

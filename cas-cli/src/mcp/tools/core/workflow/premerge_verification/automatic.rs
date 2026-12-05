@@ -1150,7 +1150,7 @@ pub(super) async fn approved(
             let reason = other.as_ref().err().and_then(|error| error.data.as_ref())
                 .and_then(|data| data["reason"].as_str());
             let sent = match reason {
-                Some(reason @ (cas_types::CI_PENDING_RETRY_ARMED | "candidate_preparation_pending" | "automatic_verifier_scheduled")) =>
+                Some(reason @ (cas_types::CI_PENDING_RETRY_ARMED | super::super::gate_hold::GATE_HOLD_QUEUED | "candidate_preparation_pending" | "automatic_verifier_scheduled")) =>
                     notice(core, dispatch, &detail, &format!("{}:approved", dispatch.id), "approved", Some(reason)),
                 _ => attention(core, dispatch, &detail),
             };

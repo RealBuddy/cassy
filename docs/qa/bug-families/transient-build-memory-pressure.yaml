@@ -1,0 +1,4 @@
+title: Build admission distinguishes transient and sustained memory pressure
+statement: A high Linux memory PSI avg10 admits a spawn when avg60 is within the limit and available memory meets the floor. Sustained pressure and low available memory still refuse.
+tasks: [cas-a22a, cas-0be4]
+journeys: [FACTORY-SPAWN]

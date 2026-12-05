@@ -3183,9 +3183,8 @@ it through the existing receipt contract; the recording action runs no Cargo
 command and changes no worker admission guard.
 
 Build admission reads Linux CPU PSI `some avg10`, memory PSI `some avg10`
-and `some avg60`, and `MemAvailable` from `/proc/meminfo`. When only the
-short memory average exceeds the limit, the guard reads PSI once more after
-2.1 seconds. If the follow-up reading is unavailable, it keeps the first.
+and `some avg60`, and `MemAvailable` from `/proc/meminfo`. The memory PSI
+limit uses `some avg60` when available and falls back to `some avg10`.
 Valid CPU PSI replaces the raw load check, so unrelated I/O-heavy work does not
 block an otherwise healthy host. When neither CPU PSI nor a native CPU utilisation sample is available, admission
 falls back to one-minute load divided by CPU count. Missing memory probes remain
@@ -3277,7 +3276,7 @@ candidate directories use the release-scratch GC naming and ownership protocol.
 | --- | --- | --- |
 | `factory.build_guard.max_load_ratio` | `1.0` | Positive finite load/CPU ceiling if both CPU PSI and native CPU sampling are unavailable |
 | `factory.build_guard.max_cpu_pressure_percent` | `90.0` | Maximum Linux CPU PSI `some avg10` or macOS measured CPU utilisation, 0–100% |
-| `factory.build_guard.max_memory_pressure_percent` | `10.0` | Maximum memory `some avg10`, 0–100% |
+| `factory.build_guard.max_memory_pressure_percent` | `10.0` | Maximum memory `some avg60` with an `avg10` fallback, 0–100% |
 | `factory.build_guard.min_available_memory_gib` | `2` | Minimum available GiB; 0 disables this floor |
 
 For example, `cas config set factory.build_guard.max_load_ratio 1.5` changes the
