@@ -273,7 +273,11 @@ pub(crate) fn replace_raw_artifact_note(notes: &str, receipt: &str) -> Option<St
     if copies.is_empty() {
         return None;
     }
-    let mut enriched_exists = blocks.contains(&receipt);
+    // cas-3588: an untimestamped paragraph glued after the enriched copy on
+    // this machine does not make it a different entry.
+    let mut enriched_exists = blocks.iter().any(|block| {
+        block.strip_prefix(receipt).is_some_and(|tail| tail.is_empty() || tail.starts_with("\n\n"))
+    });
     let mut next = notes.to_string();
     for mut range in copies.into_iter().rev() {
         if enriched_exists {
