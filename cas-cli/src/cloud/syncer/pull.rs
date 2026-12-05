@@ -3165,20 +3165,6 @@ impl CloudSyncer {
         Ok(result)
     }
 
-    /// Re-assert the local quarantine after a pull has written rows
-    /// (cas-4342 / GH #701).
-    ///
-    /// Hiding is computed from the ledger at read time, so a re-pulled row
-    /// cannot resurface on the board no matter how often its content is
-    /// rewritten — that part needs no work and is why the quarantine count
-    /// stays flat across pulls. What *can* drift is the push side: any code
-    /// path that enqueues on write would hand a quarantined row to the next
-    /// push, and a quarantine decision must never leave this machine. So the
-    /// invariant is enforced here rather than assumed, and what it removed is
-    /// logged instead of being silently swallowed.
-    ///
-    /// Deliberately infallible: a pull that succeeded must not be reported as
-    /// failed because a local suppression ledger could not be read.
     /// Task ids the quarantine ledger still hides from this pull.
     ///
     /// The ledger is keyed by bare id and short ids collide across projects,
@@ -3223,6 +3209,20 @@ impl CloudSyncer {
         Ok(hidden)
     }
 
+    /// Re-assert the local quarantine after a pull has written rows
+    /// (cas-4342 / GH #701).
+    ///
+    /// Hiding is computed from the ledger at read time, so a re-pulled row
+    /// cannot resurface on the board no matter how often its content is
+    /// rewritten — that part needs no work and is why the quarantine count
+    /// stays flat across pulls. What *can* drift is the push side: any code
+    /// path that enqueues on write would hand a quarantined row to the next
+    /// push, and a quarantine decision must never leave this machine. So the
+    /// invariant is enforced here rather than assumed, and what it removed is
+    /// logged instead of being silently swallowed.
+    ///
+    /// Deliberately infallible: a pull that succeeded must not be reported as
+    /// failed because a local suppression ledger could not be read.
     fn reassert_quarantine(&self) {
         let ids = match self.queue.quarantined_ids(crate::cloud::QUARANTINE_TASK) {
             Ok(ids) if !ids.is_empty() => ids,
@@ -3884,13 +3884,14 @@ impl CloudSyncer {
             ) {
                 Err(error) if error.is_busy() => {
                     // A thread under a store wait budget never sleeps past it.
-                    let Some(sleep) = retries
-                        .next()
-                        .and_then(|ms| cas_store::wait_budget::clamp_wait(std::time::Duration::from_millis(ms)))
-                    else {
+                    let Some(sleep) = retries.next().and_then(|ms| {
+                        cas_store::wait_budget::clamp_wait(std::time::Duration::from_millis(ms))
+                    }) else {
                         return Err(error);
                     };
-                    tracing::warn!("[Cassy sync] team pull hit a locked database, retrying: {error}");
+                    tracing::warn!(
+                        "[Cassy sync] team pull hit a locked database, retrying: {error}"
+                    );
                     std::thread::sleep(sleep);
                 }
                 finished => return finished,
@@ -3950,7 +3951,20 @@ impl CloudSyncer {
         // leaked across projects, causing the second project to skip its
         // historical backfill.
         let since_key = team_pull_watermark_key(team_id, project_id);
-        let since = self.queue.get_metadata(&since_key)?;
+        let mut since = self.queue.get_metadata(&since_key)?;
+
+        // cas-581f: a host whose quarantine ledger hid rows it should have
+        // pulled has a watermark past them, so an incremental pull keeps
+        // answering "nothing newer". Re-offer everything once; only hosts
+        // with task quarantine entries pay for it.
+        let reconsidered_key =
+            format!("team_pull_quarantine_reconsidered_v1_{team_id}_{project_id}");
+        let reconsider = since.is_some()
+            && self.queue.get_metadata(&reconsidered_key)?.is_none()
+            && self.queue.quarantined_count(EntityType::Task.as_str())? > 0;
+        if reconsider {
+            since = None;
+        }
 
         let mut pull_url = format!(
             "{}/api/teams/{}/sync/pull",
@@ -4338,6 +4352,9 @@ impl CloudSyncer {
         // result, so we swallow the error.
         if let Some(pulled_at) = body.pulled_at {
             let _ = self.queue.set_metadata(&since_key, &pulled_at);
+            if reconsider {
+                let _ = self.queue.set_metadata(&reconsidered_key, "1");
+            }
             let legacy_key = format!("last_team_pull_at_{team_id}");
             let _ = self.queue.delete_metadata(&legacy_key);
         }
