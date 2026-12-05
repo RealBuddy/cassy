@@ -101,6 +101,7 @@ pub mod syncer_testing {
 }
 pub(crate) use config::{
     default_endpoint, is_acceptable_endpoint, normalize_git_remote_url, user_level_cloud_json_path,
+    with_sync_project_aliases,
 };
 pub use project_aliases::{
     ProjectAliasRecord, fetch_project_alias_record, refresh_project_alias_record,

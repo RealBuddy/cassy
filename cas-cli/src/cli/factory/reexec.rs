@@ -140,7 +140,7 @@ pub(super) fn execute(session: Option<&str>, cli: &Cli) -> Result<()> {
     let session = manager
         .find_session(session)?
         .context("No running factory session")?;
-    let binary = std::env::current_exe()?;
+    let binary = reexec_binary()?;
     let receipt = request(&session.name, &binary)?;
     if cli.json {
         println!("{}", serde_json::to_string(&receipt)?);
@@ -166,6 +166,31 @@ pub(super) fn execute(session: Option<&str>, cli: &Cli) -> Result<()> {
     Ok(())
 }
 
+fn reexec_binary() -> Result<PathBuf> {
+    let current = std::env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    return installed_reexec_binary(current, crate::duplicate_check::find_cas_binaries_on_path);
+    #[cfg(not(target_os = "macos"))]
+    Ok(current)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn installed_reexec_binary(
+    current: PathBuf,
+    installed: impl FnOnce() -> Vec<PathBuf>,
+) -> Result<PathBuf> {
+    let is_provisioner = |binary: &Path| {
+        binary.parent().and_then(Path::extension).is_some_and(|ext| ext == "provisioner")
+    };
+    if !is_provisioner(&current) {
+        return Ok(current);
+    }
+    installed().into_iter()
+        .filter_map(|candidate| candidate.canonicalize().ok())
+        .find(|candidate| !is_provisioner(candidate))
+        .context("No installed cas executable on PATH for factory reexec")
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct UpdateOutcome {
     pub session: String,
@@ -176,11 +201,11 @@ pub(crate) struct UpdateOutcome {
 
 /// cas-e1e9: `cas update` re-execs each running factory session right after
 /// its own project's store is refreshed, so one slow project never delays
-/// another session. cas-bacf: [`before_refresh`] does so for every session
-/// whose store is already migrated, ahead of host-wide discovery. Sessions not
+/// another session. cas-bacf: [`before_project_discovery`] does so for every
+/// session whose store migrates, ahead of host-wide discovery. Sessions not
 /// handled that way re-exec in [`finish`].
 ///
-/// [`before_refresh`]: LiveDaemonUpdate::before_refresh
+/// [`before_project_discovery`]: LiveDaemonUpdate::before_project_discovery
 /// [`finish`]: LiveDaemonUpdate::finish
 pub(crate) struct LiveDaemonUpdate {
     timeout: Duration,
@@ -204,10 +229,10 @@ impl LiveDaemonUpdate {
     }
 
     /// Ask `prepare` to bring each running session's store current, and
-    /// re-exec the sessions for which it returns true. A listing failure is
-    /// reported by `finish`.
-    pub(crate) fn before_refresh(&mut self, mut prepare: impl FnMut(&Path) -> bool) {
-        let _ = self.run(|session| session_store(session).is_some_and(|store| prepare(&store)));
+    /// re-exec the sessions for which it returns true, ahead of host-wide
+    /// project discovery. A listing failure is reported by `finish`.
+    pub(crate) fn before_project_discovery(&mut self, mut prepare: impl FnMut(&Path) -> bool) {
+        let _ = self.run(|session| session_store(session).is_some_and(|store| prepare(&store)), true);
     }
 
     /// Re-exec the running sessions whose store is `cas_root`. Call only
@@ -216,19 +241,19 @@ impl LiveDaemonUpdate {
         let root = cas_root.canonicalize().unwrap_or_else(|_| cas_root.to_path_buf());
         let _ = self.run(|session| {
             session_store(session).is_some_and(|store| store.canonicalize().unwrap_or(store) == root)
-        });
+        }, false);
     }
 
     /// Re-exec every remaining running session, including those whose project
     /// failed to refresh, and return one outcome per session.
     pub(crate) fn finish(mut self) -> Vec<UpdateOutcome> {
-        if let Err(outcome) = self.run(|_| true) {
+        if let Err(outcome) = self.run(|_| true, false) {
             self.outcomes.push(outcome);
         }
         self.outcomes
     }
 
-    fn run(&mut self, mut select: impl FnMut(&SessionInfo) -> bool) -> Result<(), UpdateOutcome> {
+    fn run(&mut self, mut select: impl FnMut(&SessionInfo) -> bool, early: bool) -> Result<(), UpdateOutcome> {
         let failed = |session: &str, error: String| UpdateOutcome {
             session: session.into(),
             status: "failed",
@@ -238,20 +263,23 @@ impl LiveDaemonUpdate {
         let sessions = SessionManager::new()
             .list_sessions_read_only()
             .map_err(|error| failed("discovery", error.to_string()))?;
-        let binary = std::env::current_exe().map_err(|error| failed("binary", error.to_string()))?;
+        let binary = reexec_binary().map_err(|error| failed("binary", error.to_string()))?;
         for session in sessions {
             if session.is_running && !self.handled.contains(&session.name) && select(&session) {
-                self.handled.insert(session.name.clone());
-                self.outcomes.push(update_one(session, &binary, self.timeout));
+                let outcome = update_one(session, &binary, self.timeout, early);
+                if !early || outcome.error.is_none() {
+                    self.handled.insert(outcome.session.clone());
+                    self.outcomes.push(outcome);
+                }
             }
         }
         Ok(())
     }
 }
 
-fn update_one(session: SessionInfo, binary: &Path, timeout: Duration) -> UpdateOutcome {
+fn update_one(session: SessionInfo, binary: &Path, timeout: Duration, after_install: bool) -> UpdateOutcome {
     let build = option_env!("CAS_GIT_HASH").unwrap_or("unknown");
-    if build != "unknown" && session.metadata.daemon_build_hash.as_deref() == Some(build) {
+    if !after_install && build != "unknown" && session.metadata.daemon_build_hash.as_deref() == Some(build) {
         return UpdateOutcome {
             session: session.name,
             status: "current",
@@ -290,10 +318,26 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::time::Instant;
 
+    #[test]
+    fn reexec_from_a_provisioner_pin_selects_the_installed_executable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pin = tmp.path().join("worker.provisioner/cas");
+        let installed = tmp.path().join("bin/cas");
+        for (file, bytes) in [(&pin, "old"), (&installed, "installed")] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+        let pin_alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&pin, &pin_alias).unwrap();
+        let chosen = installed_reexec_binary(pin.clone(), || vec![pin, pin_alias, installed.clone()]).unwrap();
+        assert_eq!(chosen, installed.canonicalize().unwrap());
+        assert_eq!(std::fs::read(chosen).unwrap(), b"installed");
+    }
+
     /// cas-e1e9: prowl's sessions waited ~5 min behind 31 project refreshes.
-    /// cas-bacf: and again behind host-wide discovery. A session whose store
-    /// migrates re-execs before any project sweep; one whose migration fails
-    /// re-execs right after its own refresh; each exactly once.
+    /// cas-bacf: and again behind host-wide discovery. Every running session's
+    /// store is prepared before any project sweep; a session whose early
+    /// re-exec does not land is retried right after its own refresh, once.
     #[test]
     fn each_session_reexecs_right_after_its_own_project_refresh() {
         let mut env = crate::test_env_guard::TestEnvGuard::temp_home();
@@ -320,13 +364,12 @@ mod tests {
         };
         let mut live = LiveDaemonUpdate::with_timeout(Duration::from_millis(50));
         let mut prepared = Vec::new();
-        live.before_refresh(|store| {
+        live.before_project_discovery(|store| {
             prepared.push(store.to_path_buf());
             store.canonicalize().unwrap() == roots[0].canonicalize().unwrap()
         });
-        // Discovery and the slow project's refresh have not started yet.
         assert_eq!(prepared.len(), 2);
-        assert_eq!(sessions(&live.outcomes), ["fast"]);
+        assert!(live.outcomes.is_empty());
         live.after_project(&roots[0]);
         assert_eq!(sessions(&live.outcomes), ["fast"]);
         live.after_project(&roots[1]);

@@ -1831,9 +1831,9 @@ fn refresh_all_projects_with_user_refresh(
     let mut live_daemons = (hub_restart.is_some() && !args.dry_run && args.render_fixture.is_none())
         .then(super::factory::reexec::LiveDaemonUpdate::new);
     let mut early: BTreeMap<PathBuf, ProjectHead> = BTreeMap::new();
-    if let Some(daemons) = &mut live_daemons {
+    if args.post_swap && let Some(daemons) = &mut live_daemons {
         live::set_activity("running sessions");
-        daemons.before_refresh(|store| {
+        daemons.before_project_discovery(|store| {
             if !store.is_dir() {
                 return false;
             }
@@ -1861,7 +1861,6 @@ fn refresh_all_projects_with_user_refresh(
 
     // One lifecycle pass and runtime/socket inventory for this whole invocation,
     // including every project and every channel. Dry-run never reaps records.
-    // Taken after the sessions re-exec so their new build is not a later change.
     let runtime_inventory = crate::coordination::binding_repair::RuntimeSnapshot::capture(!args.dry_run);
     let names = findings::display_names(discovery.projects.iter().map(PathBuf::as_path));
     for (index, project) in discovery.projects.iter().enumerate() {

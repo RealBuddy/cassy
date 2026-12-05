@@ -375,6 +375,31 @@ impl RelayJobs {
         key: &str,
         work: impl FnOnce() -> RelayOutput + Send + 'static,
     ) -> bool {
+        self.submit_process_write(jobs, key, Lane::External, CRASH_CLEANUP_BUDGET, work)
+    }
+
+    pub(crate) fn submit_verifier_launch_retry(
+        &mut self,
+        jobs: &mut QueueJobs,
+        work: impl FnOnce() -> RelayOutput + Send + 'static,
+    ) -> bool {
+        self.submit_process_write(
+            jobs,
+            "verifier-launch-retry",
+            Lane::Blocking,
+            crate::mcp::tools::core::workflow::premerge_verification::VERIFIER_FACTORY_STORE_BUDGET,
+            work,
+        )
+    }
+
+    fn submit_process_write(
+        &mut self,
+        jobs: &mut QueueJobs,
+        key: &str,
+        lane: Lane,
+        budget: Duration,
+        work: impl FnOnce() -> RelayOutput + Send + 'static,
+    ) -> bool {
         let key = write_key(key);
         if self.in_flight.contains_key(&key) {
             return false;
@@ -382,12 +407,10 @@ impl RelayJobs {
         let spec = JobSpec {
             kind: RELAY_WRITE,
             key,
-            // cas-58a3 review L1: git status and worktree removal are slow
-            // external calls, so they run on the External lane.
-            lane: Lane::External,
+            lane,
             criticality: Criticality::Critical,
             generation: self.next_generation(),
-            budget: CRASH_CLEANUP_BUDGET,
+            budget,
         };
         self.submit(jobs, spec, work)
     }
