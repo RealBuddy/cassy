@@ -1,0 +1,5 @@
+### Changed — Commander
+
+- **Strata replaces Glass** — Was: Commander sat on a violet-to-teal aurora with frosted, blurred panels, nine shadows and eight corner radii. Now: the page is flat tone steps on soft bands, with opaque panels, one accent, amber kept for what needs you, one shadow for dialogs and menus, and four radii.
+- **Five colourways in Appearance** — Was: one palette. Now: Appearance offers Slate (the default), Petrol, Graphite, Midnight and Moss beside System, Light and Dark; the choice is kept on this browser, and every colourway is refused at build time if any text pair falls under WCAG AA.
+- **Shared token sheet** — Was: `cassy-tokens.css` carried the Glass roles. Now: it carries the Strata roles, so a product that vendors it loses every `--look-*`, `--glass-*` and `--lift*` name and the old radius names (`--radius-card`, `--radius-pane`, `--radius-surface`, `--radius-sheet`, `--radius-inline`) and reads `--radius-container`, `--radius-control`, `--radius-tag`, `--radius-pill` and `--shadow-overlay` instead.

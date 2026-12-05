@@ -1,14 +1,7 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CHECKING_VOICE_INPUT, DRAFT_NOT_SAVED_NOTE, DRAFT_TOO_LONG_NOTE, LISTENING_PLACEHOLDER, VOICE_INPUT_UNSUPPORTED, applyDraftNote, applyMicState, composerMarkup, micPresentation, type MicState } from "./composer-markup";
 import { COMPOSER_ROLE_PLACEHOLDER, composerPlaceholders, dressComposer, fitComposerPlaceholder, fittingPlaceholder } from "./conversation-shell";
-
-// WCAG 2.x contrast, the same arithmetic as machine-accent.test.ts.
-const luminance = (hex: string) => [1, 3, 5].map((o) => Number.parseInt(hex.slice(o, o + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
-const contrast = (a: string, b: string) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
 
 /** The production composer, dressed the way the conversation shell dresses it. */
 function composer(): { mic: HTMLButtonElement; field: HTMLTextAreaElement } {
@@ -80,24 +73,6 @@ describe("mic states say what they mean (P6, cas-0c80)", () => {
     expect(mic.dataset.micState).toBe("idle");
     expect(mic.title).toBe("No speech heard — try again or type.");
     expect(mic.getAttribute("aria-description")).toBe("No speech heard — try again or type.");
-  });
-});
-
-describe("mic state styling (P6)", () => {
-  const tokens = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "tokens.css"), "utf8");
-
-  it("meets text 4.5:1 and marks 3:1 for every mic state in both schemes", () => {
-    for (const scheme of ["light", "dark"]) {
-      const start = tokens.indexOf(`html[data-scheme="${scheme}"] {`);
-      const block = tokens.slice(start, tokens.indexOf("}", start));
-      const t = (name: string) => block.match(new RegExp(`\\s${name}: (#[0-9A-Fa-f]{6});`))![1];
-      // The composer sits on the canvas.
-      expect(contrast(t("--crit-fg"), t("--crit-bg")), `${scheme} listening glyph`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(t("--crit-bg"), t("--canvas")), `${scheme} listening fill`).toBeGreaterThanOrEqual(3);
-      expect(contrast(t("--ink-mid"), t("--canvas")), `${scheme} unavailable glyph`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(t("--line-strong"), t("--canvas")), `${scheme} dashed ring`).toBeGreaterThanOrEqual(3);
-      expect(contrast(t("--ink-mid"), t("--panel")), `${scheme} idle glyph`).toBeGreaterThanOrEqual(4.5);
-    }
   });
 });
 

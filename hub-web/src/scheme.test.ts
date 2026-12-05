@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { applyScheme, setScheme } from "./scheme";
+import { applyScheme, COLOURWAYS, markAppearanceCommands, setColourway, setScheme } from "./scheme";
 
 afterEach(() => {
   localStorage.clear();
   delete document.documentElement.dataset.scheme;
+  delete document.documentElement.dataset.colourway;
   delete document.documentElement.dataset.schemeSwitching;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -87,4 +88,22 @@ it("switches the scheme with colour transitions suspended for the flip (cas-97d5
   // Choosing the scheme already in effect does not suspend anything.
   setScheme("dark");
   expect(root.hasAttribute("data-scheme-switching")).toBe(false);
+});
+
+it("keeps a chosen colourway across boot beside the scheme, and marks its Appearance row", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
+  applyScheme();
+  expect(document.documentElement.dataset.colourway).toBeUndefined();
+  const chosen = COLOURWAYS[1];
+  setScheme("dark");
+  setColourway(chosen.key);
+  delete document.documentElement.dataset.colourway;
+  expect(applyScheme()).toBe("dark");
+  expect(document.documentElement.dataset.colourway).toBe(chosen.key);
+  document.body.innerHTML = COLOURWAYS.map(({ key }) => `<button data-palette-colourway="${key}"><small></small></button>`).join("");
+  markAppearanceCommands(document.body);
+  expect([...document.querySelectorAll('[aria-checked="true"]')].map((row) => (row as HTMLElement).dataset.paletteColourway)).toEqual([chosen.key]);
+  localStorage.setItem("commander.colourway", "retired");
+  applyScheme();
+  expect(document.documentElement.dataset.colourway).toBeUndefined();
 });
