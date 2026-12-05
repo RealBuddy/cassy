@@ -193,6 +193,8 @@ if [[ -x "$classifier" ]]; then
     require_text "$("$classifier" 967e85c7^ 967e85c7)" 'empty' 'empty ancestry merge fast-passes'
     require_text "$("$classifier" c6c4122f^ c6c4122f)" 'docs-only' 'docs-only change fast-passes'
     require_text "$("$classifier" 49b434bf^ 49b434bf)" 'docs-only' 'PR 630 CODEMAP-only change fast-passes'
+    require_text "$("$classifier" bf9f033284^ bf9f033284)" 'rust-touched' 'embedded PR template change runs Rust tier'
+    require_text "$("$classifier" c3cf9f8091^ c3cf9f8091)" 'rust-touched' 'build-script capture directory change runs Rust tier'
     require_text "$("$classifier" 66b059b4^ 66b059b4)" 'rust-touched' 'mixed version bump plus changelog runs Rust tier'
     require_text "$("$classifier" bb7417ef^ bb7417ef)" 'rust-touched' 'code-only change runs Rust tier'
     require_text "$("$classifier" 7c233bef^ 7c233bef)" 'hub-web-only' 'hub-web-only change skips Rust work'
@@ -209,21 +211,6 @@ if [[ -x "$classifier" ]]; then
     builtin_markdown_base="237a6c7e^"
     builtin_markdown_head="237a6c7e"
     require_text "$("$classifier" "$builtin_markdown_base" "$builtin_markdown_head")" 'rust-touched' 'embedded builtin Markdown runs Rust tier'
-
-    # Mutation contract: the fixture changes only Markdown files under
-    # `cas-cli/src/builtins/`. Removing the source-tree guard must make it
-    # classify docs-only, so this test goes red if that guard disappears.
-    classifier_without_source_guard="$(mktemp)"
-    sed '/cas-cli\/src\/\*) docs_only=false; break ;;/d' "$classifier" >"$classifier_without_source_guard"
-    chmod +x "$classifier_without_source_guard"
-    if [[ "$("$classifier_without_source_guard" "$builtin_markdown_base" "$builtin_markdown_head")" == 'rust-touched' ]]; then
-        printf 'FAIL builtin Markdown mutation removes the compiled-source guard\n'
-        fail=$((fail + 1))
-    else
-        printf 'ok   builtin Markdown mutation catches removed compiled-source guard\n'
-        pass=$((pass + 1))
-    fi
-    rm -f "$classifier_without_source_guard"
 
     # Fail-closed contract (cas-b505, audit finding 7): a Git failure must never
     # read as an empty diff with exit 0. Two producers: an unresolvable ref, and

@@ -225,6 +225,15 @@ pub fn run() { nested::launch(); }
 
     # cas-rule: rule-176 scope: "(4) Run tests only for what changed. Plumbing changes get a smoke check, not the full suite."
     def test_non_code_roots_skip_rust_but_unknown_code_stays_conservative(self):
+        self.put("cas-cli/tests/alpha_test.rs", 'const REGISTRY: &str = include_str!("../../docs/qa/journeys.yaml");\n')
+        self.put("crates/shared/src/lib.rs", '''const GUIDE: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"), r"/../../docs/", "embedded.md",
+));
+// const DECOY: &str = include_str!("../../../docs/policy.yaml");
+''')
+        self.put("crates/shared/build.rs", 'fn main() { println!("cargo::rerun-if-changed=../../docs/design/cli"); }\n')
+        self.commit()
+        self.base = self.git("rev-parse", "HEAD")
         for path in [".claude/settings.json", ".codex/config.toml", ".grok/config.json", "docs/policy.yaml", "changelog.d/entry.md"]:
             with self.subTest(path=path):
                 self.put(path, "fixture\n")
@@ -240,6 +249,20 @@ pub fn run() { nested::launch(); }
                 patch.object(impact.subprocess, "run", side_effect=AssertionError("Cargo must not run")):
             self.assertEqual(impact.lane(self.root, Namespace(out=str(state), phase="build", archive="lane.tar.zst", github_output="")), 0)
         self.assertEqual((split["build"], split["lane"]), ([], None))
+        for path, packages in [
+            ("docs/qa/journeys.yaml", ["cas"]),
+            ("docs/embedded.md", ["cas", "consumer", "shared"]),
+            ("docs/design/cli/init-demo.capture.txt", ["cas", "consumer", "shared"]),
+        ]:
+            with self.subTest(path=path):
+                self.put(path, "fixture\n")
+                self.commit()
+                selection = impact.plan(self.root, self.base, "", None)
+                split = impact.lane_split(self.root, selection)
+                self.assertEqual(selection["mode"], "scoped")
+                self.assertEqual(split["build"], [arg for package in packages for arg in ("-p", package)])
+                self.assertTrue(all(f"package({package})" in split["lane"] for package in packages))
+                self.base = self.git("rev-parse", "HEAD")
         for path in ["unknown.rs", "Cargo.lock", ".config/nextest.toml", ".cargo/config.toml", "vendor/fixture.rs"]:
             with self.subTest(path=path):
                 self.put(path, "fixture\n")

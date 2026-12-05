@@ -19,6 +19,12 @@ stem-to-harness map; `--check` rejects unregistered source suites before compila
 Consolidated suites use `binary(integration_...) and test(original_stem::)`.
 Opaque integration imports and subprocess entry points stay selected.
 
+Both CI classifiers inspect the committed Rust sources before skipping a docs-only
+diff. Literal `include_str!` and `include_bytes!` paths (including manifest-relative
+`concat!` paths) and build-script inputs such as `cargo::rerun-if-changed` keep
+Rust validation enabled. The test selector retains the consuming crates and
+their reverse dependencies.
+
 Any change under `cas-cli/src/` also retains the mechanically discovered
 subprocess suites, regardless of their linked library imports. The source scan
 follows literal `#[path]`, module and `include!` helpers and conservatively retains
