@@ -174,8 +174,6 @@ export class ProjectNavigation {
       groups.set(key, [...groups.get(key) ?? [], row]);
       machineRows.set(row.machineId, [...machineRows.get(row.machineId) ?? [], row]);
     }
-    // cas-b01a: a machine's update and the fleet's version skew are read from
-    // every project, so a machine says the same on each card it appears on.
     const now = options.now ?? Date.now();
     const machineOf = (id: string) => options.machines?.find(machine => machine.id === id);
     const updates = new Map([...machineRows].flatMap(([id, members]) => { const update = machineUpdate(members, now, machineOf(id)); return update ? [[id, update] as const] : []; }));

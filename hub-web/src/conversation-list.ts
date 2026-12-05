@@ -325,8 +325,6 @@ export function conversationRowMarkup(row: ConversationRow): string {
   const count = unread > 0 ? `<span class="conversation-unread" aria-label="${unread} unread">${unread}</span>` : "";
   const flag = waiting ? `<span class="conversation-flag" role="img" aria-label="${row.attention === 1 ? "Waiting for you" : `${row.attention} waiting for you`}"></span>` : "";
   const marks = count || flag ? `<span class="conversation-marks">${count}${flag}</span>` : "";
-  // cas-b01a: machine facts sit on the machine line. The row keeps one quiet
-  // word: standby, a waiting ask, or where its build stands in an update.
   const word = row.standby ? `<span class="conversation-standby" title="Workers stopped; resume to bring them back">Standby</span>`
     : waiting ? `<span class="conversation-word ask" data-testid="conversation-word">needs you</span>`
     : row.buildWord ? `<span class="conversation-word" data-testid="conversation-word" data-build-state="${row.buildWord.state}"${row.buildWord.version ? ` data-build-version="${escapeHtml(row.buildWord.version)}"` : ""}>${escapeHtml(row.buildWord.text)}</span>` : "";

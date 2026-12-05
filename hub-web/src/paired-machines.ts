@@ -173,8 +173,6 @@ export function renderPairedMachines(container: HTMLElement, rows: readonly Pair
     const texts = { h3: row.label, '.paired-machine-address': row.address, '.paired-machine-state': row.cause ?? row.connection, '.paired-machine-seen': row.lastSeen };
     for (const [selector, text] of Object.entries(texts)) { const target = node.querySelector(selector)!; if (target.textContent !== text) target.textContent = text; }
     const runtime = node.querySelector('.paired-machine-runtime')!;
-    // cas-b01a: a lagging hub gets the button, when this pairing may manage the machine.
-    // A press and a refusal each repaint the control at once, not at the next catalog tick.
     const paintVersion = () => {
       const pressed = node.dataset.restartPress === 'restarting' || node.dataset.restartPress === 'failed' ? node.dataset.restartPress : 'idle';
       const versionMarkup = machineVersionMarkup(row.runtime, row.latestRelease, row.connected ? 'Version unknown' : 'Version unknown until it connects', row.installed,
