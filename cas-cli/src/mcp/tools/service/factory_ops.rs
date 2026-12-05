@@ -12761,6 +12761,16 @@ fn worker_transcript_cache() -> &'static std::sync::Mutex<
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+/// Age one session's cached resolutions past the TTL, as the clock would.
+#[cfg(test)]
+pub(crate) fn expire_worker_transcript_resolution(session_id: &str) {
+    for (key, entry) in worker_transcript_cache().lock().unwrap().iter_mut() {
+        if key.session_id == session_id {
+            entry.resolved_at = std::time::Instant::now() - WORKER_TRANSCRIPT_CACHE_TTL;
+        }
+    }
+}
+
 /// Collect recent rollout paths under `sessions_dir`, newest mtime first.
 fn collect_codex_rollouts(sessions_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let pattern = format!("{}/**/rollout-*.jsonl", sessions_dir.to_string_lossy());
