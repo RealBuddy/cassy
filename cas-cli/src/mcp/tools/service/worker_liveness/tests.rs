@@ -251,36 +251,44 @@ fn claude_without_a_transcript_awaits_its_first_prompt_cas_5129() {
     );
 }
 
-/// GH #2555: worker_status searched a Claude transcript only under the
-/// caller's own config roots, so every worker on another account read
-/// awaiting_first_prompt however many turns it had run. cas-7b23 added the
-/// worker's `worker_account_dir` to those roots; replay the incident through the
-/// real status reader with an account that is neither HOME nor CLAUDE_CONFIG_DIR.
 #[test]
 fn worker_on_its_own_account_leaves_first_prompt_after_its_first_turn_gh_2555() {
+    use super::super::factory_ops::{expire_worker_transcript_resolution, worker_liveness_for_agent};
     let _env = crate::test_support::TestEnvGuard::temp_home();
     let repo = tempfile::tempdir().unwrap();
     let account = tempfile::tempdir().unwrap();
     let project = account.path().join("projects/-fixture");
     std::fs::create_dir_all(&project).unwrap();
-    let prompt = r#"{"type":"user","timestamp":"2026-09-10T19:00:10Z","message":{"role":"user","content":"start"}}"#;
-    let tool = r#"{"type":"assistant","timestamp":"2026-09-10T19:00:30Z","message":{"stop_reason":"tool_use"}}"#;
-    let done = r#"{"type":"assistant","timestamp":"2026-09-10T19:00:50Z","message":{"stop_reason":"end_turn"}}"#;
-    for (name, turns, expected) in [
-        ("gh2555-never-prompted", None, Liveness::AwaitingFirstPrompt),
-        ("gh2555-mid-tool", Some([prompt, tool].join("\n")), Liveness::Executing),
-        ("gh2555-parked", Some([prompt, tool, done].join("\n")), Liveness::WaitingForInput),
-    ] {
-        if let Some(turns) = turns {
-            std::fs::write(project.join(format!("{name}.jsonl")), format!("{turns}\n")).unwrap();
-        }
+    let on_account = |name: &str| {
         let mut worker = cas_types::Agent::new(name.into(), name.into());
         worker.metadata.insert("worker_cli".into(), "claude".into());
         worker.metadata.insert("clone_path".into(), repo.path().display().to_string());
         worker.metadata.insert("worker_account_dir".into(), account.path().display().to_string());
-        let got = super::super::factory_ops::worker_liveness_for_agent(repo.path(), &worker, now(), 300);
-        assert_eq!(got.state, expected, "{name}: {}", got.detail());
+        worker
+    };
+    let (worker, control) = (on_account("gh2555-worker"), on_account("gh2555-never-prompted"));
+    let state = |agent: &cas_types::Agent| {
+        let got = worker_liveness_for_agent(repo.path(), agent, now(), 300);
+        (got.state, got.detail())
+    };
+    assert_eq!(state(&worker).0, Liveness::AwaitingFirstPrompt);
+    assert_eq!(state(&control).0, Liveness::AwaitingFirstPrompt);
+
+    let prompt = r#"{"type":"user","timestamp":"2026-09-10T19:00:10Z","message":{"role":"user","content":"start"}}"#;
+    let tool = r#"{"type":"assistant","timestamp":"2026-09-10T19:00:30Z","message":{"stop_reason":"tool_use"}}"#;
+    let done = r#"{"type":"assistant","timestamp":"2026-09-10T19:00:50Z","message":{"stop_reason":"end_turn"}}"#;
+    let transcript = project.join("gh2555-worker.jsonl");
+    std::fs::write(&transcript, format!("{prompt}\n{tool}\n")).unwrap();
+    for name in [&worker.id, &control.id] {
+        expire_worker_transcript_resolution(name);
     }
+    let (got, detail) = state(&worker);
+    assert_eq!(got, Liveness::Executing, "{detail}");
+    assert_eq!(state(&control).0, Liveness::AwaitingFirstPrompt);
+
+    std::fs::write(&transcript, format!("{prompt}\n{tool}\n{done}\n")).unwrap();
+    let (got, detail) = state(&worker);
+    assert_eq!(got, Liveness::WaitingForInput, "{detail}");
 }
 
 #[test]
