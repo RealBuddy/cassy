@@ -782,6 +782,19 @@ async fn remind_auto_binds_issuer_single_in_progress_task_and_close_quarantines_
         reminders.list_pending("test-agent-id").unwrap().is_empty(),
         "task close must quarantine the inferred reminder"
     );
+
+    let mut remind = coord_req("remind");
+    remind.remind_message = Some("inspect a peer delivery".into());
+    remind.remind_event = Some("task_closed".into());
+    let filter = serde_json::json!({"task_id": "cas-peer"});
+    remind.remind_filter = Some(filter.to_string());
+    env.service.coordination(Parameters(remind)).await.unwrap();
+
+    let pending = reminders.list_pending("test-agent-id").unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].trigger_event.as_deref(), Some("task_completed"));
+    assert_eq!(pending[0].trigger_filter.as_ref(), Some(&filter));
+    assert_eq!(pending[0].ttl_secs, 0);
 }
 
 /// GH #624: an external reminder is a durable cross-session event row, not a
