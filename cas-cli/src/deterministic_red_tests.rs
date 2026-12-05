@@ -74,12 +74,6 @@ fn supervisor_wakes(root: &Path) -> usize {
     rows.iter().filter(|row| row.target == "supervisor" && row.source.starts_with("lifecycle-wake:ci-deterministic:")).count()
 }
 
-/// The hook's parsed shell invocations: the command name, then its words.
-fn invocations(command: &str) -> Vec<(String, Vec<String>)> {
-    let mut words = command.split_whitespace().map(str::to_string);
-    vec![(words.next().unwrap(), words.collect())]
-}
-
 fn git(repo: &Path, args: &[&str]) {
     let status = std::process::Command::new("git")
         .current_dir(repo)
@@ -158,62 +152,80 @@ fn identical_consecutive_red_runs_hold_the_branch_until_a_touching_fix_lands() {
     assert_eq!(unrelated(), Ok(None));
 }
 
-#[test]
-fn a_push_whose_destination_is_the_held_branch_is_refused() {
-    let (_project, root) = project();
+/// A held project checked out on the held branch, tagged, with local bare
+/// `origin` (the CI-watched repository) and `fork` remotes and a pre-push hook
+/// that fails.
+fn held_checkout() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+    let (project, root) = project();
     observe_runs(&root, &[(47416508714, FIRST), (47425740975, LATER)]);
-    let checkout = tempfile::tempdir().unwrap();
-    let repo = checkout.path();
+    let repo = project.path();
     git(repo, &["init", "-q", "-b", BRANCH]);
     git(repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
-    let shell = |cwd: &Path, command: &str| {
-        shell_refusal(&root, cwd, &invocations(command)).map(|text| crate::gates::codes_in(&text)).unwrap_or_default()
-    };
+    git(repo, &["tag", "v1"]);
+    let hook = repo.join(".git/hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let remotes = tempfile::tempdir().unwrap();
+    for remote in ["origin", "fork"] {
+        let bare = remotes.path().join(remote);
+        git(remotes.path(), &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        git(repo, &["remote", "add", remote, bare.to_str().unwrap()]);
+    }
+    (project, remotes, root)
+}
+
+fn refusal_codes(root: &Path, cwd: &Path, command: &str) -> Vec<&'static str> {
+    shell_refusal(root, cwd, command).map(|text| crate::gates::codes_in(&text)).unwrap_or_default()
+}
+
+#[test]
+fn a_push_that_writes_the_held_branch_of_the_watched_repo_is_refused() {
+    let (project, _remotes, root) = held_checkout();
+    let repo = project.path();
 
     for command in [
-        format!("git push -q origin HEAD:{BRANCH}"),
-        format!("git push origin +HEAD:refs/heads/{BRANCH}"),
-        "git push origin".into(),
-        "git push --all origin".into(),
-        "git push origin :".into(),
-        "git push origin refs/heads/*:refs/heads/*".into(),
+        format!("git push origin HEAD:{BRANCH}"),
+        "git push -q origin HEAD".into(),
         format!("git push --tags origin HEAD:{BRANCH}"),
+        format!("git -c remote.origin.push=HEAD:refs/heads/{BRANCH} push"),
         "gh run rerun 47425740975 --failed".into(),
     ] {
-        assert_eq!(shell(repo, command.as_str()), ["G-179"], "{command}");
+        assert_eq!(refusal_codes(&root, repo, &command), ["G-179"], "{command}");
     }
-    assert_eq!(shell(Path::new("/"), format!("git -C {} push", repo.display()).as_str()), ["G-179"]);
-    for push in ["git push origin factory/quiet-heron-97", "git push origin refs/heads/factory/*:refs/heads/factory/*", "git push --tags origin"] {
-        assert!(shell(repo, push).is_empty(), "{push}");
+    for command in [
+        format!("cd {} && git push origin HEAD", repo.display()),
+        format!("pushd {} && git push origin HEAD", repo.display()),
+        format!("git -C {} push origin HEAD", repo.display()),
+    ] {
+        assert_eq!(refusal_codes(&root, Path::new("/"), &command), ["G-179"], "{command}");
     }
 }
 
 #[test]
-fn a_push_follows_the_remote_push_configuration() {
-    let (_project, root) = project();
-    observe_runs(&root, &[(47416508714, FIRST), (47425740975, LATER)]);
-    let checkout = tempfile::tempdir().unwrap();
-    let repo = checkout.path();
-    git(repo, &["init", "-q", "-b", BRANCH]);
-    git(repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
-    git(repo, &["checkout", "-q", "-b", "factory/quiet-heron-97"]);
-    let shell = |command: &str| {
-        shell_refusal(&root, repo, &invocations(command)).map(|text| crate::gates::codes_in(&text)).unwrap_or_default()
-    };
+fn a_push_that_writes_no_held_branch_of_the_watched_repo_is_allowed() {
+    let (project, _remotes, root) = held_checkout();
+    let repo = project.path();
 
-    assert!(shell("git push origin").is_empty());
     for command in [
-        format!("git -c remote.origin.push=HEAD:refs/heads/{BRANCH} push origin"),
-        "git -c remote.origin.mirror=true push origin".into(),
-        "git -c push.default=matching push origin".into(),
-        format!("git -c push.default=upstream -c branch.factory/quiet-heron-97.merge=refs/heads/{BRANCH} push origin"),
-        format!("git -c remote.origin.push=refs/heads/factory/quiet-heron-97:refs/heads/{BRANCH} push origin factory/quiet-heron-97"),
+        "git push --tags origin".to_string(),
+        format!("git push fork HEAD:{BRANCH}"),
+        format!("git push origin HEAD:origin/{BRANCH}"),
+        format!("git push --dry-run origin HEAD:{BRANCH}"),
     ] {
-        assert_eq!(shell(command.as_str()), ["G-179"], "{command}");
+        assert!(refusal_codes(&root, repo, &command).is_empty(), "{command}");
     }
-    git(repo, &["checkout", "-q", "--detach"]);
-    let detached = format!("git -c remote.pushDefault=fork -c remote.fork.push=HEAD:refs/heads/{BRANCH} push");
-    assert_eq!(shell(detached.as_str()), ["G-179"], "{detached}");
+    git(repo, &["push", "-q", "--no-verify", "origin", BRANCH]);
+    assert!(refusal_codes(&root, repo, &format!("git push origin HEAD:{BRANCH}")).is_empty());
+}
+
+#[test]
+fn a_push_the_guard_cannot_judge_is_refused_while_held() {
+    let (project, _remotes, root) = held_checkout();
+
+    for command in ["git push origin \"$TARGET\"", "git push origin `git branch --show-current`", "git push nowhere HEAD"] {
+        assert_eq!(refusal_codes(&root, project.path(), command), ["G-179"], "{command}");
+    }
 }
 
 #[test]
@@ -263,7 +275,6 @@ fn only_a_live_supervisor_decision_with_a_reason_lifts_the_hold() {
     observe_runs(&root, &[(47416508714, FIRST), (47425740975, LATER)]);
     let hold = active_hold(&root, BRANCH).unwrap();
     let merge = || merge_admission(&root, project.path(), BRANCH, "unrelated", Some("cas-other"));
-    let rerun = invocations("gh run rerun 47425740975");
     assert!(merge().is_err());
 
     let reason = format!("{OVERRIDE_MARKER} fixture fix is in review; land the migration now");
@@ -278,5 +289,5 @@ fn only_a_live_supervisor_decision_with_a_reason_lifts_the_hold() {
 
     supervisor_decision(&root, &hold.diagnose_task, &reason);
     assert_eq!(merge(), Ok(None));
-    assert_eq!(shell_refusal(&root, project.path(), &rerun), None);
+    assert_eq!(shell_refusal(&root, project.path(), "gh run rerun 47425740975"), None);
 }

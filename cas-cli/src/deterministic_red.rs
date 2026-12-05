@@ -8,7 +8,7 @@
 //! lists; it adds no rerun, poll or lap.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cas_store::NotificationPriority;
 use serde::{Deserialize, Serialize};
@@ -389,155 +389,128 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
     (output.status.success() && !out.is_empty()).then_some(out)
 }
 
-/// What a `git push` run from `cwd` writes, resolved as Git resolves it
-/// (builtin/push.c): each refspec's destination (`HEAD` is the current branch,
-/// `:` every branch, a typed branch name mapped through the remote's `push`
-/// refspecs); `--tags` alone selects no branch; with none, the remote's
-/// `mirror` or `push` configuration, else `push.default`; every local branch
-/// for `--all`/`--mirror`. A pattern destination such as `refs/heads/*` is
-/// kept whole for [`writes`]. `None` when `args` are not a push; a destination
-/// Git cannot resolve is left out.
-fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
-    // Git's own options come before its subcommand; some take a value.
-    let mut index = 0;
-    while let Some(word) = args.get(index).filter(|word| word.starts_with('-')) {
-        index += if matches!(*word, "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env") { 2 } else { 1 };
-    }
-    if args.get(index) != Some(&"push") {
-        return None;
-    }
-    let git = |query: &[&str]| git_output(cwd, &[&args[..index], query].concat());
-    let config = |key: &str| git(&["config", "--get", key]);
-    let current = || git(&["symbolic-ref", "--short", "HEAD"]);
-    let branches = || -> Vec<String> {
-        let refs = git(&["for-each-ref", "--format=%(refname)", "refs/heads"]).unwrap_or_default();
-        refs.lines().map(|branch| normalize(branch).to_string()).collect()
-    };
-    let mut positional = Vec::new();
-    let mut repo = None;
-    let mut tags = false;
-    let mut words = args[index + 1..].iter().copied();
-    while let Some(word) = words.next() {
-        match word {
-            "--all" | "--branches" | "--mirror" => return Some(branches()),
-            "--repo" => repo = words.next(),
-            "--tags" => tags = true,
-            "-o" | "--push-option" | "--receive-pack" | "--exec" => { words.next(); }
-            "--" => positional.extend(words.by_ref()),
-            _ if word.starts_with("--repo=") => repo = word.strip_prefix("--repo="),
-            _ if word.starts_with('-') => {}
-            _ => positional.push(word),
-        }
-    }
-    // Git takes the first positional word as the repository even after
-    // `--repo`, so only the rest are refspecs.
-    let remote = positional.first().copied().or(repo).map(str::to_string).or_else(|| {
-        let branch = current();
-        let key = |name: &str| branch.as_ref().map(|branch| format!("branch.{branch}.{name}"));
-        [key("pushRemote"), Some("remote.pushDefault".to_string()), key("remote")]
-            .iter()
-            .flatten()
-            .find_map(|key| config(key.as_str()))
-    }).unwrap_or_else(|| "origin".to_string());
-    if git(&["config", "--type=bool", "--get", format!("remote.{remote}.mirror").as_str()]).as_deref() == Some("true") {
-        return Some(branches());
-    }
-    let push_config = git(&["config", "--get-all", format!("remote.{remote}.push").as_str()]).unwrap_or_default();
-    let configured: Vec<&str> = push_config.lines().collect();
-    let push_default = config("push.default").unwrap_or_default();
-    let upstream = |branch: &str| {
-        matches!(push_default.as_str(), "upstream" | "tracking")
-            .then(|| config(format!("branch.{branch}.merge").as_str()))
-            .flatten()
-    };
-    let typed = positional.get(1..).unwrap_or_default();
-    let refspecs: Vec<String> = if !typed.is_empty() {
-        typed.iter().map(|spec| {
-            let branch = spec.trim_start_matches('+');
-            let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-            let full = format!("refs/heads/{branch}");
-            if spec.contains(':') || git(&["rev-parse", "--verify", "--quiet", full.as_str()]).is_none() {
-                return spec.to_string();
-            }
-            let mapped = configured.iter().find_map(|refspec| map_ref(refspec, &full)).or_else(|| upstream(branch));
-            mapped.map_or_else(|| spec.to_string(), |destination| format!("{spec}:{destination}"))
-        }).collect()
-    } else if tags {
-        Vec::new()
-    } else if !configured.is_empty() {
-        configured.iter().map(|spec| spec.to_string()).collect()
-    } else {
-        match push_default.as_str() {
-            "nothing" => Vec::new(),
-            "matching" => vec![":".to_string()],
-            _ => current().map(|branch| upstream(&branch).unwrap_or(branch)).into_iter().collect(),
-        }
-    };
-    Some(refspecs.iter().flat_map(|spec| {
-        let spec = spec.trim_start_matches('+');
-        let (source, destination) = spec.rsplit_once(':').unwrap_or((spec, ""));
-        let destination = if destination.is_empty() { source } else { destination };
-        match destination {
-            "" => branches(),
-            "HEAD" | "@" => current().into_iter().collect(),
-            pattern if pattern.contains('*') => vec![pattern.to_string()],
-            branch => vec![normalize(branch).to_string()],
-        }
-    }).collect())
-}
+/// How long the guard's dry run of a push may take.
+const DRY_RUN: std::time::Duration = std::time::Duration::from_secs(10);
+const REPEATS: &str = "Another push or rerun will fail the same way.";
 
-/// Where a configured push refspec sends the local ref `full`
-/// (remote.c query_refspecs): an exact source, or a pattern source.
-fn map_ref(refspec: &str, full: &str) -> Option<String> {
-    let (source, destination) = refspec.trim_start_matches('+').split_once(':')?;
-    match source.split_once('*') {
-        Some((prefix, suffix)) => Some(destination.replacen('*', full.strip_prefix(prefix)?.strip_suffix(suffix)?, 1)),
-        None => (source == full).then(|| destination.to_string()),
-    }
-}
-
-/// Whether a pushed destination writes `branch`: the branch itself, or a
-/// pattern that covers its full ref name.
-fn writes(destination: &str, branch: &str) -> bool {
-    let Some((prefix, suffix)) = destination.split_once('*') else { return destination == branch };
-    let full = format!("refs/heads/{branch}");
-    full.len() >= prefix.len() + suffix.len() && full.starts_with(prefix) && full.ends_with(suffix)
-}
-
-/// G-179 for a shell `git push` into a held branch or `gh run rerun` of a held
-/// run. `cwd` is the shell's directory; a `cd <dir>` before the push moves it.
-pub(crate) fn shell_refusal(cas_dir: &Path, cwd: &Path, invocations: &[(String, Vec<String>)]) -> Option<String> {
-    let state = read_state(cas_dir);
-    let holds: Vec<&Hold> = state.entries.iter().filter_map(|entry| entry.hold.as_ref()).collect();
+/// G-179 for a shell `git push` that writes a held branch of the CI-watched
+/// repository, or a `gh run rerun` of a held run. While a hold is active, a
+/// push the guard cannot judge is refused too.
+pub(crate) fn shell_refusal(cas_dir: &Path, cwd: &Path, command: &str) -> Option<String> {
+    let holds: Vec<Hold> = read_state(cas_dir).entries.into_iter()
+        .filter_map(|entry| active_hold(cas_dir, &entry.hold?.branch))
+        .collect();
     if holds.is_empty() {
         return None;
     }
-    let mut cwd = PathBuf::from(cwd);
-    for (name, args) in invocations {
-        let words: Vec<&str> = args.iter().map(String::as_str).collect();
-        if let ("cd", [dir]) = (name.as_str(), words.as_slice()) {
-            cwd = cwd.join(dir);
-            continue;
-        }
-        let pushed = if name == "git" { push_destinations(&cwd, &words) } else { None };
-        let hit = holds.iter().find(|hold| match (name.as_str(), words.as_slice()) {
-            ("git", _) => pushed.iter().flatten().any(|destination| writes(destination, &hold.branch)),
-            ("gh", ["run", "rerun", rest @ ..]) => {
-                rest.iter().any(|word| word.parse::<u64>().is_ok_and(|id| hold.run_ids.contains(&id)))
-            }
-            _ => false,
+    let rerun = crate::hooks::handlers::handlers_events::shell_command_invocations(command).into_iter()
+        .filter(|(name, args)| name == "gh" && matches!(args.get(..2), Some([run, rerun]) if run == "run" && rerun == "rerun"))
+        .find_map(|(_, args)| {
+            holds.iter().find(|hold| args[2..].iter().any(|word| word.parse::<u64>().is_ok_and(|id| hold.run_ids.contains(&id))))
         });
-        if let Some(hold) = hit
-            && let Some(active) = active_hold(cas_dir, &hold.branch)
-        {
-            return Some(crate::gates::tag("G-179", format!(
-                "DETERMINISTIC RED HOLD: {} failed the same way on consecutive runs ({}). Another push or rerun \
-                 will fail the same way.\n{}",
-                active.branch, active.signature.describe(), hold_terms(&active),
-            )));
+    let (hold, why) = match rerun {
+        Some(hold) => (hold, REPEATS),
+        None => pushed(cas_dir, cwd, command, &holds)?,
+    };
+    Some(crate::gates::tag("G-179", format!(
+        "DETERMINISTIC RED HOLD: {} failed the same way on consecutive runs ({}). {why}\n{}",
+        hold.branch, hold.signature.describe(), hold_terms(hold),
+    )))
+}
+
+/// The hold a shell line's push writes, or the first hold with why the push
+/// could not be judged.
+fn pushed<'a>(cas_dir: &Path, cwd: &Path, command: &str, holds: &'a [Hold]) -> Option<(&'a Hold, &'static str)> {
+    let Some(pushes) = crate::hooks::handlers::handlers_events::shell_git_pushes(command, cwd) else {
+        return (command.contains("git") && command.contains("push"))
+            .then_some((&holds[0], "The guard could not read this shell line to judge its push."));
+    };
+    let watched = watched_urls(cas_dir);
+    pushes.iter().find_map(|push| match push_writes(push, holds, &watched) {
+        Ok(hit) => hit.map(|hold| (hold, REPEATS)),
+        Err(why) => Some((&holds[0], why)),
+    })
+}
+
+/// The hold `push` writes, judged by Git: the same invocation as a dry run in
+/// each directory it may run in, hitting a ref line that is not up to date,
+/// targets a held branch and is under a watched URL. A push the user already
+/// made a dry run writes nothing. `Err` says why Git could not judge it.
+fn push_writes<'a>(
+    push: &crate::hooks::handlers::handlers_events::ShellGitPush,
+    holds: &'a [Hold],
+    watched: &[String],
+) -> Result<Option<&'a Hold>, &'static str> {
+    let end = push.args.iter().position(|word| word == "--").unwrap_or(push.args.len());
+    let mut dry_run = false;
+    for word in &push.args[..end] {
+        match word.as_str() {
+            "--dry-run" => dry_run = true,
+            "--no-dry-run" => dry_run = false,
+            // `-o` takes the rest of its word as a value.
+            flags if flags.starts_with('-') && !flags.starts_with("--") => {
+                dry_run |= flags[1..].split('o').next().is_some_and(|flags| flags.contains('n'));
+            }
+            _ => {}
         }
     }
-    None
+    if dry_run {
+        return Ok(None);
+    }
+    if push.assignments.iter().chain(&push.options).chain(&push.args).any(|word| word.contains(['$', '`'])) {
+        return Err("This push has a shell expansion the guard cannot resolve; spell its words out.");
+    }
+    for directory in &push.directories {
+        let directory = directory.as_ref().ok_or("The guard cannot tell which directory this push runs in.")?;
+        let mut git = std::process::Command::new("git");
+        git.current_dir(directory)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .envs(push.assignments.iter().filter_map(|word| word.split_once('=')))
+            .args(&push.options)
+            .arg("push")
+            .args(&push.args[..end])
+            // Last, so the user's `-q` or `--verify` cannot undo them.
+            .args(["--dry-run", "--porcelain", "--no-verify", "--no-quiet"])
+            .args(&push.args[end..]);
+        let output = crate::bounded_process::run_command(&mut git, crate::bounded_process::Deadline::after(DRY_RUN), DRY_RUN)
+            .map_err(|_| "This push's dry run did not finish.")?;
+        if !output.status.success() {
+            return Err("This push's dry run failed.");
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut url = "";
+        for line in stdout.lines() {
+            if let Some(to) = line.strip_prefix("To ") {
+                url = to;
+            } else if let Some((flag, refs)) = line.split_once('\t')
+                && flag != "="
+                && let Some((_, destination)) = refs.split('\t').next().and_then(|refs| refs.rsplit_once(':'))
+                && (watched.is_empty() || watched.contains(&identity(url)))
+                && let Some(hold) = holds.iter().find(|hold| destination.strip_prefix("refs/heads/") == Some(hold.branch.as_str()))
+            {
+                return Ok(Some(hold));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The CI-watched repository: the project's `origin` fetch and push URLs as
+/// Git expands them, by [`identity`]. Empty when unreadable, so every URL counts.
+fn watched_urls(cas_dir: &Path) -> Vec<String> {
+    let project = cas_dir.parent().unwrap_or(cas_dir);
+    [&["remote", "get-url", "--all", "origin"][..], &["remote", "get-url", "--push", "--all", "origin"][..]]
+        .into_iter()
+        .filter_map(|args| git_output(project, args))
+        .flat_map(|urls| urls.lines().map(identity).collect::<Vec<_>>())
+        .collect()
+}
+
+/// A URL's repository: a GitHub `owner/repo` in lowercase, else the URL.
+fn identity(url: &str) -> String {
+    crate::cli::integrate::github::parse_origin_url(url)
+        .map(|repo| repo.full_name().to_lowercase())
+        .unwrap_or_else(|| url.trim().to_string())
 }
 
 #[cfg(test)]
