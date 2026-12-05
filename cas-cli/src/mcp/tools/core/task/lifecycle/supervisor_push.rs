@@ -1783,7 +1783,6 @@ fn deliver_prompt_for_notification(
         branch_tip,
     );
     let mut summary = format!("{}: {} ({})", kind.as_event_type(), task_id, occurrence_id);
-    // cas-33fb: a row that waited in the outbox says where and why.
     if let Some(cause) = supervisor_queue.hold_cause(notification_id).ok().flatten() {
         summary.push_str(&format!(" [waiting_stage={OUTBOX_HOLD_STAGE} cause={cause}]"));
     }
@@ -1807,10 +1806,12 @@ fn deliver_prompt_for_notification(
             Some(&cas_store::QueueOrigin::Daemon),
         )
         .map_err(|e| {
-            reject(format!(
-                "prompt_queue write failed after durable enqueue \
-                 (notification_id={notification_id}, transition_key={transition_key}): {e}"
-            ))
+            let message = format!(
+                "prompt_queue write failed after durable enqueue: {e} \
+                 (notification_id={notification_id}, transition_key={transition_key})"
+            );
+            record_outbox_hold(supervisor_queue, notification_id, &message);
+            reject(message)
         })?;
 
     supervisor_queue
@@ -2778,7 +2779,6 @@ mod tests {
             row.prompt_delivered_at.is_none(),
             "must NOT stamp success when prompt path missing"
         );
-        // cas-33fb: the hold's cause is on the row, not only in the error.
         let cause = sq.hold_cause(row.id).unwrap().expect("hold cause recorded");
 
         // Drain with real prompt store repairs exactly once.
@@ -2787,7 +2787,6 @@ mod tests {
         let report = drain_lifecycle_outbox(&sq, &pq, 10).unwrap();
         assert_eq!(report.recovered, 1);
         assert_eq!(report.failed, 0);
-        // The prompt that finally admits the row names the stage and cause.
         let summary = pq.peek_all(10).unwrap()[0].summary.clone().unwrap();
         assert!(summary.contains(OUTBOX_HOLD_STAGE) && summary.contains(&cause), "{summary}");
         assert!(
@@ -2803,6 +2802,48 @@ mod tests {
         let report2 = drain_lifecycle_outbox(&sq, &pq, 10).unwrap();
         assert_eq!(report2.attempted, 0);
         assert_eq!(pq.pending_count().unwrap(), 1);
+
+        let db = rusqlite::Connection::open(temp.path().join("cas.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fixture_enqueue_refused BEFORE INSERT ON prompt_queue
+             BEGIN SELECT RAISE(ABORT, 'fixture enqueue refused'); END;",
+        )
+        .unwrap();
+        emit_task_lifecycle_transition(
+            &sq,
+            Some(&pq as &dyn PromptQueueStore),
+            &agents,
+            "cas-np",
+            "NP",
+            TaskStatus::InProgress,
+            TaskStatus::Closed,
+            "w",
+            None,
+            LifecycleTransition::Closed,
+            "occ-np-2",
+        )
+        .expect_err("a refused enqueue leaves the notice pending");
+        let held_key = "cas-np:in_progress:closed:sess-no-pq:task_closed:occ-np-2";
+        let held = sq.get_by_transition_key(held_key).unwrap().expect("durable row");
+        assert!(held.prompt_delivered_at.is_none());
+        let held_cause = sq.hold_cause(held.id).unwrap().expect("refused enqueue recorded");
+        assert_ne!(held_cause, cause, "the refused enqueue is its own cause");
+
+        db.execute_batch("DROP TRIGGER fixture_enqueue_refused").unwrap();
+        let report3 = drain_lifecycle_outbox(&sq, &pq, 10).unwrap();
+        assert_eq!((report3.recovered, report3.failed), (1, 0));
+        let summaries: Vec<String> = pq
+            .peek_all(10)
+            .unwrap()
+            .into_iter()
+            .filter_map(|row| row.summary)
+            .collect();
+        assert!(
+            summaries
+                .iter()
+                .any(|s| s.contains(OUTBOX_HOLD_STAGE) && s.contains(&held_cause)),
+            "{summaries:?}"
+        );
     }
 
     /// Stamp fails after enqueue: replay must not create a second prompt row.

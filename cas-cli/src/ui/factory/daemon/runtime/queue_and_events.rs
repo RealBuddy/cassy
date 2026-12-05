@@ -13666,7 +13666,6 @@ pub(super) fn ci_completed_candidates(
         .filter(|r| {
             reminder_matches_factory_session(r.session_id.as_deref(), r.cross_session, session_name)
         })
-        // cas-33fb: a delivery's CI watch ends with the delivery it named.
         .filter(|r| {
             let replaced = tasks.as_deref().is_some_and(|tasks| crate::factory_delivery_wake::replaced(tasks, r));
             if replaced && let Some(store) = &store {

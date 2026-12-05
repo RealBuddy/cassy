@@ -2565,9 +2565,6 @@ mod tests {
         assert_eq!(prompts.peek_all(20).unwrap().len(), 3);
     }
 
-    /// cas-33fb (cas-3930): a CI watch armed for tip A outlived A's replacement
-    /// by B and fired a stale notice. The replaced delivery's watch ends; a
-    /// reminder someone set by hand for A keeps its SHA-only meaning.
     #[test]
     fn replaced_delivery_ci_watch_ends_but_explicit_reminder_stays_cas_33fb() {
         use super::super::queue_and_events;

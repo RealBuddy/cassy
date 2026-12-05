@@ -589,13 +589,11 @@ impl SupervisorQueueStore for SqliteSupervisorQueueStore {
     }
 
     fn record_hold_cause(&self, notification_id: i64, cause: &str) -> Result<()> {
-        if self.hold_cause(notification_id)?.as_deref() == Some(cause) {
-            return Ok(());
-        }
         crate::shared_db::with_write_retry(|| {
             let conn = crate::shared_db::lock_connection(&self.conn)?;
             conn.execute(
-                "UPDATE supervisor_queue SET hold_cause = ? WHERE id = ? AND prompt_delivered_at IS NULL",
+                "UPDATE supervisor_queue SET hold_cause = ?1
+                 WHERE id = ?2 AND prompt_delivered_at IS NULL AND hold_cause IS NOT ?1",
                 params![cause, notification_id],
             )?;
             Ok(())

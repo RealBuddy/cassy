@@ -1259,8 +1259,6 @@ fn cas_9efb_missing_ci_has_one_bounded_unknown_decision() {
     assert!(no_code.relay().is_empty(), "declared no-code work has no missing-CI decision");
 }
 
-/// cas-33fb: a CI lookup GitHub's rate limit or this machine's backoff refused
-/// reads as unknown CI. It must stay distinguishable from CI that is missing.
 #[test]
 fn cas_33fb_throttled_ci_lookup_is_distinct_from_missing_ci() {
     let f = Fixture::new();
