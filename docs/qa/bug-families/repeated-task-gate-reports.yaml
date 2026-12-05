@@ -1,4 +1,0 @@
-title: Repeated gate passes do not grow task notes
-statement: Task starts and parks retain only the latest report of each kind; the next write compacts older gate reports while preserving decisions, blockers, and operator notes.
-tasks: [cas-5890]
-journeys: [FACTORY-CLOSE, FACTORY-SPAWN]

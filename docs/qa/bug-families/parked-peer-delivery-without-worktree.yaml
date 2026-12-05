@@ -1,3 +1,0 @@
-title: A parked peer delivery merges without a local worktree only when origin matches its anchor
-tasks: [cas-8083]
-journeys: [FACTORY-MERGE]
