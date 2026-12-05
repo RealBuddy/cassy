@@ -417,16 +417,12 @@ impl MutationResponseReceipt {
                         tracing::warn!(%task, %error, "Merge receipt saved; task note unavailable");
                     }
                 }
-                let agents = service.inner.open_agent_store().map_err(|error| error.to_string())?
-                    .list(None).map_err(|error| error.to_string())?;
                 let owner = service.inner.get_registered_agent_id_read_only().ok();
-                let recipient = crate::supervisor_notices::resolve(&agents, owner.as_deref(), None);
                 let occurrence = current.as_ref().and_then(crate::supervisor_notices::merge_outcome_occurrence)
                     .unwrap_or_else(|| self.id.clone());
-                crate::supervisor_notices::enqueue_once(&service.inner.cas_root, &recipient,
-                    "merge_outcome", &detail, &occurrence, Some(json!({"receipt_id":self.id, "receipt_path":self.path,
-                        "task_status":status, "merge_close_outcome":receipt.followup.lock().ok().and_then(|followup| followup.clone())})))
-                    .map_err(|error| error.to_string())
+                crate::supervisor_notices::publish_merge_outcome(&service.inner.cas_root, owner.as_deref(),
+                    &detail, &occurrence, json!({"receipt_id":self.id, "receipt_path":self.path,
+                        "task_status":status, "merge_close_outcome":receipt.followup.lock().ok().and_then(|followup| followup.clone())}))
         })();
         if let Err(error) = recorded {
             tracing::warn!(%error, "MCP merge outcome notice could not be recorded");
