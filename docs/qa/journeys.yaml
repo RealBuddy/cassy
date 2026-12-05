@@ -4567,6 +4567,7 @@ journeys:
   - hub-web/src/conversation-list.ts
   - hub-web/src/provider-mark.ts
   - hub-web/src/palette-commands.ts
+  - hub-web/src/menu.ts
   - hub-web/src/worker-visibility.ts
   - hub-web/src/dormant-visibility.ts
   - hub-web/src/session-selection.ts
@@ -5070,6 +5071,7 @@ journeys:
   - hub-web/src/composer-markup.ts
   - hub-web/e2e/journeys/conversation-layout.journey.ts
   - hub-web/e2e/journeys/phone.journey.ts
+  - hub-web/src/menu.ts
   - hub-web/src/app-switcher.ts
   - hub-web/src/machine-accent.ts
   invariants:
@@ -5359,6 +5361,7 @@ journeys:
   - commander_dependencies
   owners:
   - hub-web/src/accounts-panel.ts
+  - hub-web/src/menu.ts
   - hub-web/src/provider-mark.ts
   - hub-web/src/quality-panel.ts
   - hub-web/src/quality-panel.css
@@ -5711,6 +5714,7 @@ journeys:
   - commander_dependencies
   owners:
   - hub-web/src/fleet-ops.ts
+  - hub-web/src/menu.ts
   - hub-web/src/fleet-ops-view.ts
   - hub-web/src/fleet-permissions.ts
   - hub-web/src/paired-machines.ts
@@ -6292,6 +6296,7 @@ journeys:
   owner_groups: [commander_runtime, commander_dependencies]
   owners:
   - hub-web/src/supervisor-commands.ts
+  - hub-web/src/menu.ts
   - hub-web/src/supervisor-commands.brief.md
   - hub-web/e2e/journeys/supervisor-commands.journey.ts
   - cas-cli/src/ui/factory/supervisor_commands.rs
