@@ -17,7 +17,7 @@ Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, 
 - **Independent review:** a `supervisor_direct` verdict fits mechanical evidence only (counts, receipts, logs, CI). Designs, spikes and operator-approved deliverables need another reviewer (the daemon verifier or another model) first, because self-review shares your blind spots.
 - **Group notices by cause** (close holds, refusals, verification waits) and act once per group.
 - **Close delivered work before expanding scope** ([closure pass](references/workflow.md#wall-clock-is-a-resource)).
-- **Merge once ready:** on green with the plan target met. `READY TO MERGE`, `awaiting_merge` or `status: ready` must name a pushed tip. After a CI failure, gate only on the failed and never-run checks; a worker reruns only the failing spec.
+- **Merge once ready:** on green with the plan target met. `READY TO MERGE`, `awaiting_merge` or `status: ready` must name a pushed tip. After a fix push, require current provider checks. A configured CI job can reuse a trusted PASS with identical inputs. Failed, unrun, changed, or uncertain checks need a fresh result.
 - **Deliver to main:** new work targets main. Keep lane CI and pre-merge verification; the merge queue proves the landing tree. Release preparation opens a version-bump PR from green main.
 - **Severity × reach:** staff reproduced main-journey FAILs first ([triage](references/workflow.md#phase-1-plan)).
 - **Frame first:** check project/request fit and counter-propose with source, cost and benefit. DESIGN.md, voice guides, specs, plans and rules are written standards.

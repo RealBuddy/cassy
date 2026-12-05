@@ -735,6 +735,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
             context = {'needs.ci-diff.outputs.class': diff_class, 'github.event_name': event, 'github.ref': ref,
                        'needs.ci-diff.outputs.script-tests-needed': 'false',
                        'needs.ci-diff.outputs.rust-unaffected': 'false', 'inputs.full-set': False,
+                       'needs.ci-diff.result': 'success',
                        'github.base_ref': 'epic/x', 'github.event.repository.default_branch': 'main'}
             step = next(s for s in jobs[job]['steps'] if s.get('name') == name)
             return self.gh_expr(jobs[job]['if'], context) and self.gh_expr(step.get('if', 'true'), context)

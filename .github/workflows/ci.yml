@@ -383,17 +383,103 @@ jobs:
           fi
           ./scripts/release-gate.sh --fast-rows --base "$comparison_base"
 
-  # PRs that do not target the protected default branch get one cheap
-  # target-scoped lane. Main PRs use the full required lanes below; do not
-  # spend an additional runner on this redundant subset there. Factory pushes
-  # stopped running it with cas-ceca: Fast Validation covers them.
+  scoped-pr-web:
+    name: Scoped PR — Commander web
+    if: >-
+      github.event_name == 'pull_request' && github.base_ref != github.event.repository.default_branch
+      && needs.ci-diff.outputs.class != 'docs-only' && needs.ci-diff.outputs.web-check-needed == 'true'
+    needs: ci-diff
+    runs-on: ubuntu-latest
+    concurrency:
+      group: scoped-pr-web-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      PR_INPUTS: >-
+        ["hub-web", "docs", "cas-cli/src/hub", "crates/cas-operator-crypto", "scripts",
+        "DESIGN.md", "package.json", "package-lock.json", ".npmrc", ".gitattributes", ".gitmodules",
+        ".gitignore", ".node-version", ".nvmrc", "tsconfig.json"]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - id: receipt
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/full-gate-job
+        with:
+          phase: restore
+          job: scoped-pr-web
+          job-name: Scoped PR — Commander web
+          binding: '{}'
+          pr-inputs: ${{ env.PR_INPUTS }}
+      - if: steps.receipt.outputs.reused != 'true'
+        working-directory: hub-web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+      - if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/full-gate-job
+        with:
+          phase: save
+          job: scoped-pr-web
+          job-name: Scoped PR — Commander web
+          binding: '{}'
+          pr-inputs: ${{ env.PR_INPUTS }}
+
+  scoped-pr-bridge:
+    name: Scoped PR — Slack bridge
+    if: >-
+      github.event_name == 'pull_request' && github.base_ref != github.event.repository.default_branch
+      && needs.ci-diff.outputs.class != 'docs-only' && needs.ci-diff.outputs.bridge-check-needed == 'true'
+    needs: ci-diff
+    runs-on: ubuntu-latest
+    concurrency:
+      group: scoped-pr-bridge-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      PR_INPUTS: >-
+        ["slack-bridge", "package.json", "package-lock.json", ".npmrc", ".gitattributes", ".gitmodules",
+        ".gitignore", ".node-version", ".nvmrc", "tsconfig.json"]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - id: receipt
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/full-gate-job
+        with:
+          phase: restore
+          job: scoped-pr-bridge
+          job-name: Scoped PR — Slack bridge
+          binding: '{}'
+          pr-inputs: ${{ env.PR_INPUTS }}
+      - if: steps.receipt.outputs.reused != 'true'
+        working-directory: slack-bridge
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/full-gate-job
+        with:
+          phase: save
+          job: scoped-pr-bridge
+          job-name: Scoped PR — Slack bridge
+          binding: '{}'
+          pr-inputs: ${{ env.PR_INPUTS }}
+
   scoped-validation:
     name: Scoped Validation (factory/PR)
     if: >-
-      !inputs.full-set && (needs.ci-diff.outputs.class != 'docs-only'
+      always() && !cancelled() && !inputs.full-set
       && github.event_name == 'pull_request'
-      && github.base_ref != github.event.repository.default_branch)
-    needs: ci-diff
+      && github.base_ref != github.event.repository.default_branch
+      && (needs.ci-diff.result != 'success' || needs.ci-diff.outputs.class != 'docs-only')
+    needs: [ci-diff, scoped-pr-web, scoped-pr-bridge]
     permissions:
       contents: read
       actions: read
@@ -407,6 +493,10 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
+      - name: Require successful classification
+        if: needs.ci-diff.result != 'success'
+        run: exit 1
+
       - uses: actions/checkout@v5
         with:
           submodules: recursive
@@ -474,22 +564,6 @@ jobs:
         if: steps.runner-lock-diff.outputs.changed == 'true'
         run: ./scripts/test-cassy-actions-cache-job-lock.sh
 
-      - name: Typecheck and test Commander web assets
-        if: needs.ci-diff.outputs.web-check-needed == 'true'
-        working-directory: hub-web
-        run: |
-          npm ci
-          npm run typecheck
-          npm test
-
-      - name: Build and test the Slack bridge
-        if: needs.ci-diff.outputs.bridge-check-needed == 'true'
-        working-directory: slack-bridge
-        run: |
-          npm ci
-          npm test
-          npm run build
-
       - uses: ./.github/actions/setup-rust-linux
         if: needs.ci-diff.outputs.rust-unaffected != 'true'
         with:
@@ -537,6 +611,17 @@ jobs:
           DIFF_CLASS: ${{ needs.ci-diff.outputs.class }}
         run: |
           echo "Skipped: diff class '$DIFF_CLASS' is Rust-unaffected." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require selected PR checks
+        if: always()
+        env:
+          WEB_NEEDED: ${{ needs.ci-diff.outputs.web-check-needed }}
+          WEB_RESULT: ${{ needs.scoped-pr-web.result }}
+          BRIDGE_NEEDED: ${{ needs.ci-diff.outputs.bridge-check-needed }}
+          BRIDGE_RESULT: ${{ needs.scoped-pr-bridge.result }}
+        run: |
+          [[ "$WEB_NEEDED:$WEB_RESULT" == false:skipped || "$WEB_NEEDED:$WEB_RESULT" == true:success ]]
+          [[ "$BRIDGE_NEEDED:$BRIDGE_RESULT" == false:skipped || "$BRIDGE_NEEDED:$BRIDGE_RESULT" == true:success ]]
 
       - name: Report sccache stats
         if: always()

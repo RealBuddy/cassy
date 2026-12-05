@@ -10,9 +10,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 
 ARTIFACT = 'full-gate-receipt'
 WORKFLOW = 'full-validation.yml'
@@ -57,25 +59,60 @@ def elapsed(started, ended=None):
     return seconds
 
 
-def job_identity(args):
+def pr_scope(args):
+    if (os.environ.get('GITHUB_EVENT_NAME') != 'pull_request'
+            or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or args.requires_artifact):
+        return None
+    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+    pr = event['pull_request']
+    repo = os.environ['GITHUB_REPOSITORY']
+    if any(pr[side]['repo']['full_name'] != repo for side in ('head', 'base')):
+        return None
+    workflow, _, _ = os.environ['GITHUB_WORKFLOW_REF'].partition('@')
+    prefix = repo + '/.github/workflows/'
+    if not workflow.startswith(prefix) or git(args.repo, 'rev-parse', 'HEAD') != pr['head']['sha']:
+        return None
+    paths = json.loads(args.pr_inputs)
+    if not isinstance(paths, list) or not paths or any(
+        not isinstance(path, str) or any(char in path for char in '*?[]')
+        or any(part in ('', '.', '..') for part in path.split('/'))
+        for path in paths
+    ):
+        return None
+    image = [os.environ.get(name) for name in ('ImageOS', 'ImageVersion', 'RUNNER_OS', 'RUNNER_ARCH')]
+    if not all(image):
+        return None
+    return {'repo': repo, 'number': event['number'], 'base': pr['base']['sha'],
+            'branch': pr['head']['ref'], 'workflow': workflow.removeprefix(repo + '/'),
+            'paths': sorted(set(paths)), 'image': image}
+
+
+def job_identity(args, revision='HEAD', pr=None):
     inputs=json.loads(args.inputs)
-    workflow=git(args.repo,'ls-tree','-r','HEAD','--','.github','scripts/full-gate-receipts.py','scripts/ci-queue-flakes.py')
+    workflow=git(args.repo,'ls-tree','-r',revision,'--','.github','scripts/full-gate-receipts.py','scripts/ci-queue-flakes.py')
     digest=hashlib.sha256(json.dumps({'workflow':workflow,'inputs':inputs,
         'os':os.environ.get('RUNNER_OS'),'arch':os.environ.get('RUNNER_ARCH')},sort_keys=True).encode()).hexdigest()
-    tree=git(args.repo,'rev-parse','HEAD^{tree}')
+    tree=git(args.repo,'rev-parse',revision+'^{tree}')
     content=tree
+    if pr:
+        entries = git(args.repo, '--literal-pathspecs', 'ls-tree', '-rz', revision, '--', *pr['paths'])
+        if not entries or any(entry.startswith(('120000 ', '160000 ')) for entry in entries.split('\0')):
+            raise ValueError('PR check inputs are unavailable or include a link')
+        content = hashlib.sha256(entries.encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps([digest, pr], sort_keys=True).encode()).hexdigest()
     key=hashlib.sha256(json.dumps([content,args.job,digest]).encode()).hexdigest()
-    return {'schema':2,'scope':'job','tree':tree,'content_hash':content,'job':args.job,'job_name':args.job_name,
+    return {'schema':2,'scope':'pr-job' if pr else 'job','tree':tree,'content_hash':content,'job':args.job,'job_name':args.job_name,
         'inputs_hash':digest,'key':key,'artifact':'full-gate-job-'+key}
 
 
-def job_save(args):
-    expected=job_identity(args)
+def job_save(args, expected, head=None):
     previous=args.out/'receipt.json'
     reused=json.loads(previous.read_text()) if previous.is_file() else {}
     if any(reused.get(key)!=value for key,value in expected.items()): reused={}
     result={**identity(),**expected,'outcome':'PASS' if args.status=='success' else 'FAIL',
         'producer_run':reused.get('producer_run',os.environ['GITHUB_RUN_ID'])}
+    if head:
+        result['head'] = head
     if reused.get('reused_from'):
         result['reused_from']=reused['reused_from']
         result['source_tree']=reused['source_tree']
@@ -83,14 +120,70 @@ def job_save(args):
     return result
 
 
-def job_check(args):
-    expected=job_identity(args)
+def previous_pr_run(api, pr):
+    workflow = quote(Path(pr['workflow']).name, safe='')
+    branch = quote(pr['branch'], safe='')
+    runs = api(f'actions/workflows/{workflow}/runs?event=pull_request&branch={branch}&per_page=100')['workflow_runs']
+    current = next(run for run in runs if str(run['id']) == os.environ['GITHUB_RUN_ID'])
+    return max((run for run in runs if run['run_number'] < current['run_number']),
+               key=lambda run: run['run_number'], default=None)
+
+
+def restore_pr_job(args, expected, pr, api):
+    run = previous_pr_run(api, pr)
+    if run is None or run.get('status') != 'completed' or run.get('event') != 'pull_request':
+        return None
+    if (run.get('path') != pr['workflow'] or run.get('head_branch') != pr['branch']
+            or run['head_repository']['full_name'] != pr['repo']):
+        return None
+    if not any(item['number'] == pr['number'] for item in run['pull_requests']):
+        return None
+    head = run['head_sha']
+    if not re.fullmatch('[0-9a-f]{40}', head):
+        return None
+    git(args.repo, 'merge-base', '--is-ancestor', head, 'HEAD')
+    source = job_identity(args, head, pr)
+    if source['key'] != expected['key']:
+        return None
+
+    run_id, attempt = str(run['id']), run['run_attempt']
+    response = api(f'actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
+    jobs = response['jobs']
+    matches = [job for job in jobs if job['name'] == args.job_name]
+    if (response['total_count'] != len(jobs) or len(matches) != 1
+            or matches[0]['status'] != 'completed' or matches[0]['conclusion'] != 'success'):
+        return None
+    response = api(f'actions/runs/{run_id}/artifacts?per_page=100')
+    artifacts = response['artifacts']
+    matches = [artifact for artifact in artifacts if artifact['name'] == source['artifact']]
+    if response['total_count'] != len(artifacts) or len(matches) != 1 or matches[0]['expired']:
+        return None
+    with tempfile.TemporaryDirectory() as temporary:
+        command([args.gh, 'run', 'download', run_id, '--name', source['artifact'], '--dir', temporary], args.repo)
+        record = json.loads((Path(temporary)/'receipt.json').read_text())
+    if any(record.get(key) != value for key, value in source.items()):
+        return None
+    if (record.get('outcome') != 'PASS' or record.get('head') != head or record.get('run_id') != run_id
+            or record.get('run_attempt') != attempt or record.get('recovery')
+            or not str(record.get('producer_run', '')).isdigit()):
+        return None
+    return {**record, **identity(), **expected, 'head': git(args.repo, 'rev-parse', 'HEAD'),
+            'reused_from': run_id, 'source_tree': record.get('source_tree', source['tree'])}
+
+
+def job_check(args, expected, pr=None):
     result={**expected,'reused':False,'producer_run':os.environ['GITHUB_RUN_ID']}
     (args.out/'receipt.json').unlink(missing_ok=True)
     slug=os.environ.get('GITHUB_REPOSITORY') or command([args.gh,'repo','view','--json','nameWithOwner','--jq','.nameWithOwner'],args.repo)
     def api(endpoint):
         return json.loads(command([args.gh,'api',f'repos/{slug}/{endpoint}'],args.repo))
     try:
+        if pr:
+            record = restore_pr_job(args, expected, pr, api)
+            if record:
+                write(args.out/'receipt.json', record)
+                result.update(reused=True, reused_from=record['reused_from'], producer_run=record['producer_run'])
+            return result
         artifacts=api('actions/artifacts?name='+expected['artifact']+'&per_page=100')['artifacts']
         for artifact in artifacts:
             if artifact['name']!=expected['artifact'] or artifact.get('expired'):
@@ -125,9 +218,25 @@ def job_check(args):
             write(args.out/'receipt.json',{**record,**identity(),**expected,'reused_from':run_id,
                 'source_tree':record.get('source_tree',record['tree'])})
             break
-    except (ValueError,OSError,KeyError,subprocess.SubprocessError) as error:
+    except (ValueError,OSError,KeyError,TypeError,AttributeError,StopIteration,subprocess.SubprocessError) as error:
         print('Job receipt unavailable; executing: '+str(error),file=sys.stderr)
     return result
+
+
+def run_job_command(args):
+    if args.pr_inputs is None:
+        expected = job_identity(args)
+        return job_check(args, expected) if args.command == 'job-check' else job_save(args, expected)
+    try:
+        pr = pr_scope(args)
+        if pr:
+            expected = job_identity(args, pr=pr)
+            if args.command == 'job-check':
+                return job_check(args, expected, pr=pr)
+            return job_save(args, expected, head=git(args.repo, 'rev-parse', 'HEAD'))
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+        print('PR job receipt unavailable: '+str(error), file=sys.stderr)
+    return {'reused': False}
 
 
 def full_collect(args):
@@ -187,10 +296,11 @@ def main():
         job.add_argument('--github-output',type=Path)
         job.add_argument('--gh',default=os.environ.get('GH_BIN','gh'))
         job.add_argument('--requires-artifact')
+        job.add_argument('--pr-inputs')
         if name=='job-save': job.add_argument('--status',required=True)
     args = parser.parse_args()
     if args.command in ('job-check','job-save'):
-        result={'job-check':job_check,'job-save':job_save}[args.command](args)
+        result=run_job_command(args)
         if getattr(args,'github_output',None):
             with args.github_output.open('a') as stream:
                 for key in ('reused','artifact','producer_run'):

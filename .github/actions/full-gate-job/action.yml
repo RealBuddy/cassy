@@ -13,6 +13,9 @@ inputs:
   binding:
     description: JSON containing effective selection and runner inputs
     required: true
+  pr-inputs:
+    description: JSON array of complete repository paths for reuse on the same trusted pull request
+    default: ''
   status:
     description: Job result before publishing
     default: success
@@ -38,11 +41,13 @@ runs:
         JOB: ${{ inputs.job }}
         JOB_NAME: ${{ inputs.job-name }}
         BINDING: ${{ inputs.binding }}
+        PR_INPUTS: ${{ inputs.pr-inputs }}
         STATUS: ${{ inputs.status }}
         REQUIRES_ARTIFACT: ${{ inputs.requires-artifact }}
       run: |
         args=(--repo "$GITHUB_WORKSPACE" --job "$JOB" --job-name "$JOB_NAME"
           --inputs "$BINDING" --out "target/full-gate-job-$JOB" --github-output "$GITHUB_OUTPUT")
+        if [[ -n "${PR_INPUTS:-}" ]]; then args+=(--pr-inputs "$PR_INPUTS"); fi
         case "$PHASE" in
           restore)
             if [[ -n "$REQUIRES_ARTIFACT" ]]; then args+=(--requires-artifact "$REQUIRES_ARTIFACT"); fi
@@ -52,7 +57,8 @@ runs:
           *) echo "Invalid receipt phase: $PHASE" >&2; exit 1 ;;
         esac
     - uses: actions/upload-artifact@v6
-      if: inputs.phase == 'save'
+      if: inputs.phase == 'save' && steps.receipt.outputs.artifact != ''
+      continue-on-error: ${{ inputs.pr-inputs != '' }}
       with:
         name: ${{ steps.receipt.outputs.artifact }}
         path: ${{ github.workspace }}/target/full-gate-job-${{ inputs.job }}/
