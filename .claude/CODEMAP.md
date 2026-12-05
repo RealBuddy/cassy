@@ -22,7 +22,7 @@
 ## Workspace / packages
 
 - `cas-cli/` — executable `cas` and composed application library.
-- `crates/cas-types/` — task, agent, delivery, event and wire types; `src/tool_contract.rs` holds the tool instructions every surface states alike.
+- `crates/cas-types/` — task, agent, delivery, event and wire types; `crates/cas-types/src/tool_contract.rs` holds the tool instructions every surface states alike.
 - `crates/cas-store/` — SQLite task, agent, verification, prompt, QA and knowledge stores.
 - `crates/cas-search/` — Tantivy indexes, LMDB vectors, scoring and retrieval primitives.
 - `crates/cas-core/` — hooks, extraction, memory hygiene, temporal search and sync.
@@ -58,11 +58,11 @@
 - `cas-cli/src/cli/release_automation.rs`, `cas-cli/src/cli/release_adapters.rs` — release inventory, promotion and reconciliation adapters.
 - `cas-cli/src/cli/release_notice_failure.rs`, `cas-cli/src/issue_reconcile.rs` — exhausted release notices and issue reconciliation.
 - `cas-cli/src/recovery_decision.rs`, `cas-cli/src/cli/task_cmd.rs` — operator recovery decisions for contained historical deliveries (`cas task recovery-decision`).
-- `cas-cli/src/hooks/handlers/`, `crates/cas-core/src/hooks/` — hook dispatch and shared schemas; `handlers_tests/demoted_guards.rs` covers warning-only guard admission; `handlers_middle/session_stop/` owns stop handling without session synthesis; pre-tool admission in `cas-cli/src/hooks/handlers/handlers_events/pre_tool.rs`; long foreground supervisor Bash refusal in `handlers_events/supervisor_foreground.rs`; `handlers_middle/session_stop/reply_evidence.rs` checks supervisor timing claims against clock, ETA and CI receipts.
+- `cas-cli/src/hooks/handlers/`, `crates/cas-core/src/hooks/` — hook dispatch and shared schemas; `handlers_tests/demoted_guards.rs` covers warning-only guard admission; `handlers_middle/session_stop/` owns stop handling without session synthesis; pre-tool admission in `cas-cli/src/hooks/handlers/handlers_events/pre_tool.rs`; long foreground supervisor Bash refusal in `handlers_events/supervisor_foreground.rs`; `cas-cli/src/hooks/handlers/handlers_middle/session_stop/reply_evidence.rs` checks supervisor timing claims against clock, ETA and CI receipts.
 - `cas-cli/src/config/`, `cas-cli/src/harness_policy.rs` — runtime settings and harness policy projections.
 - `cas-cli/src/hybrid_search/`, `cas-cli/src/knowledge/`, `cas-cli/src/extraction/` — composed retrieval, distillation and extraction.
 - `cas-cli/src/retrieval_parity/`, `cas-cli/src/daemon/` — retrieval capture/replay and idle maintenance/indexing.
-- `cas-cli/src/consolidation/`, `cas-cli/src/sync/`, `cas-cli/src/memory_migration/` — memory maintenance and harness synchronization; `sync/rule_projection.rs` detects tracked rule-file deletions and records keep decisions.
+- `cas-cli/src/consolidation/`, `cas-cli/src/sync/`, `cas-cli/src/memory_migration/` — memory maintenance and harness synchronization; `cas-cli/src/sync/rule_projection.rs` detects tracked rule-file deletions and records keep decisions.
 - `cas-cli/src/artifacts/`, `cas-cli/src/deliverable/` — artifact publication, proof capture and report finalization; `cas-cli/src/artifacts/proof.rs` restores a peer's committed evidence before review.
 - `cas-cli/src/builtins/` — canonical skills, agents, harness catalogs and reference-history manifest.
 - `cas-cli/src/builtins/skills/cas-writing-tests/`, `cas-cli/src/builtins/skills/cas-playwright-tests/` — general test quality and browser Faith contracts; brief-warning patterns in `cas-cli/src/builtins/skills/cas-writing-tests/references/brief-test-phrases.txt`; old names redirect.
@@ -116,7 +116,7 @@
 - `cas-cli/src/mcp/tools/service/server_handler.rs`, `cas-cli/src/mcp/tools/service/mutation_receipt.rs`, `cas-cli/src/mcp/tools/service/merge_response.rs` — response budgets, mutation receipts and durable merge-state receipts returned before the response deadline (fixtures in `cas-cli/tests/fixtures/merge_outcome.rs`).
 - `cas-cli/src/mcp/tools/service/close_continuation.rs` — late-close ownership journals, restart recovery and durable outcomes.
 - `cas-cli/src/mcp/tools/core/task/lifecycle/close_ops.rs` — park/close orchestration, ownership and timeout recovery.
-- `cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/` — attribution, receipts and park checks; `ac_checklist.rs`, `added_comments.rs`, `dead_code.rs` and `doc_fragment_gate.rs` own their focused checks; `epic_selfclose.rs` closes an epic when its last child closes and `epic_spec_acceptance.rs` warns on unbound source-spec criteria.
+- `cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/` — attribution, receipts and park checks; `ac_checklist.rs`, `dead_code.rs` and `doc_fragment_gate.rs` own their focused checks; `cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/added_comments.rs` lists comment lines a delivery adds outside the keep list, `cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/epic_selfclose.rs` closes an epic when its last child closes and `cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/epic_spec_acceptance.rs` warns on unbound source-spec criteria.
 - `cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/task_attribution.rs` — supervisor-approved merge imports and linked-checkout WIP/checkpoint attribution.
 - `cas-cli/src/mcp/tools/core/task/query.rs`, `cas-cli/src/mcp/tools/core/task/lifecycle/report_proof.rs`, `cas-cli/src/mcp/tools/core/task/repeat_review.rs` — structured task reads, verified report snapshots and repeated-rejection admission.
 - `cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/registry_upkeep.rs` — shared delivery snapshots and finding-bound decisions used by report quality; registry enforcement is lane lint.
@@ -129,7 +129,7 @@
 - `cas-cli/src/mcp/tools/core/workflow/gate_hold.rs` — queues merges into a branch while its PR gate run is in flight.
 - `cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/merge_queue_proof.rs` — exact-tree merge-group proof at task close.
 - `cas-cli/src/mcp/tools/core/task/source_claim.rs`, `cas-cli/src/cloud/peer_claims.rs`, `cas-cli/src/cloud/epic_split.rs` — source claims and cross-machine work shares.
-- `cas-cli/src/store/`, `cas-cli/src/migration/migrations/`, `cas-cli/src/worktree/` — store decorators, migrations and worktree lifecycle; `m303_entries_purge_session_noise.rs` removes generated session noise from entry and queue stores; `m306_prompt_queue_recipient_seen_wake_line_only.rs` marks rows whose recipient saw only the wake line; `m307_artifact_preview_sources.rs` keeps task-relative source paths for Commander image previews.
+- `cas-cli/src/store/`, `cas-cli/src/migration/migrations/`, `cas-cli/src/worktree/` — store decorators, migrations and worktree lifecycle; `m303_entries_purge_session_noise.rs` removes generated session noise from entry and queue stores; `m306_prompt_queue_recipient_seen_wake_line_only.rs` marks rows whose recipient saw only the wake line; `cas-cli/src/migration/migrations/m307_artifact_preview_sources.rs` keeps task-relative source paths for Commander image previews.
 - `crates/cas-store/src/delivery_cycle.rs`, `crates/cas-types/src/delivery.rs` — delivery cycles, anchor lineage and typed delivery data.
 - `crates/cas-store/src/prompt_queue_store.rs`, `crates/cas-store/src/prompt_queue_store/` — prompt forwarding, receipt retries and expiry.
 - `crates/cas-store/src/task_store.rs`, `cas-cli/src/cloud/syncer/pull.rs` — conditional task storage and synced-cycle reconciliation.
@@ -166,7 +166,7 @@
 - **Browser proof:** Vitest under `hub-web/src/`, Playwright under `hub-web/e2e/`; affected selection in `scripts/journeys-for-diff.py`.
 - **Docs:** `cas-cli/docs/ARCHITECTURE.md`, `cas-cli/docs/CONTRIBUTING.md`, `docs/design/`, `docs/qa/`; `docs/analysis/` holds dated analyses (`2026-11-27-factory-efficiency-audit.md` is the factory efficiency baseline) and `docs/spikes/` dated spikes.
 - **Release docs:** `docs/release-notes/`, `docs/release-reports/` — per-version Slack drafts (`<date>-vX.Y.Z-slack.md`, `RUBRIC.md`) and release reports (`vX.Y.Z.{md,html,pdf}`, brief, visual QA).
-- **Generated docs:** `docs/product-overview.d/`, `docs/qa/bug-families/`, `scripts/doc-fragments.py` — overview and bug-family fragments, lane lint and release compilation.
+- **Generated docs:** `docs/product-overview.d/`, `scripts/doc-fragments.py` — overview and bug-family (`docs/qa/bug-families/<slug>.yaml`) fragments, lane lint and release compilation.
 - **Close timing:** `docs/qa/close-gate-timing.md` — bounded park and close checks and timing evidence.
 - **Release/CI:** `scripts/release.sh` prepares from main using push CI or merge-queue proof for the tip; `.github/workflows/ci.yml` checks the lane, `.github/workflows/full-validation.yml` proves the queue tree, and `.github/workflows/release-prebuild.yml` plus `.github/workflows/release.yml` build and publish that tree.
 - **Suite archives:** `scripts/heavy-suite-archive.sh` and `scripts/test-heavy-suite-archive.sh` hold the heavy-runner archive build and its fixture checks.
