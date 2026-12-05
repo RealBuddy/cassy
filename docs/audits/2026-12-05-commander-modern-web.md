@@ -132,6 +132,7 @@ One persistent live-region helper. Status text changes in a node that already ex
 
 - **Retires (12):** FORM-85, FORM-86, ERR-13, ERR-15, A11Y-27, A11Y-51, A11Y-52, A11Y-53, A11Y-54, A11Y-55, A11Y-56, A11Y-57
 - **Same defect under another guide:** DLG-35 = A11Y-27
+- **Status:** fixed (cas-5e11): all 12 rows. Deliberate exceptions, each outside the 12 and unchanged: the pair dialog's `.pair-command-status` and `.pair-share-status` (a confirmation inside the dialog already, pinned by journeys), the fleet-ops announcer, the quality panel's failure alert and the accounts panel's loading and unavailable notes (not audited).
 
 ### 6. One shared dialog primitive with shared top-layer CSS
 

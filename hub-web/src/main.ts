@@ -3117,6 +3117,12 @@ function seatToast(output: HTMLElement): void {
   if (typeof output.showPopover === "function" && !output.matches(":popover-open")) output.showPopover();
 }
 
+/** Seat the toast, then clear the banner on the page; inside a dialog the stylesheet's top is its own. */
+function placeToast(output: HTMLElement): void {
+  seatToast(output);
+  if (openModalDialog()) { output.style.removeProperty("top"); output.style.removeProperty("right"); } else placeToastClearOfBanner(output);
+}
+
 /**
  * A toast is what is seen; what is heard is the announcer's (cas-5e11). A
  * failure, like "Copy failed" or a refused send, stays until the operator
@@ -3151,8 +3157,7 @@ function toast(message: string, scope?: { thread?: string; until?: () => boolean
   }
   output.classList.toggle("failure", failure);
   toastScope = scope;
-  seatToast(output);
-  if (openModalDialog()) { output.style.removeProperty("top"); output.style.removeProperty("right"); } else placeToastClearOfBanner(output);
+  placeToast(output);
   output.classList.add("visible");
   announce(message, { assertive: failure, repeat: true });
   if (toastTimer !== undefined) window.clearTimeout(toastTimer);
@@ -4880,7 +4885,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
   // A toast raised before the shell changed (a conversation opening while
   // "connected" is up) follows the new layout rather than covering a heading.
   const visibleToast = document.querySelector<HTMLElement>("#toast.visible");
-  if (visibleToast) { seatToast(visibleToast); placeToastClearOfBanner(visibleToast); }
+  if (visibleToast) placeToast(visibleToast);
   restoreMessageDraft();
   if (composerWasFocused) queueMicrotask(() => document.querySelector<HTMLTextAreaElement>("#message-text")?.focus());
   if (threadWasFocused && !composerWasFocused) landFocus([focusTargets.thread], { keep: true, waitMs: 500 });
@@ -4903,6 +4908,10 @@ function render(captureDraft = true, stoppedSelection = false): void {
     if (pairPlace) restorePairDialogPlace(pairPlace);
     if (pairingFeedbackWasFocused) focusPairingFeedback(dialog);
   }
+  // The rebuilt dialogs are modal again and stand above a toast seated before
+  // they were: it goes back into the one on top.
+  const raisedToast = document.querySelector<HTMLElement>("#toast.visible");
+  if (raisedToast && openModalDialog()) placeToast(raisedToast);
   renderRegions({ selected, session: selectedSession, status, connectionSnapshot, liveRegions });
   if (keepHeaderMenu && phoneLayout() && !contextSheetOpen()) {
     document.getElementById("conversation-more")?.click();

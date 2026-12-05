@@ -67,6 +67,15 @@ test("HUB-J1 first open and pair a machine with a code", async ({ page, journey 
       dialog.getByTestId("dialog-actions"),
       "the waiting line's rule is the only one above the bar",
     ).toHaveCSS("border-top-width", "0px");
+    // cas-5e11: Copy command answers inside the dialog, on top of it: a toast in
+    // the page behind a modal dialog is inert, and on a phone the dialog covers it.
+    await activate(page, dialog.locator("#pair-copy"));
+    const notice = dialog.getByRole("status", { name: "Notice" });
+    await expect(notice).toBeVisible();
+    expect(
+      await notice.evaluate((node) => { const box = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); }),
+      "the confirmation is painted over the dialog, not under it",
+    ).toBe(true);
   });
 
   await journey.stage("Approve on the machine", async () => {
