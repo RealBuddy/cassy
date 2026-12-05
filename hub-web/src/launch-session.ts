@@ -1,5 +1,5 @@
 import { AccountUsageChecks, type CheckAccountUsage, type CheckedAccountUsage } from "./account-usage-check";
-import { capacityLine, exclusionText, fillMeters, localReadLine, meterMarkup, pickReason, readings, type PickReason, type WindowReading } from "./account-meters";
+import { capacityLine, exclusionText, fillMeters, meterMarkup, NOT_ON_HUB, pickReason, readings, unreachableLine, type PickReason, type WindowReading } from "./account-meters";
 import type { AccountWindow, UsageSource } from "./accounts-model";
 // New session (cas-0f51): start a factory session on a paired machine from
 // Commander — machine → project → supervisor → start — and land on its
@@ -61,7 +61,7 @@ export interface LaunchRequest { target: LaunchTarget; supervisor_cli: Superviso
 export interface GatewayRouteOption { available: boolean; reason?: string; preselected: WorkerRoute; clients: string[] }
 
 /** One account profile a CLI can run as (GET /v1/launch/profiles, cas-7b52). */
-export interface LaunchProfile { name: string; logged_in: boolean; is_default: boolean; recommendation?: string; exclusion?: string; usage?: string; windows?: AccountWindow[]; usage_observed_at?: string | null; usage_source?: UsageSource }
+export interface LaunchProfile { name: string; logged_in: boolean; is_default: boolean; recommendation?: string; exclusion?: string; usage?: string; windows?: AccountWindow[]; usage_observed_at?: string | null; usage_source?: UsageSource; usage_last_read_at?: string }
 
 /** Logged-out logins and duplicates can't run a supervisor; they collapse under one disclosure. */
 export const notOffered = (profile: LaunchProfile): boolean => !profile.logged_in || Boolean(profile.exclusion?.startsWith("duplicate of "));
@@ -666,12 +666,11 @@ export class LaunchSheet {
     const offered = step.entry.profiles.filter((profile) => !notOffered(profile));
     const hidden = step.entry.profiles.filter(notOffered);
     const usage = (profile: LaunchProfile) => this.usageChecks.result(this.machineId!, `${this.cli}:${profile.name}`);
-    const label = this.machine()?.label;
-    const candidates = offered.map((profile) => ({ name: profile.name, list: profileReadings(profile, usage(profile), label), exclusion: exclusionText(profile.exclusion) }));
+    const candidates = offered.map((profile) => ({ name: profile.name, list: profileReadings(profile, usage(profile)), exclusion: exclusionText(profile.exclusion) }));
     // An older hub sends no windows: its own reason is all there is.
     const reasonFor = (profile: LaunchProfile, index: number) => !profile.recommendation ? undefined
       : profile.windows || usage(profile) ? pickReason(candidates[index]!, candidates.filter((_, other) => other !== index)) : { text: profile.recommendation, low: false };
-    const rows = offered.map((profile, index) => accountRowMarkup(profile, profile.name === this.account, this.usageChecks.markup(this.machineId!, `${this.cli}:${profile.name}`), usage(profile), reasonFor(profile, index), label)).join("");
+    const rows = offered.map((profile, index) => accountRowMarkup(profile, profile.name === this.account, this.usageChecks.markup(this.machineId!, `${this.cli}:${profile.name}`), usage(profile), reasonFor(profile, index))).join("");
     const more = hidden.length ? `<details class="launch-not-offered" data-testid="launch-not-offered"><summary>${hidden.length} not offered</summary>${hidden.map((profile) => notOfferedMarkup(this.cli, profile)).join("")}</details>` : "";
     body.innerHTML = `<div class="launch-list launch-accounts" role="radiogroup" aria-label="${escapeHtml(supervisorCliLabel(this.cli))} accounts">${rows || `<p class="launch-empty">No ${escapeHtml(supervisorCliLabel(this.cli))} account here can start a session.</p>`}</div>${more}`;
     fillMeters(body);
@@ -695,8 +694,7 @@ export class LaunchSheet {
     set("supervisor", ".launch-plan-k", `Supervisor · ${supervisorCliLabel(this.cli)}`);
     set("supervisor", ".launch-plan-v", profile?.name ?? (ACCOUNT_CLIS.includes(this.cli) ? "Machine default account" : "One account"));
     const checked = profile && this.usageChecks.result(this.machineId!, `${this.cli}:${profile.name}`);
-    const list = profile && profileReadings(profile, checked, this.machine()?.label);
-    set("supervisor", ".launch-plan-meta", !profile || !(checked || profile.windows) ? "" : !checked && profile.usage_source === "local" ? localReadLine(list!, profile.usage_observed_at) : capacityLine(list!));
+    set("supervisor", ".launch-plan-meta", !profile || !(checked || profile.windows) ? "" : capacityLine(profileReadings(profile, checked)));
     const workers = parseWorkers((this.$("input[name=launch-workers]") as HTMLInputElement).value);
     const count = workers.ok ? workers.workers ?? 0 : 0;
     const route = this.chosenRoute();
@@ -1113,21 +1111,22 @@ export function commandTokensMarkup(command: string): string {
     .join(" ");
 }
 
-/** The readings a profile's row draws: an explicit check's, else the listed ones. */
-export function profileReadings(profile: LaunchProfile, usage: CheckedAccountUsage | undefined, machine?: string): WindowReading[] {
-  // With a hub configured, this machine's own check isn't the shared number: it draws muted, named.
-  return readings(usage?.windows ?? profile.windows, usage ? usage.observed_at : profile.usage_observed_at, Date.now(), usage ? undefined : profile.usage_source, usage && profile.usage_source ? machine ?? "this machine" : undefined);
+/** The readings a profile's row draws: an explicit check's, else the listed ones. Both come from the same reader. */
+export function profileReadings(profile: LaunchProfile, usage: CheckedAccountUsage | undefined): WindowReading[] {
+  return usage ? readings(usage.windows, usage.observed_at, Date.now(), usage.usage_source, usage.usage_last_read_at)
+    : readings(profile.windows, profile.usage_observed_at, Date.now(), profile.usage_source, profile.usage_last_read_at);
 }
 
 /** One pickable account: radio, name, why it leads (from its own readings), two brief meters, and ↻. */
-function accountRowMarkup(profile: LaunchProfile, checked: boolean, checkMarkup: string, usage: CheckedAccountUsage | undefined, reason: PickReason | undefined, machine?: string): string {
+function accountRowMarkup(profile: LaunchProfile, checked: boolean, checkMarkup: string, usage: CheckedAccountUsage | undefined, reason: PickReason | undefined): string {
   const name = escapeHtml(profile.name);
-  const list = profileReadings(profile, usage, machine);
+  const list = profileReadings(profile, usage);
   const pick = profile.recommendation ? '<small class="launch-account-pick" data-testid="account-recommended">Recommended</small>' : "";
   const exclusion = exclusionText(profile.exclusion);
   const why = reason ? `<small class="launch-account-why${reason.low ? " launch-account-low" : ""}" data-testid="account-pick-reason"${reason.reset ? ` data-reset="${reason.reset}"` : ""}${reason.soonest === undefined ? "" : ` data-soonest="${reason.soonest}"`}>${escapeHtml(reason.text)}</small>`
     : exclusion ? `<small class="launch-account-why">${escapeHtml(exclusion)}</small>` : "";
-  const meters = !usage && profile.usage_source === "local" ? `<small class="launch-account-why" data-testid="account-local-read">${escapeHtml(localReadLine(list, profile.usage_observed_at))}</small>`
+  const meters = list.every((reading) => reading.kind === "off_hub") ? `<small class="launch-account-why" data-testid="account-not-on-hub">${NOT_ON_HUB}</small>`
+    : list.every((reading) => reading.kind === "unreachable") ? `<small class="launch-account-why" data-testid="account-hub-unreachable">${escapeHtml(unreachableLine(list))}</small>`
     : usage || profile.windows ? `<span class="launch-meters">${list.map((reading) => meterMarkup(reading, { labelled: true, brief: true })).join("")}</span>`
     : profile.usage ? `<small class="launch-account-why">${escapeHtml(profile.usage)}</small>` : "";
   return `<div class="launch-account-entry"><label class="launch-row launch-choice launch-account-row"><input type="radio" name="launch-account" value="${name}"${checked ? " checked" : ""}><span class="launch-row-text"><span class="launch-account-line"><span class="launch-row-name">${name}</span>${pick}${profile.is_default ? '<small class="launch-account-tag">Default</small>' : ""}</span>${why}${meters}</span></label>${checkMarkup}</div>`;

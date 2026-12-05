@@ -64,12 +64,16 @@ pub(crate) fn record_usage_limit(
         agent.name,
         provider.name()
     ));
-    let usage = crate::cli::limits::account_usage(provider, &account.folder);
+    // The same reader as spawn selection: the home gateway's, when it's on.
+    let windows = match crate::account_registry::gateway_reading(&home, provider, &account.folder) {
+        Some(read) => read.windows,
+        None => crate::cli::limits::account_usage(provider, &account.folder).windows,
+    };
     let now = chrono::Utc::now();
-    if usage.windows.is_empty() {
+    if windows.is_empty() {
         detail.push_str("reset time unavailable (provider usage unavailable).\n");
     }
-    for window in usage.windows {
+    for window in windows {
         detail.push_str(&crate::cli::limits::window_summary(&window, now));
         detail.push('\n');
         match window.resets_at {

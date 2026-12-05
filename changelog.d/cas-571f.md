@@ -1,0 +1,3 @@
+### Fixed — Accounts
+
+- **One usage source when the home gateway is on** — With the user-level `factory.gateway.dashboard` configured, every account usage reading comes from the gateway: worker spawn account selection and its evidence line (`usage source=gateway observed_at=…`), Commander's Accounts panel and ↻ check, New session meters, `cas accounts list`, `cas limits`, worker usage-limit and reset lines. A login the gateway doesn't hold reads "not on the gateway" with no number. An unreachable gateway reads as unreachable with when it last answered. Local statusline and session readings are used only when the gateway is off.
