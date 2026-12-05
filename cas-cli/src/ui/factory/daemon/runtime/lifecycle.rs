@@ -1615,7 +1615,7 @@ fn persist_ci_watch_results(
 /// receipt only after the worker wake is durable. A failed prompt write leaves
 /// the merge unrecorded so the next GitHub poll retries the complete handoff.
 // gate[W-45 watchdog]: Delivery PR merged observation and wake
-fn apply_delivery_pr_observation(
+pub(crate) fn apply_delivery_pr_observation(
     cas_dir: &std::path::Path,
     observation: &super::ci_watch::DeliveryPrObservation,
 ) -> Result<(), String> {
@@ -1641,6 +1641,7 @@ fn apply_delivery_pr_observation(
         == Some(merge_commit)
         && task.deliverables.delivery_pr_merged_at.is_some();
     if !already_recorded {
+        crate::deterministic_red::release_fix(cas_dir, &observation.head_sha);
         if !task.is_terminal() {
             enqueue_delivery_pr_merged_wake(
                 cas_dir,
@@ -5140,6 +5141,7 @@ impl FactoryDaemon {
                             ci_wakes,
                             ci_rearms,
                             retry_flakes,
+                            completed_runs,
                         } = super::ci_watch::read_github(
                             &watch_cas_dir,
                             &project,
@@ -5160,11 +5162,10 @@ impl FactoryDaemon {
                         });
                         super::merge_queue_ejection::file_retry_flakes(&watch_cas_dir, &retry_flakes);
                         // cas-a047: the same red twice on a shared branch holds it.
-                        if !ci_wakes.0.is_empty() {
+                        if !completed_runs.is_empty() {
                             match super::ci_watch::GhCiTransport::from_project(&project) {
                                 Ok(transport) => crate::deterministic_red::observe(
-                                    &watch_cas_dir, &session_name, &transport,
-                                    ci_wakes.0.iter().flat_map(|wake| &wake.runs),
+                                    &watch_cas_dir, &session_name, &transport, &completed_runs,
                                 ),
                                 Err(error) => tracing::debug!(%error, "deterministic-red check skipped"),
                             }

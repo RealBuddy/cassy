@@ -713,7 +713,7 @@ fn handle_pre_tool_use_checked(
     if tool_name == "Bash"
         && let Some(root) = cas_root
         && let Some(command) = input.tool_input.as_ref().and_then(|tool_input| tool_input.get("command")).and_then(|command| command.as_str())
-        && let Some(reason) = crate::deterministic_red::shell_refusal(root, &shell_invocations(command))
+        && let Some(reason) = crate::deterministic_red::shell_refusal(root, Path::new(&input.cwd), command)
         && let Some(denial) = refuse(input, cas_root, reason, warnings)
     {
         return Ok(denial);
@@ -2859,6 +2859,48 @@ pub(crate) fn git_subcommand_index(git_words: &[String]) -> Option<usize> {
         }
     }
     git_words.get(operation_index).map(|_| operation_index)
+}
+
+pub(crate) struct ShellGitPush {
+    /// Where it may run; `None` where the projection lost the directory.
+    pub directories: Vec<Option<std::path::PathBuf>>,
+    /// The statement's `NAME=value` words before `git`.
+    pub assignments: Vec<String>,
+    /// Git's own options before `push`.
+    pub options: Vec<String>,
+    /// The words after `push`.
+    pub args: Vec<String>,
+}
+
+/// Every `git push` in `command`, through the shared shell projection that
+/// follows `cd`, `pushd`/`popd`, subshells, payloads, `eval` and
+/// substitutions. `None` when the line cannot be projected.
+pub(crate) fn shell_git_pushes(command: &str, cwd: &std::path::Path) -> Option<Vec<ShellGitPush>> {
+    let unknown = std::ffi::OsStr::new(UNKNOWN_DIRECTORY);
+    let mut pushes = Vec::new();
+    for context in shell_read_contexts(command, cwd)? {
+        let directories: Vec<Option<std::path::PathBuf>> = context.directories.iter()
+            .map(|directory| directory.clone().filter(|directory| !directory.components().any(|part| part.as_os_str() == unknown)))
+            .collect();
+        for words in shell_statement_arguments(&context.command) {
+            let Some(index) = unwrapped_command_index(&words) else { continue };
+            let git = &words[index + 1..];
+            let Some(at) = git_subcommand_index(git).filter(|&at| git[at] == "push") else { continue };
+            if shell_word_basename(&words[index]) != "git" {
+                continue;
+            }
+            pushes.push(ShellGitPush {
+                directories: directories.clone(),
+                assignments: words[..index].iter()
+                    .filter(|word| word.split_once('=').is_some_and(|(name, _)| is_shell_variable_name(name)))
+                    .cloned()
+                    .collect(),
+                options: git[..at].to_vec(),
+                args: git[at + 1..].to_vec(),
+            });
+        }
+    }
+    Some(pushes)
 }
 
 /// Every history-changing git invocation's repository target. Statements,

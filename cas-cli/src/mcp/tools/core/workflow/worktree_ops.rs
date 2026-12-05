@@ -5164,12 +5164,13 @@ impl CasCore {
             });
         }
         // cas-a047: a branch red the same way twice takes only its fix.
-        if let Some(message) = crate::deterministic_red::merge_refusal(
+        let red_hold_fix = match crate::deterministic_red::merge_admission(
             &cas_root, &cwd, &worktree.parent_branch, &worktree.branch,
             scoped_task.as_deref().map(|task| task.id.as_str()).or(task_id),
         ) {
-            return Ok(Self::tool_error(message));
-        }
+            Ok(fix) => fix,
+            Err(message) => return Ok(Self::tool_error(message)),
+        };
 
 
         // cas-369f: force (dirty) ≠ cleanup (remove). System-B factory
@@ -5902,6 +5903,11 @@ impl CasCore {
         if defer_reviewed_cleanup && !push_outcome.is_published() {
             do_cleanup = false;
             reconcile_note.push_str("\nCleanup deferred until publication; source worktree and branch retained.");
+        }
+        if push_outcome.is_published()
+            && let Some(fix) = red_hold_fix.as_deref()
+        {
+            crate::deterministic_red::release_fix(&cas_root, fix);
         }
         let focus_note = if push_outcome.is_published() {
             self.get_agent_id().map(|actor|

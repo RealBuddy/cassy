@@ -1834,6 +1834,9 @@ pub(crate) struct GithubPoll {
     /// cas-503b: tests that passed only on a merge-queue retry, from runs
     /// this watcher reads for the first time.
     pub retry_flakes: Vec<RetryFlake>,
+    /// The completed-run listing the poll already read, for the
+    /// deterministic-red check on shared branches.
+    pub completed_runs: Vec<CiRun>,
 }
 
 /// cas-c24e: the daemon's poll and `cas factory ci-watch-dry-run` share this
@@ -1935,7 +1938,8 @@ pub(crate) fn read_github(
             }
         }
     }
-    Ok(GithubPoll { failures, queue_poll, ejections, delivery_pr_observations, ci_wakes, ci_rearms, retry_flakes })
+    let completed_runs = transport.completed.get().cloned().unwrap_or_default();
+    Ok(GithubPoll { failures, queue_poll, ejections, delivery_pr_observations, ci_wakes, ci_rearms, retry_flakes, completed_runs })
 }
 
 /// cas-e369: as above, also tracking supervisor-owned epic PRs. An epic PR
