@@ -1831,7 +1831,7 @@ pub(crate) struct GithubPoll {
     /// cas-503b: tests that passed only on a merge-queue retry, from runs
     /// this watcher reads for the first time.
     pub retry_flakes: Vec<RetryFlake>,
-    /// cas-5d47: the completed-run listing the poll already read, for the
+    /// The completed-run listing the poll already read, for the
     /// deterministic-red check on shared branches.
     pub completed_runs: Vec<CiRun>,
 }
