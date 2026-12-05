@@ -1917,7 +1917,6 @@ fi
             &repo, &cas_root, &supervisor_id, worker, selector, "epic/gate", &format!("{worker}.txt"), false,
         ).await);
     }
-    // An in-progress task's explicit merge has no parked delivery.
     let unparked_path = cas_root.join("worktrees").join("gatefour");
     run_git(&["worktree", "add", "-b", "factory/gatefour", unparked_path.to_str().unwrap(), "epic/gate"], &repo.root);
     std::fs::write(unparked_path.join("gatefour.txt"), "unparked change\n").unwrap();
@@ -1967,6 +1966,13 @@ fi
     cas::factory_ci_retry::retry_pending(&cas_root, session).await.unwrap();
     assert_eq!(origin_tip(), head, "nothing pushes while the gate run is in flight");
     assert!(queue.iter().all(|(task_id, _, _)| retry(task_id).exists()));
+    let mut unauthorized = merge(&queue[2].0, &queue[2].1);
+    unauthorized.supervisor_override = Some(true);
+    unauthorized.reason = Some("worker wants to ship now".into());
+    let refused = delivery_service(&cas_root, "gatefour-worker-session")
+        .factory(Parameters(unauthorized)).await.unwrap_err();
+    assert!(cas::gates::codes_in(&refused.message).contains(&"G-178"), "{refused:?}");
+    assert_eq!(origin_tip(), head, "a worker's override must not cancel the gate run");
 
     std::fs::write(&green, format!("{sources}{head}\n")).unwrap();
     cas::factory_ci_retry::retry_pending(&cas_root, session).await.unwrap();

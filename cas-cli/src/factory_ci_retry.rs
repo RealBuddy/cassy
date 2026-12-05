@@ -444,7 +444,6 @@ async fn attempt(root: &Path, request: &Retry, gate_released: bool) -> Result<bo
         )?;
         return Ok(true);
     }
-    // An unparked source may be local only; admission checks its exact tip.
     let source = if request.unparked.is_some() { Ok(true) } else { source_matches(request) };
     if matches!(source, Ok(false)) {
         notice(
@@ -519,7 +518,6 @@ async fn attempt(root: &Path, request: &Retry, gate_released: bool) -> Result<bo
         // CI may change again between the poll and admission. Leave that
         // refused request queued, preserving the fresh exact-SHA check.
         Err(_) if refused.as_deref() == Some(CI_PENDING_RETRY_ARMED) => Ok(false),
-        // Admission re-armed this intent behind its target's in-flight run.
         Err(error) if refused.as_deref() == Some(crate::mcp::tools::core::workflow::gate_hold::GATE_HOLD_QUEUED) => {
             hold_notice(root, request, &error.message)?;
             Ok(false)

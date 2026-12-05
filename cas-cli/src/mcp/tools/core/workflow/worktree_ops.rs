@@ -5159,7 +5159,20 @@ impl CasCore {
             && !gate_released
             && let Some(run) = super::gate_hold::in_flight(&cas_root, &cwd, &worktree.parent_branch)
         {
+            let supervisor = self.resolve_live_supervisor_authority().ok()
+                .filter(|supervisor| self.has_server_internal_identity(&supervisor.id));
             if let Some(reason) = override_reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+                if supervisor.is_none() {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(crate::gates::tag("G-178", format!(
+                            "{ci_prefix}GATE RUN IN FLIGHT: {} has an open PR into the default branch ({}) whose {} on head {} is still running. supervisor_override refused: caller {} is not a live registered supervisor, and only one may cancel that run. No merge was attempted.",
+                            worktree.parent_branch, run.pr, run.cause, run.head,
+                            self.get_agent_id().unwrap_or_else(|_| "(unregistered)".to_string()),
+                        ))),
+                        data: None,
+                    });
+                }
                 accepted_override_codes.push("G-178");
                 ci_prefix.push_str(&format!(
                     "Gate hold overridden: this merge cancels the {} on {} ({}). Reason: {reason}\n\n",
@@ -5172,12 +5185,11 @@ impl CasCore {
                         gate_hold: Some(run.head.clone()),
                         ..expected.clone()
                     }),
-                    None => parked_source_tip.as_deref().and_then(|source_sha| {
-                        let supervisor = self.resolve_live_supervisor_authority().ok()?;
+                    None => parked_source_tip.as_deref().zip(supervisor).and_then(|(source_sha, supervisor)| {
                         let session = supervisor.factory_session.clone()?;
                         let parked = scoped_task.as_deref()
                             .is_some_and(|task| task.status == cas_types::TaskStatus::AwaitingMerge);
-                        self.has_server_internal_identity(&supervisor.id).then(|| crate::factory_ci_retry::Retry {
+                        Some(crate::factory_ci_retry::Retry {
                             task: task_id.map_or_else(|| format!("merge-{source_sha}"), str::to_string),
                             worktree: id.to_string(),
                             branch: worktree.branch.clone(), sha: source_sha.to_string(),
