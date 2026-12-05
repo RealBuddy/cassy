@@ -3,7 +3,7 @@
   max-width: 100%;
   margin-block-start: var(--space-2);
   border: var(--line-width) solid var(--line-subtle);
-  border-radius: var(--radius-pane);
+  border-radius: var(--radius-container);
   background: var(--sheet-bg);
   color: var(--ink);
 }
@@ -46,7 +46,7 @@
   max-width: 100%;
   margin: 0;
   padding: var(--space-3);
-  border-radius: 0 0 var(--radius-pane) var(--radius-pane);
+  border-radius: 0 0 var(--radius-container) var(--radius-container);
   background: var(--sheet-bg);
   color: var(--ink);
   font: var(--weight-regular) var(--fs-xs)/var(--line-ui) var(--font-mono);

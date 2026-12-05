@@ -1017,6 +1017,7 @@ pub(crate) fn prepare_receipt(
     let mut heads = BTreeMap::new();
     let mut overrides = BTreeMap::new();
     let mut production: Option<(cas_store::ProductionCandidate, PathBuf)> = None;
+    let mut production_carry = None;
     let mut production_journeys = Vec::new();
     for id in task_ids {
         let task = tasks.get(id).map_err(|e| format!("task {id}: {e}"))?;
@@ -1052,12 +1053,13 @@ pub(crate) fn prepare_receipt(
             ));
         }
         if batch_report.is_some()
-            && let Some((candidate, journeys)) = production::recording_candidate(root, &repo, &task, &anchor, &staging)?
+            && let Some((candidate, journeys, carry)) = production::recording_candidate(root, &repo, &task, &anchor, &staging)?
         {
             if production.as_ref().is_some_and(|(existing, _)| existing != &candidate) {
                 return Err(format!("PRODUCTION_BATCH_QA_BUILD_MISMATCH candidate_sha={staging}"));
             }
             production = Some((candidate, repo.clone()));
+            production_carry = carry;
             production_journeys.extend(journeys);
         }
         heads.insert(id.clone(), anchor);
@@ -1075,6 +1077,7 @@ pub(crate) fn prepare_receipt(
         ledger_size_bytes: artifact.size_bytes,
         staging_sha: staging.to_ascii_lowercase(),
         production_candidate: production.map(|(candidate, _)| candidate),
+        production_carry,
         task_heads: heads,
         recorder_agent_id: recorder.id.clone(),
         recorded_at: chrono::Utc::now().to_rfc3339(),
@@ -1142,6 +1145,7 @@ pub(crate) fn prepare_release_tag_receipt(
         recorded_at: chrono::Utc::now().to_rfc3339(),
         release_tag: Some(tag.to_string()),
         production_candidate: None,
+        production_carry: None,
         ledger_author_id: None,
         ledger_author_role: None,
         author_overrides: BTreeMap::new(),
