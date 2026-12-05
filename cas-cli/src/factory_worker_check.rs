@@ -3039,7 +3039,7 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
     let selected_log = if test.is_some() {
         let directory = receipt.parent().context("receipt directory")?.join("logs");
         #[cfg(unix)]
-        let directory = detached_log_path()
+        let directory = stdout_log_path()
             .and_then(|log| log.canonicalize().ok())
             .filter(|log| !log.starts_with(&repo))
             .and_then(|log| log.parent().map(Path::to_path_buf))
@@ -4077,8 +4077,8 @@ else:
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn redirected_worker_tests_keep_checkout_clean() {
-        const NAME: &str = "factory_worker_check::tests::redirected_worker_tests_keep_checkout_clean";
+    fn worker_test_logs_stay_in_receipt_directory_for_checkout_redirect_and_tty() {
+        const NAME: &str = "factory_worker_check::tests::worker_test_logs_stay_in_receipt_directory_for_checkout_redirect_and_tty";
         const CHILD: &str = "CAS_WORKER_REDIRECTED_LOG_FIXTURE";
         let args = ["nextest", "run", "-p", "cas", "--lib", "-E", "test(worker)"].map(str::to_owned);
         if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
@@ -4086,31 +4086,56 @@ else:
             return;
         }
 
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join(".cas");
-        let repo = root.join("worktrees/worker");
-        fixture_commit(&repo);
-        std::fs::write(repo.join(".git/info/exclude"), "/.cas.log\n").unwrap();
-        fake_cargo(&root.join("cargo"), "printf '     Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\\n'");
+        use std::io::IsTerminal;
+        use std::os::fd::FromRawFd;
 
-        let log = repo.join(".cas.log");
-        let output = File::create(&log).unwrap();
-        let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", NAME, "--nocapture"])
-            .current_dir(&repo)
-            .env(CHILD, &root)
-            .env("CAS_FACTORY_BUILD_GUARD", "off")
-            .env("CAS_FACTORY_DISABLE_TARGET_SEED", "1")
-            .stdout(output.try_clone().unwrap()).stderr(output)
-            .status().unwrap();
-        assert!(status.success(), "{}", std::fs::read_to_string(log).unwrap());
+        for stdout_is_tty in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap().join(".cas");
+            let repo = root.join("worktrees/worker");
+            fixture_commit(&repo);
+            std::fs::write(repo.join(".git/info/exclude"), "/.cas.log\n").unwrap();
+            fake_cargo(&root.join("cargo"), "printf '     Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n'");
 
-        let head = clean_head(&repo).unwrap();
-        let receipt = test_receipt_path(&root, &repo, &head, &targeted_test(&args).unwrap());
-        let record: CheckReceipt = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
-        let selected = record.test.unwrap().selected_log.unwrap();
-        assert_eq!(selected.parent().unwrap(), receipt.parent().unwrap().join("logs"));
-        assert!(selected.is_file());
+            let mut drain = None;
+            let stdout = if stdout_is_tty {
+                let (mut master, mut slave) = (-1, -1);
+                // SAFETY: openpty initializes two owned descriptors on success.
+                assert_eq!(unsafe {
+                    libc::openpty(&mut master, &mut slave, std::ptr::null_mut(),
+                        std::ptr::null_mut(), std::ptr::null_mut())
+                }, 0, "{}", std::io::Error::last_os_error());
+                let (mut master, slave) = unsafe {
+                    (File::from_raw_fd(master), File::from_raw_fd(slave))
+                };
+                assert!(slave.is_terminal());
+                drain = Some(std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut master, &mut std::io::sink());
+                }));
+                slave
+            } else {
+                File::create(repo.join(".cas.log")).unwrap()
+            };
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .current_dir(&repo)
+                .env(CHILD, &root)
+                .env("CAS_FACTORY_BUILD_GUARD", "off")
+                .env("CAS_FACTORY_DISABLE_TARGET_SEED", "1")
+                .stdout(stdout)
+                .output().unwrap();
+            if let Some(drain) = drain {
+                drain.join().unwrap();
+            }
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+            let head = clean_head(&repo).unwrap();
+            let receipt = test_receipt_path(&root, &repo, &head, &targeted_test(&args).unwrap());
+            let record: CheckReceipt = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+            let selected = record.test.unwrap().selected_log.unwrap();
+            assert_eq!(selected.parent().unwrap(), receipt.parent().unwrap().join("logs"));
+            assert!(selected.is_file());
+        }
     }
 
     #[cfg(unix)]

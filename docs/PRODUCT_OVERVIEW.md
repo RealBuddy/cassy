@@ -1254,7 +1254,7 @@ A capped Vitest run needs both a successful process exit and a valid passing JSO
 
 An operator can use the existing task write grant to authorize an exact environment-template file. The assigned worker can read and edit that file while its task and lease remain active. Directory grants, live environment files and credential patterns retain their protection.
 
-For Linux-only host work, declare `execution_note=no-code`, `risk=platform`, and `labels=proof-platform:linux`. Keep the portable `external_ref`, and add a `platform_proof` note such as `platform=linux; command=findmnt /srv/storage; result=PASS` with the actual command and result. This label selects the close receipt only when the task has no attributed code delivery. It does not change peer staffing, review requirements, or the macOS proof required for code deliveries.
+For Linux-only host work, declare `execution_note=no-code`, `risk=platform`, and `labels=proof-platform:linux`. Keep the portable `external_ref`, and add a `platform_proof` note such as `platform=linux; command=findmnt /srv/storage; result=PASS` with the actual command and result. Each `platform_proof` note's receipt is stored on the task when the note is written and the close gate reads that record, so a progress note that quotes a receipt does not count and a proof note written before that change is added again before close. This label selects the close receipt only when the task has no attributed code delivery. It does not change peer staffing, review requirements, or the macOS proof required for code deliveries.
 
 Task starts and closes reach the supervisor through its native input, even while it is working. Cassy keeps the relay pending if an operator draft or harness approval blocks safe input, and retains the hold reason if delivery is late.
 
@@ -1457,6 +1457,73 @@ Label a task `host-operations` before staffing when it needs authorized host acc
 - **Release walk receipts** - A release QA walk recorded as its own no-code task stands for the production candidate it walked: `verification action=batch_receipt task_ids=<walk task> staging_sha=<PR head>` with the walk's published PASS ledger (`build:` equal to that head) records the receipt for every deferred rendered delivery the head carries, so no per-child `covers:` list is needed. Each delivery still passes its anchor, independence and build-bound journey checks, and a production merge refusal names this command.
 
 - **`cas-fixy` skill** — The builtin skill for the Fixy integration, installed in every project for every harness. It orders the work: save `FIXY_API_KEY` once through the Commander secret card (or the operator's hidden prompt), map the project by name or with `fixy.project`/`fixy.workspace`, `cas fixy sync`, write-back of status and the close note, `cas fixy attach` for a SOW report PDF, and the cause and fix for a 401, 403, 409 or 429.
+
+- **Supervisor delivery watchdog** - A supervisor reply retires only the request it answers: the row named by `in_reply_to`, else the worker's newest open request. Messages to the supervisor by name are watched like those sent to `supervisor`; after the bounded nudges, a supervisor whose own transcript records no turn since delivery gets one restart request, which the daemon carries out only while the supervisor is idle with an empty composer.
+
+When a default-branch delivery comes from another machine, Cassy sends its green readiness signal through the peer mailbox and uses the synced parked task to watch for CI and landing on the crown holder's host.
+
+When a project's crown is held, wakes for a delivery to the default branch (ready to merge, CI completion, landed on target) go only to the crown holder, because only the holder can merge there. A supervisor-stall alert stays in the supervisor's state line for one re-fire window, and the daemon raises a fresh one while the stall continues.
+
+- **Acceptance proof timing** — Task creation, acceptance criteria updates and task start can warn when acceptance proof depends on a later merge or production deployment. Cassy saves or starts the task and asks for the expected outcome and one proof the reviewer can observe before merge. Deployment measurements can be recorded as follow-up work.
+
+Linux worker spawns and capped builds use the one-minute memory PSI average for admission, with a ten-second fallback when the one-minute reading is missing. The minimum available memory check applies independently.
+
+Rule drift and sync flag tracked rule files that were deleted while their store rules remain active. The operator can keep the rule and regenerate its file or retire it with history. Attributed hard-rule approvals relayed by a supervisor carry the original verified Commander message ID and the operator's exact words.
+
+- **Claude worker connectors** — A spawn receipt names the missing or invalid connector manifest and reports when the selected account's worker will use CAS-only MCP.
+
+- **Reload Cassy** — A live MCP front on a different version from its backend is shown alongside the backend version, and Reload Cassy remains available even when the backend already matches the installed binary.
+
+- **Epic QA walk cadence** — Operators can reserve discretionary QA for the epic's final frozen build. The epic carries the setting across supervisor handoffs.
+
+The estimate tool pairs active GitHub Actions lanes, release publishing, and QA walks with measured project history to calculate a typical finish. It reports which evidence is missing when it cannot calculate one. Cassy checks supervisor replies for a current clock read, an active ETA receipt, and a matching GitHub run receipt when the reply makes a CI-cost claim.
+
+- **Legacy review findings retain their severity** — A theoretical finding
+  submitted as blocking remains eligible for follow-up even when its verdict
+  approves the delivery. An untagged warning does not become a finding.
+
+Staffing preserves the targets of epics and tasks with recorded deliveries. If a dead epic lane would otherwise move to trunk automatically, these tasks appear under “Needs a target” and are excluded from ready counts until the target is resolved.
+
+Staffing moves a task off a dead epic lane before it cuts a worktree. A deleted lane, or a retired or stale lane whose work trunk already holds, becomes trunk with one decision note on the task. A lane holding work trunk lacks refuses the spawn; `task action=ready` lists such tasks apart under "Needs a target", and the factory's ready-work prompts do not count them.
+
+- **One follow-up per reviewed delivery** — Cassy files at most one follow-up task per delivery, and only for a correctness, missing-edge-case or missing-validation finding in a production source file. It carries the most urgent finding's triage and links to the delivery as discovered-from work. Comment, test, doc and ledger findings stay in the verdict text.
+
+- **Restart-safe CI merge retries** — An authorized retry follows the predecessor's local supervisor lineage across factory sessions. It still checks the original parked commit and uses the normal merge gates; the result goes to the successor's session.
+
+- **Merge batching** — After three merges into one branch within 30 minutes, Cassy shows elapsed CI run-minutes for cancelled workflow attempts that ended on that branch during the same window. The notice flags incomplete timing evidence.
+
+- **Active-work supervisor check** - `factory.active_check_secs` (default 0, off; values under 60 run as 60) makes the progress watchdog keep one time reminder pending for the session's supervisor while locally actionable work is open, re-armed after it fires and cancelled when the last work ends or a project hold begins. A parked delivery with no completion wake gets the same check every ten minutes even when the setting is off, until its wake exists. The 45-minute stall wake and the one-time missing-wake notice are unchanged.
+
+- **Task notes** — Decision, blocker, and operator notes remain in the timeline. Predicted and delivered QA impact and checklist advisories retain their latest snapshots instead of repeating on each gate pass.
+
+- **Landed task recovery** — The factory reconciles an Open task when its recorded start identifies a delivery already on the target branch. It records the delivered commit and sends the task through the same verification and close gates as a parked delivery.
+
+- **Fixy write-back at every close** — A Fixy-linked task writes its done status and close note back at its Closed transition, which the task tool close, the factory merge-close and the merge-verdict close all share, so a merged task's ticket is done without a manual `cas fixy sync`. When `cas fixy sync` finds that a closed task's ticket is no longer in the done status after Cassy wrote it done, it reports the task under "Reopened in Fixy after closing" and notes the reopening once on the task (marker `fixy-reopened:<item>@<closed time>`; later edits to the reopened ticket add nothing); the task stays closed, and write-back leaves the client's status in place.
+
+- **Parked delivery recovery** — The project lead can merge an explicitly named parked branch from origin when its peer worker has shut down and no local worktree is available. The branch must still point at the task's recorded parked commit.
+
+- **GitHub merge guard** — GraphQL merge commands are checked even when request options precede the endpoint; multiline shell examples copied as quoted text do not trigger the guard.
+
+Pre-merge verification keeps an approval when the target moves in a file the delivery also changed, as long as the rebuilt merge is clean and the moved hunks stay outside the delivery's own changed lines and their three lines of context. Overlapping hunks and conflicts still require a fresh review.
+
+- **Deterministic red hold** — A failed run delivered by a `ci_completed` wake is reduced to a signature: the failing test files (jest/vitest `FAIL <file>`, Rust test names) and the first error line. Two consecutive failed runs on the same shared branch and workflow with the same signature are deterministic: the supervisor is woken once, a diagnose task (`external_ref` `ci-deterministic:<branch>:<run>`) is opened, and the branch is held under G-179. Held: factory merges into the branch unless the delivery touches a failing file or is the diagnose task's own delivery (either lifts the hold), shell `git push` into the branch, and `gh run rerun` of the identical runs. The hold also lifts on a green run, on closing or cancelling the diagnose task, or on a supervisor decision note `CI HOLD OVERRIDE: <reason>` on it. Worker `factory/` lanes are excluded. State is `.cas/ci-deterministic.json`.
+
+- **Gate-run merge hold** — A merge into a branch whose open PR into the default branch has a gate run in flight on its head (or a QA walk bound to that head) is queued rather than pushed, because a push would cancel that run. When the run finishes, the factory daemon lands every queued merge for that branch in one pass, each through its normal gates. A supervisor `worktree_merge` with `supervisor_override=true` and a `reason` merges immediately. If GitHub cannot be read, nothing is held.
+
+Background GitHub polling shares a per-machine allowance across Cassy processes. It allows bursts of up to 30 `gh` calls and refills one slot every three seconds. Merge admission, release and issue filing use GitHub directly while slots refill. A GitHub rate-limit response pauses quota-consuming calls across all priorities on that machine.
+
+- **Supervisor stall wakes** - the idle-factory wake (no worker running, a startable task waiting, a worker slot free) stays silent while the operator holds the next move: an open operator question, standby or a project hold. A supervisor reminder due within the stall interval also silences it, as it silences every other stall wake. This replaces the earlier rule that the supervisor's own reminders never silence it.
+
+- **Worker status and reminders** — `factory action=worker_status id=<name-or-id>` returns one worker's liveness. Fleet status omits workers dead for over an hour, and `full=true` includes them. A reminder registered with `remind_event=task_closed` fires on the same completion event as `task_completed`.
+- **Acceptance criteria in self-review** — Worker self-review includes checklist coverage advisories before the worker parks the delivery.
+
+- **Web platform references** — Frontend Engineering ships a local set of guides for native UI patterns, form feedback and autofill, accessibility, theming, image loading, and safe HTML rendering.
+
+- **No inherited worker database login** — A worker launch removes `DATABASE_URL`, `DIRECT_URL` and every `PG*` variable from the environment it inherits from the supervisor or daemon. Its only database logins are the ones Cassy hands out in its checkout: the task copy in `.env.cas-db` and the read-only production login in `.env.cas-prod-ro`. Supervisors keep their own environment.
+
+A supervisor's startup message shows the newest predecessor handoff in full. Earlier unread handoffs from other ended supervisors appear as receipt paths below it.
+
+In batch QA, a delivery owes visual evidence only when its own diff changes a style or template file or a `qa.user_facing_paths` file outside `qa.api_paths`. The park gate and the pre-merge verifier read the same classification. A strict visual sweep or published images cited beside the exact delivered SHA satisfy it.
 
 ## Primary Journeys
 
@@ -1718,6 +1785,12 @@ Commander supervisor cards and headers mark a restart only when MCP deferred its
 - **Comment review at verification and code review** — The pre-merge verifier and the Standards code review also read the comments a delivery adds or changes. A comment outside the `cas-no-comments` keep list (narration, task or incident history, commented-out code) becomes a non-blocking improvement at its line, with the rename, extraction or type change that removes the need; it never blocks a merge and adds no separate pass.
 
 - **Subagents get the tool card's web line** — A native subagent of a supervisor or worker skips session start, so it gets the card's `exa-search` line when it starts, and the worker skill listing keeps the `exa-search` skill. Verifier subagents keep their minimal context and get no web line.
+
+- **Review a factory merge** — Candidate preparation rebuilds generated assets from the merged sources in a temporary checkout under its own identity.
+
+- **Release report issue totals** — Published release reports count issues whose comments name the version when both the comment and the issue closure fall within 15 minutes of publication.
+
+Paired Commander devices can preview PNG, JPEG, WebP and GIF attachments published from the project's task artifacts directory while the source machine is reachable. Commander checks that the conversation references the attachment and that the file still matches the published bytes.
 
 ## Authoritative Sources
 

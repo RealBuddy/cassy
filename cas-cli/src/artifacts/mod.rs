@@ -237,9 +237,17 @@ pub struct PublishOutcome {
     /// The canonical path the bytes were read from.
     pub source: PathBuf,
     pub(crate) cloud_task_missing: bool,
+    pub(crate) commander_preview_source_recorded: bool,
 }
 
 impl PublishOutcome {
+    pub(crate) fn commander_preview_warning(&self) -> Option<&'static str> {
+        (!self.disposition.is_committed()
+            && is_preview_image(&self.artifact.mime)
+            && (!self.commander_preview_source_recorded || self.artifact.status != "local"))
+            .then_some("This image has no durable Commander preview. Publish it from the project's task artifacts directory or commit it to Cloud.")
+    }
+
     /// The portable half, for a message lane or a task note.
     pub fn artifact_ref(&self) -> ArtifactRef {
         ArtifactRef {
@@ -455,6 +463,10 @@ pub fn mime_for(path: &Path) -> String {
     .to_string()
 }
 
+pub(crate) fn is_preview_image(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/webp" | "image/gif")
+}
+
 /// Mint a local record id. Random rather than content-derived, so publishing
 /// the same bytes twice produces two citable records instead of a collision.
 fn mint_artifact_id() -> String {
@@ -508,9 +520,14 @@ pub fn publish(
         size_bytes,
         sha256,
     };
+    let task_dir = is_preview_image(&record.mime)
+        .then(|| context.roots.scoped_task_artifacts_dir())
+        .flatten();
+    let preview_source = task_dir.as_ref().and_then(|dir| source.strip_prefix(dir).ok()?.to_str());
+    let commander_preview_source_recorded = preview_source.is_some();
     let artifact = context
         .store
-        .record_local(&record)
+        .record_local_with_preview(&record, preview_source)
         .map_err(|error| PublishError::Store(error.to_string()))?;
 
     let Some(client) = context.cloud.as_ref() else {
@@ -519,6 +536,7 @@ pub fn publish(
             disposition: PublishDisposition::NotLoggedIn.with_qa_error(qa_error),
             source,
             cloud_task_missing: false,
+            commander_preview_source_recorded,
         });
     };
 
@@ -554,6 +572,7 @@ pub fn publish(
         disposition,
         source,
         cloud_task_missing,
+        commander_preview_source_recorded,
     };
     if let Some((_temp, archive)) = closure {
         if outcome.disposition.is_committed() {

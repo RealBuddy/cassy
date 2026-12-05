@@ -1,6 +1,6 @@
 use crate::mcp::tools::core::task::audit;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
@@ -1593,6 +1593,7 @@ fn restore_task_proofs(
 /// Merge append-only task-note blocks without allowing a whole-row conflict
 /// resolution to discard one machine's timeline.
 pub(crate) fn merge_task_notes(local: &str, remote: &str) -> String {
+    use cas_store::task_note_markers::{compact_gate_notes, compacted_fingerprints, remove_compacted_blocks};
     // cas-a8e2: the remote row's provenance is rendered fresh from Cloud's
     // attested record, so it replaces the local copy. A union would keep both
     // whenever a field's formatting differs (received_at did) and leave two
@@ -1600,8 +1601,12 @@ pub(crate) fn merge_task_notes(local: &str, remote: &str) -> String {
     let remote_has_provenance = remote.split("\n\n").any(is_provenance_paragraph);
     // GH #2309: blocks an intentional compaction archived on either machine
     // stay archived; a peer's older copy cannot restore them.
-    let mut archived = cas_store::task_note_markers::compacted_fingerprints(local);
-    archived.extend(cas_store::task_note_markers::compacted_fingerprints(remote));
+    let mut archived = compacted_fingerprints(local);
+    archived.extend(compacted_fingerprints(remote));
+    let local = remove_compacted_blocks(local, &archived);
+    let remote = remove_compacted_blocks(remote, &archived);
+    let local = compact_gate_notes(&local);
+    let remote = compact_gate_notes(&remote);
     let mut blocks = Vec::<(Option<chrono::NaiveDateTime>, usize, String)>::new();
     // cas-3588: a timestamped note can be read with a different untimestamped
     // tail on each machine (note_blocks glues a following orphan paragraph to
@@ -1611,12 +1616,11 @@ pub(crate) fn merge_task_notes(local: &str, remote: &str) -> String {
     fn paragraphs(block: &str) -> Vec<&str> {
         block.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect()
     }
-    for (is_local, notes) in [(true, local), (false, remote)] {
+    for (is_local, notes) in [(true, local.as_ref()), (false, remote.as_ref())] {
         for block in cas_store::task_note_markers::note_blocks(notes) {
             let block = block.trim();
             if block.is_empty()
                 || (is_local && remote_has_provenance && is_provenance_paragraph(block))
-                || cas_store::task_note_markers::is_compacted_away(block, &archived)
                 || blocks.iter().any(|(_, _, existing)| existing == block)
             {
                 continue;
@@ -1645,11 +1649,12 @@ pub(crate) fn merge_task_notes(local: &str, remote: &str) -> String {
         }
     }
     blocks.sort_by_key(|(timestamp, order, _)| (timestamp.is_none(), *timestamp, *order));
-    blocks
+    let merged = blocks
         .into_iter()
         .map(|(_, _, note)| note)
         .collect::<Vec<_>>()
-        .join("\n\n")
+        .join("\n\n");
+    compact_gate_notes(&merged).into_owned()
 }
 
 /// Parked and terminal deliveries are lifecycle outcomes, not whole-row LWW
@@ -1661,7 +1666,29 @@ fn rejects_delivery_regression(local: &Task, remote: &Task) -> bool {
                 remote.status,
                 crate::types::TaskStatus::Open | crate::types::TaskStatus::InProgress
             ));
-    regresses && !has_explicit_remote_reopen(local, remote)
+    (regresses && !has_explicit_remote_reopen(local, remote))
+        || closes_before_local_park(local, remote)
+}
+
+/// A terminal row for another anchor, closed before this machine's latest
+/// park, is the previous cycle's outcome. A newer row clock cannot let it end
+/// the park.
+fn closes_before_local_park(local: &Task, remote: &Task) -> bool {
+    let minute = |at: DateTime<Utc>| at.timestamp().div_euclid(60);
+    let latest_park = local
+        .notes
+        .split("\n\n")
+        .filter_map(lifecycle_audit_note)
+        .filter(|(_, event)| event.starts_with(audit::PARKED) && event.contains(audit::PARKED_STATE))
+        .map(|(at, _)| at)
+        .max();
+    local.status == TaskStatus::AwaitingMerge
+        && remote.is_terminal()
+        && remote.deliverables.factory_branch_anchor != local.deliverables.factory_branch_anchor
+        && remote
+            .closed_at
+            .zip(latest_park)
+            .is_some_and(|(closed, parked)| minute(closed) < minute(parked))
 }
 
 /// A receiver's later bookkeeping clock cannot hide a completed peer park
@@ -1754,8 +1781,9 @@ pub(crate) fn lifecycle_audit_note(note: &str) -> Option<(chrono::DateTime<chron
 
 /// The replicated timeline is the existing authorization contract: reopen
 /// names an actor/reason, request_changes a supervisor/reason, reset its
-/// explicit transition/recovery reason. Previously observed actions cannot
-/// undo a later park, even if a replica uploads them under a newer row clock.
+/// explicit transition/recovery reason, and a re-park follows the close it
+/// replaces. Previously observed actions cannot undo a later park, even if a
+/// replica uploads them under a newer row clock.
 fn has_explicit_remote_reopen(local: &Task, remote: &Task) -> bool {
     let local_boundary = local
         .notes
@@ -1780,13 +1808,10 @@ fn has_explicit_remote_reopen(local: &Task, remote: &Task) -> bool {
         let Some((at, event)) = lifecycle_audit_note(block) else {
             return false;
         };
-        if local
+        let known = local
             .notes
             .split("\n\n")
-            .any(|known| known.trim() == block.trim())
-        {
-            return false;
-        }
+            .any(|known| known.trim() == block.trim());
         let reopen = [audit::REOPENED, audit::REVIEW_SCOPE_RESET, audit::UNBLOCKED]
             .into_iter()
             .find_map(|prefix| event.strip_prefix(prefix))
@@ -1808,7 +1833,17 @@ fn has_explicit_remote_reopen(local: &Task, remote: &Task) -> bool {
             && event
                 .strip_prefix(audit::MERGE_RECOVERY)
                 .is_some_and(|decision| !decision.trim().is_empty());
-        if !(reopen || request_changes || reset || scope_fix || merge_recovery) {
+        // A machine that never applied this close cannot name a reopen. Its
+        // park after the close still starts a new cycle, even when an earlier
+        // refused pull already copied that park into local notes.
+        let repark = local.is_terminal()
+            && remote.status == crate::types::TaskStatus::AwaitingMerge
+            && event.starts_with(audit::PARKED)
+            && event.contains(audit::PARKED_STATE);
+        if known && !repark {
+            return false;
+        }
+        if !(reopen || request_changes || reset || scope_fix || merge_recovery || repark) {
             return false;
         }
         // Notes have minute precision. At an equal minute require causal
@@ -1820,7 +1855,7 @@ fn has_explicit_remote_reopen(local: &Task, remote: &Task) -> bool {
         {
             std::cmp::Ordering::Greater => true,
             std::cmp::Ordering::Less => false,
-            std::cmp::Ordering::Equal => local_boundary.is_some_and(|(_, prior)| {
+            std::cmp::Ordering::Equal => !known && local_boundary.is_some_and(|(_, prior)| {
                 remote
                     .notes
                     .find(prior)
@@ -2079,6 +2114,7 @@ impl CloudSyncer {
     /// the owner row. Conversely, an owner row replaces a foreign replica even
     /// when its timestamp is older, provided the lifecycle is unchanged.
     /// Lifecycle writes still require freshness and explicit terminal reopen.
+    // gate-audit[incoming_is_owner]: selector Resolves replica conflicts using the origin role established by Cloud routing; lifecycle guards still apply.
     fn upsert_task_with_owner_preference(
         &self,
         store: &dyn TaskStore,
@@ -2712,7 +2748,10 @@ impl CloudSyncer {
         let endpoint_tasks = body.tasks.clone();
         // Process tasks
         let task_sync_id = uuid::Uuid::new_v4().to_string();
-        let quarantined_task_ids = self.queue.quarantined_ids(EntityType::Task.as_str())?;
+        let quarantined_task_ids = self.pull_quarantined_task_ids(
+            body.tasks.as_deref().unwrap_or_default(),
+            current_project_id,
+        )?;
         for mut raw_task in body.tasks.unwrap_or_default() {
             if quarantined_task_ids.contains(pull_wire_id(&raw_task)) {
                 continue;
@@ -3125,6 +3164,50 @@ impl CloudSyncer {
         }
         result.duration_ms = start.elapsed().as_millis() as u64;
         Ok(result)
+    }
+
+    /// Task ids the quarantine ledger still hides from this pull.
+    ///
+    /// The ledger is keyed by bare id and short ids collide across projects,
+    /// so an entry covers the row that existed when it was written. A wire row
+    /// this project owns and that was created after the entry is another row
+    /// (cas-581f). The ledger's own staleness rule needs a local task to
+    /// compare, and honoring the entry here kept that task from ever
+    /// arriving: prowl's `cas-d9c2` and `cas-727d` were dropped on soundwave
+    /// by ids quarantined a week before they were created.
+    fn pull_quarantined_task_ids(
+        &self,
+        wire_rows: &[serde_json::Value],
+        current_project_id: &str,
+    ) -> Result<BTreeSet<String>, CasError> {
+        let mut hidden = self.queue.quarantined_ids(EntityType::Task.as_str())?;
+        if hidden.is_empty() {
+            return Ok(hidden);
+        }
+        let at = |raw: &str| DateTime::parse_from_rfc3339(raw).ok();
+        let quarantined_at: BTreeMap<String, String> = self
+            .queue
+            .quarantined_rows(EntityType::Task.as_str())?
+            .into_iter()
+            .map(|row| (row.entity_id, row.quarantined_at))
+            .collect();
+        for raw in wire_rows {
+            let id = pull_wire_id(raw);
+            let created = raw
+                .get("created_at")
+                .and_then(serde_json::Value::as_str)
+                .and_then(at);
+            let reissued = created
+                .zip(quarantined_at.get(id).map(String::as_str).and_then(at))
+                .is_some_and(|(created, quarantined)| created > quarantined)
+                && task_wire_origin_project(raw).is_some_and(|origin| {
+                    origin != "unknown" && project_ids_match(origin, current_project_id)
+                });
+            if reissued {
+                hidden.remove(id);
+            }
+        }
+        Ok(hidden)
     }
 
     /// Re-assert the local quarantine after a pull has written rows
@@ -3779,7 +3862,45 @@ impl CloudSyncer {
     ///   Task rows are accepted only when their explicit origin belongs to the
     ///   requested project. A null origin may use a server-attested project
     ///   field, but never the requesting scope as an implicit owner.
+    ///
+    /// A write lock another process holds past the connection's own busy wait
+    /// no longer fails the pull on its first occurrence: the pull is retried
+    /// after a short backoff (cas-581f). Applying a row twice is a no-op, so a
+    /// retry after a partial pass is safe, and the watermark only moves once a
+    /// pass completes.
     pub fn pull_team(
+        &self,
+        team_id: &str,
+        project_id: &str,
+        store: &dyn Store,
+        task_store: &dyn TaskStore,
+        rule_store: &dyn RuleStore,
+        skill_store: &dyn SkillStore,
+    ) -> Result<SyncResult, CasError> {
+        const BUSY_BACKOFF_MS: [u64; 3] = [500, 1_000, 2_000];
+        let mut retries = BUSY_BACKOFF_MS.into_iter();
+        loop {
+            match self.pull_team_once(
+                team_id, project_id, store, task_store, rule_store, skill_store,
+            ) {
+                Err(error) if error.is_busy() => {
+                    // A thread under a store wait budget never sleeps past it.
+                    let Some(sleep) = retries.next().and_then(|ms| {
+                        cas_store::wait_budget::clamp_wait(std::time::Duration::from_millis(ms))
+                    }) else {
+                        return Err(error);
+                    };
+                    tracing::warn!(
+                        "[Cassy sync] team pull hit a locked database, retrying: {error}"
+                    );
+                    std::thread::sleep(sleep);
+                }
+                finished => return finished,
+            }
+        }
+    }
+
+    fn pull_team_once(
         &self,
         team_id: &str,
         project_id: &str,
@@ -3831,7 +3952,20 @@ impl CloudSyncer {
         // leaked across projects, causing the second project to skip its
         // historical backfill.
         let since_key = team_pull_watermark_key(team_id, project_id);
-        let since = self.queue.get_metadata(&since_key)?;
+        let mut since = self.queue.get_metadata(&since_key)?;
+
+        // cas-581f: a host whose quarantine ledger hid rows it should have
+        // pulled has a watermark past them, so an incremental pull keeps
+        // answering "nothing newer". Re-offer everything once; only hosts
+        // with task quarantine entries pay for it.
+        let reconsidered_key =
+            format!("team_pull_quarantine_reconsidered_v1_{team_id}_{project_id}");
+        let reconsider = since.is_some()
+            && self.queue.get_metadata(&reconsidered_key)?.is_none()
+            && self.queue.quarantined_count(EntityType::Task.as_str())? > 0;
+        if reconsider {
+            since = None;
+        }
 
         let mut pull_url = format!(
             "{}/api/teams/{}/sync/pull",
@@ -3941,6 +4075,7 @@ impl CloudSyncer {
                 Ok(UpsertResult::Skipped(_)) => {
                     result.record_local_conflict();
                 }
+                Err(e) if e.is_busy() => return Err(e),
                 Err(e) => {
                     result.errors.push(format!("Entry error: {e}"));
                 }
@@ -3955,7 +4090,10 @@ impl CloudSyncer {
         // stale foreign-keyed replica, then apply the same origin-first
         // ownership rule doctor uses. Foreign rows are parked at ingest and
         // never become local contamination.
-        let quarantined_task_ids = self.queue.quarantined_ids(EntityType::Task.as_str())?;
+        let quarantined_task_ids = self.pull_quarantined_task_ids(
+            body.tasks.as_deref().unwrap_or_default(),
+            current_project_id,
+        )?;
         let raw_tasks = body
             .tasks
             .unwrap_or_default()
@@ -4084,6 +4222,8 @@ impl CloudSyncer {
                 Ok(UpsertResult::Skipped(_)) => {
                     result.record_local_conflict();
                 }
+                // A row lost to a lock must not be consumed by the watermark.
+                Err(e) if e.is_busy() => return Err(e),
                 Err(e) => {
                     result.errors.push(format!("Task error: {e}"));
                 }
@@ -4150,6 +4290,7 @@ impl CloudSyncer {
                 Ok(UpsertResult::Skipped(_)) => {
                     result.record_local_conflict();
                 }
+                Err(e) if e.is_busy() => return Err(e),
                 Err(e) => {
                     result.errors.push(format!("Rule error: {e}"));
                 }
@@ -4196,6 +4337,7 @@ impl CloudSyncer {
                 Ok(UpsertResult::Skipped(_)) => {
                     result.record_local_conflict();
                 }
+                Err(e) if e.is_busy() => return Err(e),
                 Err(e) => {
                     result.errors.push(format!("Skill error: {e}"));
                 }
@@ -4211,6 +4353,9 @@ impl CloudSyncer {
         // result, so we swallow the error.
         if let Some(pulled_at) = body.pulled_at {
             let _ = self.queue.set_metadata(&since_key, &pulled_at);
+            if reconsider {
+                let _ = self.queue.set_metadata(&reconsidered_key, "1");
+            }
             let legacy_key = format!("last_team_pull_at_{team_id}");
             let _ = self.queue.delete_metadata(&legacy_key);
         }
@@ -4975,6 +5120,56 @@ mod web_close_tests {
         assert!(conflicts[0].discarded_row_json.contains("local first"));
     }
 
+    #[test]
+    fn next_note_write_compacts_legacy_gate_history_without_losing_decisions() {
+        use cas_store::task_note_markers::{is_gate_snapshot, note_blocks};
+
+        let temp = TempDir::new().unwrap();
+        let store = open_task_store(&init_cas_dir(temp.path()).unwrap()).unwrap();
+        let mut task = Task::new("cas-legacy-gates".into(), "Legacy gates".into());
+        let first_head = "a".repeat(40);
+        let latest_head = "b".repeat(40);
+        let impact = |stamp: &str, head: &str| format!(
+            "[{stamp}] Authoritative QA impact @{head}:\n\n| Journey | Status | Share | Invariants and evidence required |\n| --- | --- | --- | --- |\n| FIXTURE | live | unknown | fixture payload |\n\nRecord one ledger row per live journey: PASS, FAIL, NOT A ROUTE, or NOT EXERCISED: <reason>."
+        );
+        let decision = "[2026-11-10 12:02] ✅ DECISION  retain α exactly  \n\nThe second paragraph matters.";
+        let blocker = "[2026-11-10 12:03] 🚧 BLOCKER Keep the physical proof on hold.";
+        let operator = "[2026-11-10 12:04] operator:  Do not retry.\n\nKeep both lines.";
+        let advisory = |stamp: &str, item: &str| format!(
+            "[{stamp}] ⚠️ AC CHECKLIST ADVISORY: task cas-legacy-gates has incomplete coverage:\n- {item}\n\n[G-166]"
+        );
+        let prediction = |value: &str| format!(
+            "Predicted QA impact (paths named in title, description, design and proof targets; not a delivery diff):\n\n| Journey | Status | Share | Invariants and evidence required |\n| --- | --- | --- | --- |\n| FIXTURE | live | unknown | {value} |\n\nRecord one ledger row per live journey: PASS, FAIL, NOT A ROUTE, or NOT EXERCISED: <reason>."
+        );
+        let artifact = "[2026-11-10 11:58] Published artifact art-fixture";
+        let start = "[2026-11-10 11:59] START CONTEXT\n\nComplete instructions beyond the response budget.";
+        let start_tail = "Related context kept with the start instructions.";
+        let current_prediction = prediction("second prediction");
+        let standalone_prediction = format!("[2026-11-10 11:59] {current_prediction}");
+        let current_impact = impact("2026-11-10 12:05", &latest_head);
+        let current_advisory = advisory("2026-11-10 12:06", "AC2");
+        task.notes = [
+            artifact, &prediction("first prediction"), start, &current_prediction, start_tail,
+            impact("2026-11-10 12:00", &first_head).as_str(),
+            advisory("2026-11-10 12:01", "AC1").as_str(),
+            decision, blocker, operator, &current_impact, &current_advisory,
+        ].join("\n\n");
+        store.add(&task).unwrap();
+        let next = "[2026-11-10 12:07] 📝 PROGRESS updated receipt";
+        store.append_note(&task.id, next).unwrap();
+        let compacted = store.get(&task.id).unwrap().notes;
+        let snapshots = |notes: &str| note_blocks(notes).into_iter().filter(|block| is_gate_snapshot(block)).count();
+        assert_eq!(snapshots(&compacted), 3);
+        assert_eq!(compacted, [artifact, start, start_tail, decision, blocker, operator,
+            &current_impact, &current_advisory, next, &standalone_prediction].join("\n\n"));
+        for merged in [merge_task_notes(&compacted, &task.notes), merge_task_notes(&task.notes, &compacted)] {
+            assert_eq!(snapshots(&merged), 3);
+            for note in [artifact, decision, blocker, operator, &current_impact, &current_advisory, next, &standalone_prediction] {
+                assert!(merged.contains(note));
+            }
+        }
+    }
+
     /// GH #2309: after a supervisor compacts oversized notes, a peer that still
     /// holds the old blocks must not restore them, and a note the peer wrote
     /// meanwhile must survive, whichever machine pulls the other's row.
@@ -5186,6 +5381,66 @@ mod web_close_tests {
             TaskStatus::Closed,
             "sync must not accept a terminal exit lacking actor and reason"
         );
+    }
+
+    /// cas-c959: one machine closed the task. The other never applied that
+    /// close, then started and parked the task again. The second case is the
+    /// captured incident: an earlier refused pull had already merged the park
+    /// block into the closed row's notes.
+    #[test]
+    fn repark_from_a_machine_that_missed_the_close_replaces_it_cas_c959() {
+        use crate::mcp::tools::core::task::audit;
+        use chrono::TimeZone;
+        let at = |h: u32, m: u32, s: u32| chrono::Utc.with_ymd_and_hms(2026, 12, 5, h, m, s).unwrap();
+        let temp = TempDir::new().unwrap();
+        let cas_dir = init_cas_dir(temp.path()).unwrap();
+        let store = open_task_store(&cas_dir).unwrap();
+        let queue = Arc::new(SyncQueue::open(&cas_dir).unwrap());
+        queue.init().unwrap();
+        let syncer = CloudSyncer::new(queue, CloudConfig::default(), CloudSyncerConfig::default());
+        let (close_note, park_note) = (audit::closed_note(at(0, 34, 0), "PASS delivered"), audit::parked_note(at(11, 18, 46), "MERGE REQUIRED"));
+
+        for park_note_already_local in [false, true] {
+            let (closed_anchor, parked_anchor) = ("a".repeat(40), "b".repeat(40));
+            let mut closed = Task::new(format!("cas-c959-closed-{park_note_already_local}"), "closed on one machine".into());
+            closed.status = TaskStatus::Closed;
+            closed.assignee = Some("golden-panda-6".into());
+            closed.updated_at = at(0, 34, 0);
+            closed.closed_at = Some(at(0, 34, 0));
+            closed.close_reason = Some("PASS delivered".into());
+            closed.notes = if park_note_already_local { format!("{close_note}\n\n{park_note}") } else { close_note.clone() };
+            closed.deliverables.factory_branch_anchor = Some(closed_anchor.clone());
+            closed.deliverables.green_merge_commit = Some("c".repeat(40));
+            store.add(&closed).unwrap();
+            let stale_close = store.get(&closed.id).unwrap();
+
+            let mut reparked = stale_close.clone();
+            reparked.status = TaskStatus::AwaitingMerge;
+            reparked.assignee = Some("vivid-tiger-80".into());
+            reparked.updated_at = at(11, 20, 10);
+            reparked.closed_at = None;
+            reparked.close_reason = None;
+            reparked.deliverables = Default::default();
+            reparked.deliverables.record_park(Some("factory/vivid-tiger-80"), Some(&parked_anchor), Some("vivid-tiger-80"));
+            reparked.notes = format!("{close_note}\n\n{park_note}");
+
+            let applied = syncer.upsert_task_with_owner_preference(&*store, reparked, true, None, "sync-c959", "team_pull");
+            assert!(matches!(applied, Ok(UpsertResult::Updated)), "the re-park never replaced the close (park note already local: {park_note_already_local})");
+            let adopted = store.get(&closed.id).unwrap();
+            assert_eq!(adopted.status, TaskStatus::AwaitingMerge);
+            assert_eq!(adopted.assignee.as_deref(), Some("vivid-tiger-80"));
+            assert_eq!(adopted.deliverables.factory_branch_anchor.as_deref(), Some(parked_anchor.as_str()));
+            assert_eq!(adopted.deliverables.parked_branch.as_deref(), Some("factory/vivid-tiger-80"));
+            assert!(adopted.closed_at.is_none());
+
+            let mut replay = stale_close;
+            replay.updated_at = at(11, 30, 0);
+            let replayed = syncer.upsert_task_with_owner_preference(&*store, replay, true, None, "sync-replay", "team_pull");
+            assert!(matches!(replayed, Ok(UpsertResult::Skipped(_))), "the stale close ended the new park");
+            let kept = store.get(&closed.id).unwrap();
+            assert_eq!(kept.status, TaskStatus::AwaitingMerge);
+            assert_eq!(kept.deliverables.factory_branch_anchor.as_deref(), Some(parked_anchor.as_str()));
+        }
     }
 
     #[test]

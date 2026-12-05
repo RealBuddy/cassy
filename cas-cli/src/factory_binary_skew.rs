@@ -29,17 +29,13 @@ pub(crate) struct ServerVersion {
 }
 
 impl ServerVersion {
-    /// The front's version when it is newer than the backend it serves (GH #2394).
-    /// A hot update only ever pairs an older front with a newer backend, so a
-    /// front that outran its backend (install rolled back) is an untested split
-    /// that only a reload, which respawns the front from the installed binary, fixes.
-    pub(crate) fn front_ahead(&self) -> Option<&str> {
+    pub(crate) fn front_skew(&self) -> Option<&str> {
         let front = self.front_version.as_deref()?;
-        (version_triplet(front)? > self.version.as_deref().and_then(version_triplet)?).then_some(front)
+        (front != self.version.as_deref()?).then_some(front)
     }
 
     pub(crate) fn is_installed_build(&self, version: &str, build: Option<&str>) -> bool {
-        self.version.as_deref() == Some(version) && self.build.as_deref() == build && self.front_ahead().is_none()
+        self.version.as_deref() == Some(version) && self.build.as_deref() == build && self.front_skew().is_none()
     }
 }
 
@@ -561,15 +557,19 @@ pub(crate) fn render(snapshot: &Snapshot, session: Option<&str>) -> String {
         .iter()
         .filter(|row| session.is_none_or(|s| row.session.as_deref() == Some(s)))
     {
+        let front_skew = server.front_skew();
         let state = if server.older {
             "STALE — recycle this session"
+        } else if front_skew.is_some() {
+            "SKEW — front and backend differ"
         } else if server.version.is_some() {
             "current"
         } else {
             "unknown"
         };
+        let front = front_skew.map_or_else(String::new, |version| format!(" (front {version})"));
         lines.push(format!(
-            "  {} ({:?}, pid {}): {} [{state}]",
+            "  {} ({:?}, pid {}): {}{front} [{state}]",
             server.name,
             server.role,
             server.pid,
@@ -807,21 +807,19 @@ mod tests {
             "deferred":null,
             "front_starttime":crate::mcp::daemon::read_pid_starttime(front).unwrap(),
             "backend_starttime":crate::mcp::daemon::read_pid_starttime(child.0.id()).unwrap()});
-        std::fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
-        let snapshot = snapshot_with_installed(&root, "9.99.7", Utc::now()).unwrap();
-        assert!(snapshot.servers.iter().any(|server| server.pid == child.0.id()
-            && server.version.as_deref() == Some("9.99.7") && !server.older), "{snapshot:?}");
-        // A hot update leaves an older front on a newer backend: still current.
-        let serving = |snapshot: &Snapshot| snapshot.servers.iter().find(|server| server.pid == child.0.id()).cloned().unwrap();
-        let hot_updated = serving(&snapshot);
-        assert!(hot_updated.is_installed_build("9.99.7", hot_updated.build.as_deref()), "{hot_updated:?}");
-        // GH #2394: a front newer than its backend is a split, never "already current".
-        report["front_version"] = serde_json::json!("9.99.9");
-        std::fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
-        let split = serving(&snapshot_with_installed(&root, "9.99.7", Utc::now()).unwrap());
-        assert!(!split.is_installed_build("9.99.7", split.build.as_deref()), "{split:?}");
-        let badge = crate::ui::factory::daemon::runtime::supervisor_commands::loaded_badge(&split).unwrap();
-        assert!(badge.contains("9.99.7") && badge.contains("9.99.9"), "{badge}");
+        for (front_version, current) in [("9.99.1", false), ("9.99.7", true), ("9.99.9", false)] {
+            report["front_version"] = serde_json::json!(front_version);
+            std::fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
+            let snapshot = snapshot_with_installed(&root, "9.99.7", Utc::now()).unwrap();
+            let server = snapshot.servers.iter().find(|server| server.pid == child.0.id()).unwrap();
+            assert_eq!(server.version.as_deref(), Some("9.99.7"));
+            assert_eq!(server.front_version.as_deref(), Some(front_version));
+            assert_eq!(server.is_installed_build("9.99.7", server.build.as_deref()), current, "{server:?}");
+            if !current {
+                let badge = crate::ui::factory::daemon::runtime::supervisor_commands::loaded_badge(server).unwrap();
+                assert!(badge.contains("9.99.7") && badge.contains(front_version), "{badge}");
+            }
+        }
         report["front_starttime"] = serde_json::json!(u64::MAX);
         std::fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
         let stale = snapshot_with_installed(&root, "9.99.7", Utc::now()).unwrap();

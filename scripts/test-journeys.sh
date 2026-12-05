@@ -8,7 +8,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 helper="$repo/scripts/journeys-for-diff.py"
 gate="$repo/scripts/check-journey-evaluation.sh"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-journeys.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 fails=0
 ok() { printf 'ok   %s\n' "$1"; }

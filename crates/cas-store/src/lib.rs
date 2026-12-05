@@ -129,7 +129,8 @@ pub use accepted_proposal_store::{
     record_accepted_proposal_target,
 };
 pub use artifact_store::{
-    ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_STATEMENTS, ARTIFACT_REVOCATION_SCHEMA_STATEMENTS,
+    ARTIFACT_PREVIEW_SOURCE_SCHEMA, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_STATEMENTS,
+    ARTIFACT_REVOCATION_SCHEMA_STATEMENTS,
     ArtifactRevocation, NewArtifact, PublishedArtifact,
     SqliteArtifactStore, list_task_artifacts_with_conn, looks_like_signed_upload_url,
 };
@@ -190,7 +191,7 @@ pub use qa_pass_store::{
     open_qa_pass_reporting_superseded, release_qa_claim_for_reviewer, release_qa_claim_for_task,
     resolve_qa_pass, satisfying_qa_pass_for_head, satisfying_qa_passes, set_qa_task, waive_qa_pass,
     withdraw_open_qa_pass, withdraw_qa_pass_for_qa_task, waive_qa_pass_reporting_superseded,
-    obsolete_qa_task_passes, qa_task_has_current_round,
+    obsolete_qa_task_passes, qa_task_has_current_round, qa_walk_open_on_head,
 };
 pub use quality_event_store::{
     CheckOutcome, CheckStage, FeedbackSource, FeedbackVerdict, InterventionKind, NewQualityEvent,

@@ -62,7 +62,7 @@ if "$gh_bin" release view "$tag" --repo "$repo" >/dev/null 2>&1; then
 fi
 
 # 2. Notes: the CHANGELOG section, then the timer.
-notes="${notes_out:-$(mktemp)}"
+notes="${notes_out:-$(mktemp "${TMPDIR:-/tmp}/release-publish.XXXXXX")}"
 awk -v version="$version" '
     $0 ~ "^## \\[" version "\\]" { in_section = 1; next }
     in_section && /^## \[/ { exit }

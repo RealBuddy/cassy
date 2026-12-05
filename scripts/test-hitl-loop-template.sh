@@ -3,7 +3,7 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 template="$repo_root/cas-cli/src/builtins/skills/cas-diagnosing-bugs/scripts/hitl-loop.template.sh"
-scratch="$(mktemp -d)"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/test-hitl-loop-template.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 pass=0
 

@@ -21,6 +21,14 @@ pub use rescue::RescuedWork;
 pub(crate) const MANAGED_SYNC_SUBJECT: &str = concat!("chore(cas): sync managed files to v", env!("CARGO_PKG_VERSION"));
 pub(crate) const MANAGED_RECONCILE_SUBJECT: &str = "chore(cassy): reconcile managed project files";
 
+pub(crate) fn is_managed_sync_commit(author: &str, email: &str, subject: &str) -> bool {
+    author == "Cassy"
+        && email == "cassy@localhost"
+        && subject
+            .strip_prefix("chore(cas): sync managed files to v")
+            .is_some_and(|version| semver::Version::parse(version).is_ok())
+}
+
 pub(crate) struct ReconcileCommits {
     pub count: usize,
     pub total: usize,
@@ -1407,7 +1415,7 @@ impl GitOperations {
 
         // cas-0c988: rebuild generated output from the merged sources.
         if let Some(pre_merge_head) = pre_merge_head.as_deref() {
-            self.regenerate_generated_artifacts(dir, pre_merge_head);
+            self.regenerate_generated_artifacts(dir, pre_merge_head, false);
         }
 
         // Get the merge commit hash
@@ -1432,7 +1440,7 @@ impl GitOperations {
     /// generated and how; the script commits any rebuilt output. A failure
     /// keeps the merge (no conflict was left behind) and is reported in the
     /// merge receipt, since the committed output may now lag its sources.
-    fn regenerate_generated_artifacts(&self, dir: &Path, pre_merge_head: &str) {
+    fn regenerate_generated_artifacts(&self, dir: &Path, pre_merge_head: &str, candidate: bool) {
         let script = dir.join(REGENERATE_ARTIFACTS_SCRIPT);
         if !script.is_file() {
             return;
@@ -1444,12 +1452,25 @@ impl GitOperations {
         if merged == pre_merge_head {
             return;
         }
-        let output = Command::new("bash")
+        let mut command = Command::new("bash");
+        command
             .arg(&script)
             .arg(pre_merge_head)
             .arg(&merged)
-            .current_dir(dir)
-            .output();
+            .current_dir(dir);
+        if candidate {
+            let mut git_config = std::env::var_os("GIT_CONFIG_PARAMETERS").unwrap_or_default();
+            if !git_config.is_empty() {
+                git_config.push(" ");
+            }
+            git_config.push("'core.hooksPath'='/dev/null'");
+            command
+                .env("GIT_CONFIG_PARAMETERS", git_config)
+                .env("CAS_AGENT_ROLE", "merge-candidate")
+                .env_remove("CAS_AGENT_NAME")
+                .env_remove("CAS_AGENT_ID");
+        }
+        let output = command.output();
         let failure = match output {
             Ok(out) if out.status.success() => return,
             Ok(out) => format!(
@@ -1489,7 +1510,7 @@ impl GitOperations {
     ) -> Result<String> {
         let worktree = self.add_temp_worktree(merged_head)?;
         let operations = Self::new(worktree.path().to_path_buf());
-        operations.regenerate_generated_artifacts(worktree.path(), pre_merge_head);
+        operations.regenerate_generated_artifacts(worktree.path(), pre_merge_head, true);
         let failures = operations.take_stale_checkout_notes();
         if !failures.is_empty() {
             return Err(GitError::CommandFailed(failures.join("\n")));

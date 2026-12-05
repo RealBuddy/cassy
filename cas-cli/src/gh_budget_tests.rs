@@ -35,7 +35,7 @@ fn a_rate_limit_backs_off_every_gh_call_and_calls_are_counted_by_caller_cas_c24e
     assert!(backoff_remaining().is_some_and(|left| left > Duration::from_secs(60)));
 
     let held = gh(&stub, &["pr", "list", "--head", "factory/x"]);
-    let refusal = backoff_refusal(&held).expect("a held call names the backoff");
+    assert!(local_refusal(&held).is_some());
 
     assert_eq!(sent(), 3, "a call during backoff never reaches GitHub");
     assert!(gh(&stub, &["api", "rate_limit"]).status.success(), "the free rate-limit read still runs");
@@ -77,7 +77,7 @@ fn a_held_call_never_extends_the_backoff_and_a_real_limit_names_its_cause_cas_86
     let until = read_stamp();
 
     for _ in 0..3 {
-        let refusal = backoff_refusal(&gh(&stub, &["pr", "list"])).expect("a held call names the backoff");
+        let refusal = local_refusal(&gh(&stub, &["pr", "list"])).expect("a held call names the backoff");
         assert!(refusal.contains(&first.caller) && refusal.contains(&first.class), "{refusal}");
     }
     assert_eq!(sent(), 1, "a held call never reaches GitHub");
@@ -92,4 +92,56 @@ fn a_held_call_never_extends_the_backoff_and_a_real_limit_names_its_cause_cas_86
 
     set_backoff(Duration::from_secs(100));
     assert!(backoff_cause().is_none(), "a stamp written without a cause is not blamed on the last one");
+}
+
+#[cfg(unix)]
+#[test]
+fn background_throttling_leaves_priority_capacity_and_provider_backoff_holds_both() {
+    let mut env = TestEnvGuard::temp_home();
+    env.set("CAS_TEST_GH_BUDGET", "1");
+    let now = 1_000_u64;
+    env.set("CAS_TEST_GH_BUDGET_NOW", now.to_string());
+    let dir = tempfile::tempdir().unwrap();
+    let stub = dir.path().join("gh");
+    let calls = dir.path().join("calls");
+    let provider_budget = BACKGROUND_BURST + 2;
+    crate::test_paths::warm_stub(
+        &stub,
+        &format!(
+            r#"#!/bin/sh
+echo "$1" >> '{calls}'
+if [ "$(wc -l < '{calls}')" -gt {provider_budget} ]; then
+    echo 'You have exceeded a secondary rate limit.' >&2
+    exit 1
+fi
+echo '{{}}'
+"#,
+            calls = calls.display(),
+        ),
+    );
+    let sent = || std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
+    let poll = || {
+        let _background = background();
+        gh(&stub, &["api", "repos/o/r/actions/runs"])
+    };
+
+    for _ in 0..BACKGROUND_BURST {
+        assert!(poll().status.success());
+    }
+    assert_eq!(poll().status.code(), Some(TEMPFAIL_EXIT));
+    assert_eq!(sent() as u64, BACKGROUND_BURST);
+    assert!(backoff_remaining().is_none());
+    assert!(gh(&stub, &["repo", "view"]).status.success());
+    assert!(gh(&stub, &["issue", "list"]).status.success());
+    assert_eq!(sent() as u64, provider_budget);
+
+    env.set("CAS_TEST_GH_BUDGET_NOW", (now + BACKGROUND_CALL_INTERVAL_SECS).to_string());
+    assert_eq!(poll().status.code(), Some(1));
+    assert!(backoff_cause().is_some_and(|cause| cause.limit == Limit::Secondary));
+    env.set("CAS_TEST_GH_BUDGET_NOW", (now + 2 * BACKGROUND_CALL_INTERVAL_SECS).to_string());
+    assert_eq!(poll().status.code(), Some(TEMPFAIL_EXIT));
+    assert_eq!(gh(&stub, &["repo", "view"]).status.code(), Some(TEMPFAIL_EXIT));
+    assert_eq!(sent() as u64, provider_budget + 1);
+    let usage = usage(Duration::from_secs(60), 10);
+    assert_eq!((usage.total, usage.refused), (sent(), 3));
 }

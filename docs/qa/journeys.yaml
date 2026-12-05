@@ -3252,11 +3252,6 @@ bug_families:
     statement: A retired, deleted, or stale epic target refuses provisioning with a retarget remedy; ready totals omit contained delivery and open Commander asks suppress actionable-idle notices.
     tasks: [cas-cc6b]
     journeys: [FACTORY-SPAWN, FACTORY-SUPERVISE]
-  transient-build-memory-pressure:
-    title: Build admission distinguishes transient and sustained memory pressure
-    statement: An isolated Linux memory PSI spike can clear on a bounded recheck. Sustained stalls and low available memory still block admission.
-    tasks: [cas-a22a]
-    journeys: [FACTORY-SPAWN]
   fast-lane-visual-refusal:
     title: Rendered fast-lane visual evidence refusal survives advisory handling
     statement: A rendered fast-lane delivery without visual evidence remains InProgress and reports G-171 when its worker attempts to park.
@@ -3327,6 +3322,92 @@ bug_families:
     fixed_by: [cas-1f54]
     journeys: [FACTORY-MERGE]
     invariants: []
+  approved-delivery-rereview-livelock:
+    title: Approved deliveries re-reviewed forever on a busy target
+    statement: A target move in a delivered file that stays clear of the delivery's own changed lines and their context keeps the approval; a hunk reaching those lines needs a fresh review.
+    found: A delivery in a hot file was approved three times in one night and never merged, because each review was voided by a main merge that touched the same file.
+    tasks: [cas-9888]
+    fixed_by: [cas-9888]
+    journeys: [FACTORY-MERGE]
+  approved-no-code-scope-lock:
+    title: A blocked no-code task can close on its approved proof after a refused resume
+    tasks: [cas-bcf8]
+    journeys: [FACTORY-CLOSE]
+  claude-worker-connector-manifest:
+    title: Claude worker connector manifest warning
+    statement: A spawn receipt names an unavailable connector manifest and reports the CAS-only fallback once per affected account, including when multiple workers share it.
+    found: The launcher wrote the notice to a worker environment variable that the spawn response never read.
+    tasks: [cas-14ef9]
+    fixed_by: [cas-14ef9]
+    journeys: [FACTORY-SPAWN]
+  commander-local-attachment-preview:
+    title: A local-only image attachment loses its Commander preview
+    tasks: [cas-b786]
+    journeys: [HUB-J22]
+  dead-epic-lane-staffing:
+    title: Staffing moves or sets apart tasks pinned to a dead epic lane
+    statement: A task eligible for automatic retargeting moves to trunk at spawn with one decision note when its epic lane is deleted or when trunk already holds a retired or stale lane. Epics, tasks with recorded deliveries, and tasks pinned to lanes with work trunk lacks require manual resolution and stay out of ready counts when staffing refuses their targets.
+    tasks: [cas-3798, cas-3798-finding-f1f3cd58]
+    journeys: [FACTORY-SPAWN, FACTORY-SUPERVISE]
+  displaced-ci-job-cancels-green-lane:
+    title: A lane run cancelled only by a displaced heavy-slot job counts as green for delivery wakes, merge admission and the armed merge retry
+    statement: GitHub concludes a lane run cancelled when it displaces the run's pending heavy-slot archive job from its one-pending concurrency group, though the run then passes. Cassy judges the run by its check-runs. A cancelled check that is the run's only cancellation, followed by a passing test check that started later, holds no verdict. A cancelled required check, or a run a newer push cancelled, is still not green.
+    found: "2026-12-04"
+    tasks: [cas-7dd2d]
+    journeys: [FACTORY-MERGE]
+  github-merge-command-parsing:
+    title: GitHub merge detection handles API options and quoted multiline shell examples
+    tasks: [cas-809b]
+    journeys: [FACTORY-MERGE]
+  idle-factory-wake-waits-for-operator:
+    title: An idle-factory stall wake waits while the operator holds the next move
+    statement: With no worker live and a startable ready task, a silent supervisor gets a supervisor_stalled wake only when it has no open operator ask, is not on standby and has no reminder due within the stall interval.
+    tasks: [cas-47d4, cas-bff7]
+    invariants: [FACTORY-SCOPED-IDLE-STAFFING]
+    journeys: [FACTORY-SUPERVISE]
+  mcp-front-older-than-backend:
+    title: Reload Cassy detects an older MCP front after a backend hot update
+    statement: When the front and backend versions differ, report both and do not skip reload, even when the backend already matches the installed build.
+    tasks: [cas-260d]
+    invariants: [HUB-J27-RELOAD-PROOF]
+    journeys: [HUB-J27]
+  merge-candidate-regeneration-identity:
+    title: Detached merge candidates commit regenerated output when launched by a worker
+    tasks: [cas-43f7]
+    journeys: [FACTORY-MERGE]
+  no-code-rule-site-declarations:
+    title: No-code close accepts an explicit empty site declaration
+    statement: An artifact-only task citing a stakeholder rule closes with a portable proof and an explicit empty site list. The same list is refused when the task delivered source changes.
+    found: 'GH #2430 reported that the rule-reference gate demanded a site for a read-only artifact delivery with an empty site list.'
+    tasks: [cas-c080]
+    fixed_by: [cas-c080]
+    journeys: [FACTORY-CLOSE]
+  parked-peer-delivery-without-worktree:
+    title: A parked peer delivery merges without a local worktree only when origin matches its anchor
+    tasks: [cas-8083]
+    journeys: [FACTORY-MERGE]
+  release-draft-discovery:
+    title: A release branch accepts a draft at the path printed by the release script
+    tasks: [cas-298fc]
+    journeys: [CLI-RELEASE]
+  release-version-named-issue-closures:
+    title: Release reports count version-only issue closures
+    statement: Count a version-only close comment and its issue closure within 15 minutes of publication. Exclude version-only closures outside that window and count an issue once when its comment also links to the release.
+    found: The v4.74.0 report omitted GitHub issue 2828, which was closed three minutes after publication with a comment naming the version.
+    tasks: [cas-ac586]
+    fixed_by: [cas-ac586]
+    journeys: [CLI-RELEASE]
+    invariants: []
+  repeated-task-gate-reports:
+    title: Repeated gate passes do not grow task notes
+    statement: Task starts and parks retain only the latest report of each kind; the next write compacts older gate reports while preserving decisions, blockers, and operator notes.
+    tasks: [cas-5890]
+    journeys: [FACTORY-CLOSE, FACTORY-SPAWN]
+  transient-build-memory-pressure:
+    title: Build admission distinguishes transient and sustained memory pressure
+    statement: A high Linux memory PSI avg10 admits a spawn when avg60 is within the limit and available memory meets the floor. Sustained pressure and low available memory still refuse.
+    tasks: [cas-a22a, cas-0be4]
+    journeys: [FACTORY-SPAWN]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts
@@ -3437,8 +3518,8 @@ invariants:
     check: Run stale_blocked_relay_escalates_once_cas_f66d and failed_relay_escalation_keeps_original_pending_cas_f66d against the real prompt store; batch QA checks a supervisor receives the failure action without replaying the obsolete blocker.
     bug: {task: cas-f66d}
   FACTORY-SCOPED-IDLE-STAFFING:
-    statement: Ready or open backlog never wakes an idle supervisor and the daemon never staffs it on its own; only the focused epic's exit steps (merge, close, assemble) produce a supervisor_stalled wake, and a covering reminder or open operator ask keeps it quiet.
-    check: Run director_refresh_stalls_on_exit_steps_not_ready_backlog_cas_ee0a through the real director refresh, plus the supervisor_stall_tests reminder/ask controls.
+    statement: The daemon never staffs ready work on its own. A supervisor_stalled wake comes only from the focused epic's exit steps (merge, close, assemble) or, with no worker live, a startable ready task; an open operator ask, standby, a project hold or a supervisor reminder due within the stall interval keeps every such wake quiet.
+    check: Run director_refresh_stalls_on_exit_steps_not_ready_backlog_cas_ee0a and idle_factory_wake_waits_for_the_operator_cas_bff7 through the real director refresh, plus the supervisor_stall_tests reminder/ask controls.
     bug: {task: cas-ee0a}
   FACTORY-CAPACITY-NOTICES:
     statement: Higher-priority build queues never wake the supervisor; disk pressure sends one session notice updated only when waiting workers or reclaimable bytes change.

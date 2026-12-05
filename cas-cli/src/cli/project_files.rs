@@ -653,7 +653,12 @@ impl Reconcile {
         self.report.conflicts.iter().map(|path| self.root.join(path)).collect()
     }
 
-    pub(crate) fn finish(mut self, harnesses: &[SupervisorCli], cas_root: &Path) -> Result<Report> {
+    pub(crate) fn finish(
+        mut self,
+        harnesses: &[SupervisorCli],
+        cas_root: &Path,
+        pending_rule_paths: &BTreeSet<&Path>,
+    ) -> Result<Report> {
         let root = &self.root;
         if git(root, &["ls-files", "--stage", "-z"])? != self.index_signature {
             self.report.outcome = "staged";
@@ -677,7 +682,11 @@ impl Reconcile {
         }
         let paths = ignored_paths(root, harnesses);
         for (path, (_, bytes)) in &self.index {
-            if self.allows(".gitignore") && self.allows(path) && (ignored(path, &paths) || (!root.join(path).exists() && cassy_body(path, bytes))) {
+            if self.allows(".gitignore")
+                && self.allows(path)
+                && !pending_rule_paths.contains(Path::new(path))
+                && (ignored(path, &paths) || (!root.join(path).exists() && cassy_body(path, bytes)))
+            {
                 git(root, &["update-index", "--force-remove", "--", path])?;
                 self.report.untracked += 1;
             }
@@ -746,6 +755,7 @@ impl Reconcile {
         self.report.outcome = if pending.is_empty() {
             "current"
         } else if !self.report.conflicts.is_empty()
+            || pending.iter().any(|path| pending_rule_paths.contains(Path::new(path)))
             || !may_commit_managed_files(root, cas_root).unwrap_or_else(|_| {
                 self.report.commit_warning = Some(
                     "Commit eligibility could not be verified; repair remains staged.".into(),

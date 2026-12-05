@@ -1392,6 +1392,55 @@ async fn deploy_task_closes_on_no_code_proof_over_a_foreign_lane_gh1133() {
 }
 
 #[tokio::test]
+async fn rule_gate_accepts_explicit_empty_sites_only_for_no_code_gh2430() {
+    let mut env = TestEnvGuard::temp_home();
+    for (id, no_code, changes_source) in [
+        ("cas-c080", true, false),
+        ("cas-c081", false, true),
+        ("cas-c082", true, true),
+    ] {
+        let f = fixture(&mut env, "main");
+        let scope = "Review findings before delivery";
+        let mut rule = Rule::new("rule-197".into(), scope.into());
+        rule.stakeholder = Some(cas_types::StakeholderAttribution {
+            approval: None,
+            name: "Operator".into(),
+            quote: scope.into(),
+            scope: scope.into(),
+        });
+        open_rule_store(&f.cas_dir()).unwrap().add(&rule).unwrap();
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        let mut task = f.task(id);
+        task.description = "Follow rule-197 for this delivery".into();
+        task.execution_note = no_code.then(|| "no-code".into());
+        task.external_ref = no_code.then(|| PROOF.into());
+        f.put(&task);
+        if changes_source {
+            std::fs::write(checkout.join("own.rs"), "pub fn own() {}\n").unwrap();
+            git(&checkout, &["add", "own.rs"]);
+            git(&checkout, &["commit", "-qm", &format!("fix({id}): own delivery")]);
+            git(&checkout, &["push", "-q", "origin", &lane]);
+        } else {
+            let refused = call(&f.worker, serde_json::json!({
+                "action": "close", "id": id, "reason": "Findings recorded",
+            })).await;
+            assert!(crate::gates::codes_in(&refused).contains(&"G-48"), "{refused}");
+            assert_eq!(f.task(id).status, TaskStatus::InProgress, "{refused}");
+        }
+
+        let response = call(&f.worker, serde_json::json!({
+            "action": "close", "id": id, "reason": "Delivery recorded\nRule-driven sites: []",
+        })).await;
+        if changes_source {
+            assert!(crate::gates::codes_in(&response).contains(&"G-48"), "{response}");
+            assert_eq!(f.task(id).status, TaskStatus::InProgress, "{response}");
+        } else {
+            assert_eq!(f.task(id).status, TaskStatus::Closed, "{response}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn approved_host_only_close_validates_the_declared_linux_platform_gh2586() {
     use cas_store::VerificationStore;
 
@@ -1402,11 +1451,12 @@ async fn approved_host_only_close_validates_the_declared_linux_platform_gh2586()
     config.save(&f.cas_dir()).unwrap();
     env.set("CAS_AGENT_ROLE", "supervisor");
 
-    for (id, linux_scope, receipt, accepted) in [
-        ("cas-a586", false, "platform=linux; command=findmnt /srv/storage; result=PASS", false),
-        ("cas-b586", true, "platform=macos; command=findmnt /srv/linux; result=PASS", false),
-        ("cas-c586", true, "platform=linux; command=findmnt /srv/storage; result=FAIL", false),
-        ("cas-2586", true, "platform=linux; command=findmnt /srv/storage; result=PASS", true),
+    for (id, linux_scope, note_type, receipt, accepted) in [
+        ("cas-a586", false, "platform_proof", "platform=linux; command=findmnt /srv/storage; result=PASS", false),
+        ("cas-b586", true, "platform_proof", "platform=macos; command=findmnt /srv/linux; result=PASS", false),
+        ("cas-c586", true, "platform_proof", "platform=linux; command=findmnt /srv/storage; result=FAIL", false),
+        ("cas-d586", true, "progress", "platform=linux; command=findmnt /srv/storage; result=PASS", false),
+        ("cas-2586", true, "platform_proof", "platform=linux; command=findmnt /srv/storage; result=PASS", true),
     ] {
         let mut task = assigned(id, TaskType::Task, "main");
         task.execution_note = Some("no-code".into());
@@ -1417,8 +1467,11 @@ async fn approved_host_only_close_validates_the_declared_linux_platform_gh2586()
         }
         f.put(&task);
         call(&f.supervisor, serde_json::json!({
-            "action": "notes", "id": id, "note_type": "platform_proof", "notes": receipt,
+            "action": "notes", "id": id, "note_type": note_type, "notes": receipt,
         })).await;
+        let mut rerendered = f.task(id);
+        rerendered.notes = rerendered.notes.replace("🧪 PLATFORM_PROOF", "🔬 proof");
+        f.put(&rerendered);
         let supervisor = "nocode-supervisor-session";
         let dispatch = cas_store::create_verification_dispatch_bound(
             &f.cas_dir(), id, supervisor, supervisor, &cas_types::VerificationProofBoundary::task(),
@@ -3168,6 +3221,16 @@ async fn pending_close_dispatch_suppresses_only_its_watchdog_relay_cas_31d9d() {
         open_task_store(&f.cas_dir()).unwrap().as_ref(), &f.task(&epic.id),
     ).unwrap().unwrap_or_else(|| panic!("{refused}"));
     assert_eq!(refusal.code, "phase_outcome_gate");
+    let journals = f.cas_dir().join("close-continuations");
+    std::fs::create_dir_all(&journals).unwrap();
+    std::fs::write(journals.join("late-31d9d.json"), serde_json::json!({
+        "id": "late-31d9d", "task_id": epic.id, "owner": null, "session": SESSION, "failed": true,
+        "note": format!("A close answered IN_PROGRESS before its handler finished. Result: refused: {refused}"),
+    }).to_string()).unwrap();
+    crate::mcp::tools::service::close_continuation::recover(&f.cas_dir());
+    assert!(f.task(&epic.id).notes.contains("CLOSE_OUTCOME: continuation=late-31d9d"));
+    assert!(crate::store::open_supervisor_queue_store(&f.cas_dir()).unwrap().list_pending(SESSION).unwrap().iter()
+        .all(|notice| !notice.payload.contains("close_continuation_failed")));
     let queue = crate::store::open_prompt_queue_store(&f.cas_dir()).unwrap();
     let sweep = |at| crate::ui::factory::daemon::runtime::progress_watchdog::sweep(&f.cas_dir(), SESSION, at);
     let relays = || queue.peek_all(100).unwrap().into_iter()
@@ -3186,6 +3249,71 @@ async fn pending_close_dispatch_suppresses_only_its_watchdog_relay_cas_31d9d() {
     let rows = relays();
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows.iter().filter(|row| row.prompt.contains(&task.id)).count(), 1);
+}
+
+#[tokio::test]
+async fn approved_blocked_no_code_update_guides_supervisor_close_gh1710() {
+    use cas_store::VerificationStore;
+    use cas_types::{Verification, VerificationDispatchState, VerificationProvenance};
+
+    let mut env = TestEnvGuard::temp_home();
+    let f = fixture(&mut env, "main");
+    let cas_dir = f.cas_dir();
+    let mut config = crate::config::Config::load(&cas_dir).unwrap();
+    config.set("verification.enabled", "true").unwrap();
+    config.save(&cas_dir).unwrap();
+    env.set("CAS_FACTORY_SUPERVISOR_CLI", "codex");
+    let id = "cas-bcf8";
+    let mut task = assigned(id, TaskType::Spike, "main");
+    task.execution_note = Some("no-code".into());
+    task.external_ref = Some(PROOF.into());
+    f.put(&task);
+    claim(&f, id);
+    let pending = call(&f.worker, serde_json::json!({
+        "action": "close", "id": id, "reason": "Investigation complete",
+    })).await;
+    let dispatch = cas_store::get_latest_verification_dispatch(&cas_dir, id)
+        .unwrap().unwrap_or_else(|| panic!("{pending}"));
+    assert_eq!(dispatch.state, VerificationDispatchState::Pending);
+    env.set("CAS_AGENT_ROLE", "supervisor");
+    let blocked = call(&f.supervisor, serde_json::json!({
+        "action": "update", "id": id, "status": "blocked", "reason": "Waiting for review",
+    })).await;
+    assert_eq!(f.task(id).status, TaskStatus::Blocked, "{blocked}");
+
+    let supervisor = "nocode-supervisor-session";
+    let mut verdict = Verification::approved("ver-1710".into(), id.into(), "Report reviewed".into());
+    verdict.provenance = VerificationProvenance::SupervisorDirect;
+    verdict.agent_id = Some(supervisor.into());
+    verdict.issuer_agent_id = verdict.agent_id.clone();
+    verdict.dispatch_id = Some(dispatch.id.clone());
+    cas_store::SqliteVerificationStore::open(&cas_dir).unwrap().add(&verdict).unwrap();
+    let conn = rusqlite::Connection::open(cas_dir.join("cas.db")).unwrap();
+    cas_store::resolve_verification_dispatch_with_conn(&conn, &dispatch.id, supervisor, None, true).unwrap();
+
+    let resume = serde_json::json!({
+        "action": "update", "id": id, "status": "in_progress", "state_patch": {"blocked_hold": null},
+    });
+    let mut rework = resume.clone();
+    rework["title"] = "Change reviewed scope".into();
+    let rework = f.supervisor.task(Parameters(serde_json::from_value(rework).unwrap()))
+        .await.expect_err("rework requires a fresh proof cycle");
+    assert!(crate::gates::codes_in(&rework.message).contains(&"G-29"));
+    assert!(rework.message.split_whitespace().any(|parameter| parameter == "action=reopen"));
+    assert_eq!(f.task(id).title, task.title);
+
+    let refusal = f.supervisor.task(Parameters(serde_json::from_value(resume).unwrap()))
+        .await.expect_err("approved proof still locks the status update");
+    assert!(crate::gates::codes_in(&refusal.message).contains(&"G-29"));
+    assert_eq!(f.task(id).status, TaskStatus::Blocked);
+    let request = refusal.message.split('`')
+        .filter_map(|span| span.split_once("task "))
+        .find_map(|(_, payload)| serde_json::from_str(payload).ok())
+        .unwrap_or_else(|| panic!("missing recovery payload: {refusal:?}"));
+    let closed = call(&f.supervisor, request).await;
+    assert_eq!(f.task(id).status, TaskStatus::Closed, "{closed}");
+    assert_eq!(cas_store::get_latest_verification_dispatch(&cas_dir, id).unwrap().unwrap().id, dispatch.id);
+    assert_eq!(cas_store::get_verification_dispatch(&cas_dir, &dispatch.id).unwrap().state, VerificationDispatchState::Resolved);
 }
 
 /// GH #1930: the real close dispatch's approved verdict must release the

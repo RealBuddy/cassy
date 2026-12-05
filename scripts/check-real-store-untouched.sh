@@ -125,7 +125,7 @@ if ! command -v sqlite3 >/dev/null 2>&1; then
     exit 1
 fi
 
-tmpdir="$(mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/check-real-store-untouched.XXXXXX")"
 trap 'rm -rf "${tmpdir}"' EXIT
 
 echo "Protecting ${#present_dbs[@]} real store(s):"

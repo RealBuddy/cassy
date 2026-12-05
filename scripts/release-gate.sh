@@ -38,6 +38,7 @@ gate_exit() {
 trap 'gate_exit "$?" "[C-37]"' EXIT
 
 
+gate_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
@@ -138,7 +139,7 @@ learn() {
         }
     done
     for path in "$failure_log_rel"; do
-        before="$(mktemp)"
+        before="$(mktemp "${TMPDIR:-/tmp}/release-gate.XXXXXX")"
         cp "$path" "$before"
         printf '%s\n' "$entry" >>"$path"
         printf '%s\n' "--- $path"
@@ -284,7 +285,6 @@ cd "$repo_root"
 
 # cas-fed5: portable host helpers (stat device, sha256sum, Cargo bin on PATH),
 # so the gate runs on stock macOS without GNU coreutils shims.
-gate_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/release-portable.sh
 source "$gate_script_dir/release-portable.sh"
 # shellcheck source=scripts/release-test-env.sh

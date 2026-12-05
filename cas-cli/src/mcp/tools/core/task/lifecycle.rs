@@ -1042,6 +1042,25 @@ fn peer_claim_refusal(task_id: &str, hold: &crate::cloud::peer_claims::PeerHold)
     )
 }
 
+fn needs_target_footer(needs_target: &[(Task, String)]) -> String {
+    const NAMED: usize = 10;
+    if needs_target.is_empty() {
+        return String::new();
+    }
+    let prefix = crate::mcp::tools::core::guidance::caller_prefix();
+    let mut footer = format!(
+        "\nNeeds a target ({})\nLand or refresh the lane, or retarget with `{prefix}task action=update id=<id> target_branch=<trunk>`.\n",
+        needs_target.len(),
+    );
+    for (task, why) in needs_target.iter().take(NAMED) {
+        footer.push_str(&format!("- [{}] P{} {} - {} ({why})\n", task.id, task.priority.0, task.task_type, task.title));
+    }
+    if needs_target.len() > NAMED {
+        footer.push_str(&format!("…and {} more\n", needs_target.len() - NAMED));
+    }
+    footer
+}
+
 /// cas-5f28: advisory when a peer on another machine works the same epic.
 fn shared_epic_note(epic_id: &str, hold: &crate::cloud::peer_claims::PeerHold) -> String {
     hold.shared_epic_note(epic_id, &crate::mcp::tools::core::guidance::caller_prefix())
@@ -2114,7 +2133,7 @@ impl CasCore {
         };
         let predicted = qa_impact::predicted(self, &task);
         if !task.notes.is_empty() { task.notes.push_str("\n\n"); }
-        task.notes.push_str(&predicted);
+        task.notes.push_str(&qa_impact::prediction_note(&predicted));
 
         // Associate the creation event and dependency metadata with the
         // current session for the durable task audit trail.
@@ -2204,6 +2223,7 @@ impl CasCore {
                 .unwrap_or_default()
             + default_target_warning.as_deref().unwrap_or_default()
             + &crate::task_assignment::test_policy_note(&task.acceptance_criteria)
+            + &crate::task_assignment::acceptance_proof_warning(&task.acceptance_criteria)
             + &issue_hint_note;
 
         if let Ok(search) = self.open_search_index() {
@@ -2506,7 +2526,7 @@ impl CasCore {
         }
         let task_store = self.open_task_store()?;
 
-        let mut tasks = super::list_ready_tasks(&self.cas_root, task_store.as_ref())
+        let (mut tasks, mut needs_target) = super::list_ready_tasks(&self.cas_root, task_store.as_ref())
             .map_err(|e| McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from(format!("Failed to list ready tasks: {e}")),
@@ -2524,6 +2544,7 @@ impl CasCore {
                 .map(|task| task.id)
                 .collect::<std::collections::HashSet<_>>();
             tasks.retain(|task| subtask_ids.contains(&task.id));
+            needs_target.retain(|(task, _)| subtask_ids.contains(&task.id));
         }
 
         for task in &mut tasks { crate::finding_triage::apply(&self.cas_root, task); }
@@ -2539,7 +2560,9 @@ impl CasCore {
         };
         if !req.include_foreign {
             tasks.retain(|task| project_scope.shows(task));
+            needs_target.retain(|(task, _)| project_scope.shows(task));
         }
+        let needs_target_footer = needs_target_footer(&needs_target);
 
         // Apply sorting. cas-06f9 (GH #104): unspecified means priority order
         // here, not creation order — this is the "what should I pick up next"
@@ -2558,6 +2581,7 @@ impl CasCore {
                 "No ready tasks"
             };
             let mut output = msg.to_string();
+            output.push_str(&needs_target_footer);
             if let Some(footer) = super::foreign_tasks_hidden_footer(hidden_foreign) {
                 output.push_str("\n");
                 output.push_str(&footer);
@@ -2590,6 +2614,7 @@ impl CasCore {
             ));
         }
         output.push_str(&crate::mcp::tools::truncated_list_footer(total, shown));
+        output.push_str(&needs_target_footer);
         if let Some(footer) = super::foreign_tasks_hidden_footer(hidden_foreign) {
             output.push_str("\n");
             output.push_str(&footer);
@@ -4165,7 +4190,11 @@ impl CasCore {
         // merge 818665b8ec, which added it here; 9abfce90a2 was green). It is saved and shown, but in a brief start
         // it is clipped with the other context instead of pushing the close
         // checks past the response budget.
-        let predicted_impact = format!("\n\n{}", qa_impact::predicted(self, &task));
+        let prediction = qa_impact::predicted(self, &task);
+        task_store.append_trusted_note(&task.id, &qa_impact::prediction_note(&prediction))
+            .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR,
+                format!("Task {} started, but saving its current QA impact failed: {error}", task.id)))?;
+        let predicted_impact = format!("\n\n{prediction}");
         let related_context = self
             .related_recall_excluding(
                 &task_recall_query(&task.title, &task.labels, &task.description),
@@ -4199,6 +4228,7 @@ impl CasCore {
         }
 
         let repair_brief = repair_review.as_deref().map(super::repeat_review::mismatch_brief).unwrap_or_default();
+        let acceptance_proof_warning = crate::task_assignment::acceptance_proof_warning(&task.acceptance_criteria);
         if brief {
             // Keep scope, resume state and recent evidence within 2000 bytes.
             // Complete fields remain available through show/notes full or pages.
@@ -4241,7 +4271,7 @@ impl CasCore {
             let durable_recall = self.related_recall_context(
                 &task_recall_query(&task.title, &task.labels, &task.description), Some(&task.id), false,
             ).unwrap_or_default();
-            let context = format!("{peer_notes}{repair_brief}{advisory}{predicted_impact}{durable_recall}{cited_issues}");
+            let context = format!("{peer_notes}{repair_brief}{acceptance_proof_warning}{advisory}{durable_recall}{cited_issues}");
             let context = cas_store::task_note_markers::neutralize_new_markers(&context, None);
             let read_saved = || task_store.get(&task.id).map_err(|error| {
                 Self::error(
@@ -4314,7 +4344,7 @@ impl CasCore {
             // Reserve peer ownership warnings before budgeting bulky guidance.
             // Remote assignees and peer holds must stay visible at task start.
             let prefix = format!(
-                "Started task: {} - {}\nDelivery mode: {}{}{}{}{repair_brief}",
+                "Started task: {} - {}\nDelivery mode: {}{}{}{}{repair_brief}{acceptance_proof_warning}",
                 task.id,
                 clipping.excerpt(&task.title, 60),
                 task.delivery_mode,
@@ -4349,7 +4379,7 @@ impl CasCore {
         };
 
         Ok(Self::success(format!(
-            "Started task: {} - {}\nDelivery mode: {}{}{}{repair_brief}{}{}{}{}{}{}{}{}{}{}{}",
+            "Started task: {} - {}\nDelivery mode: {}{}{}{repair_brief}{acceptance_proof_warning}{}{}{}{}{}{}{}{}{}{}{}",
             req.id,
             task.title,
             task.delivery_mode,
@@ -5019,6 +5049,57 @@ mod related_recall_response_tests {
         assert!(tasks.iter().any(|task| task.risk.is_empty()));
         assert!(tasks.iter().any(|task| task.risk == [cas_types::TaskRisk::BlastRadius]));
         assert!(tasks.iter().all(|task| crate::gates::codes_in(&task.notes).contains(&"G-129")));
+    }
+
+    #[tokio::test]
+    async fn task_mutations_warn_only_when_acceptance_proof_needs_a_later_stage() {
+        let mut env = TestEnvGuard::temp_home();
+        env.set("CAS_SESSION_ID", "acceptance-proof-timing-test");
+        let temp = TempDir::new().unwrap();
+        let core = CasCore::with_daemon(temp.path().to_path_buf(), None, None);
+        let store = core.open_task_store().unwrap();
+        let delayed = "Before merging, require a one-hour post-deploy measurement of p95 latency.";
+        let observable = "Collect p95 latency after deployment to staging. \
+                          Measure production latency after deployment as a follow-up.";
+        let assert_advisory = |result: CallToolResult, expected| {
+            assert_ne!(result.is_error, Some(true));
+            let response = text(result);
+            assert_eq!(
+                crate::gates::codes_in(&response).contains(&"N-108"),
+                expected,
+                "{response}"
+            );
+        };
+
+        for (title, initial, replacement, warns_on_create) in [
+            ("Measure checkout latency", delayed, observable, true),
+            ("Check search performance", observable, delayed, false),
+        ] {
+            let mut request = plain_task_request(title);
+            request.acceptance_criteria = Some(initial.into());
+            assert_advisory(
+                core.cas_task_create(Parameters(request)).await.unwrap(),
+                warns_on_create,
+            );
+            let id = store.list(None).unwrap().into_iter().find(|task| task.title == title).unwrap().id;
+
+            let request = serde_json::from_value(serde_json::json!({
+                "id": id, "acceptance_criteria": replacement,
+            })).unwrap();
+            assert_advisory(
+                core.cas_task_update(Parameters(request)).await.unwrap(),
+                !warns_on_create,
+            );
+            assert_advisory(
+                core.cas_task_start(Parameters(IdRequest { id: id.clone() })).await.unwrap(),
+                !warns_on_create,
+            );
+
+            let saved = store.get(&id).unwrap();
+            assert_eq!(saved.acceptance_criteria, replacement);
+            assert_eq!(saved.status, TaskStatus::InProgress);
+            assert_eq!(crate::gates::codes_in(&saved.notes).contains(&"N-108"), !warns_on_create);
+        }
     }
 
 

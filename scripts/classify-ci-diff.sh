@@ -19,7 +19,7 @@ head="$2"
 # empty diff and exit 0 — a fast-pass for an unknown change set (audit finding
 # 7, cas-b505). Failing here is fail-closed: the composite action treats a
 # nonzero classifier as rust-touched.
-if ! diff_list="$(git diff --name-only "$base" "$head")"; then
+if ! diff_list="$(git diff --name-only --no-renames "$base" "$head")"; then
     echo "classify-ci-diff: git diff failed for $base..$head; refusing to classify" >&2
     exit 1
 fi
@@ -46,7 +46,7 @@ for file in "${files[@]}"; do
     esac
 done
 if "$docs_only"; then
-    echo docs-only
+    python3 -B "$(dirname "${BASH_SOURCE[0]}")/ci_rust_inputs.py" "$head" <<<"$diff_list"
     exit 0
 fi
 

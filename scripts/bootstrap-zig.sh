@@ -67,8 +67,8 @@ fi
 mkdir -p "$INSTALL_DIR"
 
 # Download
-TEMP_DIR=$(mktemp -d)
-trap "rm -rf $TEMP_DIR" EXIT
+TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/bootstrap-zig.XXXXXX")
+trap 'rm -rf -- "$TEMP_DIR"' EXIT
 
 echo "Downloading $DOWNLOAD_URL..."
 curl --fail --location --retry 3 --retry-all-errors --progress-bar "$DOWNLOAD_URL" -o "$TEMP_DIR/zig.tar.xz"

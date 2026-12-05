@@ -367,6 +367,9 @@ pub const PROTECTED_OPERATOR_ENV: &[&str] = &[
     "BROWSERLESS_API_KEY",
 ];
 
+const WORKER_DATABASE_ENV: &[&str] = &["DATABASE_URL", "DIRECT_URL"];
+const WORKER_DATABASE_ENV_PREFIX: &str = "PG";
+
 // This metadata entry carries credential provenance through PtyConfig without
 // exposing a credential value or adding a public struct field. Pty::spawn
 // consumes it as launch metadata rather than passing it to the child process.
@@ -1033,7 +1036,8 @@ impl PtyConfig {
     }
 
     /// Remove protected operator credentials from a worker's inherited
-    /// environment while retaining explicit task-scoped grants.
+    /// environment while retaining explicit task-scoped grants. Database
+    /// connection variables have no grant and are always removed.
     ///
     /// CommandBuilder inherits the launching daemon's environment. The
     /// factory's explicit env entries are the auditable allowlist for
@@ -1072,6 +1076,21 @@ impl PtyConfig {
             }
             if !self.env_remove.iter().any(|candidate| candidate == key) {
                 self.env_remove.push((*key).to_string());
+            }
+        }
+        let database: std::collections::BTreeSet<String> = WORKER_DATABASE_ENV
+            .iter()
+            .map(|key| (*key).to_string())
+            .chain(
+                std::env::vars_os()
+                    .filter_map(|(key, _)| key.into_string().ok())
+                    .chain(self.env.iter().map(|(key, _)| key.clone()))
+                    .filter(|key| key.starts_with(WORKER_DATABASE_ENV_PREFIX)),
+            )
+            .collect();
+        for key in database {
+            if !self.env_remove.contains(&key) {
+                self.env_remove.push(key);
             }
         }
     }

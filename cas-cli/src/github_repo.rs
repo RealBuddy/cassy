@@ -123,7 +123,7 @@ fn resolve_slug_uncached(
                 "canonical GitHub repository lookup unavailable for origin {origin} (cannot start or capture gh)"
             ),
         })?;
-    if let Some(refusal) = crate::gh_budget::backoff_refusal(&output) {
+    if let Some(refusal) = crate::gh_budget::local_refusal(&output) {
         return Err(format!("canonical GitHub repository lookup for origin {origin}: {refusal}"));
     }
     if !output.status.success() {
@@ -329,7 +329,7 @@ pub(crate) fn merge_queue_enabled(
     ]);
     let output = run_command(&mut command, Deadline::after(timeout), timeout)
         .map_err(|_| "merge queue lookup unavailable or timed out".to_string())?;
-    if let Some(refusal) = crate::gh_budget::backoff_refusal(&output) {
+    if let Some(refusal) = crate::gh_budget::local_refusal(&output) {
         return Err(format!("merge queue lookup: {refusal}"));
     }
     if !output.status.success() {

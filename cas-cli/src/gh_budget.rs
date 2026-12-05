@@ -22,6 +22,11 @@ const STAMP: &str = "gh-backoff";
 const CAUSE: &str = "gh-backoff.cause";
 const LOG_PREFIX: &str = "gh-calls-";
 const LOG_RETENTION_DAYS: i64 = 7;
+const BACKGROUND_CALL_INTERVAL_SECS: u64 = 3;
+const BACKGROUND_BURST: u64 = 30;
+const BACKGROUND_NEXT: &str = "gh-background.next";
+const BACKGROUND_REFUSAL: &str = "GitHub background polling budget";
+const TEMPFAIL_EXIT: i32 = 75;
 
 /// The machine's `~/.cas`: the token, and so the limit, is per user.
 fn cas_home() -> Option<PathBuf> {
@@ -29,7 +34,56 @@ fn cas_home() -> Option<PathBuf> {
 }
 
 fn now_secs() -> u64 {
+    #[cfg(test)]
+    if let Some(now) = std::env::var("CAS_TEST_GH_BUDGET_NOW").ok().and_then(|value| value.parse().ok()) {
+        return now;
+    }
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+thread_local! {
+    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Held by a standing poll (the CI watch, the history sync, a merge alert's
+/// CI read): the `gh` calls this thread makes while it lives are background.
+/// Every other call is priority (merge admission, release, bug filing).
+#[must_use]
+pub(crate) struct Background(bool);
+
+pub(crate) fn background() -> Background {
+    Background(BACKGROUND.with(|flag| flag.replace(true)))
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        BACKGROUND.with(|flag| flag.set(self.0));
+    }
+}
+
+fn reserve_background_call() -> anyhow::Result<bool> {
+    let home = cas_home().ok_or_else(|| anyhow::anyhow!("Cassy home is unavailable"))?;
+    std::fs::create_dir_all(&home)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("gh-background.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+
+    let now = now_secs();
+    let path = home.join(BACKGROUND_NEXT);
+    let next: u64 = match std::fs::read_to_string(&path) {
+        Ok(value) => value.parse()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => now,
+        Err(error) => return Err(error.into()),
+    };
+    let reserved_until = next.max(now).saturating_add(BACKGROUND_CALL_INTERVAL_SECS);
+    if reserved_until - now > BACKGROUND_BURST * BACKGROUND_CALL_INTERVAL_SECS {
+        return Ok(false);
+    }
+    crate::cli::integrate::fs::atomic_write(&path, &reserved_until.to_string())?;
+    Ok(true)
 }
 
 /// One `gh` invocation being measured.
@@ -37,6 +91,7 @@ pub(crate) struct GhCall {
     caller: String,
     class: String,
     started: Instant,
+    background: bool,
 }
 
 impl GhCall {
@@ -58,18 +113,31 @@ impl GhCall {
             caller: format!("{file}:{}", caller.line()),
             class: endpoint_class(&command.get_args().collect::<Vec<_>>()),
             started: Instant::now(),
+            background: BACKGROUND.with(std::cell::Cell::get),
         })
     }
 
-    /// The failure a caller gets while the shared backoff holds; GitHub is
-    /// not called. Reads that cost nothing (`rate_limit`, `auth`) still run.
-    pub(crate) fn backoff_output(&self) -> Option<Output> {
+    pub(crate) fn refused_output(&self) -> Option<Output> {
         if self.class == "api rate_limit" || self.class.starts_with("auth ") {
             return None;
         }
-        let remaining = backoff_remaining()?;
-        record_line(&self.caller, &self.class, 0, "backoff");
-        Some(failed_output(refusal(remaining)))
+        let (outcome, message) = if let Some(remaining) = backoff_remaining() {
+            ("backoff", refusal(remaining))
+        } else if self.background {
+            let reason = match reserve_background_call() {
+                Ok(true) => return None,
+                Ok(false) => "exhausted",
+                Err(_) => "unavailable",
+            };
+            (
+                "throttled",
+                format!("{BACKGROUND_REFUSAL} {reason}. Cassy retries on the next poll."),
+            )
+        } else {
+            return None;
+        };
+        record_line(&self.caller, &self.class, 0, outcome);
+        Some(failed_output(message))
     }
 
     pub(crate) fn finish<E>(self, result: &Result<Output, E>) {
@@ -77,8 +145,6 @@ impl GhCall {
         let outcome = match result {
             Ok(output) if output.status.success() => "ok".to_string(),
             Ok(output) => {
-                // Only a call that reached GitHub arrives here; a held call
-                // returns from `backoff_output` and never arms (cas-86d6).
                 if let Some(limit) = rate_limit_kind(output) {
                     arm(BACKOFF, Some((limit, &self.class, &self.caller)));
                     "rate-limited".to_string()
@@ -102,9 +168,6 @@ pub(crate) fn output(command: &mut Command, timeout: Duration) -> std::io::Resul
         BoundedCommandError::Io => std::io::Error::new(std::io::ErrorKind::NotFound, "gh could not start"),
     })
 }
-
-/// Exit code of a call held by the backoff (EX_TEMPFAIL): never sent.
-pub(crate) const BACKOFF_EXIT: i32 = 75;
 
 fn refusal(remaining: Duration) -> String {
     let origin = backoff_cause().map_or_else(
@@ -152,25 +215,23 @@ pub(crate) struct Cause {
     pub armed_at: u64,
 }
 
-/// The backoff refusal for a failed `gh` output, so callers that hide
-/// GitHub's stderr can still say why nothing was sent.
-pub(crate) fn backoff_refusal(output: &Output) -> Option<String> {
-    (output.status.code() == Some(BACKOFF_EXIT))
+pub(crate) fn local_refusal(output: &Output) -> Option<String> {
+    (output.status.code() == Some(TEMPFAIL_EXIT))
         .then(|| String::from_utf8_lossy(&output.stderr).trim().to_string())
-        .filter(|text| text.starts_with("GitHub rate-limit backoff"))
+        .filter(|text| text.starts_with("GitHub rate-limit backoff") || text.starts_with(BACKGROUND_REFUSAL))
 }
 
 #[cfg(unix)]
 fn failed_output(stderr: String) -> Output {
     use std::os::unix::process::ExitStatusExt;
-    let status = std::process::ExitStatus::from_raw(BACKOFF_EXIT << 8);
+    let status = std::process::ExitStatus::from_raw(TEMPFAIL_EXIT << 8);
     Output { status, stdout: Vec::new(), stderr: stderr.into_bytes() }
 }
 
 #[cfg(not(unix))]
 fn failed_output(stderr: String) -> Output {
     use std::os::windows::process::ExitStatusExt;
-    let status = std::process::ExitStatus::from_raw(BACKOFF_EXIT as u32);
+    let status = std::process::ExitStatus::from_raw(TEMPFAIL_EXIT as u32);
     Output { status, stdout: Vec::new(), stderr: stderr.into_bytes() }
 }
 
@@ -213,7 +274,7 @@ pub(crate) fn shared_read<E>(
 
 /// [`shared_read`] where the cached answer decides how long it stays fresh
 /// (cas-0bc1): `ttl_for` sees the bytes and returns their lifetime, so a
-/// commit's unfinished checks can be re-read in a minute and its finished
+/// commit's unfinished checks can be re-read in three minutes and its finished
 /// ones in ten.
 pub(crate) fn shared_read_by<E>(
     key: &str,
@@ -268,10 +329,11 @@ pub(crate) fn invalidate(key: &str) {
     }
 }
 
-/// How long a commit's check-runs answer is shared (cas-0bc1): a minute while
-/// any check is unfinished, ten once all have completed. A finished commit's
-/// checks change only by a rerun or a new attempt, which the CI watch sees in
-/// the run list and answers with [`invalidate`]; the ten minutes bound a miss.
+/// How long a commit's check-runs answer is shared (cas-0bc1, cas-ce88): three
+/// minutes while any check is unfinished, ten once all have completed. The CI
+/// watch reads the run list every poll and answers any change in a commit's
+/// runs, a finish included, with [`invalidate`]; the lifetimes only bound a
+/// change it cannot see. Each pending commit costs about 20 reads an hour.
 pub(crate) fn check_runs_ttl(bytes: &[u8]) -> Duration {
     let finished = serde_json::from_slice::<serde_json::Value>(bytes)
         .ok()
@@ -280,7 +342,7 @@ pub(crate) fn check_runs_ttl(bytes: &[u8]) -> Duration {
             !runs.is_empty()
                 && runs.iter().all(|run| run.get("status").and_then(|status| status.as_str()) == Some("completed"))
         });
-    Duration::from_secs(if finished { 600 } else { 60 })
+    Duration::from_secs(if finished { 600 } else { 180 })
 }
 
 /// A shared answer's lifetime less up to a tenth, by a fixed share of its key
@@ -385,7 +447,7 @@ pub(crate) fn backoff_remaining() -> Option<Duration> {
 pub(crate) fn backoff_cause() -> Option<Cause> {
     let until = read_stamp().filter(|until| *until > now_secs())?;
     let text = std::fs::read_to_string(cas_home()?.join(CAUSE)).ok()?;
-    let mut fields = text.trim_end().splitn(5, '\t');
+    let mut fields = text.trim_end().split('\t');
     let (cause_until, armed_at, limit, class, caller) =
         (fields.next()?, fields.next()?, fields.next()?, fields.next()?, fields.next()?);
     let limit = [Limit::Core, Limit::GraphQl, Limit::Secondary].into_iter().find(|l| l.name() == limit)?;
@@ -481,7 +543,7 @@ pub(crate) fn usage(window: Duration, top: usize) -> Usage {
             if at.parse::<i64>().map_or(true, |at| at < since) {
                 continue;
             }
-            if *outcome == "backoff" {
+            if matches!(*outcome, "backoff" | "throttled") {
                 refused += 1;
                 continue;
             }
@@ -506,7 +568,7 @@ pub(crate) fn doctor_summary() -> (bool, String) {
     let usage = usage(Duration::from_secs(3600), 5);
     let backoff = backoff_remaining();
     let mut message = format!(
-        "last hour on this machine: {} gh calls ({} GraphQL), {} held by backoff",
+        "last hour on this machine: {} gh calls ({} GraphQL), {} deferred locally",
         usage.total, usage.graphql, usage.refused
     );
     if let Some(remaining) = backoff {
@@ -557,7 +619,7 @@ pub(crate) fn ci_watch_dry_run(cas_dir: &Path, session: &str, minutes: u64) -> a
     let usage = usage(started.elapsed() + Duration::from_secs(1), 10);
     let hours = started.elapsed().as_secs_f64() / 3600.0;
     let mut report = format!(
-        "{polls} polls over {:.1} min, {} branches watched: {} gh calls ({:.0}/h), {} GraphQL ({:.0}/h), {} held by backoff",
+        "{polls} polls over {:.1} min, {} branches watched: {} gh calls ({:.0}/h), {} GraphQL ({:.0}/h), {} deferred locally",
         started.elapsed().as_secs_f64() / 60.0,
         watched.len(),
         usage.total,

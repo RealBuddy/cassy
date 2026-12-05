@@ -906,6 +906,9 @@ pub fn operator_only_cas_invocation(args: &[String]) -> Option<&'static str> {
         Commands::Task(crate::cli::task_cmd::TaskCommands::RecoveryDecision { .. }) => {
             Some("Authorizing recovery of contained historical deliveries (`cas task recovery-decision`)")
         }
+        Commands::Task(crate::cli::task_cmd::TaskCommands::QaWalk { .. }) => {
+            Some("Setting an epic's QA walk cadence (`cas task qa-walk`)")
+        }
         _ => None,
     }
 }
@@ -1259,6 +1262,7 @@ mod tests {
             "factory hold lift --reason approved",
             "qa outcome-override cas-phase --reason accepted",
             "task recovery-decision --scope cas-ep1c --note contained",
+            "task qa-walk cas-ep1c final_only",
         ] {
             assert!(
                 operator_only_cas_invocation(&words(line)).is_some(),

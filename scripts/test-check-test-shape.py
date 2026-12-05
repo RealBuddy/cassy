@@ -245,6 +245,27 @@ fn cli_round_trip() {
                     self.assertEqual(bool(shape.message_assertions(code, 'tests/test_entry.py', changed)), rejected)
                     self.assertEqual(bool(shape.lint_text_pins(code, 'tests/test_entry.py', changed_lines=changed)), rejected)
 
+    def test_javascript_caller_payload_requires_a_shared_value_gh_1679(self):
+        cases = [
+            ('const cachedPayload = "cached source";', 'cachedPayload',
+             'expect(detail(0).textContent).toContain(cachedPayload);', []),
+            ('', '"cached source"', 'expect(error.message).toBe("cached source");',
+             [(5, 'TEST_ASSERTION_PROSE')]),
+            ('', '"cached source"', 'expect(error.message).toStrictEqual("cached source");',
+             [(5, 'TEST_ASSERTION_PROSE')]),
+            ('', '"cached source"', 'expect(detail(0).textContent).toContain("cached source");',
+             [(5, 'TEST_ASSERTION_PROSE')]),
+        ]
+        for declaration, payload, check, expected in cases:
+            code = f'''it("keeps cached success offline", () => {{
+    const picture = new WorkPicture({{}});
+    {declaration}
+    picture.detail("m", "s", {{ event_id: "cached", detail: {payload} }});
+    {check}
+}});'''
+            with self.subTest(check=check):
+                self.assertEqual(shape.message_assertions(code, 'work-picture.test.ts'), expected)
+
     def hits(self, code, path='src/lib.rs'):
         return shape.lint(code, path)
 

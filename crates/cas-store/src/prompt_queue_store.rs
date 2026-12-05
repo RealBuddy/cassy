@@ -2893,6 +2893,12 @@ pub trait PromptQueueStore: Send + Sync {
     /// `prompt` is the original button label, not the rendered acknowledgement.
     fn verified_operator_replies_to(&self, ask_id: i64) -> Result<Vec<QueuedPrompt>>;
 
+    /// The operator's own words in one queued row. A row bound to an ask by the
+    /// daemon keeps them in the structured `reply_text`; its `prompt` carries a
+    /// rendered acknowledgement prefix. Any other row's words are its `prompt`.
+    /// The caller still owns operator/device verification.
+    fn operator_message_words(&self, id: i64) -> Result<Option<String>>;
+
     /// Queue one Commander message with its hub-authenticated operator stamp
     /// (cas-e8df). The origin is derived from the stamp — `PairedDevice` when
     /// verified, `Unattributed` otherwise — never from `source` or the
@@ -3020,6 +3026,18 @@ pub trait PromptQueueStore: Send + Sync {
     /// Unknown adapters keep the alarm eligible.
     fn recipient_action_satisfies_alarm(&self, _prompt_id: i64) -> Result<bool> {
         Ok(false)
+    }
+
+    /// The newest request `requester` handed to any of `recipient` names in
+    /// this session that still awaits a response: what an unlinked answer
+    /// from that recipient answers. Unknown adapters answer nothing.
+    fn latest_open_request(
+        &self,
+        _factory_session: &str,
+        _requester: &str,
+        _recipient: &[&str],
+    ) -> Result<Option<i64>> {
+        Ok(None)
     }
 
     /// Find direct messages that are still unread past their priority threshold.
@@ -6112,6 +6130,8 @@ fn recipient_action_satisfies_alarm_on_conn(conn: &Connection, prompt_id: i64) -
                            AND outbound.target = q.source
                            AND json_extract(CASE WHEN json_valid(outbound.attribution_json)
                                THEN outbound.attribution_json ELSE '{{}}' END, '$.message_kind') = 'answer'
+                           AND json_extract(CASE WHEN json_valid(outbound.attribution_json)
+                               THEN outbound.attribution_json ELSE '{{}}' END, '$.in_reply_to') = q.id
                            AND julianday(outbound.created_at) > julianday(q.transport_delivered_at))))))",
             evidence.join(" OR ")
         );
@@ -7549,6 +7569,37 @@ impl PromptQueueStore for SqlitePromptQueueStore {
     fn recipient_action_satisfies_alarm(&self, prompt_id: i64) -> Result<bool> {
         let conn = crate::shared_db::lock_connection(&self.conn)?;
         recipient_action_satisfies_alarm_on_conn(&conn, prompt_id)
+    }
+
+    fn latest_open_request(
+        &self,
+        factory_session: &str,
+        requester: &str,
+        recipient: &[&str],
+    ) -> Result<Option<i64>> {
+        let conn = crate::shared_db::lock_connection(&self.conn)?;
+        let ids = conn
+            .prepare(
+                "SELECT id FROM prompt_queue
+                 WHERE factory_session = ?1 AND source = ?2
+                   AND target IN (SELECT value FROM json_each(?3))
+                   AND transport_delivered_at IS NOT NULL AND acked_at IS NULL
+                   AND COALESCE(highest_stage, 'enqueued') NOT IN ('confirmed', 'dropped', 'suppressed', 'abandoned')
+                 ORDER BY id DESC",
+            )?
+            .query_map(
+                params![factory_session, requester, serde_json::to_string(recipient)?],
+                |row| row.get::<_, i64>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in ids {
+            if alarm_needs_response_on_conn(&conn, id)?
+                && !recipient_action_satisfies_alarm_on_conn(&conn, id)?
+            {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     fn delivery_stalled_candidates(
@@ -10110,6 +10161,25 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         )?;
         let rows = stmt.query_map(params![ask_id], Self::prompt_from_row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    fn operator_message_words(&self, id: i64) -> Result<Option<String>> {
+        let conn = crate::shared_db::lock_connection(&self.conn)?;
+        let Some((prompt, attribution)) = conn
+            .query_row(
+                "SELECT prompt, attribution_json FROM prompt_queue WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let bound = attribution
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .filter(|value| value["in_reply_to"].is_i64())
+            .and_then(|value| value["reply_text"].as_str().map(str::to_owned));
+        Ok(Some(bound.unwrap_or(prompt)))
     }
 
     fn latest_verified_operator_message(

@@ -43,8 +43,8 @@ if ! "$objdump" -f -- "$artifact" 2>/dev/null | grep -qF 'architecture: i386:x86
   exit 2
 fi
 
-disassembly="$(mktemp)"
-offenders="$(mktemp)"
+disassembly="$(mktemp "${TMPDIR:-/tmp}/check-portable-x86_64-isa.XXXXXX")"
+offenders="$(mktemp "${TMPDIR:-/tmp}/check-portable-x86_64-isa.XXXXXX")"
 trap 'rm -f "$disassembly" "$offenders"' EXIT
 
 if ! LC_ALL=C "$objdump" -d --insn-width=15 -- "$artifact" >"$disassembly"; then

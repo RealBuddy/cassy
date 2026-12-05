@@ -316,7 +316,11 @@ impl CasService {
         })?;
 
         let has_delay = req.remind_delay_secs.is_some();
-        let has_event = req.remind_event.is_some();
+        let event_type = req.remind_event.as_deref().map(|event| match event {
+            "task_closed" => "task_completed",
+            event => event,
+        });
+        let has_event = event_type.is_some();
 
         if has_delay == has_event {
             return Err(Self::error(
@@ -354,7 +358,7 @@ impl CasService {
 
         let ttl_secs = req
             .remind_ttl_secs
-            .unwrap_or_else(|| default_reminder_ttl_secs(req.remind_event.as_deref(), req.remind_filter.as_deref()));
+            .unwrap_or_else(|| default_reminder_ttl_secs(event_type, req.remind_filter.as_deref()));
         if ttl_secs < 0 {
             return Err(Self::error(
                 ErrorCode::INVALID_PARAMS,
@@ -496,7 +500,7 @@ impl CasService {
                 "Reminder #{id} set (time-based, fires in {time_desc}{target_desc}{task_desc}{scope_desc})\nMessage: {message}"
             )))
         } else {
-            let event_type = req.remind_event.unwrap();
+            let event_type = event_type.unwrap();
 
             // Director events plus persisted split decisions and external conditions.
             let valid_events = [
@@ -512,7 +516,7 @@ impl CasService {
                 EXTERNAL_TAG_EXISTS_EVENT,
                 EXTERNAL_CI_COMPLETED_EVENT,
             ];
-            if !valid_events.contains(&event_type.as_str()) {
+            if !valid_events.contains(&event_type) {
                 return Err(Self::error(
                     ErrorCode::INVALID_PARAMS,
                     format!(
@@ -542,7 +546,7 @@ impl CasService {
             };
 
             if let Err(error) = validate_external_reminder(
-                &event_type,
+                event_type,
                 filter.as_ref(),
                 cross_session,
                 ttl_secs,
@@ -558,7 +562,7 @@ impl CasService {
                     "epic_split_decided requires remind_filter={\"split_id\":\"<split>\"}"));
             }
             if let Some(filter) = filter.as_mut() {
-                normalize_external_filter(&event_type, filter);
+                normalize_external_filter(event_type, filter);
             }
             if event_type == EXTERNAL_CI_COMPLETED_EVENT
                 && let Some(filter) = filter.as_mut()
@@ -604,7 +608,7 @@ impl CasService {
                     &message,
                     ReminderTriggerType::Event,
                     None,
-                    Some(&event_type),
+                    Some(event_type),
                     filter.as_ref(),
                     ttl_secs,
                     session_id.as_deref(),

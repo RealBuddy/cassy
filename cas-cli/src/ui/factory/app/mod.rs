@@ -1963,7 +1963,9 @@ impl FactoryApp {
                     ) { continue; }
                     if matches!(ready.ci, "failure" | "unknown") {
                         let prefix = self.supervisor_cli.backend().capabilities().tool_prefix;
-                        let decision = if ready.ci == "unknown" {
+                        let decision = if ready.lookup_throttled() {
+                            "CI lookup throttled for 10 minutes; CI was not read, so it is not known to be missing. Supervisor decision needed: wait for the GitHub backoff to clear and let Cassy read again, or confirm CI on GitHub before merging."
+                        } else if ready.ci == "unknown" {
                             "CI unknown for 10 minutes. Supervisor decision needed: inspect the missing workflow or unavailable CI service and confirm appropriate validation before merging."
                         } else {
                             "CI failed. Supervisor decision needed: rerun CI if infrastructure failed, or request repair if the delivery failed."
@@ -2114,7 +2116,7 @@ impl FactoryApp {
         // cas-223f: the git, CI and task-store evidence arrived with the
         // snapshot; this only looks it up.
         let evidence = delivery_evidence::combine(&self.parked_facts, &self.git_evidence);
-        let actionable = if self.session_progress.open_operator_ask {
+        let actionable = if self.session_progress.awaiting_operator {
             None
         } else {
             self.supervisor_actionable_from_evidence(
@@ -2182,7 +2184,7 @@ impl FactoryApp {
         else {
             return false;
         };
-        if self.factory_session.is_none() || session_progress.open_operator_ask
+        if self.factory_session.is_none() || session_progress.awaiting_operator
             || *actionable_idle_secs < self.supervisor_stall_after_secs.max(60) {
             return false;
         }
@@ -4034,7 +4036,9 @@ pub(crate) struct SessionProgressRead {
     )>,
     /// The worker hold set; `None` when the metadata is unavailable.
     pub(crate) held_workers: Option<HashSet<String>>,
-    pub(crate) open_operator_ask: bool,
+    /// The operator holds the next move: an open operator ask, or the
+    /// session is on operator-requested standby (cas-bff7). No stall wakes.
+    pub(crate) awaiting_operator: bool,
     /// The focused epic, when its notes already carry a passing
     /// `ASSEMBLY_PROOF` (GH #2825): its integration gate has run, so "assemble
     /// the epic" is no next step however long its close stays held.
@@ -4052,7 +4056,7 @@ pub(crate) fn session_progress_named(session: &str) -> SessionProgressRead {
     SessionProgressRead {
         progress: Some((metadata.last_supervisor_mcp_call_at, metadata.supervisor_stall)),
         held_workers: Some(metadata.held_workers.into_iter().collect()),
-        open_operator_ask: false,
+        awaiting_operator: false,
         assembled_epic: None,
     }
 }
@@ -4073,14 +4077,17 @@ fn stall_session_progress_named(
             crate::mcp::tools::core::task::lifecycle::close_ops::assembly_proof_line(&epic.notes).is_some()
         })
         .map(|epic| epic.id);
-    progress.open_operator_ask = crate::store::open_prompt_queue_store(cas_dir)
-        .ok()
-        .and_then(|queue| queue.conversation_open_attention(session, "*").ok())
-        .map(|rows| rows.into_iter().any(|row| {
-            row.kind.as_deref() == Some("ask") || (row.kind.is_none()
-                && serde_json::from_str::<serde_json::Value>(&row.prompt).is_ok_and(|body| body["kind"] == "ask"))
-        }))
-        .unwrap_or(true);
+    // cas-bff7: standby wakes the pane for lifecycle rows, and a stall relay
+    // is one, so the stall check itself must stand down.
+    progress.awaiting_operator = crate::factory_standby::active(cas_dir, session)
+        || crate::store::open_prompt_queue_store(cas_dir)
+            .ok()
+            .and_then(|queue| queue.conversation_open_attention(session, "*").ok())
+            .map(|rows| rows.into_iter().any(|row| {
+                row.kind.as_deref() == Some("ask") || (row.kind.is_none()
+                    && serde_json::from_str::<serde_json::Value>(&row.prompt).is_ok_and(|body| body["kind"] == "ask"))
+            }))
+            .unwrap_or(true);
     progress
 }
 
@@ -6096,6 +6103,78 @@ mod tests {
         assert_eq!(refresh(&mut app), vec![SupervisorActionableState::AssembleGatePipeline {
             epic_id: epic.id,
         }]);
+    }
+
+    /// cas-bff7: Dec 4 a supervisor with no workers, no work of its own and
+    /// only a ready backlog was told it had stalled every ten minutes while it
+    /// waited on the operator's answer and stop. Ready work still wakes a
+    /// supervisor alone in its factory (cas-47d4), but not while the operator
+    /// holds the next move.
+    #[test]
+    fn idle_factory_wake_waits_for_the_operator_cas_bff7() {
+        use cas_store::TaskStore;
+        use crate::ui::factory::director::{DirectorStores, SupervisorActionableState, SupervisorStallTracker};
+
+        let mut env = TestEnvGuard::temp_home();
+        let session = "dec4-idle";
+        env.set("CAS_FACTORY_SESSION", session);
+        let project = tempfile::tempdir().unwrap();
+        let cas = crate::store::init_cas_dir(project.path()).unwrap();
+        let stores = DirectorStores::open(&cas).unwrap();
+        let last_call = chrono::Utc::now() - chrono::Duration::minutes(30);
+        let mut metadata =
+            crate::ui::factory::session::create_metadata(session, 1, "supervisor", &[], None, None, None);
+        metadata.last_supervisor_mcp_call_at = Some(last_call);
+        metadata.supervisor_stall = SupervisorStallTracker {
+            actionable_idle_secs: 600,
+            last_supervisor_activity_at: Some(last_call),
+            ..Default::default()
+        };
+        let path = crate::ui::factory::session::metadata_path(session);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string(&metadata).unwrap()).unwrap();
+        stores.task_store.add(&Task::new("cas-backlog".into(), "Ready backlog".into())).unwrap();
+
+        let mut app = super::FactoryApp::for_test();
+        app.cas_dir = cas.clone();
+        app.factory_session = Some(session.into());
+        app.supervisor_name = "supervisor".into();
+        app.supervisor_stall_after_secs = 600;
+        app.director_data.git_loaded = true;
+        app.last_git_refresh = std::time::Instant::now();
+        let stalls = |app: &mut super::FactoryApp| {
+            app.last_db_fingerprint = None;
+            app.supervisor_stall_tracker = None;
+            let load = app.director_refresh_request().read(Some(&stores));
+            app.apply_director_refresh(load).unwrap().into_iter().filter_map(|event| match event {
+                DirectorEvent::SupervisorStalled { next_step, .. } => Some(next_step),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+
+        // The operator's stop, recorded as standby.
+        crate::factory_standby::enter(&cas, &crate::factory_standby::Standby {
+            session: session.into(), since: chrono::Utc::now(), handoff: None, workers: Vec::new(),
+        }).unwrap();
+        assert!(stalls(&mut app).is_empty());
+        crate::factory_standby::clear(&cas, session).unwrap();
+
+        // The question to the operator, still open.
+        let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
+        let ask = queue.record_operator_turn(&cas_store::OperatorTurn {
+            source: "supervisor", target: "operator", prompt: r#"{"kind":"ask","message":"Staff the backlog?"}"#,
+            factory_session: Some(session),
+            metadata: cas_store::OperatorTurnMetadata {
+                kind: Some("ask"), origin: Some(&cas_store::QueueOrigin::Daemon), ..Default::default()
+            },
+        }).unwrap().id();
+        assert!(stalls(&mut app).is_empty());
+
+        // Answered, with neither left, the same factory wakes.
+        queue.record_terminal_operator_turn(session, &format!(
+            "[CAS reply: explicitly acknowledges notification_id={ask}]\nStaff it",
+        )).unwrap();
+        assert_eq!(stalls(&mut app), vec![SupervisorActionableState::IdleFactoryReadyWork]);
     }
 
     #[test]

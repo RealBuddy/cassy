@@ -144,7 +144,10 @@ impl DirectorRefreshRequest {
                 self.git_due,
                 stores,
                 project_id,
-            ))
+            ).map(|mut data| {
+                crate::pinned_lane::gate_unstaffable(&self.cas_dir, &mut data);
+                data
+            }))
         } else if self.git_due {
             DirectorLoad::GitOnly(DirectorData::load_git_changes_with_stores(
                 &self.cas_dir,
@@ -380,7 +383,11 @@ impl DeliveryRequest {
             false,
             stores,
             self.project_id.as_deref(),
-        );
+        )
+        .map(|mut data| {
+            crate::pinned_lane::gate_unstaffable(&self.cas_dir, &mut data);
+            data
+        });
         let blocks_deps = stores
             .and_then(|stores| {
                 cas_store::TaskStore::list_dependencies(

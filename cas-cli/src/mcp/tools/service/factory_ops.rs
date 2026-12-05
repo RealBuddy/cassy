@@ -3342,6 +3342,7 @@ impl CasService {
 
         // Refuse locally knowable provision failures before provider probes,
         // brief/delivery-mode writes or the success-shaped enqueue receipt.
+        let mut retarget_notice = None;
         if isolate
             && let Ok(repo) = crate::worktree::GitOperations::detect_repo_root(&self.inner.cas_root)
         {
@@ -3349,7 +3350,7 @@ impl CasService {
                 .and_then(crate::ui::factory::preferred_epic_id_from_session_metadata_named)
                 .and_then(|id| task_store.get(&id).ok())
                 .and_then(|epic| epic.branch);
-            crate::ui::factory::preflight_spawn_base(
+            retarget_notice = crate::ui::factory::preflight_spawn_base(
                 &self.inner.cas_root,
                 &repo,
                 req.task_id.as_deref(),
@@ -3631,6 +3632,11 @@ impl CasService {
         let config_dir_notice = (!config_dir_warnings.is_empty())
             .then(|| format!("\nWarning: {}", config_dir_warnings.join("\nWarning: ")))
             .unwrap_or_default();
+        let connector_notices =
+            cas_mux::worker_resources::claude_connector_notices(&self.inner.cas_root, &specs);
+        let connector_notice = (!connector_notices.is_empty())
+            .then(|| format!("\nWarning: {}", connector_notices.join("\n")))
+            .unwrap_or_default();
         // Stamp the resolved lane on every spec after all recipe mutation, so
         // the queue row, launch env, agent metadata and turn spend agree.
         let slot_lanes = spawn_slot_lanes(
@@ -3810,7 +3816,7 @@ impl CasService {
                     format!("Failed to queue spawn request: {e}"),
                 )
             })?;
-        super::mutation_receipt::spawn_queued(request_id);
+        super::mutation_receipt::spawn_queued(request_id, &connector_notice);
 
         // cas-ea9c (GH #1005): prefetch the issues the pre-assigned task
         // cites while the worker boots. The supervisor holds the GitHub
@@ -3832,6 +3838,9 @@ impl CasService {
             .unwrap_or_default();
         // cas-0078: peer findings, measured before the queue row existed.
         task_id_note.push_str(&peer_notice);
+        if let Some(notice) = retarget_notice {
+            task_id_note.push_str(&format!("\n{notice}"));
+        }
         if let Some(warning) = preassigned_task.as_ref().and_then(|task| {
             use crate::mcp::tools::core::task::repo_context;
             let epic = task_store.get_parent_epic(&task.id).ok().flatten();
@@ -3925,11 +3934,11 @@ impl CasService {
 
         let msg = if worker_names.is_empty() {
             format!(
-                "Queued spawn request for {count} worker(s) (request ID: {request_id})\nWorker spec: {spec_summary}{account_selection_notice}{account_links_notice}{lane_notice}{default_sources_notice}{spec_warning}{codex_fallback_notice}{config_dir_notice}{isolation_warning}{shared_clone_notice}{delivery_mode_notice}{task_id_note}{brief_delivery_note}{triage_notice}{build_check_notice}{build_guard_notice}{throttle_notice}{liveness_note}{release_notice}{related_context}"
+                "Queued spawn request for {count} worker(s) (request ID: {request_id})\nWorker spec: {spec_summary}{account_selection_notice}{account_links_notice}{lane_notice}{default_sources_notice}{spec_warning}{codex_fallback_notice}{config_dir_notice}{connector_notice}{isolation_warning}{shared_clone_notice}{delivery_mode_notice}{task_id_note}{brief_delivery_note}{triage_notice}{build_check_notice}{build_guard_notice}{throttle_notice}{liveness_note}{release_notice}{related_context}"
             )
         } else {
             format!(
-                "Queued spawn request for worker(s): {} (request ID: {})\nWorker spec: {spec_summary}{account_selection_notice}{account_links_notice}{lane_notice}{default_sources_notice}{spec_warning}{codex_fallback_notice}{config_dir_notice}{isolation_warning}{shared_clone_notice}{delivery_mode_notice}{task_id_note}{brief_delivery_note}{triage_notice}{build_check_notice}{build_guard_notice}{throttle_notice}{liveness_note}{release_notice}{related_context}",
+                "Queued spawn request for worker(s): {} (request ID: {})\nWorker spec: {spec_summary}{account_selection_notice}{account_links_notice}{lane_notice}{default_sources_notice}{spec_warning}{codex_fallback_notice}{config_dir_notice}{connector_notice}{isolation_warning}{shared_clone_notice}{delivery_mode_notice}{task_id_note}{brief_delivery_note}{triage_notice}{build_check_notice}{build_guard_notice}{throttle_notice}{liveness_note}{release_notice}{related_context}",
                 worker_names.join(", "),
                 request_id
             )
@@ -5244,13 +5253,33 @@ impl CasService {
         // The fast poll does no Git, network or stale mutation. Binary-skew
         // detection below reads bounded epoch history and caches its CLI probe.
         let factory_session = current_factory_session();
-        let liveness_rows = worker_liveness_rows(
-            &self.inner.cas_root,
-            store.as_ref(),
-            factory_session.as_deref(),
-            chrono::Utc::now(),
-        )
-        .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
+        let now = chrono::Utc::now();
+        let config = crate::config::Config::load(&self.inner.cas_root).unwrap_or_default();
+        let stall_secs = config.factory().stall_threshold_secs as i64;
+        if let Some(id) = req.id.as_deref() {
+            let agent = store.list(None)
+                .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e.to_string()))?
+                .into_iter()
+                .filter(|agent| agent.role == AgentRole::Worker
+                    && agent.visible_to_factory_session(factory_session.as_deref()))
+                .filter(|agent| agent.id == id || agent.name == id)
+                .max_by_key(|agent| (agent.id == id, agent.last_heartbeat, agent.registered_at))
+                .ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, format!("No worker {id:?} in scope")))?;
+            let liveness = worker_liveness_for_agent(&self.inner.cas_root, &agent, now, stall_secs);
+            let row = if req.summary == Some(true) && req.full != Some(true) {
+                liveness.summary(&agent.name)
+            } else {
+                format!("{} | {}", liveness.detail(), agent.name)
+            };
+            return Ok(Self::success(row));
+        }
+        let visible = |agent: &cas_types::Agent| req.full == Some(true)
+            || (now - agent.last_heartbeat) <= chrono::Duration::hours(1)
+            || super::agent_liveness::is_live_factory_worker(agent);
+        let (scoped_workers, outside_scope_worker_count) =
+            worker_status_scope_workers(store.as_ref(), factory_session.as_deref(), visible)
+                .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
+        let liveness_rows = worker_liveness_rows_for_agents(&self.inner.cas_root, &scoped_workers, now, stall_secs);
         let qa_progress = crate::qa_walk_progress::read(&self.inner.cas_root, factory_session.as_deref(), chrono::Utc::now())
             .map(|report| report.render()).unwrap_or_else(|error| format!("QA output unavailable: {error}"));
         let mut binary_versions = crate::factory_binary_skew::snapshot(&self.inner.cas_root)
@@ -5258,19 +5287,17 @@ impl CasService {
             .unwrap_or_else(|reason| format!("Factory MCP versions: unavailable ({reason})"));
         if !qa_progress.is_empty() { binary_versions.push_str(&format!("\n{qa_progress}")); }
         // Use the same project and machine limits as spawn admission.
-        let config = crate::config::Config::load(&self.inner.cas_root).unwrap_or_default();
         binary_versions.push_str(&match crate::factory_build_routing::live_workers(&self.inner.cas_root) {
             Ok(live) => format!("\nWorker capacity: {}", live.render(&config)),
             Err(error) => format!("\nWorker capacity unavailable: {error}"),
         });
         match cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&self.inner.cas_root) {
-            Ok(queues) => for worker in store.list(None).map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e.to_string()))? {
-                if worker.role != AgentRole::Worker || !worker.visible_to_factory_session(factory_session.as_deref()) { continue; }
+            Ok(queues) => for worker in &scoped_workers {
                 if let Some(session) = worker.factory_session.as_deref() {
                     let queue = queues.get(session, &worker.name).map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e.to_string()))?;
                     if queue.revision > 0 {
                         let tasks = self.inner.open_task_store()?;
-                        let report = crate::worker_task_queue::render(&worker, &queue, tasks.as_ref(), store.as_ref())
+                        let report = crate::worker_task_queue::render(worker, &queue, tasks.as_ref(), store.as_ref())
                             .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
                         binary_versions.push_str(&format!("\n{report}"));
                     }
@@ -5278,9 +5305,6 @@ impl CasService {
             },
             Err(error) => binary_versions.push_str(&format!("\nTask queues unavailable: {error}")),
         }
-        let (scoped_workers, outside_scope_worker_count) =
-            worker_status_scope_workers(store.as_ref(), factory_session.as_deref())
-                .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
         let scoped_worker_count = scoped_workers.len();
         let compact = req.full != Some(true) && req.detail != Some(true) && req.summary != Some(true);
         if req.summary == Some(true) && req.full != Some(true) {
@@ -5585,6 +5609,7 @@ impl CasService {
             })?
             .into_iter()
             .filter(|a| a.visible_to_factory_session(factory_session.as_deref()))
+            .filter(|agent| agent.role != AgentRole::Worker || visible(agent))
             .collect();
         let mut duplicate_names = std::collections::BTreeSet::new();
         let mut seen_identities = std::collections::BTreeSet::new();
@@ -12752,6 +12777,16 @@ fn worker_transcript_cache() -> &'static std::sync::Mutex<
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+/// Age one session's cached resolutions past the TTL, as the clock would.
+#[cfg(test)]
+pub(crate) fn expire_worker_transcript_resolution(session_id: &str) {
+    for (key, entry) in worker_transcript_cache().lock().unwrap().iter_mut() {
+        if key.session_id == session_id {
+            entry.resolved_at = std::time::Instant::now() - WORKER_TRANSCRIPT_CACHE_TTL;
+        }
+    }
+}
+
 /// Collect recent rollout paths under `sessions_dir`, newest mtime first.
 fn collect_codex_rollouts(sessions_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let pattern = format!("{}/**/rollout-*.jsonl", sessions_dir.to_string_lossy());
@@ -13177,6 +13212,15 @@ pub(crate) fn worker_liveness_rows(
         .unwrap_or_default()
         .factory()
         .stall_threshold_secs as i64;
+    Ok(worker_liveness_rows_for_agents(cas_root, &agents, now, stall_secs))
+}
+
+fn worker_liveness_rows_for_agents(
+    cas_root: &std::path::Path,
+    agents: &[cas_types::Agent],
+    now: chrono::DateTime<chrono::Utc>,
+    stall_secs: i64,
+) -> Vec<(String, super::worker_liveness::Observation)> {
     let mut rows: Vec<_> = agents
         .iter()
         .map(|agent| {
@@ -13187,18 +13231,20 @@ pub(crate) fn worker_liveness_rows(
         })
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(rows)
+    rows
 }
 
 fn worker_status_scope_workers(
     store: &dyn cas_store::AgentStore,
     session: Option<&str>,
+    visible: impl Fn(&cas_types::Agent) -> bool,
 ) -> Result<(Vec<cas_types::Agent>, usize), String> {
     let workers: Vec<cas_types::Agent> = store
         .list(None)
         .map_err(|e| format!("Cannot read worker roster for session scope: {e}"))?
         .into_iter()
         .filter(|agent| agent.role == cas_types::AgentRole::Worker)
+        .filter(visible)
         .collect();
     // Partition before deduping so the count follows worker_liveness_rows:
     // same-name registrations in different sessions must not let a fresher
@@ -16765,6 +16811,97 @@ mod tests {
         std::fs::write(dir.join(".credentials.json"), "credential").unwrap();
         std::fs::create_dir(dir.join("agents")).unwrap();
         std::fs::create_dir(dir.join("skills")).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_receipt_reports_missing_claude_manifest_once() {
+        use cas_store::SpawnQueueStore;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+
+        const CHILD_FLAG: &str = "CAS_CLAUDE_MANIFEST_TEST_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            let bin = tempfile::tempdir().unwrap();
+            let claude = bin.path().join("claude");
+            std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true}'\n").unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let inherited_path = std::env::var_os("PATH").unwrap_or_default();
+            let path = std::env::join_paths(
+                std::iter::once(bin.path().to_path_buf())
+                    .chain(std::env::split_paths(&inherited_path)),
+            )
+            .unwrap();
+            let test_name = concat!(
+                module_path!(),
+                "::spawn_receipt_reports_missing_claude_manifest_once"
+            )
+            .split_once("::")
+            .unwrap()
+            .1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test_name, "--nocapture"])
+                .env(CHILD_FLAG, "1")
+                .env("PATH", path)
+                .env_remove("SSH_CLIENT")
+                .env_remove("SSH_CONNECTION")
+                .env_remove("SSH_TTY")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            crate::test_child::assert_passed(&stdout, test_name);
+            return;
+        }
+
+        let env = crate::test_support::TestEnvGuard::temp_home();
+        let profile = env.home().join(".claude-spawn-fixture");
+        std::fs::create_dir(&profile).unwrap();
+        valid_claude_config(&profile);
+        let manifest = profile.join("cassy-worker-connectors.json");
+        let project = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(project.path()).unwrap();
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let mut epic = cas_types::Task::new("cas-connectors-epic".into(), "Connector notice".into());
+        epic.task_type = cas_types::TaskType::Epic;
+        tasks.add(&epic).unwrap();
+        let service = CasService::new(
+            CasCore::with_daemon(root.clone(), None, None),
+            #[cfg(feature = "mcp-proxy")]
+            None,
+        );
+        let request = serde_json::json!({
+            "action": "spawn_workers", "cli": "claude", "count": 2,
+            "config_dir": profile, "request_id": uuid::Uuid::new_v4().to_string(),
+        });
+
+        for attempt in ["initial admission", "replay"] {
+            let answer = service
+                .factory_with_budget_for_testing(
+                    serde_json::from_value(request.clone()).unwrap(),
+                    Duration::from_secs(30),
+                    Duration::from_secs(30),
+                )
+                .await
+                .unwrap();
+            assert_ne!(answer.is_error, Some(true), "{attempt}: {answer:?}");
+            let text = response_text(answer);
+            assert_eq!(
+                text.matches(manifest.to_str().unwrap()).count(),
+                1,
+                "{attempt}: {text}"
+            );
+        }
+        let queued = crate::store::open_spawn_queue_store(&root)
+            .unwrap()
+            .peek(10)
+            .unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].count, Some(2));
     }
 
 

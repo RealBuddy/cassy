@@ -14,7 +14,7 @@ unset $(git rev-parse --local-env-vars)
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 publish="$script_dir/release-publish.sh"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-release-publish.XXXXXX")"
 cleanup() {
     local status=$?
     trap - EXIT
