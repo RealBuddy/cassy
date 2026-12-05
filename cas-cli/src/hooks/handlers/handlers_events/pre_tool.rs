@@ -6356,10 +6356,6 @@ pub(crate) fn shell_command_invocations(command: &str) -> Vec<(String, Vec<Strin
     scan.commands
 }
 
-/// cas-1d65: one scan's [`shell_invocations`] and every `NAME=value` word its statements
-/// assign: the words before the unwrapped command (leading assignments, `env` and `sudo`
-/// operands), and the operands of `export`, `declare`, `typeset`, `local` and `readonly`.
-/// Any other program's `NAME=value` argument is data.
 pub(super) fn shell_invocations_and_assignments(command: &str) -> (Vec<(String, Vec<String>)>, Vec<String>) {
     let scan = scan_shell_invocations(command);
     let assignments = scan

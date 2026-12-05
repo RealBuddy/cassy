@@ -214,14 +214,12 @@ fn is_read_only_uri(word: &str) -> bool {
 }
 
 /// Whether a worker's command names a Neon endpoint that is neither its own database copy nor
-/// the read-only production login: as a value the command assigns (see
-/// `pre_tool::shell_invocations_and_assignments`), or an argument of a database
+/// the read-only production login: as a variable assignment, or an argument of a database
 /// client. A hook cannot tell which branch an endpoint serves without the operator's
 /// credential, so every other endpoint counts as production. Only executed words count: the
 /// shell's cooked words, so quoting cannot hide a host, and never heredoc bodies or other
-/// programs' arguments, such as `echo`'s or `grep`'s `NAME=value`. A variable or substitution
-/// is not resolved: workers hold no owner credential, and Postgres refuses the read-only role's
-/// writes.
+/// programs' arguments. A variable or substitution is not resolved: workers hold no owner
+/// credential, and Postgres refuses the read-only role's writes.
 fn reaches_foreign_database(
     invocations: &[(String, Vec<String>)],
     assignments: &[String],

@@ -685,16 +685,11 @@ fn record_carry(cas_root: &Path, task: &Task, from: &QaPass, head: &str, reason:
     Some(carried)
 }
 
-/// Style and template files render whatever `qa.user_facing_paths` lists.
 const RENDERED_STYLE_AND_TEMPLATE_GLOBS: &[&str] = &[
     "**/*.css", "**/*.scss", "**/*.sass", "**/*.less", "**/*.html", "**/*.vue", "**/*.svelte",
     "**/*.mjml", "**/*.hbs", "**/*.handlebars", "**/*.liquid", "**/*.mustache",
 ];
 
-/// Changed paths the delivery renders itself: style and template files and
-/// `qa.user_facing_paths` matches, outside `qa.api_paths` and test or fixture
-/// directories. A configured `!glob` still excludes a style file. Backend
-/// code that a catalog journey happens to reach is not among them.
 pub(crate) fn rendered_surface_paths(qa: &QaConfig, paths: &[String]) -> Vec<String> {
     let rendered: Vec<String> = RENDERED_STYLE_AND_TEMPLATE_GLOBS.iter().map(|glob| (*glob).to_owned())
         .chain(qa.user_facing_paths.iter().cloned())
@@ -707,7 +702,6 @@ pub(crate) fn rendered_surface_paths(qa: &QaConfig, paths: &[String]) -> Vec<Str
     }).cloned().collect()
 }
 
-/// The one decision whether a delivery owes visual evidence.
 pub(crate) fn owes_visual_evidence(task: &Task, qa: &QaConfig, paths: &[String]) -> bool {
     task.task_type != TaskType::Epic
         && !task.labels.iter().any(|label| label == QA_PASS_LABEL)
