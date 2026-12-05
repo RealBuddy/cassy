@@ -445,7 +445,6 @@ pub enum SupervisorBuildState {
     Current,
     RestartNeeded,
     Unverified,
-    /// cas-bacf: an install is reloading this machine's supervisors.
     Updating,
 }
 
