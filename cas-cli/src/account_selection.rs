@@ -94,15 +94,19 @@ pub(crate) fn evidence(account: &Account, now: DateTime<Utc>) -> String {
         }), "observed_at", account.login_observed_at)
     };
     let Some(at) = at else { return format!(" [{label} unobserved]") };
+    format!(" [{label} {key}={} age={}]", at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), age(at, now))
+}
+
+/// A reading's age in one unit: `45s`, `12m`, `3h`, `2d`.
+pub(crate) fn age(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let seconds = now.signed_duration_since(at).num_seconds();
-    let age = match seconds {
+    match seconds {
         ..0 => "future".to_string(),
         0..120 => format!("{seconds}s"),
         120..7200 => format!("{}m", seconds / 60),
         7200..172800 => format!("{}h", seconds / 3600),
         _ => format!("{}d", seconds / 86400),
-    };
-    format!(" [{label} {key}={} age={age}]", at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    }
 }
 
 /// Pure selection: no clock reads, probes, environment or configuration I/O.

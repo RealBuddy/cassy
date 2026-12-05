@@ -166,13 +166,20 @@ fn gateway_limit(label: &str, account: &crate::account_registry::Account) -> Acc
 const GATEWAY_SOURCE: &str = "home gateway";
 
 /// Why the gateway gives no number for a login; `None` when it gives one.
-fn gateway_reason(source: &UsageSource) -> Option<String> {
+pub(crate) fn gateway_reason(source: &UsageSource) -> Option<String> {
     match source {
-        UsageSource::NotOnHub => Some("This login isn't on the home gateway, so it has no usage reading.".into()),
-        UsageSource::HubUnreachable { reason, last_read } => Some(format!("Home gateway unreachable ({reason}); last read{}.",
-            last_read.map(|at| observation_label(Some(at)).replacen(" as of", "", 1)).unwrap_or_else(|| " never".into()))),
+        UsageSource::NotOnHub => Some("Not on the home gateway: no usage reading.".into()),
+        UsageSource::HubUnreachable { reason, last_read } => Some(format!("Home gateway unreachable ({reason}); {}.", match last_read {
+            Some(at) => format!("last read {} ago", crate::account_selection::age(*at, Utc::now())),
+            None => "never read".into(),
+        })),
         _ => None,
     }
+}
+
+/// Claude snapshots and the home gateway date their reads; Codex rollouts don't.
+fn dated(account: &AccountLimit) -> Option<DateTime<Utc>> {
+    account.observed_at.filter(|_| account.provider == "claude" || account.source == GATEWAY_SOURCE)
 }
 
 fn collect_claude(account: &str, config_dir: &Path) -> AccountLimit {
@@ -406,7 +413,7 @@ pub(crate) fn observation_label_at(observed_at: Option<DateTime<Utc>>, now: Date
 }
 
 pub(crate) fn summarize_account_at(account: &crate::account_registry::Account, now: DateTime<Utc>) -> Option<String> {
-    let observed = account.usage_observed_at.filter(|_| account.provider == crate::accounts::Provider::Claude);
+    let observed = account.usage_observed_at.filter(|_| account.provider == crate::accounts::Provider::Claude || account.usage_source == UsageSource::Hub);
     summarize_windows_at(&account.windows, now)
         .map(|summary| match observed {
             Some(_) => format!("{summary};{}", observation_label_at(observed, now)),
@@ -649,7 +656,7 @@ fn compact_line(report: &LimitsReport) -> String {
         let (text, reset) = if let Some(window) = constraining {
             let used = window.used_percent.map(|used| format!("{used:.0}%")).unwrap_or_else(|| "unknown".into());
             let reset = format_reset(window.resets_at, now);
-            let observation = observation_label(account.observed_at.filter(|_| account.provider == "claude"));
+            let observation = observation_label(dated(account));
             (format!("{alias} {used}{observation} {}", reset.split(" (in ").next().unwrap_or(&reset)), window.resets_at)
         } else if !windows.is_empty() { (format!("{alias} reset/unknown"), None) }
         else { (format!("{alias}:{}", account.state), None) };
@@ -688,7 +695,7 @@ fn render_human(report: &LimitsReport) -> String {
     for account in &report.accounts {
         out.push('\n');
         let header = format!("{}{} - {} [{}]", display_alias(&account.account, 48), account.plan.as_ref().map(|plan| format!(" ({plan})")).unwrap_or_default(), account.state, account.source);
-        let observation = observation_label(account.observed_at.filter(|_| account.provider == "claude"));
+        let observation = observation_label(dated(account));
         out.push_str(&crate::cloud::presence::wrap_line(&format!("{header}{observation}")));
         for window in &account.windows {
             let typed = crate::account_registry::UsageWindow {

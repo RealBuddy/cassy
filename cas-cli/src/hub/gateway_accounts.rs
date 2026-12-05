@@ -439,7 +439,9 @@ mod tests {
             home
         };
         let row = |home: &tempfile::TempDir, quota: &SharedQuota, key: &str| {
-            let catalog = serde_json::to_value(crate::hub::accounts::catalog_with(home.path(), quota).unwrap()).unwrap();
+            let mut accounts = crate::account_registry::collect(home.path()).unwrap();
+            quota.apply(&mut accounts);
+            let catalog = serde_json::to_value(crate::hub::accounts::catalog_from(home.path(), accounts).unwrap()).unwrap();
             let row = catalog["accounts"].as_array().unwrap().iter().find(|row| row["key"] == key).unwrap().clone();
             (catalog["quota_source"]["state"].clone(), row)
         };
@@ -460,12 +462,13 @@ mod tests {
         assert_eq!(codex_soundwave["usage_source"], "hub");
         assert_eq!(codex_soundwave["windows"], codex_prowl["windows"]);
         assert_eq!(codex_soundwave["windows"][0]["used_percent"].as_f64().map(f64::round), Some(86.0));
-        // A newer rollout as another account wins over an older matching one: no hub number.
+        // A newer rollout as another account wins over an older matching one: not on the hub, no number.
         let (_, codex_switched) = row(&switched, &hub, "codex:daniel");
-        assert_eq!(codex_switched["usage_source"], "local");
+        assert_eq!(codex_switched["usage_source"], "not_on_hub");
+        assert!(codex_switched["windows"].as_array().unwrap().is_empty() && codex_switched["usage_observed_at"].is_null());
 
         // An unreachable hub shows no number rather than the local one.
-        let (state, offline) = row(&prowl, &SharedQuota::Unreachable("dashboard unreachable".into()), "claude:daniel");
+        let (state, offline) = row(&prowl, &SharedQuota::Unreachable { reason: "dashboard unreachable".into(), last_read: None }, "claude:daniel");
         assert_eq!(state, "unreachable");
         assert_eq!(offline["usage_source"], "hub_unreachable");
         assert!(offline["windows"].as_array().unwrap().is_empty() && offline["usage_observed_at"].is_null());
@@ -557,7 +560,7 @@ mod tests {
             dashboard_key_file: Some(key.display().to_string()),
             ..Default::default()
         };
-        let SharedQuota::Read(quotas) = shared_quota_with(&settings) else { panic!("hub not read") };
+        let Some(Ok(quotas)) = shared_quota_with(&settings) else { panic!("hub not read") };
         let login = &quotas[0];
         assert_eq!(login.observed_at.timestamp_millis(), fresh_ms, "the newer inspection read wins over 9 h old traffic");
         let window = |name: &str| login.windows.iter().find(|window| window.name == name).and_then(|window| window.used_percent);

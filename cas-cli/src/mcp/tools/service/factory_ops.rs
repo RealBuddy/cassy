@@ -17789,6 +17789,84 @@ fi
         assert!(receipt.contains("source=claude_auth_status"));
     }
 
+    /// cas-571f (Dec 5 spawns ranked accounts on a 24-hour-old statusline):
+    /// with the home gateway's dashboard configured, spawn selection ranks on
+    /// the gateway's quota and its evidence names the gateway; an unreachable
+    /// gateway gives no number, never the local one; with it off, the local
+    /// read decides as before.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_selection_ranks_on_the_home_gateway_when_it_is_on_cas_571f() {
+        use crate::accounts::Provider;
+        use std::io::{Read, Write};
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut env = TestEnvGuard::temp_home();
+        let home = env.home().to_path_buf();
+        let binary = home.join("claude-fixture");
+        std::fs::write(&binary, "#!/bin/sh\necho '{\"loggedIn\":true}'\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        env.set("CAS_TEST_CLAUDE_BIN", &binary);
+        let now = chrono::Utc::now();
+        let reset = now + chrono::Duration::days(2);
+        // This machine's day-old statusline says `a` is emptier; the gateway says `b` is.
+        let login = |name: &str, local_used: f64| {
+            let folder = home.join(format!(".claude-{name}"));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join(".claude.json"), serde_json::json!({"oauthAccount": {"emailAddress": format!("{name}@example.com"), "accountUuid": name}}).to_string()).unwrap();
+            let identity = crate::account_registry::account(Provider::Claude, &home, folder.clone()).identity;
+            std::fs::write(folder.join(".cas-claude-usage.json"), serde_json::json!({
+                "identity": serde_json::to_string(&identity).unwrap(), "observed_at": now - chrono::Duration::hours(24),
+                "windows": [{"name": "weekly", "used_percent": local_used, "reset_at": reset.to_rfc3339(), "spend_dollars": null}]
+            }).to_string()).unwrap();
+            folder
+        };
+        let (a, b) = (login("a", 5.0), login("b", 80.0));
+        let gateway_at = now - chrono::Duration::minutes(3);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dashboard = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0u8; 2048]);
+                let file = |email: &str, used: &str| serde_json::json!({"provider": "claude", "email": email, "quota": {"observed_at": gateway_at.to_rfc3339(), "signals": {
+                    "Anthropic-Ratelimit-Unified-7d-Utilization": used, "Anthropic-Ratelimit-Unified-7d-Reset": reset.timestamp().to_string()}}});
+                let body = serde_json::json!({"files": [file("a@example.com", "0.8"), file("b@example.com", "0.05")]}).to_string();
+                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        let key = home.join("admin.key");
+        std::fs::write(&key, "admin-key\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let gateway = |url: &str| std::fs::write(home.join(".cas/config.toml"),
+            format!("[factory.gateway]\ndashboard = \"{url}\"\ndashboard_key_file = \"{}\"\n", key.display())).unwrap();
+        let recommend = || {
+            let mut specs = build_spawn_specs_with_project_config(1, Some("claude"), None, None, None, None, None).unwrap();
+            let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now,
+                |provider| crate::account_registry::collect_for(provider, &home, false)).unwrap();
+            (specs[0].config_dir.clone(), receipt)
+        };
+
+        // Off: this machine's own read, as before.
+        let (selected, receipt) = recommend();
+        assert_eq!(selected.as_deref(), a.to_str(), "{receipt}");
+        assert!(receipt.contains("source=claude_statusline") && receipt.contains("age=24h"), "{receipt}");
+
+        // On: the gateway's number ranks, and the evidence names it with its observed_at.
+        gateway(&dashboard);
+        let (selected, receipt) = recommend();
+        assert_eq!(selected.as_deref(), b.to_str(), "{receipt}");
+        assert!(receipt.contains(&format!("usage source=gateway observed_at={} age=3m", gateway_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))), "{receipt}");
+        assert!(!receipt.contains("claude_statusline"), "{receipt}");
+
+        // Unreachable: no number to rank on, and when the gateway last answered.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        gateway(&format!("http://{closed}"));
+        let (selected, receipt) = recommend();
+        assert!(selected.is_none(), "{receipt}");
+        assert!(receipt.contains("usage source=gateway state=unreachable last_read="), "{receipt}");
+        assert!(!receipt.contains("claude_statusline"), "{receipt}");
+    }
+
     #[test]
     fn recommended_spawn_accounts_preserve_explicit_and_override_inherited() {
         let now = "2026-10-27T12:00:00Z".parse().unwrap();
