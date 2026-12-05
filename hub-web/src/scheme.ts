@@ -4,7 +4,6 @@ const STORAGE_KEY = "commander.scheme";
 let preference: SchemePreference = "system";
 let media: MediaQueryList | undefined;
 
-/** Strata colourways, in the order of hub-web/design-tokens.json: the first is the default (tokens.css `html`). */
 export const COLOURWAYS = [
   { key: "petrol", name: "Petrol", hint: "Sandstone with teal" },
   { key: "graphite", name: "Graphite", hint: "Grey with violet" },
@@ -17,7 +16,6 @@ const COLOURWAY_KEY = "commander.colourway";
 let colourway: Colourway = COLOURWAYS[0].key;
 const isColourway = (value: unknown): value is Colourway => COLOURWAYS.some(({ key }) => key === value);
 
-/** Name the colourway on <html> and give the browser chrome its canvas in each scheme. */
 function renderColourway(): void {
   const root = document.documentElement;
   if (colourway === COLOURWAYS[0].key) delete root.dataset.colourway;
@@ -94,15 +92,13 @@ export function setScheme(next: SchemePreference): Scheme {
   return renderScheme();
 }
 
-/** Persist a colourway choice; the scheme (light, dark or system) is unchanged. */
 export function setColourway(next: Colourway): void {
   colourway = next;
-  try { localStorage.setItem(COLOURWAY_KEY, next); } catch { /* Preference lasts for this page. */ }
+  try { localStorage.setItem(COLOURWAY_KEY, next); } catch {}
   renderColourway();
   renderScheme();
 }
 
-/** The colourway in effect. */
 export function colourwayPreference(): Colourway {
   return colourway;
 }

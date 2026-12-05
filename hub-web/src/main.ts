@@ -447,7 +447,6 @@ function scheduleConversationLayout(): void {
   });
 }
 
-/** cas-d043 H10: which edges of the rail have rows beyond them, for the edge fades in styles.css. */
 function markRailEdges(rail: Element | null = document.querySelector(".conversation-context")): void {
   if (!(rail instanceof HTMLElement) || (phoneLayout() && !contextSheetOpen())) return;
   rail.toggleAttribute("data-more-above", rail.scrollTop > 1);
@@ -2600,10 +2599,6 @@ function selectedPane(): { key: string; machineId: string; session: string; pane
 }
 
 /** The header's Interrupt and Raw output follow what they can do now, without a shell rebuild. */
-/**
- * cas-d043 H15: the pair dialog's action bar is ruled off only while fields
- * scroll on beneath it; with nothing under it, it is the sheet itself (styles.css).
- */
 const pairBarBound = new WeakSet<HTMLElement>();
 function bindPairBarRule(dialog: HTMLDialogElement): void {
   const scroller = dialog.querySelector<HTMLElement>(":scope > .pair-flow, :scope > #pair-form");

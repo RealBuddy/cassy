@@ -1,7 +1,3 @@
-// cas-eaa3: public/cassy-tokens.css is the one token source Commander and
-// Explorer share. It must be current with tokens.css, hold only
-// token blocks, prove its own integrity, and the sync script must vendor it
-// and flag a hand edit or drift.
 import { createHash } from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -6,9 +6,7 @@ import { parseArgs } from "node:util";
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const { values } = parseArgs({ options: {
-  // The house file: type, space, motion and chart strokes.
   source: { type: "string", default: here("../../docs/design/design-tokens.json") },
-  // Commander's own file: Strata colourways, status colours, radii and the one shadow.
   strata: { type: "string", default: here("../design-tokens.json") },
   output: { type: "string", default: here("../src/tokens.css") },
   check: { type: "boolean", default: false },
@@ -26,9 +24,6 @@ try {
   const type = (step, field) => house(`typography.scale.${step}.$value.${field}`);
   const family = (role) => token(`typography.family.${role}`).map((name) => name.includes(" ") ? `"${name}"` : name).join(", ");
 
-  // Strata roles. A colourway is a neutral family and an accent family, each in
-  // light and dark; the status roles are shared, so amber means needs you in
-  // every colourway. The first colourway in the file is the default.
   const SCHEMES = ["light", "dark"];
   const NEUTRAL = ["canvas", "mark", "surface", "sunken", "line", "edge", "ink", "ink2", "off"];
   const ACCENT = ["action", "on-action", "link", "select", "you", "on-you"];
@@ -41,26 +36,15 @@ try {
     return value;
   };
 
-  // Per-machine accent set. Index N is the class `machine-accent-N` chosen by
-  // hub-web/src/machine-accent.ts (FNV-1a → jump consistent hash over the first
-  // three, then a stored assignment), so a new accent is APPENDED here and
-  // MACHINE_ACCENT_COUNT bumped; never reorder or every paired machine changes
-  // colour. A machine's accent colours its avatar only; surfaces stay neutral.
   const machineAccents = [
     { name: "indigo", light: "#2E3A9F", dark: "#A9B3FF" },
     { name: "green", light: "#226845", dark: "#5FC492" },
     { name: "violet", light: "#5B3E8C", dark: "#C0A3F0" },
-    // Appended for fleets of four and five machines (cas-50a7): the first
-    // three stay each machine's preferred accent; these are only handed out
-    // once all three are in use, so no existing fleet changes colour.
     { name: "teal", light: "#1C6570", dark: "#5EC6CC" },
     { name: "rose", light: "#9A2F6B", dark: "#F29CC8" },
   ];
-  // Warning and danger washes: the status colour at this share over whatever is beneath.
   const TINT = { light: { warn: 10, crit: 6 }, dark: { warn: 14, crit: 14 } };
 
-  // WCAG AA, measured before anything is written: a colourway whose pairs fall
-  // under 4.5:1 (text) or 3:1 (marks and edges) never reaches tokens.css.
   const luminance = (value) => [1, 3, 5].map((at) => parseInt(value.slice(at, at + 2), 16) / 255)
     .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
     .reduce((sum, c, index) => sum + c * [0.2126, 0.7152, 0.0722][index], 0);
@@ -96,7 +80,6 @@ try {
   const common = {
     "--color-transparent": "transparent",
     "--overlay-backdrop": strata("elevation.scrim.$value"),
-    // Washes sit over whatever is beneath; more contrast and reduced transparency make them opaque (below).
     "--tint-base": "transparent",
     "--font-ui": family("body"),
     "--font-mono": family("mono"),
@@ -116,7 +99,6 @@ try {
     "--line-terminal": "1.35",
     "--root-font-size": "16px",
     ...Object.fromEntries([1, 2, 3, 4, 6, 8, 12, 16].map((step) => [`--space-${step}`, token(`space.${step}`)])),
-    // Four radii (DESIGN.md "Shapes"): round means press, so only a button is a pill.
     "--radius-container": strata("radius.container.$value"),
     "--radius-control": strata("radius.control.$value"),
     "--radius-tag": strata("radius.tag.$value"),
@@ -124,12 +106,10 @@ try {
     "--line-width": token("chart.hairline"),
     "--state-rule-width": "2px",
     "--focus-ring-width": "2px",
-    // The one shadow (DESIGN.md "Elevation & Depth"): overlays only.
     "--shadow-overlay": strata("elevation.overlay.$value"),
     "--rule-verdict": token("chart.mark-decisive"),
     "--rule-hero": "3px",
     "--machine-rail-width": "48px",
-    // The list's 374px content plus the 8px it stands in from the window edge.
     "--conversation-rail-width": "382px",
     "--worker-collapsed-width": "240px",
     "--toolbar-height": "72px",
@@ -141,7 +121,6 @@ try {
     "--mobile-pane-min-width": "260px",
     "--mobile-attention-label-width": "200px",
     "--rail-item-min": "44px",
-    // Cards, pills and avatars (DESIGN.md "Components").
     "--card-padding": "12px",
     "--card-gap": "8px",
     "--pill-status-height": "24px",
@@ -161,9 +140,6 @@ try {
     "--motion-easing": `cubic-bezier(${token("motion.easing").join(", ")})`,
     "--connection-log-max-height": "60dvh",
   };
-  // Product tokens name a Strata role of their scheme, so a colourway changes
-  // 30 values and every surface follows. Every text pairing these produce is in
-  // PAIRS above: text roles are measured on all four fields and on select.
   function colours(scheme) {
     const role = (name) => `var(--${scheme}-${name})`;
     return {
@@ -171,9 +147,6 @@ try {
       "--bg-hover": role("mark"), "--bg-active": role("select"),
       "--line-subtle": role("line"), "--line-strong": role("edge"),
       "--text-hi": role("ink"), "--text-mid": role("ink2"),
-      // Session status dots (operator ruling 2026-11-01): --state-ok is active,
-      // --state-idle is its muted step for a live idle session, and --state-off
-      // is the neutral for a disconnected one. Dots, never text: 3:1.
       "--state-ok": role("ok"), "--state-warn": role("needs-ink"), "--state-crit": role("danger"),
       "--state-idle": role("idle"), "--state-off": role("off"), "--color-series-neutral": role("off"),
       "--tint-warn": `color-mix(in srgb, ${role("needs-ink")} ${TINT[scheme].warn}%, var(--tint-base))`,
@@ -181,23 +154,12 @@ try {
       "--color-verdict": role("link"), "--color-action": role("action"), "--color-focus": role("action"),
     };
   }
-  // The conversation surface. These names are the shared contract its
-  // components consume and never redefine.
-  //   --canvas              the thread itself: open to the page's bands
-  //   --sup-*               the supervisor's bubble; --you-bubble-* the operator's
-  //   --you-bg/-fg          the one filled action (Send, primary buttons)
-  //   --ask-*               an open question: a flat amber card, body and tray alike
-  //   --tray-chip-*, --pin-chip-*  its answer chips, in the thread and pinned
-  //   --crit-tint/-fg/-edge an in-thread blocker: a surface card with a danger edge
-  //   --crit-bg/-fg         a filled danger control
   function thread(scheme) {
     const role = (name) => `var(--${scheme}-${name})`;
     return {
       "--bg-terminal": "var(--dark-sunken)",
       "--canvas": "transparent", "--panel": role("surface"), "--sheet-bg": role("surface"), "--fold": role("line"),
       "--ink": role("ink"), "--ink-mid": role("ink2"), "--ink-soft": role("ink2"),
-      // Unscoped default: the colourway's accent, so a surface outside any
-      // machine still resolves; avatars carry machine-accent-N.
       "--accent": role("action"), "--accent-fg": role("on-action"), "--accent-soft": role("select"),
       "--you-bg": role("action"), "--you-fg": role("on-action"),
       "--you-bubble-bg": role("you"), "--you-bubble-fg": role("on-you"),
@@ -223,30 +185,24 @@ try {
     + plain(`html[data-scheme="light"] .machine-accent-${index}`, { "--accent": set.light })
     + plain(`html[data-scheme="dark"] .machine-accent-${index}`, { "--accent": set.dark })).join("\n");
   const output = "/* Generated by hub-web/scripts/generate-tokens.mjs. Do not edit.\n * Source: hub-web/design-tokens.json (Strata colour, radius, elevation) + docs/design/design-tokens.json (type, space, motion).\n */\n\n"
-    + `/* Colourways: the default (${colourways[0]}) and each html[data-colourway] name both schemes' roles; status roles are shared. */\n`
     + plain("html", { ...statusVars, ...roleVars(colourways[0]) })
     + colourways.slice(1).map((key) => plain(`html[data-colourway="${key}"]`, roleVars(key))).join("") + "\n"
     + block(":root", light)
     + "\n@media (prefers-color-scheme: dark) {\n" + indent(block(":root", dark)) + "\n}\n\n"
     + block('html[data-scheme="light"]', light, "light") + "\n"
     + block('html[data-scheme="dark"]', dark, "dark") + "\n"
-    + "/* A phone's list is the whole screen: the rail column loses the inset it stands in from the window edge. */\n"
     + "@media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {\n" + indent(plain(":root, html:root[data-scheme]", { "--conversation-rail-width": "374px" })) + "\n}\n\n"
-    + "/* Machine accents (hub-web/src/machine-accent.ts): append a set, never reorder. */\n"
     + accentBlocks + "\n"
-    + "/* Dark wells: the dark roles of the colourway in use, in either scheme. */\n"
     // Dialog inputs are not wells: the pairing fields are --panel fields with a
     // --line-strong edge in both schemes (styles.css dialog input).
     + ".terminal-mount:not(.conversation-active), .transcript, .terminal-search input, .attention-payload pre,\n.connection-log pre {\n  color-scheme: dark;\n"
     + declarations(colours("dark")) + "\n}\n\n"
-    + "/* More contrast: firmer secondary text and lines, and a plain page without bands.\n   html:root[data-scheme] outranks the scheme blocks above. */\n"
     + "@media (prefers-contrast: more) {\n" + indent(plain(":root, html:root[data-scheme]", {
       "--ink-mid": "color-mix(in srgb, var(--ink) 84%, var(--bg-panel))",
       "--text-mid": "color-mix(in srgb, var(--ink) 84%, var(--bg-panel))",
       "--line-subtle": "var(--line-strong)",
       "--bg-band": "var(--bg-root)",
     })) + "\n}\n"
-    + "/* More contrast or reduced transparency: every surface is already opaque; the washes become opaque too. */\n"
     + "@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {\n" + indent(plain(":root, html:root[data-scheme]", { "--tint-base": "var(--bg-panel)" })) + "\n}\n";
   if (values.check) {
     if (readFileSync(values.output, "utf8") !== output) throw new Error("Generated tokens.css has drifted; run npm run tokens and commit the result.");

@@ -1687,10 +1687,6 @@ dialog form > *,
 
   /* Toasts span the top of a narrow screen, under the status bar. */
   #toast { left: var(--space-3); right: var(--space-3); top: calc(var(--space-3) + env(safe-area-inset-top)); max-width: none; }
-  /* With a conversation open, the toast drops below the thread header so the
-     back link, project and host stay readable (cas-002e). The header is two
-     rows now, the actions above the identity (cas-d043 G01): 6 + 44 px, the
-     36 px identity row with its padding, 6 px, and the heading's 8 px inset. */
   body:has(.conversation-shell.thread-open) #toast { top: calc(env(safe-area-inset-top) + 112px + var(--space-2)); }
 
   /* == Unit 4: Phone attention and composer == */
@@ -1740,11 +1736,6 @@ dialog form > *,
 .conversation-shell:not(.thread-open) { grid-template-columns: var(--conversation-rail-width) minmax(0, 1fr); }
 .conversation-shell:not(.thread-open) > .conversation-context { display: none; }
 .conversation-shell button { min-height: var(--rail-item-min); }
-/* == Pebble rail (EPIC cas-cac1) ==
-   The rail is open to the page; its cards are the lighter step.
-   Rows are 20px pebbles 4px apart with no separators; the selected row takes
-   --bg-active and an action edge. The machine accent is set by the
-   machine-accent-N class on each row (hub-web/src/machine-accent.ts). */
 .conversation-sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; z-index: 1; background: var(--panel); }
 .conversation-list-heading { container: conversation-heading / inline-size; padding: calc(var(--space-6) + env(safe-area-inset-top)) var(--space-4) var(--space-4); }
 /* Keep the full action group inside the header inset when it no longer fits beside the brand. */
@@ -2035,12 +2026,6 @@ dialog form > *,
    further down keeps their place (scroll anchoring), as before. */
 .conversation-pane-slot .conversation-stage.terminal-disconnected .conversation-reading.thread::before { content: ""; display: block; flex: none; height: var(--outage-banner-space, 0px); }
 
-/* ---- Pebble thread (cas-d167) --------------------------------------------
- * Tokens are the epic contract (cas-cac1) ported by Pebble 1 into tokens.css:
- * --canvas --ink --ink-mid --you-bg/--you-fg --sup-bg/--sup-fg --accent
- * --sheet-bg --warn-text --crit-bg. Consumed, never
- * redefined here. Shape system: 22px pebble, 8px spoken corner; grouped
- * turns tighten their adjacent corners so a run reads as one voice. */
 .conversation-reading.thread { display: flex; flex-direction: column; height: 100%; min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 0; position: relative; background: var(--canvas); color: var(--ink); font: var(--weight-regular) 15px/1.5 var(--font-ui); }
 /* cas-0bf5: the thread is a Tab stop (tabindex 0) and where a palette or
  * keyboard jump lands, so keyboard focus draws the house ring, inset so the
@@ -2054,9 +2039,6 @@ dialog form > *,
 .thread .thead .id span:empty { display: none; }
 .thread .conversation-load-earlier { align-self: center; margin: 10px auto 0; padding: 7px 14px; border: var(--line-width) solid var(--line-subtle); border-radius: 999px; background: var(--bg-panel); color: var(--ink-mid); font: var(--weight-medium) 12px/1.2 var(--font-ui); }
 .thread .conversation-load-earlier[hidden] { display: none; }
-/* cas-d043 H07: focus lands here after a reconnect (a script, so not always
-   :focus-visible), and on the page its fill reads 1.06–1.19:1, so it keeps
-   the same plain ring as "No earlier history" whenever it has focus. */
 .thread .conversation-load-earlier:focus { outline: 2px solid var(--ink); outline-offset: 3px; }
 /* Loading an older page: the label is the loading signal, so it stays legible
  * (ink-mid at full opacity, not the global disabled .42) and carries the
@@ -2360,9 +2342,6 @@ button.chip:disabled { cursor: default; }
 .pinned-ask svg.chevron, .pinned-ask svg.close { width: 16px; height: 16px; flex: none; }
 .pinned-bar { display: flex; align-items: center; gap: 4px; align-self: stretch; max-width: min(100%, 560px); }
 .pinned-expand { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 40px; padding: 0 14px 0 18px; border: 0; border-radius: 999px; background: var(--ask-bg); color: var(--ask-fg); font: var(--weight-regular) 14px/1.3 var(--font-ui); text-align: left; cursor: pointer; }
-/* cas-053c (cas-d043): the generic button:hover wash outranked the bar's
-   amber fill and left its dark text on navy at 1.17:1 in dark (and on a
-   phone the hover sticks after a tap). The fill stays on hover. */
 .pinned-expand:hover, .pinned-expand:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--ask-bg); color: var(--ask-fg); }
 .pinned-bar-label { flex: none; font-weight: var(--weight-semibold); }
 .pinned-bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2483,11 +2462,6 @@ button.chip:disabled { cursor: default; }
 .thread .empty .said { margin: 0; max-width: 34ch; color: var(--ink-mid); font-size: 15px; overflow-wrap: anywhere; }
 .thread .empty .quiet { max-width: min(100%, 56ch); background: var(--sup-bg); color: var(--sup-fg); border-radius: 22px; padding: 12px 22px; overflow-wrap: anywhere; }
 
-/* Composer: the field is a pill on --panel; the send button takes
-   the machine accent from the shell root and names the supervisor; the attach
-   clip is present beside the field but disabled — there is no operator
-   attachment transport yet and its title says so. The ids inside are the
-   send handler's and the live-region updater's; only the dress changes. */
 /* The field has a floor, min(16rem, 45%), and the send column is `auto` over
    shrinkable content (cas-1334). The button reads "Send" (journey F13); its
    aria-label, "Send to <codename>", keeps the whole name. */
@@ -3648,7 +3622,6 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .session-end-receipt p { margin: var(--space-2) 0 0; }
 .session-end-receipt .session-end-orphans, .session-ended-status .session-end-orphans { color: var(--state-warn); }
 
-/* Supervisor command controls reuse the composer and receipt vocabulary. */
 .has-supervisor-commands { position: relative; }
 .supervisor-command-palette {
   position: absolute; inset-inline: var(--space-2); bottom: 100%; z-index: 20;
@@ -3914,18 +3887,10 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 @media (prefers-reduced-motion: reduce) { .reload-wait i { animation: none; opacity: 0.7; } }
 @media (forced-colors: active) { .reload-wait i { background: CanvasText; } }
 
-/* == Strata (cas-c593) ==
-   Depth is tone, never blur: the page is --bg-root with soft --bg-band bands,
-   a panel is --bg-panel, a well is --bg-raised. The one shadow belongs to
-   overlays. Round means press, and amber means the operator is needed. */
-
-/* No coloured left bar on the selected row: a wash and a full --color-action
-   edge mark it (below), which hover never draws. */
 :root .conversation-row[aria-current="true"]::before { display: none; }
 :root, :root body { background: var(--bg-root); }
 
 @media (forced-colors: none) {
-  /* The page: still bands on a fixed layer, so they never scroll. */
   :root .conversation-shell { position: relative; isolation: isolate; background: var(--bg-root); }
   :root .conversation-shell::before {
     content: "";
@@ -3936,50 +3901,32 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
     pointer-events: none;
   }
 
-  /* The list is open to the page and its cards are the lighter step; the
-     heading and the context rail are panels. */
   :root .conversation-sidebar { margin: var(--space-2) 0 var(--space-2) var(--space-2); background: transparent; }
   :root .conversation-heading,
   :root .conversation-context { background: var(--bg-panel); border-radius: var(--radius-container); }
   :root .conversation-heading { margin: var(--space-2) var(--space-2) 0; }
   :root .conversation-context { margin: var(--space-2) var(--space-2) var(--space-2) 0; }
-  /* cas-d043 H10: while rows lie beyond an edge of the rail (main.ts marks
-     data-more-above / data-more-below), a short fade of the panel's own fill
-     rides that edge, so a row passing under a corner fades instead of being
-     sliced, and the fade says there is more. */
   :root .conversation-shell:not(.attention-sheet-open) > .conversation-context[data-open="true"][data-more-above]::before,
   :root .conversation-shell:not(.attention-sheet-open) > .conversation-context[data-open="true"][data-more-below]::after {
     content: ""; position: sticky; z-index: 2; display: block; height: var(--space-8); pointer-events: none;
   }
-  /* Each sits in the rail's own padding, so it takes no room of its own. */
   :root .conversation-shell:not(.attention-sheet-open) > .conversation-context[data-open="true"][data-more-above]::before { top: 0; margin: calc(-1 * var(--space-6)) calc(-1 * var(--space-4)) calc(var(--space-6) - var(--space-8)); background: linear-gradient(var(--bg-panel), transparent); }
   :root .conversation-shell:not(.attention-sheet-open) > .conversation-context[data-open="true"][data-more-below]::after { bottom: 0; margin: calc(var(--space-6) - var(--space-8)) calc(-1 * var(--space-4)) calc(-1 * var(--space-6)); background: linear-gradient(transparent, var(--bg-panel)); }
   @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
-    /* On a phone the list is the whole screen, with no inset. The heading
-       hangs from the top edge, so it keeps the phone header's height and the
-       toast still lands below it. */
     :root .conversation-sidebar { margin: 0; }
     :root .conversation-heading { margin: 0; border-radius: 0 0 var(--radius-container) var(--radius-container); }
   }
-  /* The middle column is open to the page. */
   :root .conversation-main,
   :root .conversation-shell .conversation-stage,
   :root .conversation-pane-slot .conversation-stage,
   :root .conversation-reading.thread { background: transparent; }
 
   :root .conversation-row { border-radius: var(--radius-control); }
-  /* The open conversation: a wash with a 2px --color-action edge all round
-     (>= 3:1 against the list in both schemes). Hover is only a wash with no
-     edge, so it can never look open (cas-6c8c). Hovered or focused, the open
-     row keeps both. */
   :root .conversation-row[aria-current="true"],
   :root .conversation-row[aria-current="true"]:is(:hover, :focus-visible):not(:disabled) { background: var(--bg-active); box-shadow: inset 0 0 0 2px var(--color-action); }
   :root .conversation-search input, :root .conversation-search { border-radius: var(--radius-control); }
   :root .conversation-search input { background: var(--bg-raised); }
 
-  /* The composer is one panel under the conversation. Margin plus padding
-     equals the base composer's 30px (phone 6px→8px) inset, so the field keeps
-     its width and the placeholder its wording. */
   :root .conversation-composer {
     margin: 0 14px 12px;
     padding-inline: 16px;
@@ -3990,13 +3937,9 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
   }
   :root .conversation-composer textarea { background: var(--bg-raised); border-color: var(--line-strong); }
   @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
-    /* cas-5072: the bar clears a sideways phone's notch bands. */
     :root .conversation-composer { margin: 0 calc(4px + env(safe-area-inset-right)) 6px calc(4px + env(safe-area-inset-left)); padding-inline: 4px; }
   }
 
-  /* Send, the new-session button and every primary action are the one filled
-     accent. Hover keeps the fill: the generic button:hover wash would put the
-     label's colour on a pale field (cas-205e). */
   :root .conversation-composer #message-send.send:not([aria-disabled="true"]),
   :root .compose-fab,
   :root :where(button, a).primary:not(:disabled):not([aria-disabled="true"]),
@@ -4006,54 +3949,31 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 
   :root dialog { background: var(--bg-panel); border: 1px solid transparent; border-radius: var(--radius-container); box-shadow: var(--shadow-overlay); }
 
-  /* A dialog's sticky action bar is the sheet itself with a hairline above
-     and a gap before it. The installations sheet keeps it outside its
-     scroller, so its last Revoke always clears it (cas-205e). */
   :root dialog .dialog-actions { margin-top: var(--space-3); padding-block: var(--space-3) var(--space-1); background: var(--bg-panel); border-top: 1px solid var(--line-subtle); }
-  /* The installations sheet's bar is its footer, outside the scroller: only
-     the hairline, and no extra height that would push the last Revoke out of
-     the default view at 390 (cas-205e QA F01, F02). */
   :root dialog.installation-inventory > .dialog-actions { margin-top: 0; padding-block: var(--space-2) 0; }
-  /* cas-a56c: a status line straight above the bar already draws the rule; a
-     second hairline after a gap read as an empty bordered row. */
+  :root #pair-dialog > :is(.pair-flow, #pair-form) > .dialog-actions:not(.fields-beneath) { background: transparent; }
   :root #pair-dialog > :is(.pair-flow, #pair-form) > .pair-status:not([hidden]) + .dialog-actions:not(.fields-beneath) { margin-top: 0; border-top: 0; }
-  /* Its plain buttons (Close, Back) read as buttons: an outlined pill. */
   :root dialog .dialog-actions button:not(.primary) { background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); }
 
-  /* Paired machines: the installations link and Remove sit apart, and Remove
-     reads as the destructive action it is (cas-205e). */
   :root .paired-machine .paired-machine-installations { margin-inline-end: var(--space-2); background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); }
   :root .paired-machine .paired-machine-remove { color: var(--crit-bg); background: var(--bg-raised); border: 1.5px solid var(--crit-bg); border-radius: var(--radius-pill); }
 
-  /* A confirmation such as "Details copied" is a solid card that appears at
-     once: fading it in let the text beneath show through it (cas-205e). */
   :root #toast { background: var(--bg-panel); transition-duration: .2s, 0s; transition-property: transform, opacity; }
 
-  /* The operator's own delivery line ("Sending…", "✓ Delivered") is full
-     strength on its bubble. */
   :root .thread .turn.you .bub .conversation-delivery,
   :root .thread .turn.you .bub .conversation-delivered { opacity: 1; }
 
   @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
-    /* Full-screen phone sheets are square and stand at the window edge (cas-205e). */
     :root dialog.launch-sheet,
     :root .conversation-shell.attention-sheet-open > .conversation-context { background: var(--bg-panel); border-radius: 0; margin: 0; box-shadow: none; }
   }
 }
 
-/* ------------------------------------------------- shared components
-   DESIGN.md "Cards and rows", "Pills" and "Avatars": one card, three pill
-   kinds and the provider-mark avatar, written once so the worker cards,
-   Team lanes, project cards, Needs you and machine chips inherit them. */
-
-/* Card: a tone step with container corners, spacing not outlines; more contrast draws its edge. */
 :root .status-row,
 :root .team-lane,
 :root .conversation-group.project-card { border: var(--line-width) solid transparent; border-radius: var(--radius-container); background: var(--bg-raised); }
-/* A project card is the lighter step on the open list. */
 :root .conversation-group.project-card { background: var(--bg-panel); }
 :root .status-row { gap: var(--card-gap); margin-block-start: var(--card-gap); padding: var(--card-padding); }
-/* Task first: the work distinguishes same-provider, same-state workers. */
 :root .team-lane { grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px var(--space-3); align-items: center; margin-block-end: var(--card-gap); padding: var(--space-2) var(--card-padding); }
 :root .team-lane > .provider-avatar { grid-row: 1 / span 3; align-self: start; }
 :root .team-lane > .team-task { grid-column: 2; grid-row: 1; font-weight: var(--weight-semibold); font-size: var(--fs-base); }
@@ -4075,23 +3995,18 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
   :root .team-lane > .team-trail { grid-column: 1 / -1; margin-block-start: var(--space-1); }
 }
 :root .needs-you-section { border-radius: var(--radius-container); }
-/* Tabs and the Team panel share one rounded surface. */
 :root .conversation-tabs [role="tab"] { border-radius: var(--radius-control) var(--radius-control) 0 0; }
 @media (min-width: 721px) {
   :root .conversation-main > .conversation-tabs { margin: var(--space-2) var(--space-2) 0; border-radius: var(--radius-container); }
   :root .conversation-main.team-open > .conversation-tabs { border-radius: var(--radius-container) var(--radius-container) 0 0; }
   :root .conversation-main > .team-panel { margin: 0 var(--space-2) var(--space-2); border-radius: 0 0 var(--radius-container) var(--radius-container); }
 }
-/* Rows nested in a card are one step smaller. */
 :root :is(.project-card-toggle, .needs-you-shortcut) { border-radius: var(--radius-control); }
 
-/* Status pill: a fact, never a button. */
 :root .status-chip { min-height: var(--pill-status-height); border: 0; }
 
-/* Machine dot: a quiet dot and name in the card head; a version appears only on skew (cas-da546). */
 :root .project-machine-chip { border-radius: var(--radius-pill); }
 
-/* Avatar: the provider's mark on a disc, or two letters; the dot rides its edge. */
 :root .provider-avatar { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: var(--avatar-size); height: var(--avatar-size); border-radius: var(--radius-pill); }
 :root .provider-avatar.harness-mark { background: var(--bg-panel); color: var(--ink); border: var(--line-width) solid var(--line-subtle); box-sizing: border-box; }
 :root .provider-mark { width: var(--avatar-mark); height: var(--avatar-mark); }
@@ -4099,7 +4014,6 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 :root .provider-avatar--lane { width: var(--avatar-lane-size); height: var(--avatar-lane-size); }
 :root .provider-avatar--lane .provider-mark { width: var(--avatar-lane-mark); height: var(--avatar-lane-mark); }
 :root .provider-avatar .supervisor-state { right: -1px; bottom: -1px; width: var(--status-dot); height: var(--status-dot); }
-/* cas-36cb: the empty conversation's disc wears the session's mark, as the header does, scaled to the disc. */
 :root .thread .empty .mono.harness-mark { background: var(--bg-panel); color: var(--ink); border: var(--line-width) solid var(--line-subtle); box-sizing: border-box; }
 :root .thread .empty .mono .provider-mark { width: calc(var(--avatar-mark) * 76 / 42); height: calc(var(--avatar-mark) * 76 / 42); }
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
@@ -4108,16 +4022,11 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 @media (prefers-contrast: more), (forced-colors: active) {
   :root .status-row, :root .team-lane, :root .conversation-group.project-card { border-color: var(--line-strong); }
 }
-/* Conversation header line 2: the harness (model, once cas-2dcc reports it) leads in UI type. */
 :root .conversation-identity .conversation-model { flex: none; margin-inline-end: var(--space-2); color: var(--ink); font: var(--weight-medium) var(--fs-meta)/1.25 var(--font-ui); }
 :root .conversation-identity .conversation-host { position: relative; min-width: 0; }
-/* Phone header (one avatar row): the provider mark carries the model's maker
-   and the model label stays spoken; machine and codename keep the line. */
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
   :root .conversation-identity .conversation-host > .conversation-model { position: absolute; width: var(--line-width); height: var(--line-width); min-width: 0; margin: 0; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; }
 }
-/* Header metadata shares the UI typeface. */
 :root .conversation-identity .conversation-host { font-family: var(--font-ui); }
 
-/* Machine chip runtime: a version number is mono; "Version unknown" is evidence in UI type. */
 :root .project-machine-chip .machine-version-installed.unknown { font-family: var(--font-ui); font-variant-numeric: normal; }

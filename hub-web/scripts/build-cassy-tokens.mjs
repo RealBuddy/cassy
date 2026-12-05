@@ -1,15 +1,6 @@
 #!/usr/bin/env node
 // Build public/cassy-tokens.css: the Cassy Cloud token artifact (cas-eaa3).
 //
-// One source, two apps. hub-web/design-tokens.json (Strata colour, radius,
-// elevation) and docs/design/design-tokens.json (type, space, motion) generate
-// src/tokens.css. This script keeps only its custom-property blocks
-// (colourway and scheme selectors and their media queries, no component
-// rules) and writes them as one stylesheet Explorer can vendor. The hub serves it at
-// /commander/cassy-tokens.css; scripts/sync-cassy-tokens.mjs copies and
-// checks it. The header carries the SHA-256 of the body, so a copy can prove
-// it is unedited and current.
-//
 //   node scripts/build-cassy-tokens.mjs           # write
 //   node scripts/build-cassy-tokens.mjs --check   # exit 1 when stale
 import { createHash } from "node:crypto";

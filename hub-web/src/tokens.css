@@ -2,7 +2,6 @@
  * Source: hub-web/design-tokens.json (Strata colour, radius, elevation) + docs/design/design-tokens.json (type, space, motion).
  */
 
-/* Colourways: the default (petrol) and each html[data-colourway] name both schemes' roles; status roles are shared. */
 html {
   --light-needs: #F4B740;
   --light-on-needs: #2A1A05;
@@ -692,14 +691,12 @@ html[data-scheme="dark"] {
   --crit-edge: var(--dark-danger);
 }
 
-/* A phone's list is the whole screen: the rail column loses the inset it stands in from the window edge. */
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
   :root, html:root[data-scheme] {
     --conversation-rail-width: 374px;
   }
 }
 
-/* Machine accents (hub-web/src/machine-accent.ts): append a set, never reorder. */
 /* 0: indigo */
 .machine-accent-0 {
   --accent: #2E3A9F;
@@ -780,7 +777,6 @@ html[data-scheme="dark"] .machine-accent-4 {
   --accent: #F29CC8;
 }
 
-/* Dark wells: the dark roles of the colourway in use, in either scheme. */
 .terminal-mount:not(.conversation-active), .transcript, .terminal-search input, .attention-payload pre,
 .connection-log pre {
   color-scheme: dark;
@@ -807,8 +803,6 @@ html[data-scheme="dark"] .machine-accent-4 {
   --color-focus: var(--dark-action);
 }
 
-/* More contrast: firmer secondary text and lines, and a plain page without bands.
-   html:root[data-scheme] outranks the scheme blocks above. */
 @media (prefers-contrast: more) {
   :root, html:root[data-scheme] {
     --ink-mid: color-mix(in srgb, var(--ink) 84%, var(--bg-panel));
@@ -817,7 +811,6 @@ html[data-scheme="dark"] .machine-accent-4 {
     --bg-band: var(--bg-root);
   }
 }
-/* More contrast or reduced transparency: every surface is already opaque; the washes become opaque too. */
 @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
   :root, html:root[data-scheme] {
     --tint-base: var(--bg-panel);

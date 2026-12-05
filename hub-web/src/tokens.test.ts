@@ -11,7 +11,7 @@ const read = (path: string) => readFileSync(join(app, path), "utf8");
 const refs = (text: string) => [...text.matchAll(/(?:var\(\s*|getPropertyValue\(["'])(--[\w-]+)/g)].map((match) => match[1]);
 
 function scopes() {
-  return [...read("src/tokens.css").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
+  return [...read("src/tokens.css").replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
     selector: match[1].trim(),
     colorScheme: match[2].match(/color-scheme:\s*([^;]+);/)?.[1],
     properties: Object.fromEntries([...match[2].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((decl) => [decl[1], decl[2].trim()])),
@@ -43,7 +43,6 @@ it("defines every CSS and TypeScript token consumer in both schemes and dark wel
   const consumed = refs([read("src/styles.css"), ...runtimeSources.map((path) => read(`src/${path}`))].join("\n"));
   expect(consumed.length).toBeGreaterThan(800);
   const blocks = scopes();
-  // Scheme blocks name the colourway's roles, which the `html` block carries.
   const roles = blocks.find((block) => block.selector === "html")!.properties;
   const light = { ...roles, ...blocks.find((block) => block.selector === 'html[data-scheme="light"]')!.properties };
   const dark = { ...roles, ...blocks.find((block) => block.selector === 'html[data-scheme="dark"]')!.properties };
@@ -51,7 +50,6 @@ it("defines every CSS and TypeScript token consumer in both schemes and dark wel
   for (const properties of [light, dark]) assertResolved(properties, [...consumed, ...Object.keys(properties)]);
   const well = blocks.find((block) => block.selector.includes(".terminal-mount"))!.properties;
   for (const properties of [light, dark]) assertResolved({ ...properties, ...well }, [...consumed, ...Object.keys(well)]);
-  // The page is the default colourway's canvas in each scheme; a well reads the dark roles in both.
   const colourway = strata().colourway[COLOURWAYS[0].key];
   expect(shipped().light["--bg-root"]).toBe(colourway.light.canvas.$value);
   expect(shipped().dark["--bg-root"]).toBe(colourway.dark.canvas.$value);
@@ -159,12 +157,10 @@ function frontmatter(path: string): Record<string, unknown> {
 }
 
 type Role = { $value: string };
-/** Commander's own token source: Strata colourways, status colours, radii and the one shadow. */
 function strata(): { colourway: Record<string, Record<"light" | "dark", Record<string, Role>>> } {
   return JSON.parse(read("design-tokens.json"));
 }
 
-/** Each token's value with whole-value `var()` references followed to their end. */
 function resolved(properties: Record<string, string>): Record<string, string> {
   const resolve = (value: string): string => {
     const name = value.match(/^var\((--[\w-]+)\)$/)?.[1];
@@ -173,7 +169,6 @@ function resolved(properties: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(properties).map(([name, value]) => [name, resolve(value)]));
 }
 
-/** What Commander paints in each scheme with the default colourway. */
 function shipped(): Record<"light" | "dark", Record<string, string>> {
   const blocks = scopes();
   const roles = blocks.find((block) => block.selector === "html")!.properties;

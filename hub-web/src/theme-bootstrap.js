@@ -6,7 +6,6 @@
   } catch {
     return;
   }
-  // An unknown name matches no html[data-colourway] block, so the default shows.
   if (colourway) document.documentElement.dataset.colourway = colourway;
   if (scheme !== "light" && scheme !== "dark") return;
 
