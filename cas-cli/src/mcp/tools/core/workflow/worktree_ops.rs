@@ -5541,7 +5541,7 @@ impl CasCore {
                             return Err(refusal(head));
                         }
                         let candidate = cas_store::ProductionCandidate { source_sha: source, base_sha: base, tree: reviewed.tree.clone() };
-                        crate::qa_batch::production::admit_scoped(&cas_root, &candidate, Some(head), task_id, &scope)
+                        crate::qa_batch::production::admit_scoped(&cas_root, &cwd, &candidate, Some(head), task_id, &scope)
                             .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error))?;
                         Some((candidate, head.clone()))
                     }

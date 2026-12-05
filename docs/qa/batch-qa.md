@@ -136,6 +136,9 @@ walk task). The receipt then covers every deferred rendered delivery that head
 carries into the production branch, each still checked as above, and the
 ledger must pass each affected journey with a capture from that build. A
 `PRODUCTION_BATCH_QA_REQUIRED` refusal names this command for its candidate.
+A walk of the same source stays valid when the production branch moves after
+it, as long as no rendered path differs between the walked base and the
+current one; otherwise the refusal lists them as `drifted_paths`.
 
 After an evidence-only `request_changes` and restart, the active anchor may
 be empty while the delivery remains in recorded history. Receipt recording,
