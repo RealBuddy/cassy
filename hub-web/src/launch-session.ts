@@ -127,7 +127,7 @@ export function accountStep(cli: SupervisorCli, profiles: { status: string; data
 }
 
 /** What a refusal's button does. Each is a control on the sheet, never a command to run. */
-export type RefusalAction = "sign-in" | "use-account" | "accounts" | "use-supervisor" | "try-again" | "use-direct" | "start-gateway" | "reload-projects" | "check-machine" | "pair-again";
+type RefusalAction = "sign-in" | "use-account" | "accounts" | "use-supervisor" | "try-again" | "use-direct" | "start-gateway" | "reload-projects" | "check-machine" | "pair-again";
 
 /** Where a refusal shows: the step whose choice caused it, or the machine line. */
 export interface LaunchRefusal { seat: 1 | 2 | 3 | "machine"; text: string; actions: RefusalAction[] }
@@ -698,11 +698,12 @@ export class LaunchSheet {
     const roots = this.catalog.status === "ready" ? this.catalog.data.browse_roots : [];
     // One root opens straight into it; several start from the list of roots.
     if (this.listing.status === "idle" && roots.length === 1) { this.navigate(roots[0]!.id, ""); this.$("#launch-q-1").focus(); return; }
+    this.renderBrowse();
     this.focusBrowse();
   }
 
   private focusBrowse(): void {
-    (this.dialog?.querySelector<HTMLElement>('[data-launch-list="browse"] :is(input, button)') ?? this.$("#launch-q-1")).focus();
+    (this.dialog?.querySelector<HTMLElement>('[data-launch-list="browse"] input, [data-launch-list="browse"] button') ?? this.$("#launch-q-1")).focus();
   }
 
   private navigate(rootId: string | undefined, path: string): void {
