@@ -214,9 +214,16 @@ impl CasCore {
                 "Approval must cite a verified Commander message in this project with the operator's exact words",
             )
         };
-        let row = crate::store::open_prompt_queue_store(&self.cas_root)
-            .map_err(|err| Self::error(ErrorCode::INTERNAL_ERROR, err.to_string()))?
+        let queue = crate::store::open_prompt_queue_store(&self.cas_root)
+            .map_err(|err| Self::error(ErrorCode::INTERNAL_ERROR, err.to_string()))?;
+        let row = queue
             .queued_prompt(notification_id)
+            .map_err(|err| Self::error(ErrorCode::INTERNAL_ERROR, err.to_string()))?
+            .ok_or_else(invalid)?;
+        // A reply to an ask stores its acknowledgement prefix in `prompt`; the
+        // operator's words are the structured reply text.
+        let operator_words = queue
+            .operator_message_words(notification_id)
             .map_err(|err| Self::error(ErrorCode::INTERNAL_ERROR, err.to_string()))?
             .ok_or_else(invalid)?;
         let operator = row
@@ -232,7 +239,7 @@ impl CasCore {
             })
             .ok_or_else(invalid)?;
         if !row.source.starts_with("commander:")
-            || row.prompt != words
+            || operator_words != words
             || stakeholder.is_some_and(|name| name != operator.operator)
         {
             return Err(invalid());
