@@ -28,7 +28,8 @@ impl Request {
 
 /// A fake Fixy API on 127.0.0.1. `respond` answers each request; every
 /// request is logged as `METHOD path`. Paths under `/storage/` stand for the
-/// signed upload storage and need no key.
+/// signed upload storage and need no key. A string answer is a stored file's
+/// bytes, sent as a download.
 struct Fake {
     url: String,
     log: Arc<Mutex<Vec<String>>>,
@@ -59,9 +60,17 @@ impl Fake {
                 seen.lock().unwrap().push(format!("{} {}", request.method, request.path));
                 let open = request.path.starts_with("/storage/");
                 let (status, value) = if request.authorized || open { respond(&request) } else { (401, json!({"error": "invalid key"})) };
-                let response = tiny_http::Response::from_string(if value.is_null() { String::new() } else { value.to_string() })
+                let (body, headers) = match value {
+                    Value::Null => (String::new(), vec![]),
+                    Value::String(file) => (file, vec!["Content-Type: application/octet-stream", "Content-Disposition: attachment; filename=\"file\""]),
+                    value => (value.to_string(), vec!["Content-Type: application/json"]),
+                };
+                let mut response = tiny_http::Response::from_string(body)
                     .with_status_code(status)
                     .with_header("Retry-After: 0".parse::<tiny_http::Header>().unwrap());
+                for header in headers {
+                    response.add_header(header.parse::<tiny_http::Header>().unwrap());
+                }
                 let _ = raw.respond(response);
             }
         });
@@ -168,7 +177,7 @@ fn sync_pages_links_items_once_and_reports_unassigned_or_deleted_items() {
                         .filter(|item| item["updatedAt"].as_str().unwrap() >= after.as_str())
                         .collect();
                     // Two per page whatever the limit, to exercise paging.
-                    let offset: usize = request.query["offset"].parse().unwrap();
+                    let offset: usize = request.query.get("offset").map_or(0, |offset| offset.parse().unwrap());
                     let next = (offset + 2 < matching.len()).then_some(offset + 2);
                     (200, json!({"data": matching.iter().skip(offset).take(2).collect::<Vec<_>>(),
                                  "total": matching.len(), "limit": 2, "offset": offset, "nextOffset": next}))
@@ -246,23 +255,30 @@ fn reads_retry_throttling_writes_are_never_resent_and_conflicts_are_named() {
     assert!(matches!(update, Err(FixyError::Conflict)), "{update:?}");
 }
 
-/// Workspace `w1` with one item `a1`: enough of the integration API for
-/// write-back. It enforces `expectedVersion`, keeps notes and attachments,
-/// and hands out storage URLs that take bytes only without the Fixy key.
+/// Workspace `w1` with one item `a1`. It enforces `expectedVersion`, keeps
+/// notes and attachments, and hands out storage URLs that take bytes only
+/// without the Fixy key.
 #[derive(Default)]
 struct Board {
     /// Active custom statuses; none means the built-in ones.
     statuses: Vec<Value>,
     status: String,
     version: u64,
+    /// Fields other than status written to the item.
+    fields: serde_json::Map<String, Value>,
+    deleted: bool,
+    /// Items created beside `a1`.
+    made: Vec<Value>,
+    /// The next item create is stored but answered 500.
+    create_lands_with_500: bool,
     notes: Vec<String>,
     /// A note POST is stored but answered 500.
     notes_land_with_500: bool,
     /// The next item PATCH finds that someone else changed the item first.
     rival_edits_next: bool,
     attachments: Vec<Value>,
-    /// Stored bytes by file path.
-    stored: HashMap<String, Vec<u8>>,
+    /// Stored bytes and MIME type by file path.
+    stored: HashMap<String, (Vec<u8>, String)>,
     /// File path by storage path.
     grants: HashMap<String, String>,
     expired: HashSet<String>,
@@ -275,8 +291,16 @@ struct Board {
 
 impl Board {
     fn item(&self) -> Value {
-        json!({"id": "a1", "projectId": "p1", "title": "Fix login", "description": "", "status": self.status,
-               "assignee": "u1", "version": self.version})
+        let mut item = json!({"id": "a1", "projectId": "p1", "title": "Fix login", "description": "", "status": self.status,
+               "assignee": "u1", "version": self.version, "attachments": self.attachments});
+        item.as_object_mut().unwrap().extend(self.fields.clone());
+        item
+    }
+
+    /// Whether a registration's file was stored with its size and type.
+    fn stored_as(&self, body: &Value) -> bool {
+        let stored = self.stored.get(body["fileUrl"].as_str().unwrap_or_default());
+        stored.is_some_and(|(bytes, mime)| json!(bytes.len()) == body["fileSize"] && body["mimeType"] == json!(mime))
     }
 }
 
@@ -290,7 +314,23 @@ fn board_fake(board: &Arc<Mutex<Board>>) -> Fake {
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/me") => (200, me()),
             ("GET", "/workspaces") => (200, json!([{"uid": "w1", "name": "Agency", "projects": [], "workspaceStatuses": b.statuses}])),
-            ("GET", "/workspaces/w1/items") => (200, json!({"data": [b.item()], "nextOffset": null})),
+            ("GET", "/workspaces/w1/items") => {
+                let assigned = |item: &Value| request.query.get("assignee").is_none_or(|uid| item["assignee"] == uid.as_str());
+                let data: Vec<Value> = std::iter::once(b.item()).chain(b.made.clone()).filter(assigned).collect();
+                (200, json!({"data": data, "nextOffset": null}))
+            }
+            ("POST", "/workspaces/w1/items") => {
+                let mut made = body.clone();
+                made.as_object_mut().unwrap().extend([
+                    ("id".to_owned(), json!(format!("i{}", b.made.len() + 1))),
+                    ("status".to_owned(), json!("todo")),
+                    ("version".to_owned(), json!(1)),
+                    ("createdAt".to_owned(), json!(chrono::Utc::now().to_rfc3339())),
+                ]);
+                b.made.push(made.clone());
+                if std::mem::take(&mut b.create_lands_with_500) { (500, json!({"error": "storage"})) } else { (201, made) }
+            }
+            _ if b.deleted && request.path.starts_with(item) => (404, json!({"error": "not found"})),
             ("GET", path) if path == item => (200, b.item()),
             ("PATCH", path) if path == item => {
                 if std::mem::take(&mut b.rival_edits_next) {
@@ -301,9 +341,21 @@ fn board_fake(board: &Arc<Mutex<Board>>) -> Fake {
                 if body["expectedVersion"] != json!(b.version) {
                     return (409, json!({"error": "stale expectedVersion"}));
                 }
-                b.status = body["status"].as_str().unwrap().to_owned();
+                for (field, value) in body.as_object().unwrap() {
+                    match field.as_str() {
+                        "expectedVersion" => {}
+                        "status" => b.status = value.as_str().unwrap().to_owned(),
+                        _ => {
+                            b.fields.insert(field.clone(), value.clone());
+                        }
+                    }
+                }
                 b.version += 1;
                 (200, b.item())
+            }
+            ("DELETE", path) if path == item => {
+                b.deleted = true;
+                (204, Value::Null)
             }
             ("GET", path) if path == format!("{item}/notes") => (200, json!(b.notes.iter().map(|message| json!({"id": "n", "message": message})).collect::<Vec<_>>())),
             ("POST", path) if path == format!("{item}/notes") => {
@@ -328,19 +380,15 @@ fn board_fake(board: &Arc<Mutex<Board>>) -> Fake {
                 if b.expired.contains(path) {
                     return (403, json!({"error": "expired"}));
                 }
-                if request.content_type != "application/pdf" {
-                    return (400, json!({"error": "wrong content type"}));
-                }
                 let file_path = b.grants[path].clone();
-                b.stored.insert(file_path, request.body.clone());
+                b.stored.insert(file_path, (request.body.clone(), request.content_type.clone()));
                 (200, Value::Null)
             }
             ("POST", path) if path == format!("{item}/attachments") => {
                 if std::mem::take(&mut b.register_fails) {
                     return (500, json!({"error": "storage"}));
                 }
-                let stored = b.stored.get(body["fileUrl"].as_str().unwrap_or_default()).map(Vec::len);
-                if stored != body["fileSize"].as_u64().map(|size| size as usize) || body["mimeType"] != "application/pdf" {
+                if !b.stored_as(&body) {
                     return (400, json!({"error": "stored size or type differs"}));
                 }
                 let attachment = json!({"id": format!("r{}", b.attachments.len() + 1), "fileName": body["fileName"],
@@ -348,16 +396,31 @@ fn board_fake(board: &Arc<Mutex<Board>>) -> Fake {
                 b.attachments.push(attachment.clone());
                 (201, attachment)
             }
-            ("PATCH", path) if path.starts_with(&format!("{item}/attachments/")) => {
-                let stored = b.stored.get(body["fileUrl"].as_str().unwrap_or_default()).map(Vec::len);
-                if stored != body["fileSize"].as_u64().map(|size| size as usize) {
-                    return (400, json!({"error": "stored size differs"}));
+            (method, path) if path.starts_with(&format!("{item}/attachments/r")) => {
+                let mut parts = path.trim_start_matches(&format!("{item}/attachments/")).split('/');
+                let (id, download) = (parts.next().unwrap(), parts.next() == Some("download"));
+                let Some(index) = b.attachments.iter().position(|attachment| attachment["id"] == id) else {
+                    return (404, json!({"error": "not found"}));
+                };
+                match (method, download) {
+                    ("GET", false) => (200, b.attachments[index].clone()),
+                    ("GET", true) => {
+                        let file = &b.stored[b.attachments[index]["fileUrl"].as_str().unwrap()].0;
+                        (200, Value::String(String::from_utf8(file.clone()).unwrap()))
+                    }
+                    ("PATCH", false) => {
+                        if body.get("fileUrl").is_some() && !b.stored_as(&body) {
+                            return (400, json!({"error": "stored size or type differs"}));
+                        }
+                        b.attachments[index].as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+                        (200, b.attachments[index].clone())
+                    }
+                    ("DELETE", false) => {
+                        b.attachments.remove(index);
+                        (204, Value::Null)
+                    }
+                    _ => (400, Value::Null),
                 }
-                let id = path.rsplit('/').next().unwrap();
-                let attachment = b.attachments.iter_mut().find(|attachment| attachment["id"] == id).unwrap();
-                attachment["fileUrl"] = body["fileUrl"].clone();
-                attachment["fileSize"] = body["fileSize"].clone();
-                (200, attachment.clone())
             }
             _ => (400, Value::Null),
         }
@@ -499,7 +562,7 @@ fn a_report_attaches_through_the_upload_flow_replaces_by_name_and_retries_a_fail
         let board = desk.board.lock().unwrap();
         assert_eq!(board.attachments.len(), 1);
         assert_eq!(board.attachments[0]["fileName"], "SOW.pdf");
-        assert_eq!(board.stored["items/a1/2-SOW.pdf"], b"%PDF first");
+        assert_eq!(board.stored["items/a1/2-SOW.pdf"].0, b"%PDF first");
         assert!(!board.key_leaked_to_storage);
     }
     assert_eq!(desk.fake.requests("POST /workspaces/w1/items/a1/attachments/upload-url"), 2, "an expired URL is replaced once");
@@ -561,6 +624,59 @@ fn a_ticket_reopened_after_its_task_closed_is_reported_and_noted_once_and_the_ta
     assert_eq!(desk.board.lock().unwrap().status, "in_progress", "write-back never undoes the reopening");
 }
 
+#[test]
+fn an_item_created_from_a_task_links_it_so_sync_updates_it_and_an_uncertain_create_links_instead_of_repeating() {
+    let desk = Desk::new(Board { status: "todo".into(), version: 1, ..Board::default() });
+    let client = desk.client().unwrap();
+    let titled = |title: &str| {
+        let id = desk.task(false);
+        desk.edit(&id, |task| task.title = title.into());
+        id
+    };
+    let create = |task: &str| create_item(&client, &desk.store, desk.root.path(), "w1", Some(task), json!({"projectId": "p1"}).as_object().unwrap().clone());
+    let link = |task: &str| desk.store.get(task).unwrap().external_ref;
+
+    let export = titled("Add export");
+    let created = create(&export).unwrap();
+    assert_eq!((link(&export), created.found), (Some("fixy:w1/i1".to_owned()), false));
+    assert_eq!(desk.board.lock().unwrap().made[0]["title"], "Add export");
+    assert!(create(&export).is_err(), "a linked task is not created again");
+
+    // Fixy stores the create but answers 500: the repeat links what it made.
+    let search = titled("Add search");
+    desk.board.lock().unwrap().create_lands_with_500 = true;
+    let uncertain = create(&search).unwrap_err();
+    assert!(matches!(uncertain.downcast_ref::<FixyError>(), Some(FixyError::Uncertain { .. })), "{uncertain:#}");
+    assert_eq!(link(&search), None);
+    let found = create(&search).unwrap();
+    assert_eq!((link(&search), found.found), (Some("fixy:w1/i2".to_owned()), true));
+    assert_eq!(desk.fake.requests("POST /workspaces/w1/items"), 2, "never resent");
+
+    let pulled = sync(&client, &desk.store, desk.root.path(), &Mapping { workspace: "w1".into(), project: "p1".into() }).unwrap();
+    assert_eq!((pulled.created.len(), pulled.unassigned.len()), (1, 0), "only a1 is new, and the created items stay assigned: {pulled:?}");
+    assert_eq!(desk.store.list(None).unwrap().len(), 3);
+}
+
+#[test]
+fn an_edit_sends_the_version_last_read_and_a_rival_change_is_refused_until_read_again() {
+    let desk = Desk::new(Board { status: "todo".into(), version: 1, ..Board::default() });
+    let client = desk.client().unwrap();
+    let item = ItemRef::parse("fixy:w1/a1").unwrap();
+    let edit = |title: &str| edit_item(&client, desk.root.path(), &item, json!({"title": title}).as_object().unwrap().clone());
+
+    show_item(&client, desk.root.path(), &item).unwrap();
+    desk.board.lock().unwrap().version += 1;
+    let stale = edit("Fix login on Safari").unwrap_err();
+    assert!(matches!(stale.downcast_ref::<FixyError>(), Some(FixyError::Conflict)), "{stale:#}");
+    assert!(desk.board.lock().unwrap().fields.is_empty(), "the rival change stands");
+
+    show_item(&client, desk.root.path(), &item).unwrap();
+    edit("Fix login on Safari").unwrap();
+    edit("Fix login everywhere").unwrap();
+    let board = desk.board.lock().unwrap();
+    assert_eq!((board.fields["title"].as_str(), board.version), (Some("Fix login everywhere"), 4));
+}
+
 #[tokio::test]
 async fn closing_through_the_core_close_path_writes_the_ticket_back() {
     use crate::mcp::CasCore;
@@ -616,4 +732,58 @@ async fn closing_through_the_core_close_path_writes_the_ticket_back() {
     }
     assert_eq!(written(), ("done".to_owned(), 1));
     assert!(board.lock().unwrap().notes[0].contains("Shipped the login fix"));
+}
+
+#[test]
+fn a_worker_reaches_its_tickets_attachments_by_task_id_and_a_delete_asks_first() {
+    #[derive(clap::Parser)]
+    struct Fixy {
+        #[command(subcommand)]
+        command: crate::cli::fixy_cmd::FixyCommands,
+    }
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    let board = Arc::new(Mutex::new(Board { status: "todo".into(), version: 1, ..Board::default() }));
+    let fake = board_fake(&board);
+    let root = env.home().join("work");
+    let cas_dir = project(&root, "alpha", &fake);
+    env.set("GIT_CEILING_DIRECTORIES", &root);
+    connect(&cas_dir, &Config::load(&cas_dir).unwrap(), || Ok("good-key".into())).unwrap();
+    let store = crate::store::open_task_store(&cas_dir).unwrap();
+    store.init().unwrap();
+    let mut task = Task::new(store.generate_id().unwrap(), "Fix login".into());
+    task.external_ref = Some("fixy:w1/a1".into());
+    store.add(&task).unwrap();
+
+    let files = tempfile::tempdir().unwrap();
+    let file = |name: &str, text: &str| {
+        let path = files.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let (brief, sheet, saved) = (file("brief.txt", "first draft"), file("sheet.csv", "a,b\n1,2\n"), file("saved.csv", ""));
+    let cas = |args: &[&str], confirm: &dyn Fn(&str) -> anyhow::Result<bool>| {
+        let parsed = <Fixy as clap::Parser>::try_parse_from(std::iter::once("fixy").chain(args.iter().copied())).unwrap();
+        crate::cli::fixy_cmd::run(&parsed.command, &cas_dir, false, confirm)
+    };
+    let unasked = |_: &str| -> anyhow::Result<bool> { panic!("--yes deletes without asking") };
+    let refuse = |_: &str| -> anyhow::Result<bool> { Ok(false) };
+    let id = task.id.as_str();
+
+    cas(&["attachment", "upload", id, brief.as_str()], &unasked).unwrap();
+    cas(&["attachment", "replace", id, "r1", sheet.as_str()], &unasked).unwrap();
+    cas(&["attachment", "rename", id, "r1", "data.csv"], &unasked).unwrap();
+    cas(&["attachment", "download", id, "r1", "--output", saved.as_str()], &unasked).unwrap();
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "a,b\n1,2\n");
+    {
+        let board = board.lock().unwrap();
+        assert_eq!(board.attachments.len(), 1);
+        assert_eq!(board.attachments[0]["fileName"], "data.csv");
+        assert_eq!(board.attachments[0]["mimeType"], "text/csv");
+        assert!(!board.key_leaked_to_storage);
+    }
+
+    cas(&["attachment", "delete", id, "r1"], &refuse).unwrap();
+    assert_eq!((board.lock().unwrap().attachments.len(), fake.requests("DELETE /workspaces/w1/items/a1/attachments/r1")), (1, 0));
+    cas(&["attachment", "delete", id, "r1", "--yes"], &unasked).unwrap();
+    assert!(board.lock().unwrap().attachments.is_empty());
 }
