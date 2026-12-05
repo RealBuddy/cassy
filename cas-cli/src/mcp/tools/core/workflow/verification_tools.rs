@@ -205,47 +205,55 @@ pub(crate) fn review_content(core: &CasCore, req: &VerificationAddRequest) -> Re
     Ok(authored_content)
 }
 
+/// Production source only: tests, fixtures, docs, ledgers and generated output
+/// are not defects a follow-up task can fix in shipped behavior.
+fn is_production_source(file: &str) -> bool {
+    let path = file.trim().to_ascii_lowercase();
+    let mut parts = path.rsplit('/');
+    let Some((stem, ext)) = parts.next().and_then(|name| name.rsplit_once('.')) else {
+        return false;
+    };
+    matches!(ext, "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "sh" | "go")
+        && !stem
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "test" | "tests" | "spec" | "fixture" | "fixtures"))
+        && !parts.any(|dir| matches!(dir, "tests" | "test" | "fixtures" | "e2e" | "docs" | "dist" | "node_modules"))
+}
+
+/// Only a correctness, edge-case or validation finding in production source
+/// earns a follow-up task; every other finding stays in the verdict text.
+fn files_followup(issue: &VerificationIssue) -> bool {
+    let category = issue.category.trim().to_ascii_lowercase().replace('-', "_");
+    matches!(category.as_str(), "correctness" | "missing_edge_case" | "missing_validation")
+        && is_production_source(&issue.file)
+}
+
 impl CasCore {
     fn record_review_improvements(&self, source: &Task) -> Result<(), McpError> {
         let fail = |error| Self::error(ErrorCode::INTERNAL_ERROR, format!("Review follow-up: {error}"));
-        let mut findings = std::collections::BTreeSet::new();
-        let mut theoretical = std::collections::BTreeMap::new();
+        let mut findings = std::collections::BTreeMap::new();
         for verdict in self.open_verification_store()?.get_for_task(&source.id).map_err(|e| fail(e.to_string()))? {
             if !matches!(verdict.status, VerificationStatus::Approved | VerificationStatus::Rejected) { continue; }
             for issue in &verdict.issues {
-                let json = serde_json::to_string(issue).map_err(|e| fail(e.to_string()))?;
-                if issue.impact == Some(cas_types::ReviewImpact::Improvement) {
-                    findings.insert(json);
-                } else if verdict.status == VerificationStatus::Approved && !blocks_today(issue)
-                    && (issue.is_blocking() || issue.impact.is_some())
-                {
-                    theoretical.insert(json, issue.clone());
+                let non_blocking = issue.impact == Some(cas_types::ReviewImpact::Improvement)
+                    || (verdict.status == VerificationStatus::Approved && !blocks_today(issue)
+                        && (issue.is_blocking() || issue.impact.is_some()));
+                if non_blocking && files_followup(issue) {
+                    let json = serde_json::to_string(issue).map_err(|e| fail(e.to_string()))?;
+                    findings.insert(json, issue.clone());
                 }
             }
         }
-        let store = self.open_task_store()?;
-        for (json, issue) in theoretical {
-            let id = format!("{}-finding-{}", source.id, &hex::encode(<sha2::Sha256 as sha2::Digest>::digest(json.as_bytes()))[..8]);
-            match store.get(&id) {
-                Ok(_) => continue,
-                Err(cas_store::StoreError::NotFound(_) | cas_store::StoreError::TaskNotFound(_)) => {}
-                Err(error) => return Err(fail(error.to_string())),
-            }
-            let problem: String = issue.problem.lines().next().unwrap_or_default().chars().take(100).collect();
-            let mut followup = Task::new(id.clone(), format!("Theoretical finding: {problem}"));
-            followup.description = format!("Theoretical review finding on {}; it did not block the merge.\n\n{json}", source.id);
-            followup.origin_project = source.origin_project.clone();
-            followup.labels = vec!["from-finding".into()];
-            crate::finding_triage::finding_labels(&mut followup.labels, &issue.triage);
-            crate::finding_triage::apply(&self.cas_root, &mut followup);
-            store.add(&followup).map_err(|e| fail(e.to_string()))?;
-            store.add_dependency(&cas_types::Dependency::new(id, source.id.clone(), cas_types::DependencyType::DiscoveredFrom))
-                .map_err(|e| fail(e.to_string()))?;
-        }
         if findings.is_empty() { return Ok(()); }
+        // The most urgent finding sets the task's triage labels and priority.
+        let main = crate::finding_triage::main_journeys_for_task(&self.cas_root, source);
+        let lead = findings.values().min_by_key(|issue| {
+            issue.triage.priority(issue.triage.journey.as_ref().is_some_and(|id| main.contains(id))).0
+        }).expect("findings is non-empty");
+        let store = self.open_task_store()?;
         let id = format!("{}-improvements", source.id);
         let description = format!("Non-blocking review improvements for {}.\n\n{}", source.id,
-            findings.into_iter().collect::<Vec<_>>().join("\n"));
+            findings.keys().cloned().collect::<Vec<_>>().join("\n"));
         match store.get(&id) {
             Ok(current) => {
                 if current.description != description {
@@ -255,11 +263,16 @@ impl CasCore {
                 }
             }
             Err(cas_store::StoreError::NotFound(_) | cas_store::StoreError::TaskNotFound(_)) => {
-                let mut followup = Task::new(id, format!("Review improvements: {}", source.title));
+                let mut followup = Task::new(id.clone(), format!("Review improvements: {}", source.title));
                 followup.description = description;
                 followup.origin_project = source.origin_project.clone();
                 followup.priority = cas_types::Priority(4);
+                followup.labels = vec!["from-finding".into()];
+                crate::finding_triage::finding_labels(&mut followup.labels, &lead.triage);
+                crate::finding_triage::apply(&self.cas_root, &mut followup);
                 store.add(&followup).map_err(|e| fail(e.to_string()))?;
+                store.add_dependency(&cas_types::Dependency::new(id, source.id.clone(), cas_types::DependencyType::DiscoveredFrom))
+                    .map_err(|e| fail(e.to_string()))?;
             }
             Err(error) => return Err(fail(error.to_string())),
         }
@@ -1905,7 +1918,7 @@ mod lifecycle_friction_tests {
             ("correctness", &serde_json::json!({"reach":"theoretical"}), "rejected", VerificationStatus::Approved),
         ] {
             let (_dir, core, task, dispatch) = fixture(&mut env);
-            let mut findings = vec![serde_json::json!({"file":"src/view.rs", "category":"unnecessary_complexity",
+            let mut findings = vec![serde_json::json!({"file":"src/view.rs", "category":"missing_validation",
                 "problem":"A smaller implementation suffices", "severity":"blocking", "impact":"improvement"})];
             findings.push(serde_json::json!({"file":"src/view.rs", "category":"fixture_fidelity",
                 "problem":"The observed result differs", "severity":"warning", "impact":impact, "triage":triage}));
@@ -1926,18 +1939,51 @@ mod lifecycle_friction_tests {
             assert!(followups[0].assignee.is_none());
             let saved: Vec<serde_json::Value> = followups[0].description.lines()
                 .filter_map(|line| serde_json::from_str(line).ok()).collect();
-            assert_eq!(saved.len(), if impact == "improvement" { 2 } else { 1 });
+            // The fixture-fidelity finding is a nit at every impact: it stays in the verdict.
+            assert_eq!(saved.len(), 1, "{impact}");
             assert!(saved.iter().all(|issue| issue["impact"] == "improvement"));
-            let theoretical = triage["reach"] == "theoretical";
-            let findings: Vec<_> = tasks.iter().filter(|row| row.id.starts_with(&format!("{}-finding-", task.id))).collect();
-            assert_eq!(findings.len(), usize::from(theoretical), "{impact}");
-            if let Some(finding) = findings.first() {
-                assert!(finding.description.contains("The observed result differs"));
-                assert!(finding.labels.iter().any(|label| label == "reach:theoretical"));
-                let deps = core.open_task_store().unwrap().get_dependencies(&finding.id).unwrap();
-                assert!(deps.iter().any(|dep| dep.to_id == task.id && dep.dep_type == cas_types::DependencyType::DiscoveredFrom));
-            }
+            assert!(tasks.iter().all(|row| !row.id.contains("-finding-")), "{impact}");
         }
+    }
+
+    #[tokio::test]
+    async fn nit_doc_and_production_defect_file_one_task_cas_3865() {
+        let mut env = TestEnvGuard::temp_home();
+        let (_dir, core, task, dispatch) = fixture(&mut env);
+        let findings = serde_json::json!([
+            {"file":"src/view.rs", "category":"todo_comment", "problem":"Comment narrates the code", "severity":"warning", "impact":"improvement"},
+            {"file":"docs/guide.md", "category":"correctness", "problem":"Doc names a stale flag", "severity":"blocking", "impact":"correctness"},
+            {"file":"src/view.rs", "category":"missing_edge_case", "problem":"Empty input panics", "severity":"blocking", "impact":"correctness"},
+        ]);
+        let request = serde_json::json!({"task_id":task.id, "dispatch_id":dispatch.id,
+            "status":"rejected", "summary":"Review finding", "issues":serde_json::to_string(&findings).unwrap()});
+        core.cas_verification_add(Parameters(serde_json::from_value(request).unwrap())).await.unwrap();
+        let verdict = cas_store::get_verification_for_dispatch(&core.cas_root, &dispatch.id).unwrap().unwrap();
+        assert_eq!(verdict.status, VerificationStatus::Approved);
+        assert_eq!(verdict.issues.len(), 3);
+        let store = core.open_task_store().unwrap();
+        let followups: Vec<_> = store.list(None).unwrap().into_iter().filter(|row| row.id != task.id).collect();
+        assert_eq!(followups.len(), 1);
+        assert_eq!(followups[0].id, format!("{}-improvements", task.id));
+        let saved: Vec<serde_json::Value> = followups[0].description.lines()
+            .filter_map(|line| serde_json::from_str(line).ok()).collect();
+        assert_eq!(saved.len(), 1);
+        assert_eq!((saved[0]["file"].as_str(), saved[0]["category"].as_str()), (Some("src/view.rs"), Some("missing_edge_case")));
+        assert!(followups[0].labels.iter().any(|label| label == "reach:theoretical"));
+        let deps = store.get_dependencies(&followups[0].id).unwrap();
+        assert!(deps.iter().any(|dep| dep.to_id == task.id && dep.dep_type == cas_types::DependencyType::DiscoveredFrom));
+    }
+
+    #[test]
+    fn only_production_correctness_findings_file_followups_cas_3865() {
+        let files = |file: &str, category: &str| files_followup(&VerificationIssue::new(file.into(), category.into(), "p".into()));
+        assert!(files("cas-cli/src/mcp/latest.rs", "missing_validation"));
+        assert!(files("hub-web/src/view.ts", "Missing-Edge-Case"));
+        for file in ["docs/guide.md", "cas-cli/tests/view.rs", "cas-cli/src/qa_batch/production_tests.rs",
+            "scripts/test-policy.py", "hub-web/e2e/flow.journey.ts", "[REDACTED_PATH]", ".github/workflows/ci.yml"] {
+            assert!(!files(file, "correctness"), "{file}");
+        }
+        assert!(!files("src/view.rs", "readability"));
     }
 
     #[tokio::test]
