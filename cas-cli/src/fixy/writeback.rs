@@ -15,6 +15,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::resource::{self, Child, ItemRef};
 use super::sync::normalize;
 use super::{FixyClient, FixyError, WorkspaceStatus};
 use crate::config::Config;
@@ -23,8 +24,6 @@ const STATE_FILE: &str = "fixy-writeback.json";
 const MAX_NOTE: usize = 1500;
 /// Marks each failure note left on a task.
 pub(super) const FAILED_MARKER: &str = "marker=fixy-writeback-failed";
-/// Fixy's upload limit.
-const MAX_UPLOAD: usize = 10 * 1024 * 1024;
 const REPORT_MIME: &str = "application/pdf";
 
 /// One push at a time per process; across processes a rare duplicate status
@@ -113,7 +112,7 @@ fn due(task: &Task, entry: &Linked) -> bool {
 }
 
 fn load(cas_dir: &Path) -> BTreeMap<String, Linked> {
-    std::fs::read(cas_dir.join(STATE_FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    resource::load(cas_dir, STATE_FILE)
 }
 
 pub(super) fn written_done(cas_dir: &Path) -> HashSet<String> {
@@ -121,10 +120,7 @@ pub(super) fn written_done(cas_dir: &Path) -> HashSet<String> {
 }
 
 fn save(cas_dir: &Path, state: &BTreeMap<String, Linked>) -> anyhow::Result<()> {
-    let path = cas_dir.join(STATE_FILE);
-    let temp = cas_dir.join(format!("{STATE_FILE}.{}.tmp", std::process::id()));
-    std::fs::write(&temp, serde_json::to_vec_pretty(state)?).with_context(|| format!("writing {}", temp.display()))?;
-    std::fs::rename(&temp, &path).with_context(|| format!("writing {}", path.display()))
+    resource::save(cas_dir, STATE_FILE, state)
 }
 
 /// Write every linked task's pending changes to Fixy: all tasks, or only
@@ -293,7 +289,7 @@ fn close_message(task: &Task) -> String {
 /// earlier post whose outcome was unknown, must not add a second note.
 fn post_note(client: &FixyClient, workspace: &str, item: &str, message: &str) -> anyhow::Result<()> {
     let segments = ["workspaces", workspace, "items", item, "notes"];
-    let posted = client.list(&segments)?.iter().any(|note| {
+    let posted = client.list(&segments, &[])?.iter().any(|note| {
         note.as_object().is_some_and(|fields| fields.values().any(|value| value.as_str().is_some_and(|text| text.trim() == message.trim())))
     });
     if !posted {
@@ -337,44 +333,13 @@ pub fn queue_report(
 fn attach(client: &FixyClient, workspace: &str, item: &str, path: &Path) -> anyhow::Result<String> {
     let name = path.file_name().and_then(|name| name.to_str()).context("the report has no file name")?.to_owned();
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    anyhow::ensure!(!bytes.is_empty() && bytes.len() <= MAX_UPLOAD, "a report must be 1 byte to 10 MiB, this is {} bytes", bytes.len());
-    let file_path = upload(client, workspace, item, &name, &bytes)?;
-    let collection = ["workspaces", workspace, "items", item, "attachments"];
-    let existing = client.list(&collection)?.into_iter().find(|attachment| attachment["fileName"].as_str() == Some(name.as_str()));
-    let mut body = json!({"fileUrl": file_path, "fileSize": bytes.len(), "mimeType": REPORT_MIME});
+    let item = ItemRef { workspace: workspace.to_owned(), item: item.to_owned() };
+    let existing = client.list(&item.child(Child::Attachments, None), &[])?.into_iter().find(|attachment| attachment["fileName"].as_str() == Some(name.as_str()));
     match existing {
-        Some(attachment) => {
-            let id = attachment["id"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| attachment["id"].as_u64().map(|id| id.to_string()))
-                .context("the existing attachment has no id")?;
-            client.write("PATCH", &["workspaces", workspace, "items", item, "attachments", &id], &body)?;
-        }
-        None => {
-            body["fileName"] = json!(name);
-            client.write("POST", &collection, &body)?;
-        }
-    }
+        Some(attachment) => resource::replace(client, &item, &resource::record_id(&attachment)?, &name, REPORT_MIME, &bytes)?,
+        None => resource::upload(client, &item, &name, REPORT_MIME, &bytes)?,
+    };
     Ok(name)
-}
-
-/// Request an upload URL and PUT the bytes; the URL expires, so a refused
-/// one is replaced once. Returns the stored file's path for registration.
-fn upload(client: &FixyClient, workspace: &str, item: &str, name: &str, bytes: &[u8]) -> anyhow::Result<String> {
-    let segments = ["workspaces", workspace, "items", item, "attachments", "upload-url"];
-    let mut attempt = 0;
-    loop {
-        attempt += 1;
-        let grant = client.write("POST", &segments, &json!({"fileName": name, "mimeType": REPORT_MIME, "fileSize": bytes.len()}))?;
-        let url = grant["uploadUrl"].as_str().context("Fixy sent no uploadUrl")?;
-        let file_path = grant["filePath"].as_str().context("Fixy sent no filePath")?;
-        match client.put_upload(url, REPORT_MIME, bytes) {
-            Ok(()) => return Ok(file_path.to_owned()),
-            Err(FixyError::UploadRejected(_)) if attempt < 2 => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
 }
 
 /// After a task tool call or a close changed `task_id`: if the task is linked to Fixy

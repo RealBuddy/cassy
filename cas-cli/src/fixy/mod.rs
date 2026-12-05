@@ -3,7 +3,10 @@
 //! else the one copy saved for another project, so one paste serves every
 //! project. `[fixy]` config maps the project; unset, it is inferred by name.
 //! Linked tasks (cas-4c88) write their status, close note and SOW report back.
+//! The rest of the integration API (items, notes, attachments, assets and
+//! stored chats) is in `resource` (cas-413f).
 mod client;
+mod resource;
 mod sync;
 mod writeback;
 
@@ -11,7 +14,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
-pub use client::{DEFAULT_BASE_URL, FixyClient, FixyError, Item, Me, Project, Workspace, WorkspaceStatus};
+pub use client::{DEFAULT_BASE_URL, Download, FixyClient, FixyError, Item, Me, Project, Workspace, WorkspaceStatus};
+pub use resource::{Child, Created, ItemRef, create_item, edit_item, mime_of, move_item, record_id, replace, resolve, show_item, upload};
 pub use sync::{Mapping, SyncReport, resolve_mapping, sync};
 pub use writeback::{PushReport, after_task_change, push, queue_report};
 
