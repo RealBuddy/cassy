@@ -161,9 +161,9 @@ pub fn session_route_option(cas_root: &Path) -> SessionRouteOption {
     }
 }
 
-/// The machine's own hub settings (`~/.cas/config.toml`), independent of any project.
-pub fn user_settings() -> FactoryGatewayConfig {
-    dirs::home_dir().map(|home| read_table(&home.join(".cas/config.toml"))).unwrap_or_default()
+/// The machine's own hub settings (`<home>/.cas/config.toml`), independent of any project.
+pub fn user_settings(home: &Path) -> FactoryGatewayConfig {
+    read_table(&home.join(".cas/config.toml"))
 }
 
 /// The same spawn-time readiness check workers get: private endpoint, 0600

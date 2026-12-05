@@ -289,6 +289,10 @@ fn render_list(
                     used.as_deref().unwrap_or("usage unknown")
                 ));
             }
+            // With the home gateway on, a login without its number says why.
+            if let Some(why) = super::limits::gateway_reason(&a.usage_source) {
+                out.push_str(&format!("    usage: {}\n", cell(&why, 100)));
+            }
             if let Some(folder) = &a.flags.duplicate_of {
                 out.push_str(&format!(
                     "    duplicate of: {}\n",

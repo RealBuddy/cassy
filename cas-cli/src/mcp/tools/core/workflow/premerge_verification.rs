@@ -1771,20 +1771,32 @@ impl CasCore {
         )
         .map_err(fail)?;
         drop(conn);
+        // GH #2837: the merge after approval runs the production batch-QA gate
+        // on this candidate. Name it now so the browser walk is staffed while
+        // the review runs, not after the approved merge is refused.
+        let batch_qa = crate::qa_batch::production::admit(&self.cas_root, repo, target,
+            &cas_store::ProductionCandidate { source_sha: candidate.source_sha.clone(),
+                base_sha: candidate.target_sha.clone(), tree: candidate.tree.clone() },
+            Some(&candidate.proof.head_commit), Some(&task.id)).err();
+        let batch_note = batch_qa.as_deref().map_or_else(String::new, |refusal|
+            format!(" The approved merge also needs production batch QA; staff its browser walk now: {refusal}."));
         if self.emit_premerge_review_handoff(task, &dispatch)?.is_some() || automatic::owns(&self.cas_root, &cas_store::get_verification_dispatch(&self.cas_root, &dispatch.id).map_err(fail)?) {
             let mut error = fail(format!(
-                "task {}: merge held on verification dispatch {}. Automatic verifier startup is scheduled. Approval continues the merge automatically; verdicts needing attention wake you. Do not spawn another verifier",
+                "task {}: merge held on verification dispatch {}.{batch_note} Automatic verifier startup is scheduled. Approval continues the merge automatically; verdicts needing attention wake you. Do not spawn another verifier",
                 task.id, dispatch.id
             ));
             error.data = Some(serde_json::json!({
                 "reason": "automatic_verifier_scheduled", "dispatch_id": dispatch.id,
+                "production_batch_qa": batch_qa,
             }));
             return Err(error);
         }
-        Err(fail(format!(
-            "task {}: merge held on verification dispatch {}. {}",
+        let mut error = fail(format!(
+            "task {}: merge held on verification dispatch {}.{batch_note} {}",
             task.id, dispatch.id, automatic::direct_verdict(&dispatch)
-        )))
+        ));
+        error.data = batch_qa.map(|refusal| serde_json::json!({"production_batch_qa": refusal}));
+        Err(error)
     }
 
 
@@ -2510,6 +2522,14 @@ pub(crate) mod tests {
         let dispatch = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap()
             .unwrap_or_else(|| panic!("verification was not dispatched: {held:?}"));
         let initial = candidate_for_dispatch(&root, &dispatch).unwrap().unwrap();
+        let batch_qa_at = |refusal: &str| -> Option<String> {
+            let mut fields = refusal.split_ascii_whitespace();
+            (fields.next() == Some("PRODUCTION_BATCH_QA_REQUIRED"))
+                .then(|| fields.next()?.strip_prefix("candidate_sha=").map(str::to_owned)).flatten()
+        };
+        // GH #2837: the hold names the batch QA the approved merge will need.
+        let forecast = held.data.as_ref().and_then(|data| data["production_batch_qa"].as_str());
+        assert_eq!(forecast.and_then(batch_qa_at).as_deref(), Some(initial.proof.head_commit.as_str()), "{held:?}");
         rusqlite::Connection::open(root.join("cas.db")).unwrap().execute(
             "UPDATE verification_dispatches SET deadline_at = ?2 WHERE id = ?1",
             rusqlite::params![dispatch.id, (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()],
@@ -2527,9 +2547,28 @@ pub(crate) mod tests {
         assert_ne!(fresh.proof.head_commit, initial.proof.head_commit);
         assert_eq!(fresh.target_sha, moved);
         let refused = core.worktree_merge(branch, false, Some(&task.id), true, Some(false), false, None).await.unwrap_err();
-        let mut fields = refused.message.split_ascii_whitespace();
-        assert_eq!(fields.next(), Some("PRODUCTION_BATCH_QA_REQUIRED"), "{refused:?}");
-        assert_eq!(fields.next().and_then(|field| field.strip_prefix("candidate_sha=")), Some(fresh.proof.head_commit.as_str()));
+        assert_eq!(batch_qa_at(&*refused.message).as_deref(), Some(fresh.proof.head_commit.as_str()), "{refused:?}");
+        // GH #2837: the merge an approval continues reports every refusal to
+        // the supervisor as a merge_outcome, as a manual merge does.
+        let refusals = || -> Vec<String> {
+            crate::store::open_supervisor_queue_store(&root).unwrap().list_pending(&owner.id).unwrap().iter()
+                .map(|row| serde_json::from_str::<serde_json::Value>(&row.payload).unwrap())
+                .filter(|notice| notice["kind"] == "merge_outcome")
+                .filter_map(|notice| notice["context"]["refusal"].as_str().map(str::to_owned)).collect()
+        };
+        let dispatch = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
+        automatic::approved(&core, &dispatch).await.unwrap();
+        let reported = refusals();
+        assert_eq!(reported.iter().map(String::as_str).map(batch_qa_at).collect::<Vec<_>>(),
+            [Some(fresh.proof.head_commit.clone())], "{reported:?}");
+        std::fs::create_dir_all(root.join("operator")).unwrap();
+        std::fs::write(root.join("operator/project-hold.json"), serde_json::json!({
+            "active": {"reason": "Review the plan", "operator": "operator-fixture", "set_at": "2026-11-03T14:00:00Z"},
+            "history": []
+        }).to_string()).unwrap();
+        automatic::approved(&core, &dispatch).await.unwrap();
+        let reported = refusals();
+        assert!(reported.iter().any(|refusal| crate::gates::codes_in(refusal).contains(&"G-92")), "{reported:?}");
     }
 
     #[test]

@@ -56,6 +56,8 @@ export const FIXTURE_NAMES = [
   "launch-starting",
   "accounts",
   "accounts-read-only",
+  "accounts-gateway",
+  "accounts-gateway-unreachable",
 ];
 
 export const REQUIRED_SCHEMES = ["light", "dark"];

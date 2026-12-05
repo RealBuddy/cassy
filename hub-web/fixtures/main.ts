@@ -58,6 +58,8 @@ export const FIXTURE_NAMES = [
   "launch-starting",
   "accounts",
   "accounts-read-only",
+  "accounts-gateway",
+  "accounts-gateway-unreachable",
 ] as const;
 
 export type FixtureName = (typeof FIXTURE_NAMES)[number];
@@ -207,7 +209,7 @@ async function openLaunchSheet(view: LaunchFixture): Promise<void> {
  * two machines, every provider, a stale duplicate and, read-only, the
  * manage-access command instead of hidden actions.
  */
-async function openAccountsSheet(readOnly: boolean): Promise<void> {
+async function openAccountsSheet(view: FixtureName): Promise<void> {
   const { AccountsSheet } = await import("../src/accounts-panel");
   const supported = { remove: null, disable: null, enable: "Already enabled.", rename: null, set_default: null };
   const later = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
@@ -220,13 +222,24 @@ async function openAccountsSheet(readOnly: boolean): Promise<void> {
     { key: "codex:work", provider: "codex", name: "work", display_name: "work", location: "~/.codex-work", login_state: "never_logged_in", disabled: true, duplicate_of: null, is_default: false, recommendation: null, windows: [], usage_observed_at: null, capabilities: { ...supported, disable: "Already disabled.", enable: null } },
     { key: "grok:default", provider: "grok", name: "default", display_name: "Grok", location: "~/.grok", login_state: "unknown", disabled: false, duplicate_of: null, is_default: true, recommendation: null, windows: [], usage_observed_at: null, capabilities: { remove: "Grok has one account.", disable: "Grok has one account.", enable: "Grok has one account.", rename: "Grok has one account.", set_default: "Grok has one account." } },
   ];
+  const gateway = view.startsWith("accounts-gateway"), unreachable = view === "accounts-gateway-unreachable";
+  const lastRead = new Date(Date.now() - 45 * 60_000).toISOString();
+  const accounts = !gateway ? soundwave : soundwave.map(row => row.provider === "grok" ? row
+    : unreachable || row.key === "claude:daniel@petrastella.io" ? { ...row, windows: [], usage_observed_at: null, recommendation: null, usage_source: unreachable ? "hub_unreachable" : "not_on_hub" }
+    : { ...row, usage_source: "hub" });
+  const quota_source = !gateway ? undefined : unreachable ? { state: "unreachable", reason: "dashboard unreachable (ConnectionFailed)", last_read_at: lastRead } : { state: "hub" };
   const control: Scope[] = ["machine-read", "session-read", "pane-read", "pane-input", "message-send", "pane-interrupt"];
   const sheet = new AccountsSheet({
-    machines: () => [{ id: "soundwave", label: "soundwave", scopes: readOnly ? ["machine-read"] : [...control, "factory-manage"] }],
-    list: async () => ({ accounts: soundwave as never }),
+    machines: () => [{ id: "soundwave", label: "soundwave", scopes: view === "accounts-read-only" ? ["machine-read"] : [...control, "factory-manage"] }],
+    list: async () => ({ accounts: accounts as never, quota_source: quota_source as never }),
+    gateway: async () => { throw new Error("no hub route"); },
+    checkUsage: async () => ({ checked_at: new Date().toISOString(), observed_at: null, source: "home gateway", windows: [], reason: "Home gateway unreachable (ConnectionFailed)", usage_source: "hub_unreachable", usage_last_read_at: lastRead }),
     change: async () => {}, changed: () => {}, copy: async () => {}, returnFocus: () => {},
   });
   sheet.open();
+  if (view !== "accounts-gateway") return;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  document.querySelector<HTMLButtonElement>('[data-account-key="codex:support@gabber.studio"] [data-testid="account-refresh"]')!.click();
 }
 
 /**
@@ -238,7 +251,7 @@ function renderDialogFixture(): void {
   renderRestingToast();
   if (fixtureName.startsWith("pairing")) appendOpenPairingDialog(fixtureName as PairingFixture);
   if (fixtureName.startsWith("launch")) void openLaunchSheet(fixtureName as LaunchFixture);
-  if (fixtureName.startsWith("accounts")) void openAccountsSheet(fixtureName === "accounts-read-only");
+  if (fixtureName.startsWith("accounts")) void openAccountsSheet(fixtureName);
 }
 
 /** The strict gate's self-test: ?broken=1 plants one deliberate contrast defect on the default fixture. */

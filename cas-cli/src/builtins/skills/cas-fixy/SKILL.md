@@ -88,7 +88,7 @@ ITEM is a task linked to a ticket, `fixy:<workspace>/<ticket>`, `<workspace>/<ti
 `--set FIELD=VALUE` sends text; `FIELD:=JSON` sends a number, list or `null`. A ticket takes projectId, title, description, status, assignee, dueDate, baseHours, clarity, complexity, confidence, shortcode, google_drive_folder_url, dropbox_folder_url, intent and outputRef; Fixy refuses any other field. Status ids are on `cas fixy workspaces`' `statuses:` line.
 
 - Edits and moves send the version of your last read or write. Your own note or upload changes the version too, so read again before the next edit.
-- A synced ticket's files: `cas fixy attachment list <task>`, then `cas fixy attachment download <task> <id>`. A link outside Fixy prints its URL: fetch it without the Fixy key.
+- A synced ticket's files: `cas fixy attachment list <task>`, then `cas fixy attachment download <task> <id>`. Use `--force` only to overwrite an existing file. A link outside Fixy prints its URL: fetch it without the Fixy key.
 - Everyone on the ticket sees a write, and a delete cannot be undone: get the operator's go before deleting or writing someone else's ticket.
 
 ## Failures
@@ -100,5 +100,5 @@ ITEM is a task linked to a ticket, `fixy:<workspace>/<ticket>`, `<workspace>/<ti
 | `the Fixy item changed (version … ) before the update; it was not overwritten` (Fixy's 409) | someone changed the ticket between Cassy's read and its write | Nothing: the write is noted on the task and the next sync writes again against the new version. |
 | `Fixy is still throttling after retries (429)` | Fixy allows 200 requests a minute; Cassy stays under 190, honours `Retry-After` and tries four times | Wait a minute and run the command once more. |
 | `changed since you read it` (409 on `item edit` or `move`) | the ticket changed after your last read | Run `cas fixy item show ITEM`, check the change, then repeat the edit. |
-| `outcome is unknown` | a write got a server error or lost its connection and was not resent | After `item create`, repeat that create: it links the ticket if Fixy made it and creates only if not. After another command, `list` or `show` before repeating it. After write-back, run `cas fixy sync`: it checks the ticket, notes and attachments before writing again. |
+| `outcome is unknown` or `the create is recorded` | a write got a server error, lost its connection, or did not yield a usable new ticket ID | After `item create`, repeat that create: it links the ticket if Fixy made it and creates only if not. After another command, `list` or `show` before repeating it. After write-back, run `cas fixy sync`: it checks the ticket, notes and attachments before writing again. |
 | `no Fixy project is named like this project` or `several Fixy projects match` | the name did not pick one project | Pin `fixy.project` as above. |

@@ -1,4 +1,4 @@
-import { capacityLine, exclusionText, localReadLine, readings } from "./account-meters";
+import { capacityLine, exclusionText, readings } from "./account-meters";
 import type { AccountWindow, UsageSource } from "./accounts-model";
 // New session (cas-0f51): start a factory session on a paired machine from
 // Commander and land on its supervisor. Three steps (project, supervisor,
@@ -63,7 +63,7 @@ export interface LaunchRequest { target: LaunchTarget; supervisor_cli: Superviso
 export interface GatewayRouteOption { available: boolean; reason?: string; preselected: WorkerRoute; clients: string[] }
 
 /** One account profile a CLI can run as (GET /v1/launch/profiles, cas-7b52). */
-export interface LaunchProfile { name: string; logged_in: boolean; is_default: boolean; recommendation?: string; exclusion?: string; usage?: string; windows?: AccountWindow[]; usage_observed_at?: string | null; usage_source?: UsageSource }
+export interface LaunchProfile { name: string; logged_in: boolean; is_default: boolean; recommendation?: string; exclusion?: string; usage?: string; windows?: AccountWindow[]; usage_observed_at?: string | null; usage_source?: UsageSource; usage_last_read_at?: string }
 
 /** One CLI's accounts. A missing CLI is installed=false with no error; a failed check keeps installed=true and names the error. */
 export interface CliProfiles { installed: boolean; profiles: LaunchProfile[]; error?: string }
@@ -1110,12 +1110,11 @@ function browseProjectRowMarkup(entry: BrowseEntry, root: BrowseRoot, checked: b
 function accountRowMarkup(profile: LaunchProfile, checked: boolean): string {
   const name = escapeHtml(profile.name);
   const tag = profile.recommendation ? "Recommended" : profile.is_default ? "Default" : "";
-  const list = readings(profile.windows, profile.usage_observed_at, Date.now(), profile.usage_source);
+  const list = readings(profile.windows, profile.usage_observed_at, Date.now(), profile.usage_source, profile.usage_last_read_at);
   const exclusion = exclusionText(profile.exclusion);
-  // A login the hub doesn't carry has only its machine's own read; an older hub sends one sentence and no windows.
-  const line = profile.usage_source === "local" ? localReadLine(list, profile.usage_observed_at)
-    : profile.windows ? [capacityLine(list), exclusion].filter(Boolean).join(" · ")
-    : exclusion ?? profile.usage ?? "";
+  // An unreachable hub and a login the hub doesn't carry say so in place of numbers; an older hub sends one sentence and no windows.
+  const unread = profile.usage_source === "hub_unreachable" || profile.usage_source === "not_on_hub";
+  const line = profile.windows || unread ? [capacityLine(list), exclusion].filter(Boolean).join(" · ") : exclusion ?? profile.usage ?? "";
   return optionMarkup(`name="launch-account" value="${name}"`, `${name}${tag ? `<span class="launch-tag">${tag}</span>` : ""}`, escapeHtml(line), checked);
 }
 
