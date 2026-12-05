@@ -2547,7 +2547,7 @@ pub(crate) mod tests {
         assert_ne!(fresh.proof.head_commit, initial.proof.head_commit);
         assert_eq!(fresh.target_sha, moved);
         let refused = core.worktree_merge(branch, false, Some(&task.id), true, Some(false), false, None).await.unwrap_err();
-        assert_eq!(batch_qa_at(&refused.message).as_deref(), Some(fresh.proof.head_commit.as_str()), "{refused:?}");
+        assert_eq!(batch_qa_at(&*refused.message).as_deref(), Some(fresh.proof.head_commit.as_str()), "{refused:?}");
         // GH #2837: the merge an approval continues reports every refusal to
         // the supervisor as a merge_outcome, as a manual merge does.
         let refusals = || -> Vec<String> {
@@ -2559,7 +2559,7 @@ pub(crate) mod tests {
         let dispatch = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
         automatic::approved(&core, &dispatch).await.unwrap();
         let reported = refusals();
-        assert_eq!(reported.iter().map(|refusal| batch_qa_at(refusal)).collect::<Vec<_>>(),
+        assert_eq!(reported.iter().map(String::as_str).map(batch_qa_at).collect::<Vec<_>>(),
             [Some(fresh.proof.head_commit.clone())], "{reported:?}");
         std::fs::create_dir_all(root.join("operator")).unwrap();
         std::fs::write(root.join("operator/project-hold.json"), serde_json::json!({
