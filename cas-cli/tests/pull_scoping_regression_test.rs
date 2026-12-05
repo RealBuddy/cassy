@@ -124,8 +124,6 @@ fn out_of_line_test_modules(src: &str) -> Vec<String> {
         .collect()
 }
 
-/// Mask the syntax spans that cannot contain production URLs. Keep the original
-/// line breaks and all literal bytes outside test modules for the URL audit.
 fn mask_non_production(node: Node<'_>, src: &str, out: &mut [u8]) {
     let start = if is_comment(node) {
         Some(node.start_byte())
@@ -208,11 +206,10 @@ mod tests {
         "/api/sync/pull"
     }
 }
-// The next literal is a production reference to /api/sync/pull.
 const PRODUCTION: &str = "https://example.invalid/api/sync/pull";
 "##;
 
-    assert_eq!(pull_url_reference_lines(src), vec![10]);
+    assert_eq!(pull_url_reference_lines(src), vec![9]);
 }
 
 #[test]

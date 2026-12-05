@@ -2771,7 +2771,6 @@ fn resolve_system_b_merge_target(
             }
             "authorized by the parked branch and anchor".to_string()
         } else {
-            // cas-bd5f: bind an ordinary System-B checkout to its worker.
             authorize_explicit_task_for_system_b_worker(&task, assignee, agent_store)?;
             format!("authorized for worker {assignee}")
         };
@@ -4049,8 +4048,6 @@ impl CasCore {
         })))
     }
 
-    /// A named parked receipt can recover a pushed source without a local checkout.
-    /// The legacy discovery path still binds the request to a worker.
     fn task_merge_source(
         &self,
         manager: &crate::worktree::WorktreeManager,
@@ -4211,7 +4208,6 @@ impl CasCore {
                 "registered supervisor authority required: {reason}"
             ))
         })?;
-        // A live supervisor can recover an exact parked push without a worker lease.
         let parked_anchor = match recorded_pushed_source(task) {
             Some((parked_branch, anchor)) if parked_branch == branch => Some(anchor),
             Some((parked_branch, _)) => return Err(refuse(crate::gates::tag("G-59", format!(
