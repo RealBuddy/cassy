@@ -716,11 +716,22 @@ fn dead_epic_target_moves_to_trunk_or_is_listed_apart_cas_3798() {
         let prepared = fixture.app.prepare_worker_spawn(Some("round2-worker"), true, Some(&absorbed)).unwrap();
         assert_eq!(prepared.worktree_info.unwrap().parent_branch, "main");
 
+        let mut epic = tasks.get("cas-round2-epic").unwrap();
+        let epic_target = epic.deliverables.work_target.clone();
+        epic.deliverables.work_target.as_mut().unwrap().target_branch = "epic/round2".into();
+        tasks.update(&epic).unwrap();
+        assert!(preflight(fixture, &epic.id).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));
+        let (ready, needs_target) =
+            crate::mcp::tools::core::task::list_ready_tasks(&fixture.root, tasks.as_ref()).unwrap();
+        assert!(!ready.iter().any(|task| task.id == epic.id));
+        assert!(needs_target.iter().any(|(task, _)| task.id == epic.id));
+        assert_eq!(target(&epic.id), "epic/round2");
+
         let stranded = pin("cas-stranded");
         git(&fixture.repo, &["checkout", "-q", "epic/round2"]);
         commit(&fixture.repo, "unlanded-epic-work");
         git(&fixture.repo, &["checkout", "-q", "main"]);
-        let mut epic = tasks.get("cas-round2-epic").unwrap();
+        epic.deliverables.work_target = epic_target;
         epic.status = cas_types::TaskStatus::Closed;
         tasks.update(&epic).unwrap();
         assert!(preflight(fixture, &stranded).unwrap_err().starts_with("SPAWN_TARGET_STALE:"));

@@ -1,4 +1,4 @@
 title: Staffing moves or sets apart tasks pinned to a dead epic lane
-statement: A task pinned to a deleted epic lane, or to a retired or stale lane trunk already holds, moves to trunk at spawn with one decision note. A lane holding work trunk lacks refuses the spawn and is listed apart from ready work and left out of idle counts.
-tasks: [cas-3798]
+statement: A task eligible for automatic retargeting moves to trunk at spawn with one decision note when its epic lane is deleted or when trunk already holds a retired or stale lane. Epics, tasks with recorded deliveries, and tasks pinned to lanes with work trunk lacks require manual resolution and stay out of ready counts when staffing refuses their targets.
+tasks: [cas-3798, cas-3798-finding-f1f3cd58]
 journeys: [FACTORY-SPAWN, FACTORY-SUPERVISE]
