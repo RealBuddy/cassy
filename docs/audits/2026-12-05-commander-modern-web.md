@@ -13,11 +13,11 @@ Commander meets the guides in 248 of 445 graded rows; 159 are partial and 38 fai
 
 ## Browser target (index.md)
 
-`index.md` says to take the browser target from `DESIGN.md`. `hub-web/DESIGN.md` states none. The effective floor is `src/browser-support.ts`: Chrome and Edge 110, Firefox 115, Safari 16.4.
+At audit time, `hub-web/DESIGN.md` stated no browser target. The effective floor in `src/browser-support.ts` was Chrome and Edge 110, Firefox 115, Safari 16.4.
 
-7 findings (10 rows) exist only because features newer than that floor ship with no fallback: popover (MENU-03, MENU-09), `:has()` (MENU-34, MENU-36, A11Y-25, A11Y-26) and custom properties on `::backdrop` (DARK-17). On current engines none of them shows. They were derived from the CSS and were not run on an old engine.
+Seven findings (ten rows) came from relying on features newer than that floor: popover (MENU-03, MENU-09), `:has()` (MENU-34, MENU-36, A11Y-25, A11Y-26), and custom properties on `::backdrop` (DARK-17). The original findings were derived from CSS, not reproduced on an old engine.
 
-The decision: raise the floor to where popover and `:has()` are available, or keep it and ship the fallbacks.
+Outcome (December 5, 2026): the supervisor recorded the decision, communicated to the operator, to raise the floor rather than ship fallbacks. [Commander’s design](../../hub-web/DESIGN.md#browser-support) now specifies Chrome and Edge 122+, Firefox 125+, and Safari 17.4+ on macOS (18.3+ on iOS and iPadOS for outside-tap dismissal). The capability checks cover all three requirements; the seven findings and their duplicate rows are retired by the new support policy. The rows below preserve the original audit evidence.
 
 ## Coverage per guide
 
@@ -143,7 +143,7 @@ One open and close module for every modal: heading title, initial focus on a con
 
 ### 7. Browser floor decision
 
-Operator decision: raise the supported floor above the popover and `:has()` baselines, or ship fallbacks (popover polyfill or class-based open state, class-based focus ring, literal backdrop colour).
+Resolved by raising the supported floor; see [Browser target](#browser-target-indexmd) for the decision and versions.
 
 - **Retires (7):** MENU-03, MENU-09, MENU-34, MENU-36, A11Y-25, A11Y-26, DARK-17
 - **Same defect under another guide:** DLG-42 = MENU-09, DLG-44 = MENU-03, FORM-72 = A11Y-25

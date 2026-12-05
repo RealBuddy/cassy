@@ -5,7 +5,6 @@ import type { AccountChange, AccountsCatalog, GatewayInventory } from "./account
 import { installationLock, notifyInstallation } from "./installation-access";
 import { catalog, installationStore } from "./storage";
 import { credentialFence, type CredentialFence } from "./commander-journal";
-import { anySignal } from "./abort-signals";
 import { withRequestDeadline } from "./request-deadline";
 import { EventRecovery } from "./event-recovery";
 import { ConnectionDiagnostics, httpRefusalCause, type CauseEvidence } from "./connection-diagnostics";
@@ -255,7 +254,7 @@ export class HubConnectionSupervisor {
     if (!this.desired || this.lifecycle.phase !== "live") return;
     const stream = this.eventAbort;
     try {
-      const signal = anySignal([stream?.signal ?? new AbortController().signal, AbortSignal.timeout(SOCKET_PROBE_TIMEOUT_MS)]);
+      const signal = AbortSignal.any([stream?.signal ?? new AbortController().signal, AbortSignal.timeout(SOCKET_PROBE_TIMEOUT_MS)]);
       // A heartbeat/manual read may predate this event. Joining that flight
       // alone swallows the invalidation (a stopped worker stays in the roster).
       // Drain it first, then read the changed catalog within the same deadline.
@@ -532,7 +531,7 @@ export class HubConnectionSupervisor {
         if (!machineRead) reads.unshift(signal => this.refreshMachineInfo(signal));
         for (const read of reads) {
           try {
-            await read(anySignal([this.eventAbort!.signal, AbortSignal.timeout(SOCKET_PROBE_TIMEOUT_MS)]));
+            await read(AbortSignal.any([this.eventAbort!.signal, AbortSignal.timeout(SOCKET_PROBE_TIMEOUT_MS)]));
           } catch (error) {
             // Missing catalog or machine data is unknown and keeps what the hub
             // last said. Health, auth and events already succeeded; only an
@@ -1071,9 +1070,7 @@ export class HubConnectionSupervisor {
     this.eventAbort = new AbortController();
     const path = "/v1/events";
     const { response, refusal } = await this.authorizedFetch("GET", path, {
-      // AbortSignal.any is Chrome 116+; calling it bare took the whole event
-      // stream out on older engines (cas-b652 D3).
-      signal: anySignal([this.eventAbort.signal, signal]),
+      signal: AbortSignal.any([this.eventAbort.signal, signal]),
     });
     if (response.status === 401 || response.status === 403) {
       const kind = authFailureKind(response.status, refusal, this.machine.expiresAt);
@@ -1135,7 +1132,7 @@ export class HubConnectionSupervisor {
     if (!stream) return;
     // A signed catalog read belongs to this live transport, including while
     // native signing is pending. Stop/replacement must cancel it before fetch.
-    void this.refreshSessions(anySignal([stream.signal, AbortSignal.timeout(3_000)])).catch(error => {
+    void this.refreshSessions(AbortSignal.any([stream.signal, AbortSignal.timeout(3_000)])).catch(error => {
       if (error instanceof AuthenticationError && this.desired && this.lifecycle.phase === "live") {
         this.blockAuthentication(error.kind, error.message);
       }
@@ -1835,7 +1832,7 @@ export class HubConnectionSupervisor {
   }
 
   private async waitForAttachSlot(parent?: AbortSignal | null): Promise<boolean> {
-    const signal = anySignal([this.attachRateAbort.signal, ...(parent ? [parent] : [])]);
+    const signal = parent ? AbortSignal.any([this.attachRateAbort.signal, parent]) : this.attachRateAbort.signal;
     const previous = this.attachRateQueue;
     let release!: () => void;
     this.attachRateQueue = new Promise<void>(resolve => { release = resolve; });

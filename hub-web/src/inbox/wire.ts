@@ -181,7 +181,7 @@ export class OperatorClient {
       if (signer.binding.kind === "grant") headers.Authorization = `PSC-PoP ${signer.binding.grantId}`;
     }
     const deadline = AbortSignal.timeout(REQUEST_DEADLINE_MS);
-    const signal = options.signal ? anySignal([options.signal, deadline]) : deadline;
+    const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
     let response: Response;
     try {
       response = await this.fetcher(`${this.origin}${options.path}`, {
@@ -355,18 +355,4 @@ export class OperatorClient {
       auth: "grant",
     });
   }
-}
-
-function anySignal(signals: AbortSignal[]): AbortSignal {
-  const any = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
-  if (any) return any(signals);
-  const controller = new AbortController();
-  for (const signal of signals) {
-    if (signal.aborted) {
-      controller.abort(signal.reason);
-      break;
-    }
-    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
-  }
-  return controller.signal;
 }
