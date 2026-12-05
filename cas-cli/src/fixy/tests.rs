@@ -288,7 +288,9 @@ fn board_fake(board: &Arc<Mutex<Board>>) -> Fake {
         let body = request.json();
         let item = "/workspaces/w1/items/a1";
         match (request.method.as_str(), request.path.as_str()) {
+            ("GET", "/me") => (200, me()),
             ("GET", "/workspaces") => (200, json!([{"uid": "w1", "name": "Agency", "projects": [], "workspaceStatuses": b.statuses}])),
+            ("GET", "/workspaces/w1/items") => (200, json!({"data": [b.item()], "nextOffset": null})),
             ("GET", path) if path == item => (200, b.item()),
             ("PATCH", path) if path == item => {
                 if std::mem::take(&mut b.rival_edits_next) {
@@ -525,4 +527,93 @@ fn a_report_attaches_through_the_upload_flow_replaces_by_name_and_retries_a_fail
     let text = reports.path().join("notes.txt");
     std::fs::write(&text, b"x").unwrap();
     assert!(attach(&text).is_err(), "only a PDF is attached");
+}
+
+#[test]
+fn a_ticket_reopened_after_its_task_closed_is_reported_and_noted_once_and_the_task_stays_closed() {
+    let desk = Desk::new(Board { status: "todo".into(), version: 1, ..Board::default() });
+    let task = desk.task(true);
+    let client = desk.client().unwrap();
+    let mapping = Mapping { workspace: "w1".into(), project: "p1".into() };
+    let pull = || sync(&client, &desk.store, desk.root.path(), &mapping).unwrap();
+    let noted = || desk.store.get(&task).unwrap().notes.matches("marker=fixy-reopened").count();
+
+    desk.close(&task, "Shipped the login fix");
+    assert!(pull().reopened.is_empty(), "a done status not yet written is not a reopening");
+    desk.push();
+    assert_eq!(desk.board.lock().unwrap().status, "done");
+
+    // The client reopens the ticket in Fixy.
+    {
+        let mut board = desk.board.lock().unwrap();
+        board.status = "todo".into();
+        board.version += 1;
+    }
+    assert_eq!(pull().reopened, [task.clone()]);
+    assert_eq!(noted(), 1);
+    assert!(pull().reopened.is_empty(), "one reopening is reported once");
+    assert_eq!(noted(), 1);
+    assert_eq!(desk.store.get(&task).unwrap().status, TaskStatus::Closed);
+    desk.push();
+    assert_eq!(desk.board.lock().unwrap().status, "todo", "write-back never undoes the reopening");
+}
+
+/// The shared close transition, which merge and verdict closes also reach,
+/// queues the write-back; not only the task tool wrapper.
+#[tokio::test]
+async fn closing_through_the_core_close_path_writes_the_ticket_back() {
+    use crate::mcp::CasCore;
+    use crate::mcp::tools::{IdRequest, TaskCloseRequest};
+    use cas_types::{Agent, AgentRole};
+    use rmcp::handler::server::wrapper::Parameters;
+
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    let board = Arc::new(Mutex::new(Board { status: "todo".into(), version: 1, ..Board::default() }));
+    let fake = board_fake(&board);
+    let root = env.home().join("work");
+    let cas_dir = project(&root, "alpha", &fake);
+    env.set("GIT_CEILING_DIRECTORIES", &root);
+    env.set("CAS_ROOT", &cas_dir);
+    connect(&cas_dir, &Config::load(&cas_dir).unwrap(), || Ok("good-key".into())).unwrap();
+    crate::store::open_store(&cas_dir).unwrap().init().unwrap();
+    crate::store::open_task_store(&cas_dir).unwrap().init().unwrap();
+    crate::store::open_rule_store(&cas_dir).unwrap().init().unwrap();
+    crate::store::open_skill_store(&cas_dir).unwrap().init().unwrap();
+    let agents = crate::store::open_agent_store(&cas_dir).unwrap();
+    agents.init().unwrap();
+    agents.register(&Agent::new_with_role("fixy-test".into(), "test-agent".into(), AgentRole::Standard)).unwrap();
+    let core = CasCore::with_daemon(cas_dir.clone(), None, None);
+    core.set_agent_id_for_testing("fixy-test".into());
+
+    let create = json!({"title": "Fix login", "depth": "light", "risk": "none", "external_ref": "fixy:w1/a1"});
+    core.cas_task_create(Parameters(serde_json::from_value(create).unwrap())).await.unwrap();
+    let store = crate::store::open_task_store(&cas_dir).unwrap();
+    let id = store.list(None).unwrap().into_iter().find(|task| task.external_ref.as_deref() == Some("fixy:w1/a1")).unwrap().id;
+    core.cas_task_start(Parameters(IdRequest { id: id.clone() })).await.unwrap();
+    core.cas_task_close(Parameters(TaskCloseRequest {
+        no_delivery: None,
+        stranded_branch_override: None,
+        id: id.clone(),
+        reason: Some("Shipped the login fix".into()),
+        supervisor_override: None,
+        search_manifest: None,
+        commit_receipt: None,
+    }))
+    .await
+    .unwrap();
+    assert_eq!(store.get(&id).unwrap().status, TaskStatus::Closed);
+
+    // The write-back runs in the background.
+    let written = || {
+        let board = board.lock().unwrap();
+        (board.status.clone(), board.notes.len())
+    };
+    for _ in 0..300 {
+        if written() == ("done".to_owned(), 1) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(written(), ("done".to_owned(), 1));
+    assert!(board.lock().unwrap().notes[0].contains("Shipped the login fix"));
 }

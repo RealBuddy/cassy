@@ -4,7 +4,7 @@
 //! each linked task with what it last wrote, so a missed trigger or a failed
 //! write is retried by the next push (every `cas fixy sync`). Failures are
 //! left as one note on the task and never reach the Cassy close.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -34,7 +34,7 @@ static PUSHING: Mutex<()> = Mutex::new(());
 /// What Fixy's status means for a Cassy status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Role {
+pub(super) enum Role {
     Todo,
     InProgress,
     Done,
@@ -114,6 +114,11 @@ fn due(task: &Task, entry: &Linked) -> bool {
 
 fn load(cas_dir: &Path) -> BTreeMap<String, Linked> {
     std::fs::read(cas_dir.join(STATE_FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+/// Linked tasks whose done status Cassy last wrote to Fixy.
+pub(super) fn written_done(cas_dir: &Path) -> HashSet<String> {
+    load(cas_dir).into_iter().filter(|(_, entry)| entry.status == Some(Role::Done)).map(|(id, _)| id).collect()
 }
 
 fn save(cas_dir: &Path, state: &BTreeMap<String, Linked>) -> anyhow::Result<()> {
@@ -249,7 +254,7 @@ fn push_status(
 
 /// The workspace's active status that plays `role`; Fixy's built-in ID when
 /// the workspace has no active custom statuses.
-fn status_id(
+pub(super) fn status_id(
     client: &FixyClient,
     workspace: &str,
     role: Role,
@@ -373,7 +378,7 @@ fn upload(client: &FixyClient, workspace: &str, item: &str, name: &str, bytes: &
     }
 }
 
-/// After a task tool call changed `task_id`: if the task is linked to Fixy
+/// After a task tool call or a close changed `task_id`: if the task is linked to Fixy
 /// and has something to write, write it in the background. Never blocks or
 /// fails the caller; a failure is noted on the task and retried by the next
 /// `cas fixy sync`.

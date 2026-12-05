@@ -41,13 +41,14 @@ cas config set fixy.workspace <workspace uid>
 - Each ticket assigned to the key's owner in the mapped project becomes one task: title, description and the labels `fixy`, `fixy-status:<status>` and `fixy-due:<date>`. Its `external_ref` `fixy:<workspace>/<ticket>` is the link, so a repeat sync updates and never duplicates.
 - A later change to the ticket overwrites the task's title and description, so edit them in Fixy. Closed and cancelled tasks are left as they are.
 - A ticket unassigned, moved or deleted in Fixy is listed and its task kept; ask the operator whether to cancel it.
+- A ticket reopened in Fixy after Cassy wrote it done is listed under `Reopened in Fixy after closing` and noted once on its task, which stays closed; ask the operator whether to reopen the task.
 - The first sync reads every assigned ticket; later ones read the changes since the last, kept in `.cas/fixy-sync.json` per workspace and project.
 
 Done when it prints `Fixy project <uid> in workspace <uid>` and the `Created`, `Updated` and `Unchanged` lines. New tasks are ordinary open tasks: assign and work them as usual.
 
 ## Write-back
 
-When a task tool call changes a linked task, Cassy writes in the background, and `cas fixy sync` retries what is left. The write is never part of the close:
+When a task tool call changes a linked task, or any close does (a factory merge or merge verdict included), Cassy writes in the background, and `cas fixy sync` retries what is left. The write is never part of the close:
 
 | Task status | Fixy ticket |
 | --- | --- |

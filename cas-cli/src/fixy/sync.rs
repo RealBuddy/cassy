@@ -1,8 +1,10 @@
 //! Pull the Fixy items assigned to the key owner into Cassy tasks. A task's
 //! `external_ref` (`fixy:<workspace>/<item>`) is the durable link, so a
 //! repeat sync updates rather than duplicates. Items unassigned or deleted
-//! in Fixy are reported; their tasks are never deleted.
-use std::collections::HashSet;
+//! in Fixy are reported; their tasks are never deleted. An item reopened in
+//! Fixy after Cassy wrote its task done is reported and noted once on the
+//! task, which stays closed.
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::Context;
@@ -11,6 +13,7 @@ use cas_types::{Task, TaskStatus};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::writeback::{Role, status_id, written_done};
 use super::{FixyClient, FixyError, Item};
 use crate::config::Config;
 
@@ -35,6 +38,9 @@ pub struct SyncReport {
     pub unassigned: Vec<String>,
     /// Open tasks whose item Fixy no longer has.
     pub deleted: Vec<String>,
+    /// Closed tasks whose item was reopened in Fixy after Cassy wrote it
+    /// done; each reopening is noted once on the task, which stays closed.
+    pub reopened: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -122,11 +128,20 @@ pub fn sync(client: &FixyClient, store: &dyn TaskStore, cas_dir: &Path, mapping:
         .into_iter()
         .filter_map(|task| Some((task.external_ref.as_deref()?.strip_prefix(&prefix)?.to_owned(), task)))
         .collect();
+    let done = written_done(cas_dir);
+    let mut statuses = BTreeMap::new();
     let mut report = SyncReport::default();
     let mut seen = HashSet::new();
     for item in &items {
         seen.insert(item.id.as_str());
         match linked.iter().find(|(id, _)| *id == item.id) {
+            Some((_, task)) if task.status == TaskStatus::Closed && done.contains(&task.id) => {
+                if item.status != status_id(client, &mapping.workspace, Role::Done, &mut statuses)? && note_reopened(store, &task.id, item)? {
+                    report.reopened.push(task.id.clone());
+                } else {
+                    report.unchanged += 1;
+                }
+            }
             Some((_, task)) if matches!(task.status, TaskStatus::Closed | TaskStatus::Cancelled) => report.unchanged += 1,
             Some((_, task)) => {
                 let mut task = store.get(&task.id)?;
@@ -166,6 +181,26 @@ pub fn sync(client: &FixyClient, store: &dyn TaskStore, cas_dir: &Path, mapping:
     let state = State { workspace: mapping.workspace.clone(), project: mapping.project.clone(), cursor: started };
     std::fs::write(&state_path, serde_json::to_vec(&state)?).with_context(|| format!("writing {}", state_path.display()))?;
     Ok(report)
+}
+
+/// Note on the closed task that its item was reopened; false when this
+/// reopening (the item's version) is already noted.
+fn note_reopened(store: &dyn TaskStore, task_id: &str, item: &Item) -> anyhow::Result<bool> {
+    let marker = format!(
+        "(marker=fixy-reopened:{}@{})",
+        item.id,
+        item.version.map_or_else(|| item.status.clone(), |version| version.to_string())
+    );
+    if store.get(task_id)?.notes.contains(&marker) {
+        return Ok(false);
+    }
+    let note = format!(
+        "[{}] The Fixy item was reopened (status {}) after this task closed. The task stays closed; reopen it to take the work back. {marker}",
+        Utc::now().format("%Y-%m-%d %H:%M"),
+        item.status
+    );
+    store.append_note(task_id, &note)?;
+    Ok(true)
 }
 
 /// Copy the item's title, description, status and due date onto `task`;
