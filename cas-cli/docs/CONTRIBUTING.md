@@ -4593,7 +4593,8 @@ Platform support: macOS: compile-checked and launch-tested; suite runs on Linux.
    (`docs/release-notes/RUBRIC.md`), or anywhere and pass `--notes <file>`;
    `{{VERSION}}` in it becomes the version.
 3. Run `scripts/release.sh` (in the background with a log: it watches the PR
-   until it merges). It merges `main` in when the branch is behind, bumps the
+   until it merges). A prepared branch keeps the `main` commit it was cut from
+   and merges a newer `main` only on a conflict or with `--merge-main`. It bumps the
    release crates and `Cargo.lock`, runs `npm ci && npm run build` in `hub-web`
    so the committed embedded Commander bundle carries that version, folds the
    `changelog.d/` fragments and `[Unreleased]` into `## [x.y.z] - <date>` and
