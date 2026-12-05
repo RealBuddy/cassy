@@ -58,6 +58,8 @@ HEAVY = {
 NAMED = {
     "scripts/cleanup-merged-epics.sh": "python3 scripts/test-resolve-ci-base.py",
     "scripts/release-cache-key.py": "./scripts/test-find-release-prebuild.sh",
+    **{path: "python3 scripts/test-journey-selection.py" for path in (
+        "scripts/journeys-for-diff.py", "scripts/test-journey-selection.py")},
     **{path: "python3 scripts/test-accounting-journals.py" for path in (
         "cas-cli/src/builtins/skills/cas-html-reports/scripts/accounting-journals.py",
         "cas-cli/src/builtins/skills/cas-html-reports/references/examples/accounting-journals.json",

@@ -265,7 +265,6 @@ pub(super) fn finish_worker_config(
                 (key == "CLAUDE_CONFIG_DIR").then_some(value.as_str())))
                 .flatten().map(|account| crate::worker_resources::claude_account_connectors(Path::new(account), &policy));
             if let Some(notice) = connectors.as_ref().and_then(|connectors| connectors.notice.as_deref()) {
-                config.env.push((crate::worker_resources::CLAUDE_CONNECTOR_NOTICE_ENV.into(), notice.into()));
                 tracing::warn!(worker, "{notice}");
             }
             match crate::worker_resources::prepare_worker_mcp(root, &worker, &policy, scope, connectors.as_ref()) {

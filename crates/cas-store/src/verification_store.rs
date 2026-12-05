@@ -99,11 +99,14 @@ fn validate_verification_authority_with_conn(
             let issuer_id = verification.issuer_agent_id.as_deref().ok_or_else(fail)?;
             let dispatch_id = verification.dispatch_id.as_deref().ok_or_else(fail)?;
             let capability_id = verification.capability_id.as_deref().ok_or_else(fail)?;
+            // cas-8999: the dispatch's live owner vouches for the claim. That is
+            // the issuer, or a supervisor that adopted the claim unchanged
+            // across a restart; the verdict still names the original issuer.
             let valid: i64 = conn.query_row(
                 "SELECT EXISTS(
                     SELECT 1 FROM verification_capabilities c
                     JOIN verification_dispatches d ON d.id = c.dispatch_id
-                    JOIN agents issuer ON issuer.id = c.issuer_agent_id
+                    JOIN agents owner ON owner.id = d.owner_agent_id
                     WHERE c.id = ?1 AND c.task_id = ?2 AND c.dispatch_id = ?3
                       AND c.issuer_agent_id = ?4 AND c.verifier_agent_id = ?5
                       AND c.consumed_at IS NOT NULL
@@ -111,7 +114,8 @@ fn validate_verification_authority_with_conn(
                       AND d.capability_id = ?1
                       AND d.state IN ('claimed', 'resolved')
                       AND (?6 = 1 OR d.state != 'resolved')
-                      AND issuer.status IN ('active', 'idle')
+                      AND owner.status IN ('active', 'idle')
+                      AND (owner.id = c.issuer_agent_id OR owner.role = 'supervisor')
                 )",
                 params![
                     capability_id,
@@ -1860,10 +1864,13 @@ pub fn adopt_orphaned_verification_dispatches(
         }
         // cas-f9d7: a daemon-owned verifier runs in the factory daemon and
         // survives a supervisor restart. Revoking its claim refused its verdict.
+        // cas-8999: its parent is the claim's issuer, which an earlier restart
+        // may already have replaced as owner.
         let daemon_verifier_running: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?1 AND parent_id = ?2 AND machine_id = ?3
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?1 AND machine_id = ?3
+             AND parent_id = (SELECT issuer_agent_id FROM verification_capabilities WHERE id = ?2 AND verifier_agent_id = ?1)
              AND status != 'shutdown' AND json_extract(metadata, '$.automatic_premerge_dispatch') = ?4)",
-            params![dispatch.verifier_agent_id, dispatch.owner_agent_id, machine, id],
+            params![dispatch.verifier_agent_id, dispatch.capability_id, machine, id],
             |row| row.get(0),
         )?;
         if verdict == Some(VerificationStatus::SupervisorCall) || daemon_verifier_running {

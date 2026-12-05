@@ -563,7 +563,7 @@ fn substitution_bodies(
             // Other nested heredocs may execute expansions before cat (or an
             // interpreter) sees the body. Never discard those effects as data.
             if literal_heredoc.is_none()
-                && word[index + 2..end].lines().any(|line| !heredoc_delimiters(line).is_empty())
+                && !heredoc_delimiters(&word[index + 2..end]).is_empty()
             {
                 return Err("an unresolved shell payload");
             }
@@ -1199,7 +1199,7 @@ fn positional_values(payload: &str, arguments: &[Vec<String>]) -> HashMap<String
 fn check_heredoc_boundaries(script: &str) -> Result<(), &'static str> {
     let joined = script.replace("\\\n", "");
     let projected = shell_command_without_heredoc_bodies(&joined);
-    let delimiters: Vec<_> = projected.split('\n').flat_map(heredoc_delimiters).collect();
+    let delimiters = heredoc_delimiters(&projected);
     if !delimiters.is_empty()
         && script.chars().any(|ch| ch.is_whitespace() && !matches!(ch, ' ' | '\t' | '\n'))
     {
@@ -1307,12 +1307,10 @@ fn collect_script(
     let mut alternatives = Vec::new();
     // Rendering quotes every word, including originally unquoted delimiters.
     // Keep the source's expansion provenance paired with the shared extractor.
-    let delimiters: Vec<_> = projected.lines().flat_map(heredoc_delimiters).collect();
-    let bodies = shell_heredoc_bodies(script);
-    if delimiters.len() != bodies.len() {
+    let mut heredocs = shell_heredocs(script).into_iter();
+    if heredocs.as_slice().iter().any(|body| !body.terminated) {
         return Err("an unresolved shell payload");
     }
-    let mut heredocs = delimiters.into_iter().zip(bodies);
     let mut scopes = Vec::new();
     let mut directory_stack = Vec::new();
     // Credential reads only. A function or coprocess body runs later or never,
@@ -1465,20 +1463,21 @@ fn collect_script(
             // its receiving command, rather than interpreted as shell words.
             let mut expanding_bodies = Vec::new();
             for expected in heredoc_delimiters(&command) {
-                let (delimiter, body) = heredocs.next().ok_or("an unresolved shell payload")?;
+                let ShellHeredoc { delimiter, text: body, .. } =
+                    heredocs.next().ok_or("an unresolved shell payload")?;
                 if expected.value != delimiter.value || expected.strip_leading_tabs != delimiter.strip_leading_tabs {
                     return Err("an unresolved shell payload");
                 }
                 read_command.push('\n');
-                read_command.push_str(&body);
+                read_command.push_str(body);
                 read_command.push_str(&delimiter.value);
                 read_command.push('\n');
                 command.push('\n');
-                command.push_str(&body);
+                command.push_str(body);
                 command.push_str(&delimiter.value);
                 command.push('\n');
                 if !delimiter.literal_body {
-                    expanding_bodies.extend(heredoc_substitution_bodies(&body, &delimiter)?);
+                    expanding_bodies.extend(heredoc_substitution_bodies(body, &delimiter)?);
                 }
             }
             let redirects = redirect_words(&statement);
