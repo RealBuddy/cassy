@@ -10153,6 +10153,58 @@ async fn test_coordination_message_returned_notification_id_drives_status_query(
 }
 
 #[tokio::test]
+async fn message_status_reports_an_expired_commander_mirror_as_suppressed() {
+    let env = FactoryTestEnv::new();
+    env.register_worker_with_id("test-agent-id", "swift-fox", Some("current-session"));
+    let now = chrono::Utc::now();
+    let id = env
+        .prompt_queue()
+        .mirror_supervisor_turn(
+            "old-session",
+            "commander-mirror:old-session:turn-1",
+            now,
+            now,
+            r#"{"message":"Prior supervisor status","kind":"status"}"#,
+            "Prior supervisor status",
+            "*",
+            "status",
+        )
+        .unwrap()
+        .unwrap();
+    let aged = now - chrono::Duration::seconds(cas_store::PROMPT_QUEUE_STALE_TTL_SECS + 60);
+    rusqlite::Connection::open(env.cas_root.join("cas.db"))
+        .unwrap()
+        .execute(
+            "UPDATE prompt_queue SET created_at = ?1 WHERE id = ?2",
+            rusqlite::params![aged.to_rfc3339(), id],
+        )
+        .unwrap();
+
+    let poll = serde_json::from_value(serde_json::json!({"action": "inbox_poll"})).unwrap();
+    env.service.coordination(Parameters(poll)).await.unwrap();
+    let status = serde_json::from_value(
+        serde_json::json!({"action": "message_status", "notification_id": id}),
+    )
+    .unwrap();
+    let text = get_text(&env.service.coordination(Parameters(status)).await.unwrap());
+    let headline_status = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().last());
+    assert_eq!(
+        headline_status,
+        Some(cas_store::DeliveryStage::Suppressed.as_str())
+    );
+
+    let json_start = text.find("\n{").unwrap() + 1;
+    let report: serde_json::Value = serde_json::from_str(&text[json_start..]).unwrap();
+    assert_eq!(report["stage"], "suppressed");
+    assert_eq!(report["pending_reason"], "superseded_stale");
+    assert_eq!(report["legacy_status"], "Delivered");
+    assert_eq!(report.get("delivered_at"), Some(&serde_json::Value::Null));
+}
+
+#[tokio::test]
 async fn cas_1ba0_message_status_distinguishes_held_inbox_from_composer_retry() {
     let env = FactoryTestEnv::new();
     let queue = env.prompt_queue();

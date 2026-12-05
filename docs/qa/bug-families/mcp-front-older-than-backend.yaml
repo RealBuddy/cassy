@@ -1,0 +1,5 @@
+title: Reload Cassy detects an older MCP front after a backend hot update
+statement: When the front and backend versions differ, report both and do not skip reload, even when the backend already matches the installed build.
+tasks: [cas-260d]
+invariants: [HUB-J27-RELOAD-PROOF]
+journeys: [HUB-J27]

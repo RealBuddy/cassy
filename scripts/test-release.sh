@@ -204,6 +204,16 @@ run "$tmp/dry" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/dry.log" 2>&1 |
 check '[[ "$(git -C "$tmp/dry" branch --show-current)" == main && "$(git -C "$tmp/dry" rev-parse HEAD)" == "$before" && "$(git -C "$tmp/dry" status --porcelain)" == "$tree_before" && "$(worktrees "$tmp/dry")" == 1 ]]' 'dry run leaves the invoking checkout on main with no new files'
 check '[[ "$(git -C "$tmp/dry" rev-parse release/v9.99.1^)" == "$before" ]] && git -C "$tmp/dry" cat-file -e release/v9.99.1:docs/release-reports/v9.99.0.md' 'dry run keeps the release commit on its branch with the pending report'
 
+fixture "$tmp/default-draft"
+git -C "$tmp/default-draft" switch --quiet -c release/v9.99.1
+status=0
+run "$tmp/default-draft" --dry-run --hotfix >"$tmp/missing-draft.log" 2>&1 || status=$?
+draft="$(run "$tmp/default-draft" --next-version --hotfix | sed -n 's/^draft=//p')"
+mkdir -p "$(dirname "$tmp/default-draft/$draft")"
+write_valid_draft "$tmp/default-draft/$draft"
+run "$tmp/default-draft" --dry-run --hotfix >"$tmp/default-draft.log" 2>&1 || { cat "$tmp/default-draft.log"; exit 1; }
+check '[[ "$status" == 1 && "$(git -C "$tmp/default-draft" rev-parse HEAD^)" == "$(git -C "$tmp/default-draft" rev-parse origin/main)" ]] && git -C "$tmp/default-draft" cat-file -e "HEAD:$draft"' 'a release branch accepts a newly written draft at the previewed path after refusing a missing draft'
+
 fixture "$tmp/crown"
 status=0
 FAKE_CROWN_REFUSED=1 run "$tmp/crown" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/crown.log" 2>&1 || status=$?

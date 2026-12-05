@@ -1249,9 +1249,9 @@ pub struct CoordinationRequest {
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub cleanup: Option<bool>,
 
-    /// Legacy worktree_merge input; it cannot waive CI.
+    /// worktree_merge: with `reason`, merges past a gate-run hold (G-178); never waives CI.
     #[schemars(
-        description = "Legacy worktree_merge input, ignored. Rerun or repair failing CI before merging."
+        description = "worktree_merge only: with reason=, merge now past a target gate-run hold. Never waives CI."
     )]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub supervisor_override: Option<bool>,
@@ -1323,9 +1323,9 @@ pub struct CoordinationRequest {
     #[serde(default)]
     pub completion_promise: Option<String>,
 
-    /// Reason for loop_cancel or train_freeze.
+    /// Reason for loop_cancel, train_freeze or a worktree_merge override.
     #[schemars(
-        description = "Reason for loop_cancel or train_freeze."
+        description = "Reason for loop_cancel, train_freeze or worktree_merge supervisor_override."
     )]
     #[serde(default)]
     pub reason: Option<String>,

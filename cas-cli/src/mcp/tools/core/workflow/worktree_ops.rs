@@ -4314,15 +4314,18 @@ impl CasCore {
         task_id: Option<&str>,
         allow_trunk: bool,
         cleanup: Option<bool>,
-        _supervisor_override: bool,
-        _reason: Option<&str>,
+        supervisor_override: bool,
+        reason: Option<&str>,
     ) -> Result<CallToolResult, McpError> {
+        let override_reason = reason.filter(|_| supervisor_override);
         crate::async_runtime::heap_future(|| {
-            self.worktree_merge_checked(id, force, task_id, allow_trunk, cleanup, None)
+            self.worktree_merge_checked(id, force, task_id, allow_trunk, cleanup, None, override_reason, false)
         })
         .await
     }
 
+    /// `gate_released`: the daemon saw the run that queued this target's
+    /// merges finish, so its whole batch lands in this pass.
     pub(crate) async fn worktree_merge_checked(
         &self,
         id: &str,
@@ -4331,9 +4334,11 @@ impl CasCore {
         allow_trunk: bool,
         cleanup: Option<bool>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
+        override_reason: Option<&str>,
+        gate_released: bool,
     ) -> Result<CallToolResult, McpError> {
         crate::async_runtime::heap_future(|| self.worktree_merge_admitted(
-            id, force, task_id, allow_trunk, cleanup, expected_delivery,
+            id, force, task_id, allow_trunk, cleanup, expected_delivery, override_reason, gate_released,
         )).await
     }
 
@@ -4346,11 +4351,13 @@ impl CasCore {
         allow_trunk: bool,
         cleanup: Option<bool>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
+        override_reason: Option<&str>,
+        gate_released: bool,
     ) -> Result<CallToolResult, McpError> {
         let mut accepted_override_codes = Vec::new();
         let mut result = crate::async_runtime::heap_future(|| self.worktree_merge_attempt(
             id, force, task_id, allow_trunk, cleanup, expected_delivery,
-            &mut accepted_override_codes,
+            override_reason, gate_released, &mut accepted_override_codes,
         )).await?;
         crate::gates::append_override_tags(&mut result, &accepted_override_codes);
         Ok(result)
@@ -4359,6 +4366,8 @@ impl CasCore {
     // gate-audit[force]: bypass G-138 Accepts dirty source handling while preserving shared-target safety.
     // gate-audit[dirty_override]: selector Derived accepted dirty handling; external force owns G-138.
     // gate-audit[allow_trunk]: input Passed to the G-140 resolver, which owns the bypass; read here only to name the trunk notice's authorization (cas-7305).
+    // gate-audit[override_reason]: bypass G-178 A supervisor override with a non-empty reason merges now instead of queueing behind the in-flight gate run.
+    // gate-audit[gate_released]: selector The daemon drains a queued batch only after the run that held it finished; no override is granted.
     async fn worktree_merge_attempt(
         &self,
         id: &str,
@@ -4367,6 +4376,8 @@ impl CasCore {
         allow_trunk: bool,
         cleanup: Option<bool>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
+        override_reason: Option<&str>,
+        gate_released: bool,
         accepted_override_codes: &mut Vec<&'static str>,
     ) -> Result<CallToolResult, McpError> {
         use crate::config::Config;
@@ -5082,7 +5093,7 @@ impl CasCore {
                 task.id,
             ))
             .unwrap_or_default();
-        let ci_prefix = format!("{unparked_notice}{fast_lane_notice}{}",
+        let mut ci_prefix = format!("{unparked_notice}{fast_lane_notice}{}",
             describe_branch_ci_lookup(&worktree.branch, &branch_ci_lookup));
         let branch_ci_state = branch_ci_lookup.state;
         // cas-fd0a: CI state alone admits the merge; the daemon's red-epic
@@ -5130,6 +5141,8 @@ impl CasCore {
                     armed_at: Some(chrono::Utc::now()),
                     ci_rerun: Vec::new(),
                     fast_lane: fast_lane_head.is_some(),
+                    gate_hold: None,
+                    unparked: None,
                 };
                 match crate::factory_ci_retry::arm(&cas_root, &request) {
                     Ok(()) => {
@@ -5145,6 +5158,80 @@ impl CasCore {
                 data: data.or_else(|| matches!(branch_ci_state, BranchCiState::CodePending { .. })
                     .then(|| serde_json::json!({"reason": crate::factory_ci_retry::CI_PENDING}))),
             });
+        }
+        // GH #2833: a push into a branch cancels the gate run on its main-bound
+        // PR. Queue the merge until that run (or a QA walk on its head) ends.
+        // gate[G-178 merge-admission integrity]: Merge into a branch whose main-bound PR gate run or QA walk is in flight is queued
+        if publish_before_ref
+            && !gate_released
+            && let Some(run) = super::gate_hold::in_flight(&cas_root, &cwd, &worktree.parent_branch)
+        {
+            let supervisor = self.resolve_live_supervisor_authority().ok()
+                .filter(|supervisor| self.has_server_internal_identity(&supervisor.id));
+            if let Some(reason) = override_reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+                if supervisor.is_none() {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(crate::gates::tag("G-178", format!(
+                            "{ci_prefix}GATE RUN IN FLIGHT: {} has an open PR into the default branch ({}) whose {} on head {} is still running. supervisor_override refused: caller {} is not a live registered supervisor, and only one may cancel that run. No merge was attempted.",
+                            worktree.parent_branch, run.pr, run.cause, run.head,
+                            self.get_agent_id().unwrap_or_else(|_| "(unregistered)".to_string()),
+                        ))),
+                        data: None,
+                    });
+                }
+                accepted_override_codes.push("G-178");
+                ci_prefix.push_str(&format!(
+                    "Gate hold overridden: this merge cancels the {} on {} ({}). Reason: {reason}\n\n",
+                    run.cause, run.head, run.pr,
+                ));
+            } else {
+                let request = match expected_delivery {
+                    Some(expected) => Some(crate::factory_ci_retry::Retry {
+                        armed_at: Some(chrono::Utc::now()),
+                        gate_hold: Some(run.head.clone()),
+                        ..expected.clone()
+                    }),
+                    None => parked_source_tip.as_deref().zip(supervisor).and_then(|(source_sha, supervisor)| {
+                        let session = supervisor.factory_session.clone()?;
+                        let parked = scoped_task.as_deref()
+                            .is_some_and(|task| task.status == cas_types::TaskStatus::AwaitingMerge);
+                        Some(crate::factory_ci_retry::Retry {
+                            task: task_id.map_or_else(|| format!("merge-{source_sha}"), str::to_string),
+                            worktree: id.to_string(),
+                            branch: worktree.branch.clone(), sha: source_sha.to_string(),
+                            ci_sha: branch_ci_state.sha().to_string(),
+                            target: worktree.parent_branch.clone(), repo: cwd.clone(),
+                            supervisor: supervisor.id.clone(), session,
+                            force, allow_trunk, cleanup,
+                            armed_at: Some(chrono::Utc::now()),
+                            ci_rerun: Vec::new(),
+                            fast_lane: fast_lane_head.is_some(),
+                            gate_hold: Some(run.head.clone()),
+                            unparked: (!parked).then(|| crate::factory_ci_retry::Unparked {
+                                task_id: task_id.map(str::to_string),
+                            }),
+                        })
+                    }),
+                };
+                let (queued, data) = match request.map(|request| crate::factory_ci_retry::arm(&cas_root, &request).map(|()| request)) {
+                    Some(Ok(request)) => (
+                        format!("Queued {} at {}: when the run finishes, every merge queued for {} lands back-to-back, each through its own gates.",
+                            request.branch, request.sha, request.target),
+                        Some(serde_json::json!({"reason": super::gate_hold::GATE_HOLD_QUEUED})),
+                    ),
+                    Some(Err(error)) => (format!("The queued merge could not be saved ({error}); retry after the run finishes."), None),
+                    None => ("Not queued: only a live supervisor's merge of a resolvable source queues; retry after the run finishes.".to_string(), None),
+                };
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(crate::gates::tag("G-178", format!(
+                        "{ci_prefix}GATE RUN IN FLIGHT: {} has an open PR into the default branch ({}) whose {} on head {} is still running; a push now would cancel it. No merge was attempted. {queued} To merge now, a supervisor passes supervisor_override=true with a reason.",
+                        worktree.parent_branch, run.pr, run.cause, run.head,
+                    ))),
+                    data,
+                });
+            }
         }
         let ci_policy_notice = if matches!(branch_ci_state, BranchCiState::Green { .. }) {
             CI_VALIDATED_POLICY_NOTICE
