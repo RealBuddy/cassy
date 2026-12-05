@@ -2665,17 +2665,6 @@ function toggleShowWork(): void {
   syncConversationActions();
 }
 
-/**
- * cas-d043 G02: while another device holds control of the open session, the
- * header says which ("· Studio iPad in control"), so Interrupt taking it over,
- * or being refused, is never the first the operator hears of it.
- */
-/**
- * cas-8c4f: the open supervisor's durable Reload Cassy result in its header,
- * read from the live catalog each sync. cas-0d58: a pill that never shrinks
- * ("9.99.2 · 5:44 PM"); the machine and codename text beside it truncates
- * first, and its title and spoken text say "cassy 4.52.0 · loaded 5:44 PM ET".
- */
 function syncCassyBadge(): void {
   const host = document.querySelector<HTMLElement>(".conversation-identity .conversation-host");
   if (!host) return;
@@ -2693,7 +2682,12 @@ function syncCassyBadge(): void {
   badge.dataset.badge = text; badge.title = text;
   const spoken = (words: string) => { const span = document.createElement("span"); span.className = "sr-only"; span.textContent = words; return span; };
   if (warning || !parts) badge.textContent = text;
-  else badge.replaceChildren(spoken("cassy "), `${parts.version} · `, spoken("loaded "), parts.time, spoken(" ET"));
+  else {
+    const time = document.createElement("span");
+    time.className = "conversation-cassy-time";
+    time.append(" · ", spoken("loaded "), parts.time, spoken(" ET"));
+    badge.replaceChildren(spoken("cassy "), parts.version, time);
+  }
   scheduleConversationLayout();
 }
 
