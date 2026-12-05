@@ -238,7 +238,11 @@ pub(crate) fn candidate_for_waiver(
     if task.task_type == cas_types::TaskType::Epic {
         return merge_tree_candidate(repo, &base, source).map(Some);
     }
-    let tree = crate::mcp::tools::core::workflow::premerge_verification::regenerated_merge_tree(repo, &base, source)?;
+    use crate::mcp::tools::core::workflow::premerge_verification::{prepared_merge_tree, regenerated_merge_tree};
+    let tree = match prepared_merge_tree(repo, &base, source) {
+        Some(tree) => tree,
+        None => regenerated_merge_tree(repo, &base, source)?,
+    };
     Ok(Some(ProductionCandidate { source_sha: source.into(), base_sha: base, tree }))
 }
 
