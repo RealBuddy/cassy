@@ -112,6 +112,7 @@ G-61 changed-test stability covers Jest, Vitest and Playwright as well as Rust: 
 
 - **Contract changes first.** If the diff changes a public contract (API shape, persisted field, CLI/MCP response, or behavior callers rely on), search for tests that still pin the old contract, for example `git grep -n '<old contract token>' -- '*test*'`, and update or reject the lane.
 - **Lane CI.** The merge refuses red, pending or unvalidated code CI; a pending refusal arms an exact-SHA retry that merges on green. Rerun infrastructure failures, repair code failures, and ensure code CI actually runs.
+  After a fix push, require the provider's checks on the pushed tip. A check configured for reuse may carry forward a trusted PASS only when its declared inputs are identical. Failed, unrun, changed, or uncertain checks need a fresh result.
 
 `force=true` merges a dirty worktree; never use it over a worker's uncommitted work without the operator. `allow_trunk=true` is only for a genuine missing-target fallback to trunk.
 
@@ -207,7 +208,7 @@ commands the project's CLAUDE.md or AGENTS.md names) are the precheck.
    the epic's single full-suite run on the tree that lands; skip it when CI already ran it. Workers run only the tests covering the lines they touched, before park. The full suite runs once on the landing tree: in the merge queue, else CI, else one supervisor run per epic. QA walks impacted journeys once per release batch. Read receipts; never rerun a passing check. Without check-runs on the exact default-branch SHA, run the project's full suite (the commands its CLAUDE.md or AGENTS.md names) on that SHA. A matching code tree reuses its durable PASS. On exit 0, note on the epic: `ASSEMBLY_PROOF: head=<epic tip sha> result=PASS command=<cmd> log=<path>`, with the log under `[factory] artifacts_root/<epic-id>/`.
    <!-- cas-src:end -->
 5. Put every review, precheck and QA finding that needs worker action into one batch: a bounded epic-child fix-round task per worker, started together, each description carrying the finding, fix, acceptance criteria and proof command.
-6. After a failed queue run, run the [queue precheck](#queue-precheck) at the fix tip. Once the fix lands, rerun only the failed checks, then re-enqueue the PR. Keep the complete test output and exit status; a `tail` pipe loses both.
+6. After a failed queue run, pass the [queue precheck](#queue-precheck) at the fix tip before re-enqueueing the PR. Keep the complete test output and exit status.
 7. Once the gate passes, reclaim each lane's worktree with `factory action=worktree_merge id=<worker> task_id=<task-id> cleanup=true`. Queued landing integrates to base; merge locally only without a queue. If the tracked merge cannot act, ask the operator rather than use an untracked merge path.
 8. Start the [post-release check](reporting-and-routing.md#post-release-check) when a deployed product's merge lands; close the epic and post release notes once it is clean.
 9. Shut down the epic's workers by name once each has pushed and parked: `factory action=shutdown_workers worker_names=<worker>[,<worker>...]`.
