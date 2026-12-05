@@ -280,7 +280,7 @@ export class ProjectNavigation {
       if (fold) {
         this.paintLane(card.chips, card.head, lanes.get(hosts[0]!.machineId)!, options);
       } else {
-        if (card.head.markup !== "") { card.chips.innerHTML = ""; card.head.markup = ""; markLane(card.chips, undefined); }
+        if (card.head.markup !== "") { card.chips.replaceChildren(); card.head.markup = ""; markLane(card.chips, undefined); }
         for (const [id, lane] of lanes) {
           let kept = card.lanes.get(id);
           if (!kept) {
