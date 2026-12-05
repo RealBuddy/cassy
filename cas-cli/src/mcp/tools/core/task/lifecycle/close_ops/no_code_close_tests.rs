@@ -1409,6 +1409,7 @@ async fn rule_gate_accepts_explicit_empty_sites_only_for_no_code_gh2430() {
         let f = fixture(&mut env, "main");
         let scope = "Review findings before delivery";
         let mut rule = Rule::new("rule-197".into(), scope.into());
+        rule.paths = "**/*.rs".into();
         rule.stakeholder = Some(cas_types::StakeholderAttribution {
             approval: None,
             name: "Operator".into(),

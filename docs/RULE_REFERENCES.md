@@ -1,6 +1,6 @@
 # Rule references at close
 
-When a task or its newest supervisor brief cites a stakeholder rule, declare the code and test sites written because of that rule in the brief or the worker's close reason, not in source comments. A process-rule citation without stakeholder attribution does not require a declaration. Keep unrelated changes outside the rule's scope.
+When a task or its newest supervisor brief cites a stakeholder rule that has `paths`, declare the code and test sites written because of that rule in the brief or the worker's close reason, not in source comments. A process-rule citation, one without stakeholder attribution or without `paths` (branching, PR target, release policy), does not require a declaration. Keep unrelated changes outside the rule's scope.
 
 A declaration is the field name followed by a JSON array on one line. Leading bullets and trailing prose are allowed. A malformed array refuses close and names its line. The title, description, design and acceptance criteria can quote the syntax without declaring sites.
 

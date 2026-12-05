@@ -169,9 +169,9 @@ pub(crate) fn task_brief(task: &cas_types::Task) -> &str {
         .unwrap_or_default()
 }
 
-/// Stakeholder rules the task cites. A citation of a process rule (one
-/// without stakeholder provenance) explains the work; it does not make code
-/// rule-driven.
+/// Code-scoped stakeholder rules the task cites. A citation of a process rule
+/// (no stakeholder provenance, or no `paths`) explains the work; it does not
+/// make code rule-driven.
 pub(crate) fn task_rule_ids(task: &cas_types::Task, rules: &[cas_types::Rule]) -> BTreeSet<String> {
     let text = task_context(task);
     let words: BTreeSet<_> = text
@@ -179,7 +179,11 @@ pub(crate) fn task_rule_ids(task: &cas_types::Task, rules: &[cas_types::Rule]) -
         .collect();
     rules
         .iter()
-        .filter(|rule| rule.stakeholder.is_some() && words.contains(rule.id.as_str()))
+        .filter(|rule| {
+            rule.stakeholder.is_some()
+                && !rule.paths.trim().is_empty()
+                && words.contains(rule.id.as_str())
+        })
         .map(|rule| rule.id.clone())
         .collect()
 }
