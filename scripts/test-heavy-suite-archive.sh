@@ -4,11 +4,10 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$repo_root/scripts/cas-mktemp.sh"
 script="$repo_root/scripts/heavy-suite-archive.sh"
 pass=0
 fail=0
-tmp="$(cas_mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-heavy-suite-archive.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'EOF'

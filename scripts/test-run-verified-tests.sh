@@ -3,9 +3,8 @@
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$script_dir/cas-mktemp.sh"
 guard="${script_dir}/run-verified-tests.sh"
-tmpdir="$(cas_mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/test-run-verified-tests.XXXXXX")"
 trap 'rm -rf "${tmpdir}"' EXIT
 
 pass=0

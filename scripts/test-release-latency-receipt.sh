@@ -8,9 +8,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$script_dir/cas-mktemp.sh"
 receipt="$script_dir/release-latency-receipt.sh"
-tmp="$(cas_mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-release-latency-receipt.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/artifacts"
 export CAS_RELEASE_ARTIFACTS_ROOT="$tmp/artifacts"

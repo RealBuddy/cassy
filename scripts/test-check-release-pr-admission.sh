@@ -6,9 +6,8 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$repo_root/scripts/cas-mktemp.sh"
 script="$repo_root/scripts/check-release-pr-admission.sh"
-tmp="$(cas_mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-check-release-pr-admission.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 pass=0
 fail=0

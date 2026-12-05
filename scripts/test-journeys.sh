@@ -4,12 +4,11 @@
 #   scripts/check-journey-evaluation.sh   the journey evaluation gate
 # Also checks that the real catalog validates.
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 helper="$repo/scripts/journeys-for-diff.py"
 gate="$repo/scripts/check-journey-evaluation.sh"
-tmp="$(cas_mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-journeys.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 fails=0
 ok() { printf 'ok   %s\n' "$1"; }

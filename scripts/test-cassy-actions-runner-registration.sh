@@ -2,7 +2,6 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$script_dir/cas-mktemp.sh"
 # shellcheck source=scripts/cassy-actions-runner-registration.sh
 source "$script_dir/cassy-actions-runner-registration.sh"
 
@@ -29,7 +28,7 @@ assert_group_args org --runnergroup cassy-public-trusted
 assert_group_args repo
 printf 'PASS repository runner registration omits the organization-only runner group\n'
 
-fixture="$(cas_mktemp -d)"
+fixture="$(mktemp -d "${TMPDIR:-/tmp}/test-cassy-actions-runner-registration.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 cat >"$fixture/id" <<'EOF'
 #!/usr/bin/env bash
@@ -102,8 +101,7 @@ printf 'PASS one elevation installs four repo runners, hides tokens under tracin
 
 # Run the real installer light path, substituting host/network boundaries only.
 mkdir -p "$fixture/runner" "$fixture/repo/ops/systemd"
-cp "$script_dir/cas-mktemp.sh" "$script_dir/install-cassy-actions-runner.sh" \
-    "$script_dir/cassy-actions-runner-registration.sh" "$fixture/repo/scripts/"
+cp "$script_dir/install-cassy-actions-runner.sh" "$script_dir/cassy-actions-runner-registration.sh" "$fixture/repo/scripts/"
 for slot in {3..8}; do
     cp "$script_dir/../ops/systemd/cassy-actions-runner-$slot.service" "$fixture/repo/ops/systemd/"
 done

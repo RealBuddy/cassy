@@ -103,7 +103,6 @@ release_doc_paths=(
     || die "--version must be x.y.z, got $explicit_version"
 
 branch="$(git symbolic-ref --quiet --short HEAD)" || die "detached HEAD; check out main"
-source "$script_dir/cas-mktemp.sh"
 
 if [[ "$print_only" != true ]]; then
     crown_status=0
@@ -181,7 +180,7 @@ sync_with_base() {
         return 0
     fi
     merge_base_version="$(version_at "$merge_base")"
-    scratch="$(cas_mktemp -d)"
+    scratch="$(mktemp -d "${TMPDIR:-/tmp}/release.XXXXXX")"
     git show HEAD:CHANGELOG.md >"$scratch/ours-changelog.md"
     say "merging $remote/$base into $branch"
     if git -c core.hooksPath=/dev/null merge --no-edit --no-ff "$remote/$base" >"$scratch/merge.log" 2>&1; then
@@ -412,7 +411,7 @@ admit_production() {
 open_or_update_pr() {
     local version="$1" title body candidate_sha base_sha
     title="Release v$version: $branch"
-    body="$(cas_mktemp)"
+    body="$(mktemp "${TMPDIR:-/tmp}/release.XXXXXX")"
     {
         printf 'Release v%s, prepared by `scripts/release.sh`.\n\n' "$version"
         printf 'The version bump, CHANGELOG promotion and release-notes draft ride in this PR. Landing on %s triggers the Release workflow.\n\n' "$base"
@@ -535,7 +534,7 @@ enter_release_worktree() {
     local parent file
     parent="$(git rev-parse --path-format=absolute --git-common-dir)/release-worktrees"
     mkdir -p "$parent"
-    release_worktree="$(cas_mktemp -d "$parent/XXXXXX")"
+    release_worktree="$(mktemp -d "$parent/XXXXXX")"
     if git show-ref --verify --quiet "refs/heads/$branch"; then
         git -c core.hooksPath=/dev/null worktree add --quiet "$release_worktree" "$branch"
     else

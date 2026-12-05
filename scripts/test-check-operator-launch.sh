@@ -10,8 +10,7 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$script_dir/cas-mktemp.sh"
-tmp="$(cas_mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-check-operator-launch.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 pass=0
 fail=0

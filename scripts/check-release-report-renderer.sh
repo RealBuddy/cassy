@@ -10,7 +10,6 @@
 #
 # Prints `playwright-version=<v>` and exits 0 when the browser launches.
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 for tool in node npm; do
     command -v "$tool" >/dev/null 2>&1 || {
@@ -25,7 +24,7 @@ python3 -c 'import pymupdf' >/dev/null 2>&1 || {
     exit 1
 }
 
-work="$(cas_mktemp -d "${TMPDIR:-/tmp}/cas-report-renderer.XXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/cas-report-renderer.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 if ! (cd "$work" && npm install --no-save --no-audit --no-fund --silent playwright) \

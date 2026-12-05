@@ -16,9 +16,8 @@ if [[ "$(uname -s)" != Linux ]]; then
 fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$script_dir/cas-mktemp.sh"
 pin="$script_dir/hub-pin.sh"
-tmp="$(cas_mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-hub-pin.XXXXXX")"
 hub_pids="$tmp/hub-pids"
 cleanup() {
     if [[ -f "$hub_pids" ]]; then
@@ -227,10 +226,9 @@ check '[[ "$(readlink "$current")" == "$install_cli" ]]' 'a refused activation l
 
 # --- stage, activate, rollback ----------------------------------------------
 : >"$FAKE_LOG"
-check '[[ ! -e "${installed_pin%/*}/cas-mktemp.sh" ]] &&
-    (cd "$tmp/fixtures" && FAKE_HEAD="$sha_a" FAKE_ARCHIVE="$tmp/fixtures/release.tar.gz" \
-        "$installed_pin" stage --run-id 7 --sha "$sha_a" >/dev/null)' \
-    'the installed command stages a release without a sibling helper'
+check '(cd "$tmp/fixtures" && FAKE_HEAD="$sha_a" FAKE_ARCHIVE="$tmp/fixtures/release.tar.gz" \
+    "$installed_pin" stage --run-id 7 --sha "$sha_a" >/dev/null)' \
+    'the installed command stages a release from outside the checkout'
 slot_a="$HOME/.local/lib/cassy/hub/versions/$sha_a"
 check '[[ -x "$slot_a/cas" && ! -w "$slot_a/cas" ]]' 'a staged slot is immutable'
 check '[[ "$(readlink "$current")" == "$install_cli" ]] && ! grep -q "hub restart" "$FAKE_LOG"' 'stage is inert'

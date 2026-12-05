@@ -8,7 +8,6 @@
 # Usage: ./scripts/bootstrap-zig.sh
 
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 ZIG_VERSION="0.15.2"
 INSTALL_DIR=".context/zig"
@@ -68,7 +67,7 @@ fi
 mkdir -p "$INSTALL_DIR"
 
 # Download
-TEMP_DIR=$(cas_mktemp -d)
+TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/bootstrap-zig.XXXXXX")
 trap 'rm -rf -- "$TEMP_DIR"' EXIT
 
 echo "Downloading $DOWNLOAD_URL..."

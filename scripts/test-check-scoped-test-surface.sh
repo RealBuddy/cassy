@@ -4,9 +4,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$script_dir/cas-mktemp.sh"
 checker="$script_dir/check-scoped-test-surface.sh"
-tmpdir="$(cas_mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/test-check-scoped-test-surface.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
 
 repo="$tmpdir/repo"

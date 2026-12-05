@@ -6,19 +6,18 @@ set -euo pipefail
 unset $(git rev-parse --local-env-vars)
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$script_dir/cas-mktemp.sh"
 # shellcheck source=scripts/release-portable.sh
 source "$script_dir/release-portable.sh"
 release_portable_define_sha256sum
 receipt="$script_dir/release-published-receipt.sh"
 template="$script_dir/../docs/release-notes/runtime-release-template.md"
-tmpdir="$(cas_mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/test-release-published-receipt.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
 
 fixture="$tmpdir/fixture"
 mkdir -p "$fixture/assets" "$fixture/repo/scripts"
 # Exercise the real digest and latency producers against a local tag remote.
-for helper in cas-mktemp.sh release-published-receipt.sh release-latency-receipt.sh release-portable.sh release-interventions.py release-metrics.py release-stage-budgets.json; do
+for helper in release-published-receipt.sh release-latency-receipt.sh release-portable.sh release-interventions.py release-metrics.py release-stage-budgets.json; do
     cp "$script_dir/$helper" "$fixture/repo/scripts/"
 done
 receipt="$fixture/repo/scripts/release-published-receipt.sh"

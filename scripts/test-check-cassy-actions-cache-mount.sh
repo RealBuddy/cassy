@@ -2,9 +2,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$script_dir/cas-mktemp.sh"
 guard="$script_dir/check-cassy-actions-cache-mount.sh"
-fixture_root="$(cas_mktemp -d)"
+fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/test-check-cassy-actions-cache-mount.XXXXXX")"
 trap 'rm -rf "$fixture_root"' EXIT
 
 mkdir -p "$fixture_root/bin" "$fixture_root/cache" "$fixture_root/volume" \

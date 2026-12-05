@@ -28,8 +28,7 @@ class Learning(unittest.TestCase):
         self.command('git', 'config', 'user.name', 'Fixture')
         self.command('git', 'config', 'user.email', 'fixture@example.test')
         (self.repo / 'scripts').mkdir()
-        for name in ('release-gate.sh', 'cas-mktemp.sh'):
-            shutil.copy(ROOT / 'scripts' / name, self.repo / 'scripts')
+        shutil.copy(ROOT / 'scripts/release-gate.sh', self.repo / 'scripts/release-gate.sh')
         self.command('git', 'add', '.')
         self.command('git', 'commit', '-qm', 'fixture')
 

@@ -10,9 +10,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$script_dir/cas-mktemp.sh"
 installer="$script_dir/install-on-publish.sh"
-tmp="$(cas_mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-install-on-publish.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 pass=0

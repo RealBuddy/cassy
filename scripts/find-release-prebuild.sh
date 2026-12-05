@@ -22,7 +22,6 @@
 # merge commit as main, so the queue run's head is the main commit itself.
 # RELEASE_PREBUILD_EVENT names the event searched for same-tree runs.
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 sha="${1:-${GITHUB_SHA:-}}"
 repo="${GITHUB_REPOSITORY:-}"
@@ -125,7 +124,7 @@ if [[ -z "$repo" ]]; then
     fi
 fi
 
-api_failure_file="$(cas_mktemp)"
+api_failure_file="$(mktemp "${TMPDIR:-/tmp}/find-release-prebuild.XXXXXX")"
 trap 'rm -f "$api_failure_file"' EXIT
 
 # Bound each API request independently. While polling, also cap the request to

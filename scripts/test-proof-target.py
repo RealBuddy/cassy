@@ -157,7 +157,7 @@ sys.exit(0 if value else 1)
     def test_scoped_runner_uses_same_guard_and_records_failed_source(self):
         b = self.b_worktree()
         scripts = b / 'scripts';scripts.mkdir()
-        for name in ('run-scoped-tests.sh', 'cas-mktemp.sh', 'proof_target.py'):shutil.copy2(REPO / 'scripts' / name, scripts / name)
+        for name in ('run-scoped-tests.sh', 'proof_target.py'):shutil.copy2(REPO / 'scripts' / name, scripts / name)
         compiler = self.base / 'stub-cargo'
         compiler.write_text('#!/bin/sh\n[ "$CARGO_TARGET_DIR" = "$PWD/target" ] || exit 9\nprintf "Summary [ 0.001s] 1 tests run: 0 passed, 1 failed, 0 skipped\\n"\nexit 100\n')
         compiler.chmod(0o755);log = self.base / 'failed.log'

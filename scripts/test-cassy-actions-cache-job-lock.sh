@@ -3,7 +3,6 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$script_dir/cas-mktemp.sh"
 job_lock="$script_dir/cassy-actions-cache-job-lock.sh"
 pruner="$script_dir/prune-cassy-actions-cache.sh"
 "$script_dir/test-cassy-actions-process-identity.sh"
@@ -13,7 +12,7 @@ if [[ "$(uname -s)" != Linux ]]; then
     printf 'SKIP job lock integration: Linux /proc and util-linux flock required; owner comparison tested above\n'
     exit 0
 fi
-fixture_root="$(cas_mktemp -d)"
+fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/test-cassy-actions-cache-job-lock.XXXXXX")"
 holder_started=0
 worker_pid=''
 inherited_pid=''

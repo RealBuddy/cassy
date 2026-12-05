@@ -9,8 +9,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
 fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$repo_root/scripts/cas-mktemp.sh"
-fixture_root="$(cas_mktemp -d "${TMPDIR:-/tmp}/cassy-rustup-setup.XXXXXX")"
+fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/cassy-rustup-setup.XXXXXX")"
 trap 'rm -rf "$fixture_root"' EXIT
 
 fake_rustup="$fixture_root/fake-rustup"

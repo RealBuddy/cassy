@@ -18,7 +18,7 @@ TIER = ["python3 scripts/test-worker-memory.py", "python3 scripts/test-example.p
 
 
 class Selection(unittest.TestCase):
-    def test_mktemp_lint_is_selected_and_refuses_bare_calls(self):
+    def test_mktemp_lint_is_selected_and_enforces_standalone_templates(self):
         root = Path(__file__).resolve().parents[1]
         lint = "scripts/test-script-mktemp.py"
         commands = SELECTOR.tier_commands(root)
@@ -30,12 +30,16 @@ class Selection(unittest.TestCase):
             (repo / "scripts").mkdir()
             script = repo / "scripts/new-tool.sh"
             native = "mktemp"
+            removed_helper = "cas-mktemp" + ".sh"
             cases = [
                 (f'tmp="$({native})"', 1),
                 (f'tmp="$(/usr/bin/{native} -d)"', 1),
                 (f'if ! command {native} -t cassy; then exit 1; fi', 1),
+                (f'tmp="$({native} -d "/tmp/cassy.XXXXXX")"', 1),
+                (f'tmp="$({native} "${{TMPDIR:-/tmp}}/cassy")"', 1),
                 (f'tmp="$({native} -d "${{TMPDIR:-/tmp}}/cassy.XXXXXX")"', 0),
-                ('tmp="$(cas_mktemp -d)"', 0),
+                (f'source "$script_dir/{removed_helper}"', 1),
+                (f'. "$script_dir/{removed_helper}"', 1),
             ]
             script.touch()
             subprocess.run(["git", "add", "scripts/new-tool.sh"], cwd=repo, check=True)

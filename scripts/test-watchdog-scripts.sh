@@ -3,7 +3,6 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$repo_root/scripts/cas-mktemp.sh"
 merge_script="$repo_root/scripts/cancel-stale-merge-group-runs.sh"
 queued_script="$repo_root/scripts/cancel-stale-non-merge-group-queued-runs.sh"
 pass=0
@@ -38,7 +37,7 @@ expect_count() {
     fi
 }
 
-tmp="$(cas_mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-watchdog-scripts.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'EOF'

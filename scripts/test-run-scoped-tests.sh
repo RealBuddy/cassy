@@ -26,10 +26,9 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$SCRIPT_DIR/cas-mktemp.sh"
 GUARD="${SCRIPT_DIR}/run-scoped-tests.sh"
 
-tmpdir="$(cas_mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/test-run-scoped-tests.XXXXXX")"
 trap 'rm -rf "${tmpdir}"' EXIT
 
 pass_count=0
@@ -427,7 +426,7 @@ EOF
 )"
 mkdir -p "${work_target_repo}/scripts"
 cp "${SURFACE_GUARD}" "${work_target_repo}/scripts/check-scoped-test-surface.sh"
-cp "${GUARD}" "$SCRIPT_DIR/cas-mktemp.sh" "${work_target_repo}/scripts/"
+cp "${GUARD}" "${work_target_repo}/scripts/run-scoped-tests.sh"
 cp "${SCRIPT_DIR}/proof_target.py" "${work_target_repo}/scripts/proof_target.py"
 expect pass "SCOPED_PROOF: targets=lib:worker result=PASS base=${work_target_base}" \
     "proof runner: WorkTarget baseline is carried by the passing receipt" \
@@ -622,7 +621,7 @@ fi
 # forwards an explicit baseline for release-assembly proof runs.
 mkdir -p "${mapping_repo}/scripts"
 cp "${SURFACE_GUARD}" "${mapping_repo}/scripts/check-scoped-test-surface.sh"
-cp "${GUARD}" "$SCRIPT_DIR/cas-mktemp.sh" "${mapping_repo}/scripts/"
+cp "${GUARD}" "${mapping_repo}/scripts/run-scoped-tests.sh"
 cp "${SCRIPT_DIR}/proof_target.py" "${mapping_repo}/scripts/proof_target.py"
 runner_stub="$(make_stub cargo-proof-runner 0 <<'EOF'
     Summary [   0.001s] 1 tests run: 1 passed, 0 skipped
@@ -634,7 +633,7 @@ EOF
 sibling_repo="${tmpdir}/sibling-hub-repo"
 mkdir -p "${sibling_repo}/cas-cli/src/cli" "${sibling_repo}/cas-cli/tests" "${sibling_repo}/scripts"
 cp "${SURFACE_GUARD}" "${sibling_repo}/scripts/check-scoped-test-surface.sh"
-cp "${GUARD}" "$SCRIPT_DIR/cas-mktemp.sh" "${sibling_repo}/scripts/"
+cp "${GUARD}" "${sibling_repo}/scripts/run-scoped-tests.sh"
 cp "${SCRIPT_DIR}/proof_target.py" "${sibling_repo}/scripts/proof_target.py"
 printf 'mod tests { #[test] fn status_case() {} }\n' >"${sibling_repo}/cas-cli/src/cli/hub.rs"
 printf 'mod tests { #[test] fn authorize_case() {} }\n' >"${sibling_repo}/cas-cli/src/cli/hub_reverse_pairing.rs"
