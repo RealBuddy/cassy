@@ -4588,9 +4588,10 @@ Platform support: macOS: compile-checked and launch-tested; suite runs on Linux.
    top of the section (cas-f2be).
 2. Run `scripts/release.sh --next-version`. It prints the next version (one
    minor step above `main`) and the release-notes draft path
-   `docs/release-notes/<date>-v<x.y.z>-slack.md`. Write the Slack draft there
-   (`docs/release-notes/RUBRIC.md`), or anywhere and pass `--notes <file>`;
-   `{{VERSION}}` in it becomes the version.
+   `docs/release-notes/<date>-v<x.y.z>-slack.md`. Write the Slack draft using
+   `docs/release-notes/RUBRIC.md`. When cutting from `main`, pass `--notes <file>`.
+   On a release branch, the printed path also works without `--notes`.
+   The script replaces `{{VERSION}}` in the draft with the release version.
 3. Run `scripts/release.sh` (in the background with a log: it watches the PR
    until it merges). A prepared branch keeps the `main` commit it was cut from
    and merges a newer `main` only on a conflict or with `--merge-main`. It bumps the
