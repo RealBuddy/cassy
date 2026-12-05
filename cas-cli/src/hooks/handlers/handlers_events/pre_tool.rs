@@ -3834,14 +3834,22 @@ fn factory_shell_lex(command: &str, arguments_only: bool, depth: usize) -> Shell
         // not close the outer word or turn quoted parentheses into scopes.
         // Preserve its source for the recursive effect collector, which still
         // judges both the commands it runs and how its output is used.
-        if active_quote != Some('\'') && (quote == Some('"') || !expansions.is_empty())
-            && ch == '$' && chars.peek().is_some_and(|(_, ch)| *ch == '(') {
+        let opens_substitution = chars.peek().is_some_and(|(_, next)| *next == '(');
+        let process_input = ch == '<' && quote.is_none() && expansions.is_empty();
+        let quoted_command_substitution = ch == '$' && active_quote != Some('\'')
+            && (quote == Some('"') || !expansions.is_empty());
+        if opens_substitution && (process_input || quoted_command_substitution) {
             let tail = &command[index..];
             if let Some(end) = shell_effects::literal_cat_heredoc_end(&tail)
                 .or_else(|| shell_effects::substitution_end(tail.as_bytes(), 2, depth + 1))
             {
                 let substitution = &tail[..=end];
-                word.push_str(substitution);
+                if process_input {
+                    word.push('$');
+                    word.push_str(&substitution[1..]);
+                } else {
+                    word.push_str(substitution);
+                }
                 for _ in 1..substitution.chars().count() {
                     chars.next();
                 }
@@ -10957,6 +10965,7 @@ EOF
     #[test]
     fn cas_e460_real_pre_tool_resolves_effective_cwd_and_nested_shell_writes() {
         let mut env = TestEnvGuard::temp_home();
+        env.set("CAS_H29_PSQL", "/usr/bin/psql");
         let project = env.home().join("project");
         let cas_root = crate::store::init_cas_dir(&project).unwrap();
         let worktree = cas_root.join("worktrees/worker-e460");
@@ -11021,6 +11030,12 @@ EOF
             ("C=touch; $C ../../config.toml", true),
             ("C=touch; sh -c '$C ../../config.toml'", true),
             ("CMD=$UNKNOWN; $CMD", true),
+            ("PSQL=/usr/bin/psql; \"$PSQL\" --version", false),
+            ("\"${CAS_H29_PSQL}\" --version", false),
+            ("CAS_H29_PSQL=touch; \"$CAS_H29_PSQL\" ../../config.toml", true),
+            ("cmp - file < <(git show HEAD:file)", false),
+            ("cmp file <(git show HEAD:file)", false),
+            ("cmp - file < <(printf x > ../../ordinary-data.txt)", true),
             ("sh -c '$UNKNOWN/tool src/new.rs'", true),
             ("cd src && printf x > new.rs", false),
             ("D=src; cd \"$D\" && printf x > new.rs", false),
@@ -11078,6 +11093,12 @@ EOF
             let decision = value["hookSpecificOutput"]["permissionDecision"].as_str().unwrap_or("");
             if (decision == "deny") != denied {
                 mismatches.push(format!("{command}: expected denied={denied}, got {value}"));
+            }
+            if command == "cmp - file < <(printf x > ../../ordinary-data.txt)"
+                && !value["hookSpecificOutput"]["permissionDecisionReason"].as_str()
+                    .is_some_and(|reason| crate::gates::codes_in(reason).contains(&"H-29"))
+            {
+                mismatches.push(format!("{command}: expected H-29, got {value}"));
             }
             if command == r#"printf '%s\n' "$(cat"#
                 && !value["hookSpecificOutput"]["permissionDecisionReason"].as_str()

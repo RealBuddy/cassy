@@ -1036,13 +1036,13 @@ fn pwd_values(dirs: &Directories) -> Vec<String> {
         .collect()
 }
 
-/// Resolve only command-position expansions using earlier finite bindings.
 /// Expanded words are operands, not new shell operators; wrappers are then
 /// unwrapped again and all known write commands use the existing recognizers.
 fn resolve_executable(
     tokens: &mut Vec<ShellToken>,
     literals: &mut Vec<bool>,
     values: &HashMap<String, Vec<String>>,
+    outer_shell: bool,
 ) -> Result<(), &'static str> {
     for _ in 0..16 {
         let redirects = redirect_words(tokens);
@@ -1064,7 +1064,18 @@ fn resolve_executable(
         {
             return Ok(());
         }
-        let expanded = expand_factory_shell_word(word, values);
+        let position = positions[index].0;
+        let mut expanded = expand_factory_shell_word(word, values);
+        if outer_shell && !literals[position] && expanded.as_slice() == [word.as_str()]
+            && let Some(name) = word.strip_prefix("${").and_then(|name| name.strip_suffix('}'))
+                .or_else(|| word.strip_prefix('$'))
+            && is_shell_variable_name(name) && !values.contains_key(name)
+            && let Ok(value) = cas_core::env_overlay::var(name)
+            && !value.is_empty() && !value.contains(char::is_whitespace)
+            && !value.contains(['$', '`', '*', '?', '['])
+        {
+            expanded = vec![value];
+        }
         if expanded.len() != 1 || expanded[0] == *word {
             return Err("an unresolved shell executable");
         }
@@ -1072,7 +1083,6 @@ fn resolve_executable(
             .split_whitespace()
             .map(|word| ShellToken::Word(word.into()))
             .collect();
-        let position = positions[index].0;
         literals.splice(
             position..position + 1,
             std::iter::repeat_n(true, replacement.len()),
@@ -1452,7 +1462,7 @@ fn collect_script(
             let mut statement_literals: Vec<bool> =
                 visible[skipped_keywords..].iter().map(|&index| literal_words[index]).collect();
             if !continuation {
-                resolve_executable(&mut statement, &mut statement_literals, &directory_values)?;
+                resolve_executable(&mut statement, &mut statement_literals, &directory_values, depth == 0)?;
             }
             let mut command = render(&statement);
             if continuation {
