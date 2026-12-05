@@ -152,7 +152,13 @@ fn require_coverage(runs: &[Value], required: &[RequiredCheck]) -> Result<(), St
     Ok(())
 }
 
-pub(crate) fn epic_tip_ci_proof(sha: &str, default: &str, cwd: &Path) -> Result<String, String> {
+/// cas-c46f: the proof of the first of `candidates` whose exact SHA has green
+/// CI, else the first candidate's refusal.
+pub(crate) fn epic_tip_ci_proof(
+    candidates: &[String],
+    default: &str,
+    cwd: &Path,
+) -> Result<String, String> {
     let binary = crate::github_repo::gh_binary();
     let repo = crate::github_repo::resolve_origin(cwd, &binary, BRANCH_CI_LOOKUP_TIMEOUT)?;
     let required = required_checks(gh_api_get(
@@ -173,12 +179,31 @@ pub(crate) fn epic_tip_ci_proof(sha: &str, default: &str, cwd: &Path) -> Result<
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let mut refusal = None;
+    for sha in candidates {
+        match exact_sha_ci_proof(sha, &required, &authority, &repo.canonical, &binary, cwd) {
+            Ok(proof) => return Ok(proof),
+            Err(reason) if refusal.is_none() => refusal = Some(reason),
+            Err(_) => {}
+        }
+    }
+    Err(refusal.unwrap_or_else(|| "no default-branch commit to read CI on".to_string()))
+}
+
+fn exact_sha_ci_proof(
+    sha: &str,
+    required: &[RequiredCheck],
+    authority: &str,
+    canonical: &str,
+    binary: &Path,
+    cwd: &Path,
+) -> Result<String, String> {
     let target = completed_checks(
-        fetch_branch_ci(sha, cwd, &repo.canonical, &binary),
+        fetch_branch_ci(sha, cwd, canonical, binary),
         sha,
         SkipPolicy::AcceptIntentionalSkips,
     )?;
-    require_coverage(&target, &required)?;
+    require_coverage(&target, required)?;
     if !target.iter().any(|run| conclusion(run) == Some("success")) {
         return Err(format!("CI on {sha} has no successful post-merge check"));
     }
@@ -231,11 +256,11 @@ pub(crate) fn epic_tip_ci_proof(sha: &str, default: &str, cwd: &Path) -> Result<
         ));
     }
     let proven = completed_checks(
-        fetch_branch_ci(source, cwd, &repo.canonical, &binary),
+        fetch_branch_ci(source, cwd, canonical, binary),
         source,
         SkipPolicy::RejectSkipped,
     )?;
-    require_coverage(&proven, &required)?;
+    require_coverage(&proven, required)?;
     for skipped in required_skips {
         let app = skipped
             .pointer("/app/id")
