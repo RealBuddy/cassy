@@ -7,6 +7,8 @@ use cas_types::{Agent, AgentRole};
 
 const SOURCE: &str = "supervisor-handoff";
 const RECOVERY_SOURCE: &str = "integrated-delivery-recovery";
+/// Prefix of the one-line pointer to an older unread handoff receipt.
+const EARLIER_RECEIPT: &str = "- Earlier receipt: ";
 
 /// cas-27e3: each parked delivery costs a git integration check plus the
 /// close merge/content guard, 2-21 s apiece on a 202-delivery store, which held
@@ -110,11 +112,15 @@ fn integrated_recovery(root: &Path, agent_id: &str, deadline: std::time::Instant
 }
 
 /// Summary of a startup message for an over-budget SessionStart: keeps the
-/// title, counts and receipt paths, drops the row bodies and the recovery
-/// preamble. Every row stays reachable through the named receipt.
+/// title, counts and receipt paths (including earlier-receipt pointers), drops
+/// the row bodies and the recovery preamble. Every row stays reachable through
+/// the named receipt.
 pub(crate) fn compact_startup(text: &str) -> String {
     text.lines()
-        .filter(|line| !line.starts_with("- ") && !line.starts_with("These project deliveries"))
+        .filter(|line| {
+            (!line.starts_with("- ") || line.starts_with(EARLIER_RECEIPT))
+                && !line.starts_with("These project deliveries")
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -278,7 +284,7 @@ pub(crate) fn resume(root: &Path, successor: &Agent) -> anyhow::Result<()> {
             for (index, row) in ordered.iter().enumerate() {
                 let line = if let Some(inherited) = row["inherited_handoff"].as_str() {
                     format!(
-                        "- Earlier receipt: {}\n",
+                        "{EARLIER_RECEIPT}{}\n",
                         dir.join(format!("{inherited}.json")).display()
                     )
                 } else if codex {
@@ -404,7 +410,7 @@ pub(crate) fn startup_context_within(root: &Path, id: &str, budget: std::time::D
     messages.sort_by_key(|row| std::cmp::Reverse(row.id));
     for row in messages.iter_mut().skip(1) {
         row.prompt = format!(
-            "- Earlier receipt: {}",
+            "{EARLIER_RECEIPT}{}",
             row.prompt.lines().find_map(|line| line.strip_prefix("Receipt: ")).unwrap_or_default()
         );
     }

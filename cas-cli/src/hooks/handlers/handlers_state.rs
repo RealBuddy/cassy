@@ -1189,5 +1189,12 @@ mod supervisor_handoff_tests {
             context.find(&receipt).unwrap_or_else(|| panic!("receipt {receipt} missing: {context}"))
         });
         assert!(newest < earlier, "the newest exit must lead: {context}");
+        // An over-budget SessionStart compacts the handoff; the older unread
+        // receipt's pointer must survive, or that handoff vanishes.
+        let compact = crate::supervisor_continuity::compact_startup(context);
+        for end in &ends {
+            let receipt = format!("{}.json", end.id);
+            assert!(compact.contains(&receipt), "compaction dropped {receipt}: {compact}");
+        }
     }
 }
