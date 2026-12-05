@@ -479,8 +479,6 @@ mod tests {
         assert_eq!(queue.peek_all(20).unwrap().len(), 1);
         // The wake now exists, so the fallback retires.
         assert!(checks().is_empty());
-        // cas-066ae: a default-branch delivery's wakes belong to the crown
-        // holder that merges it, not to every peer supervisor.
         let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&project)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).status().unwrap().success());
         git(&["init", "-q", "-b", "main"]);

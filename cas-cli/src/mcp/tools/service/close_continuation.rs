@@ -68,8 +68,6 @@ impl Pending {
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         };
-        // cas-066ae: a recorded supervisor-owned close refusal already has its
-        // one wake, the progress watchdog's progress_close_refused relay.
         let refused = crate::mcp::tools::core::task::close_refusal::current(store.as_ref(), &task)
             .is_ok_and(|refusal| refusal.is_some_and(|refusal| !refusal.operator_action_required));
         // A note-store failure must still wake the supervisor and retain the

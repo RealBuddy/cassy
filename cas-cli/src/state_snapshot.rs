@@ -112,8 +112,6 @@ fn ci_resolved(
 }
 
 
-/// cas-066ae: the daemon re-raises a stall alert each window while the stall
-/// holds, so one older than its window is expired: resolved or restated.
 fn restated_stall(prompt: &str, age: chrono::Duration) -> bool {
     use crate::ui::factory::{SUPERVISOR_STALL_REFIRE_SECS, daemon::runtime::progress_watchdog::QUIET_SECS};
     [("supervisor_stalled", SUPERVISOR_STALL_REFIRE_SECS), ("progress_stalled", QUIET_SECS)]
@@ -905,8 +903,6 @@ mod tests {
         assert!(output.system_message.is_none());
         assert!(resumed.text.lines().any(|line| line == "next: none"));
         let db = Connection::open(root.join("cas.db")).unwrap();
-        // cas-066ae: pulse-card's 5-6 h old supervisor_stalled alerts (80886,
-        // 80975) repeated every turn; one lives a single re-fire window.
         let stalls = [6 * 60, 1].map(|minutes: i64| {
             let stall = crate::prompt_revalidation::attach_blocker_envelope(
                 &format!("<worker-attention kind=\"supervisor_stalled\" worker=\"supervisor\" notification_id=\"{minutes}\">\nSupervisor actionable-idle for 10m.\n</worker-attention>"),

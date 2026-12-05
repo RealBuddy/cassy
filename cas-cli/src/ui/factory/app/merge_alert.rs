@@ -233,7 +233,6 @@ pub(super) fn read_delivery(
     if crate::store::open_task_store_local(&cas_dir).ok()
         .and_then(|store| store.get(&task).ok())
         .is_some_and(|task| crate::ui::factory::director::hold_decision_after_park(&task.notes)
-            // cas-066ae: the crown holder merges it, not this supervisor.
             || crate::factory_delivery_wake::crown_merger(&cas_dir, &task, supervisor).is_some())
     {
         return (None, None);
