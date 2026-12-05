@@ -690,6 +690,9 @@ describe("New session and a machine's connection (cas-0e14 F30)", () => {
     await flush();
     expect(visibleView(dialog())).toEqual(["form"]);
     expect(dialog().querySelector('[data-launch-list="known"]')!.textContent).toBeTruthy();
+    // The opening notice is announced inside the modal, not in the inert page behind it.
+    expect(dialog().querySelector("[data-announcer]")).not.toBeNull();
+    expect(document.body.querySelector(":scope > [data-announcer]")).toBeNull();
     expect(loads).toEqual([]);
     expect(dialog().querySelector('[data-launch-action="start"]')!.getAttribute("aria-disabled")).toBe("true");
     // No "Loading accounts…" that can never finish.

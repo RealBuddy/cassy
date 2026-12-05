@@ -751,7 +751,7 @@ test("HUB-J19 unavailable or unshipped reply permissions never block history (ca
   await routeOperatorCloud(page.context(), cloud);
   await journey.stage("Reply permissions fail but history loads, with no false empty state or dead control", async () => {
     await journey.open(); const inbox = await enrollReplyBrowser(page, cloud, "Read only", false, false);
-    await expect(inbox.getByRole("status").and(inbox.getByTestId("operator-inbox-empty"))).toBeVisible({ timeout: 15_000 });
+    await expect(inbox.getByTestId("operator-inbox-empty")).toBeVisible({ timeout: 15_000 });
     releaseHistory();
     await expect(inbox.getByRole("button", { name: /soundwave · amber-fox-29/ })).toBeVisible({ timeout: 15_000 });
     await inbox.getByRole("button", { name: /soundwave · amber-fox-29/ }).click();

@@ -332,8 +332,8 @@ test("HUB-J9 on a phone: from the list to a reply and back", async ({ page, jour
     try {
       // The public notice lasts 3.2 seconds; advance its browser clock.
       await page.clock.fastForward(3_200);
-      // Once expired the status region is empty, so it is no longer read.
-      await expect(toast).toBeEmpty();
+      // Once expired the notice leaves the accessibility tree, so it is no longer read.
+      await expect(toast).toHaveCount(0);
     } finally {
       await page.clock.resume();
     }
