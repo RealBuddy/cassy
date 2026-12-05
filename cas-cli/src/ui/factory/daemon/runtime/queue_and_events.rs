@@ -10896,7 +10896,10 @@ impl FactoryDaemon {
                         &queued.target,
                         super::prompt_queue_jobs::QueueStamp::PendingReason {
                             reason: cas_store::PendingReason::GatedNotReady,
-                            detail: Some("the worker's Cassy tools are not listed yet; if this persists, check the worker's MCP configuration with `cas factory doctor`".into()),
+                            detail: Some(format!(
+                                "the worker's Cassy tools are not listed yet; a launch that never lists is released {} minutes after it started, while a worker that listed and then lost its MCP connection stays held until MCP recovers. Check the worker's MCP configuration with `cas factory doctor`",
+                                crate::factory_tools_ready::LISTING_DEADLINE.as_secs() / 60,
+                            )),
                         },
                     );
                     continue;
