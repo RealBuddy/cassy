@@ -431,7 +431,7 @@ mod tests {
             expires_at: now + chrono::Duration::minutes(5), epoch: 1, renewal_count: 0,
         }, now).unwrap();
         let owner_of = || crate::factory_delivery_wake::owner(&root, &task, "").unwrap().map(|agent| agent.id);
-        crown(&other.id);
+        crown(other.id.as_str());
         assert_eq!(owner_of(), Some(other.id.clone()));
         crown("remote-holder");
         assert_eq!(owner_of(), None);
