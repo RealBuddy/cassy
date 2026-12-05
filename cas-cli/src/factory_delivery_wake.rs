@@ -51,7 +51,8 @@ pub(crate) fn crown_merger(root: &Path, task: &Task, supervisor: &str) -> Option
         return None;
     }
     let trunk = crate::mcp::tools::core::task::repo_context::resolve_default_branch(root.parent().unwrap_or(root)).ok()?;
-    (delivery_target(root, task).ok()? == trunk).then_some(holder)
+    let tasks = crate::store::open_task_store_local(root).ok()?;
+    (delivery_target(root, tasks.as_ref(), task).ok()?.0 == trunk).then_some(holder)
 }
 
 /// Serialize competing park/message/CI observations before pending-row dedup.
