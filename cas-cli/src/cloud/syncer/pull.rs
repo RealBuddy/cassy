@@ -1808,13 +1808,10 @@ fn has_explicit_remote_reopen(local: &Task, remote: &Task) -> bool {
         let Some((at, event)) = lifecycle_audit_note(block) else {
             return false;
         };
-        if local
+        let known = local
             .notes
             .split("\n\n")
-            .any(|known| known.trim() == block.trim())
-        {
-            return false;
-        }
+            .any(|known| known.trim() == block.trim());
         let reopen = [audit::REOPENED, audit::REVIEW_SCOPE_RESET, audit::UNBLOCKED]
             .into_iter()
             .find_map(|prefix| event.strip_prefix(prefix))
@@ -1837,11 +1834,15 @@ fn has_explicit_remote_reopen(local: &Task, remote: &Task) -> bool {
                 .strip_prefix(audit::MERGE_RECOVERY)
                 .is_some_and(|decision| !decision.trim().is_empty());
         // A machine that never applied this close cannot name a reopen. Its
-        // park after the close still starts a new cycle.
+        // park after the close still starts a new cycle, even when an earlier
+        // refused pull already copied that park into local notes.
         let repark = local.is_terminal()
             && remote.status == crate::types::TaskStatus::AwaitingMerge
             && event.starts_with(audit::PARKED)
             && event.contains(audit::PARKED_STATE);
+        if known && !repark {
+            return false;
+        }
         if !(reopen || request_changes || reset || scope_fix || merge_recovery || repark) {
             return false;
         }
@@ -1854,7 +1855,7 @@ fn has_explicit_remote_reopen(local: &Task, remote: &Task) -> bool {
         {
             std::cmp::Ordering::Greater => true,
             std::cmp::Ordering::Less => false,
-            std::cmp::Ordering::Equal => local_boundary.is_some_and(|(_, prior)| {
+            std::cmp::Ordering::Equal => !known && local_boundary.is_some_and(|(_, prior)| {
                 remote
                     .notes
                     .find(prior)
@@ -5383,7 +5384,9 @@ mod web_close_tests {
     }
 
     /// cas-c959: one machine closed the task. The other never applied that
-    /// close, then started and parked the task again.
+    /// close, then started and parked the task again. The second case is the
+    /// captured incident: an earlier refused pull had already merged the park
+    /// block into the closed row's notes.
     #[test]
     fn repark_from_a_machine_that_missed_the_close_replaces_it_cas_c959() {
         use crate::mcp::tools::core::task::audit;
@@ -5395,46 +5398,49 @@ mod web_close_tests {
         let queue = Arc::new(SyncQueue::open(&cas_dir).unwrap());
         queue.init().unwrap();
         let syncer = CloudSyncer::new(queue, CloudConfig::default(), CloudSyncerConfig::default());
+        let (close_note, park_note) = (audit::closed_note(at(0, 34, 0), "PASS delivered"), audit::parked_note(at(11, 18, 46), "MERGE REQUIRED"));
 
-        let (closed_anchor, parked_anchor) = ("a".repeat(40), "b".repeat(40));
-        let mut closed = Task::new("cas-c959-closed".into(), "closed on one machine".into());
-        closed.status = TaskStatus::Closed;
-        closed.assignee = Some("golden-panda-6".into());
-        closed.updated_at = at(0, 34, 0);
-        closed.closed_at = Some(at(0, 34, 0));
-        closed.close_reason = Some("PASS delivered".into());
-        closed.notes = audit::closed_note(at(0, 34, 0), "PASS delivered");
-        closed.deliverables.factory_branch_anchor = Some(closed_anchor.clone());
-        closed.deliverables.green_merge_commit = Some("c".repeat(40));
-        store.add(&closed).unwrap();
-        let stale_close = store.get(&closed.id).unwrap();
+        for park_note_already_local in [false, true] {
+            let (closed_anchor, parked_anchor) = ("a".repeat(40), "b".repeat(40));
+            let mut closed = Task::new(format!("cas-c959-closed-{park_note_already_local}"), "closed on one machine".into());
+            closed.status = TaskStatus::Closed;
+            closed.assignee = Some("golden-panda-6".into());
+            closed.updated_at = at(0, 34, 0);
+            closed.closed_at = Some(at(0, 34, 0));
+            closed.close_reason = Some("PASS delivered".into());
+            closed.notes = if park_note_already_local { format!("{close_note}\n\n{park_note}") } else { close_note.clone() };
+            closed.deliverables.factory_branch_anchor = Some(closed_anchor.clone());
+            closed.deliverables.green_merge_commit = Some("c".repeat(40));
+            store.add(&closed).unwrap();
+            let stale_close = store.get(&closed.id).unwrap();
 
-        let mut reparked = stale_close.clone();
-        reparked.status = TaskStatus::AwaitingMerge;
-        reparked.assignee = Some("vivid-tiger-80".into());
-        reparked.updated_at = at(11, 20, 10);
-        reparked.closed_at = None;
-        reparked.close_reason = None;
-        reparked.deliverables = Default::default();
-        reparked.deliverables.record_park(Some("factory/vivid-tiger-80"), Some(&parked_anchor), Some("vivid-tiger-80"));
-        reparked.notes = format!("{}\n\n{}", stale_close.notes, audit::parked_note(at(11, 18, 46), "MERGE REQUIRED"));
+            let mut reparked = stale_close.clone();
+            reparked.status = TaskStatus::AwaitingMerge;
+            reparked.assignee = Some("vivid-tiger-80".into());
+            reparked.updated_at = at(11, 20, 10);
+            reparked.closed_at = None;
+            reparked.close_reason = None;
+            reparked.deliverables = Default::default();
+            reparked.deliverables.record_park(Some("factory/vivid-tiger-80"), Some(&parked_anchor), Some("vivid-tiger-80"));
+            reparked.notes = format!("{close_note}\n\n{park_note}");
 
-        let applied = syncer.upsert_task_with_owner_preference(&*store, reparked, true, None, "sync-c959", "team_pull");
-        assert!(matches!(applied, Ok(UpsertResult::Updated)), "the re-park never replaced the close");
-        let adopted = store.get(&closed.id).unwrap();
-        assert_eq!(adopted.status, TaskStatus::AwaitingMerge);
-        assert_eq!(adopted.assignee.as_deref(), Some("vivid-tiger-80"));
-        assert_eq!(adopted.deliverables.factory_branch_anchor.as_deref(), Some(parked_anchor.as_str()));
-        assert_eq!(adopted.deliverables.parked_branch.as_deref(), Some("factory/vivid-tiger-80"));
-        assert!(adopted.closed_at.is_none());
+            let applied = syncer.upsert_task_with_owner_preference(&*store, reparked, true, None, "sync-c959", "team_pull");
+            assert!(matches!(applied, Ok(UpsertResult::Updated)), "the re-park never replaced the close (park note already local: {park_note_already_local})");
+            let adopted = store.get(&closed.id).unwrap();
+            assert_eq!(adopted.status, TaskStatus::AwaitingMerge);
+            assert_eq!(adopted.assignee.as_deref(), Some("vivid-tiger-80"));
+            assert_eq!(adopted.deliverables.factory_branch_anchor.as_deref(), Some(parked_anchor.as_str()));
+            assert_eq!(adopted.deliverables.parked_branch.as_deref(), Some("factory/vivid-tiger-80"));
+            assert!(adopted.closed_at.is_none());
 
-        let mut replay = stale_close;
-        replay.updated_at = at(11, 30, 0);
-        let replayed = syncer.upsert_task_with_owner_preference(&*store, replay, true, None, "sync-replay", "team_pull");
-        assert!(matches!(replayed, Ok(UpsertResult::Skipped(_))), "the stale close ended the new park");
-        let kept = store.get(&closed.id).unwrap();
-        assert_eq!(kept.status, TaskStatus::AwaitingMerge);
-        assert_eq!(kept.deliverables.factory_branch_anchor.as_deref(), Some(parked_anchor.as_str()));
+            let mut replay = stale_close;
+            replay.updated_at = at(11, 30, 0);
+            let replayed = syncer.upsert_task_with_owner_preference(&*store, replay, true, None, "sync-replay", "team_pull");
+            assert!(matches!(replayed, Ok(UpsertResult::Skipped(_))), "the stale close ended the new park");
+            let kept = store.get(&closed.id).unwrap();
+            assert_eq!(kept.status, TaskStatus::AwaitingMerge);
+            assert_eq!(kept.deliverables.factory_branch_anchor.as_deref(), Some(parked_anchor.as_str()));
+        }
     }
 
     #[test]
