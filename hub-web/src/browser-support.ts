@@ -46,11 +46,12 @@ type Probe = (api: string) => boolean;
 function backdropInherits(): boolean {
   if (!globalThis.document?.body || typeof globalThis.HTMLDialogElement?.prototype.showModal !== "function") return false;
   const dialog = document.createElement("dialog");
-  dialog.style.setProperty("--commander-backdrop-probe", "present");
+  const probeProperty = "--commander-backdrop-probe";
+  dialog.style.setProperty(probeProperty, "present");
   document.body.append(dialog);
   try {
     dialog.showModal();
-    return getComputedStyle(dialog, "::backdrop").getPropertyValue("--commander-backdrop-probe").trim() === "present";
+    return getComputedStyle(dialog, "::backdrop").getPropertyValue(probeProperty).trim() === "present";
   } finally {
     dialog.close?.();
     dialog.remove();
