@@ -83,7 +83,7 @@ export function buildWord(row: ConversationRow, update: MachineUpdate | undefine
   if (update) {
     if (state === "current") {
       const loaded = cassyLoaded(running, row.mcp_loaded_at);
-      return loaded && { state: "loaded", text: `loaded ${loaded.time}`, version: loaded.version };
+      return loaded ? { state: "loaded", text: `loaded ${loaded.time}`, version: loaded.version } : undefined;
     }
     const next = state === "restart_needed" || (state === "updating" && Boolean(clean(row.mcp_version)) && row.mcp_reload_needed === true);
     return next ? { state: "next", text: "next" } : { state: "loading", text: "loading" };
@@ -132,7 +132,7 @@ export function laneMarkup(lane: Lane, restart: LaneRestart): string {
   const status = lane.online === undefined ? "" : lane.online ? ", online" : ", offline";
   const chip = `<button type="button" class="project-machine-chip" data-project-machine="${escapeHtml(lane.machineId)}" aria-label="Filter conversations on ${escapeHtml(lane.name)}${status}"><span class="machine-online-dot${lane.online === true ? " online" : lane.online === false ? " offline" : ""}" aria-hidden="true"></span>${escapeHtml(lane.name)}<span class="sr-only">${status}</span></button>`;
   const state = lane.text ? `<span class="lane-state" data-testid="lane-state">${escapeHtml(lane.text)}</span>` : "";
-  const action = "denied" in restart ? `<span class="lane-note-why">${escapeHtml(restart.denied)}</span>`
+  const action = "denied" in restart ? (restart.denied ? `<span class="lane-note-why">${escapeHtml(restart.denied)}</span>` : "")
     : `${restart.state === "failed" ? '<span class="lane-note-why">did not restart</span>' : ""}${hubRestartMarkup(restart.state)}`;
   const note = lane.hubLag ? `<span class="lane-note" data-testid="lane-note">hub still on ${escapeHtml(lane.hubLag)} ${action}</span>` : "";
   return chip + state + note;

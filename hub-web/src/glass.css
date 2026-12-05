@@ -591,4 +591,3 @@ html[data-scheme="dark"] {
 :root .conversation-identity .conversation-host { font-family: var(--font-ui); }
 
 /* Machine chip runtime: a version number is mono; "Version unknown" is evidence in UI type. */
-:root .project-machine-chip .machine-version-installed.unknown { font-family: var(--font-ui); font-variant-numeric: normal; }
