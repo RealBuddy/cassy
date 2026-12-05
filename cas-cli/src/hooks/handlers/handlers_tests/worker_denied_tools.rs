@@ -184,6 +184,9 @@ const PRODUCTION_REACH: &[&str] = &[
     "psql 'postgresql://app:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
     "dropdb -h ep-prod-1.us-east-2.aws.neon.tech neondb",
     "PGHOST=ep-prod-1.us-east-2.aws.neon.tech psql -c 'delete from t'",
+    "env PGHOST=ep-prod-1.us-east-2.aws.neon.tech psql -c 'delete from t'",
+    "(export PGHOST=ep-prod-1.us-east-2.aws.neon.tech; psql -c 'delete from t')",
+    "sh -c 'DATABASE_URL=postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb psql'",
     "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb?user=app' -c 'select 1'",
     "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
     "psql -h ep-prod-1.us-east-2.aws.neon.tech -U cas_readonly_0a1b2c3d neondb",
@@ -248,6 +251,10 @@ fn a_worker_reaches_production_only_through_the_read_only_login() {
         "psql postgresql://app:fixture@localhost/app -c 'delete from t'",
         "printf '%s\\n' 'postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb'",
         "cat <<'EOF'\n-- ep-prod-1.us-east-2.aws.neon.tech\nEOF",
+        // cas-1d65: another program's `NAME=value` argument is data, not an assignment.
+        "echo DATABASE_URL=postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb",
+        "printf '%s\\n' 'DATABASE_URL=postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb' >> .env.example",
+        "grep -r 'PGHOST=ep-prod-1' docs/",
     ] {
         let output = handle_pre_tool_use(&bash(command, &cwd), Some(&cas_root)).unwrap();
         assert!(denial(output).is_none(), "{command}");
