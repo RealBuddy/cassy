@@ -1525,6 +1525,24 @@ A supervisor's startup message shows the newest predecessor handoff in full. Ear
 
 In batch QA, a delivery owes visual evidence only when its own diff changes a style or template file or a `qa.user_facing_paths` file outside `qa.api_paths`. The park gate and the pre-merge verifier read the same classification. A strict visual sweep or published images cited beside the exact delivered SHA satisfy it.
 
+- **Fixy tickets and records** — `cas fixy item list|show|create|edit|move|delete` covers each ticket endpoint of the Fixy integration API, and `cas fixy note|attachment|asset|chat list|show|create|edit|delete` covers each ticket's records; `attachment upload|download|replace|rename` handles files of any type up to 10 MiB through the upload-url flow, and a download of an external link prints its URL instead of fetching it with the Fixy key. ITEM is a linked task, `fixy:<workspace>/<item>`, `<workspace>/<item>` or an item id in the mapped workspace, so a worker reaches a synced ticket's attachments by its task id. `--set FIELD=VALUE` sends text and `FIELD:=JSON` any JSON value. `item create --task` fills title and description from the task, assigns the key's owner and sets the task's `external_ref`, so sync updates that task. A create whose outcome is unknown is recorded in `.cas/fixy-creates.json`, and repeating it links the item Fixy made instead of creating a second. Edits and moves send `expectedVersion` from the last read or write (`.cas/fixy-read.json`); a 409 names the item and says to show it and repeat. Deletes ask for confirmation unless `--yes`, and refuse without a terminal.
+
+- **Keyboard menus in Commander** — Arrow keys navigate visible actions; Home and End move to either end. Escape returns focus to the opener, including the conversation search field when it opened the command palette. On phones, task actions and searchable fleet pickers retain their sheet layout.
+
+- **One usage source with the home gateway** — When the user-level `factory.gateway.dashboard` and `factory.gateway.dashboard_key_file` are set, every account usage reader on the machine takes each login's quota from the gateway: worker spawn account selection, Commander's Accounts panel and its ↻ check, New session meters, `cas accounts list`, `cas limits`, and worker usage-limit and reset lines. Spawn evidence names it as `usage source=gateway` with the gateway's `observed_at` and age. A login the gateway doesn't hold shows "Not on the hub" with no number, and an unreachable gateway shows "unreachable" with when it last answered; neither falls back to this machine's statusline or session files. With no dashboard configured, each machine reads its own statusline and session files as before.
+
+- **Safe Fixy downloads and create retries** — `cas fixy attachment download` leaves existing files alone unless you pass `--force`. If Fixy accepts a create but does not return a usable ticket ID, repeat the same `cas fixy item create` to look up and link the existing ticket before sending another create.
+
+- **Tracked merge receipts** — A slow merge returns a local receipt that shows whether publication is pending, confirmed, held, or interrupted. Identical requests share that receipt while the merge is active, and confirmed publication records the landed commit before task close.
+
+Commander supports Chrome and Edge 122+, Firefox 125+, Safari 17.4+ on macOS, and Safari 18.3+ on iOS and iPadOS.
+
+- **Calm updates in Commander** - while `cas update` reloads a machine's supervisors, their cards read "Updating to <version>" instead of "Build unverified", the project's blocked count stays neutral, and the card returns to its loaded version once the new MCP registers. The update reloads each running supervisor's factory daemon right after its own store migrates, ahead of project discovery.
+
+- **Search index rebuild** — `system action=reindex bm25=true` publishes a rebuilt BM25 index in one commit. Search keeps using the previous index while the replacement is prepared. The tool returns an indexed document count on success or reports where its deadline expired.
+
+Scoped PR CI can carry a passed check forward when its declared inputs, workflow, PR base, and runner image still match. The current run executes failed, changed, and unproven checks and reports the results GitHub uses for merge admission.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1791,6 +1809,10 @@ Commander supervisor cards and headers mark a restart only when MCP deferred its
 - **Release report issue totals** — Published release reports count issues whose comments name the version when both the comment and the issue closure fall within 15 minutes of publication.
 
 Paired Commander devices can preview PNG, JPEG, WebP and GIF attachments published from the project's task artifacts directory while the source machine is reachable. Commander checks that the conversation references the attachment and that the file still matches the published bytes.
+
+After a macOS update, Cassy attempts to reload running factory sessions whose project stores are ready before starting the host-wide project refresh. Re-exec keeps the daemon PID and adopts its existing panes. A request from a pinned provisioner selects the installed executable on PATH.
+
+Commander shows validation errors beside the fields they apply to. A typed account confirmation can be submitted to see what did not match without changing the account; correcting the field clears the error.
 
 ## Authoritative Sources
 

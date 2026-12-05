@@ -17,6 +17,7 @@ import { escapeHtml, projectTitle } from "./cloud-brand";
 import { bindForm, fieldFeedback } from "./form-submit";
 import { LAUNCH_SCOPE, canEnableSessionLaunch, launchGrantCommand } from "./pairing-scopes";
 import { BROWSER_BLOCKED, BROWSER_UNSUPPORTED, CANT_REACH_RETRYING, NEEDS_PAIRING, UNSTEADY } from "./connection-state";
+import { bindTablist, markSelectedTab } from "./tabs";
 import type { Scope } from "./types";
 import { announce } from "./live-region";
 import { countUsage } from "./usage";
@@ -336,8 +337,8 @@ export function launchSheetMarkup(): string {
       <fieldset class="launch-project">
         <legend>Project</legend>
         <div class="launch-tabs" role="tablist" aria-label="How to find the project">
-          <button type="button" role="tab" id="launch-tab-known" data-launch-mode="known" aria-controls="launch-panel-known" aria-selected="true">Known projects</button>
-          <button type="button" role="tab" id="launch-tab-browse" data-launch-mode="browse" aria-controls="launch-panel-browse" aria-selected="false" hidden>Browse</button>
+          <button type="button" role="tab" id="launch-tab-known" data-launch-mode="known" aria-selected="true">Known projects</button>
+          <button type="button" role="tab" id="launch-tab-browse" data-launch-mode="browse" aria-selected="false" hidden>Browse</button>
         </div>
         <div id="launch-panel-known" role="tabpanel" aria-labelledby="launch-tab-known" class="launch-panel">
           <input type="search" name="launch-query" aria-label="Filter projects" placeholder="Filter projects" autocomplete="off">
@@ -485,8 +486,6 @@ export class LaunchSheet {
       if (action === "back") { this.showView("form"); this.focusFirst(); return; }
       if (action === "copy") { void this.copyCommand(target.closest<HTMLButtonElement>("button")!); return; }
       if (action === "retry-accounts" && this.machineId) { void this.loadProfiles(this.machineId); return; }
-      const mode = target.closest<HTMLElement>("[data-launch-mode]")?.dataset.launchMode as Mode | undefined;
-      if (mode) { this.setMode(mode); return; }
       const attach = target.closest<HTMLElement>("[data-launch-attach]")?.dataset.launchAttach;
       if (attach && this.machineId) { this.land(this.machineId, attach); return; }
       const folder = target.closest<HTMLElement>("[data-launch-folder]");
@@ -505,14 +504,7 @@ export class LaunchSheet {
       if (target.name === "launch-query") { this.query = target.value; this.clearProjectFeedback(); this.renderKnown(); return; }
       if (target.name === "launch-workers") this.syncActions();
     });
-    dialog.addEventListener("keydown", (event) => {
-      // Arrow keys move between the two tabs, as a tablist does.
-      const tab = (event.target as HTMLElement).closest<HTMLElement>("[role=tab]");
-      if (!tab || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
-      const tabs = [...dialog.querySelectorAll<HTMLElement>("[role=tab]:not([hidden])")];
-      const next = tabs[(tabs.indexOf(tab) + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
-      if (next) { event.preventDefault(); this.setMode(next.dataset.launchMode as Mode); next.focus(); }
-    });
+    bindTablist(this.$(".launch-tabs"), "manual", (tab) => this.setMode(tab.dataset.launchMode as Mode));
   }
 
   private machine(): LaunchMachine | undefined {
@@ -795,11 +787,7 @@ export class LaunchSheet {
     // One way to find a project needs no tab bar; the fieldset's legend already names it.
     this.$(".launch-tabs").hidden = browseTab.hidden;
     if (browseTab.hidden && this.mode === "browse") this.mode = "known";
-    for (const tab of this.dialog.querySelectorAll<HTMLElement>("[role=tab]")) {
-      const selected = tab.dataset.launchMode === this.mode;
-      tab.setAttribute("aria-selected", String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-    }
+    markSelectedTab(this.$(".launch-tabs"), this.$(`[data-launch-mode="${this.mode}"]`));
     this.$("#launch-panel-known").hidden = this.mode !== "known";
     this.$("#launch-panel-browse").hidden = this.mode !== "browse";
     for (const input of this.dialog.querySelectorAll<HTMLInputElement>("input[name=launch-cli]")) {

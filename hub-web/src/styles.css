@@ -1886,8 +1886,9 @@ dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
 .compose-fab svg { width: 20px; height: 20px; display: block; flex: none; }
 .conversation-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .conversation-tabs { display: flex; flex: none; gap: var(--space-4); padding: 0 var(--space-4); border-bottom: 1px solid var(--line-subtle); background: var(--bg-panel); color: var(--ink); }
-.conversation-tabs [role="tab"] { border: 0; border-radius: 0; border-bottom: 2px solid transparent; padding: var(--space-3) var(--space-2); background: transparent; color: var(--ink-mid); min-height: 44px; }
-.conversation-tabs [aria-selected="true"] { color: var(--color-action); border-bottom-color: var(--color-action); }
+[role="tablist"] [role="tab"] { border-bottom: 2px solid transparent; background: transparent; color: var(--ink-mid); }
+[role="tablist"] [role="tab"][aria-selected="true"] { color: var(--color-action); border-bottom-color: var(--color-action); }
+.conversation-tabs [role="tab"] { border-radius: 0; padding: var(--space-3) var(--space-2); min-height: 44px; }
 .conversation-tabs [role="tab"]:focus-visible { outline: 2px solid var(--color-action); outline-offset: -4px; }
 .conversation-main.team-open > .conversation-pane-slot, .conversation-main.team-open > #conversation-composer-slot { display: none; }
 .team-panel { flex: 1; overflow: auto; min-height: 0; padding: var(--space-4); background: var(--bg-panel); color: var(--ink); }
@@ -1959,8 +1960,8 @@ dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
   .team-trail li:not(:last-child)::after { forced-color-adjust: none; background: GrayText; }
   .team-trail [data-reported="true"]:has(+ [data-reported="true"])::after { background: CanvasText; }
   /* A transparent border is painted in a system color here, so the unselected tab would out-weigh the selected one. */
-  .conversation-tabs [role="tab"] { border-bottom-color: Canvas; }
-  .conversation-tabs [aria-selected="true"] { color: Highlight; border-bottom-color: Highlight; }
+  [role="tablist"] [role="tab"] { border-bottom-color: Canvas; }
+  [role="tablist"] [role="tab"][aria-selected="true"] { color: Highlight; border-bottom-color: Highlight; }
 }
 /* One shared row: identity left, actions right, with secondary phone actions in overflow. */
 .conversation-heading { container: conversation-thread-heading / inline-size; display: block; padding: calc(var(--space-3) + env(safe-area-inset-top)) 30px 17px; background: var(--canvas); color: var(--ink); box-shadow: var(--lift-head); position: relative; z-index: 1; }
@@ -2832,8 +2833,7 @@ button.chip:disabled { cursor: default; }
 .launch-sheet fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; margin: 0; padding: 0; background: transparent; }
 .launch-sheet legend { padding: 0; margin-bottom: var(--space-2); color: var(--text-hi); font-size: var(--fs-meta); font-weight: var(--weight-semibold); }
 .launch-tabs { display: flex; gap: var(--space-1); border-bottom: var(--line-width) solid var(--line-subtle); }
-.launch-tabs [role=tab] { min-height: var(--button-height); margin-bottom: calc(-1 * var(--line-width)); padding: 0 var(--space-3); color: var(--text-mid); background: var(--color-transparent); border-bottom: 2px solid var(--color-transparent); border-radius: var(--radius-card) var(--radius-card) 0 0; }
-.launch-tabs [role=tab][aria-selected="true"] { color: var(--text-hi); font-weight: var(--weight-semibold); border-bottom-color: var(--color-action); }
+.launch-tabs [role=tab] { min-height: var(--button-height); margin-bottom: calc(-1 * var(--line-width)); padding: 0 var(--space-3); border-radius: var(--radius-card) var(--radius-card) 0 0; }
 .launch-tabs [role=tab][hidden] { display: none; }
 .launch-panel { display: grid; gap: var(--space-2); min-width: 0; }
 .launch-panel[hidden] { display: none; }
