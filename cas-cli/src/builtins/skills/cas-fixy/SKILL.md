@@ -1,6 +1,6 @@
 ---
 name: cas-fixy
-description: Use when connecting a project to Fixy, syncing Fixy tickets assigned to you into tasks, creating, editing, moving or deleting a Fixy ticket, reading or changing its notes, attachments, assets or chats, attaching a SOW report, or fixing a Fixy 401, 403, 409 or 429; not for writing the report (cas-sow-delivery-report).
+description: Use for Fixy - connect, sync assigned tickets into tasks, create, edit, move or delete tickets and their notes, attachments, assets or chats, attach a SOW report, or fix a 401, 403, 409 or 429; not for writing the report.
 metadata:
   managed_by: cas
 ---
