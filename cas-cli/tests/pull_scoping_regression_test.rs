@@ -19,6 +19,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use tree_sitter::{Node, Parser, Tree};
 
 const FIXTURE_PROJECT_ID: &str = "p";
 
@@ -33,14 +34,10 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     // A default out-of-line module can be gated in mod.rs/lib.rs or in the
     // sibling foo.rs that owns foo/. Do not exempt filenames by convention:
     // an ungated tests.rs is still production source for this guard.
-    static TEST_MODULE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;").unwrap()
-    });
     let test_modules: std::collections::HashSet<String> = [
         dir.join("mod.rs"), dir.join("lib.rs"), dir.with_extension("rs"),
     ].iter().filter_map(|path| fs::read_to_string(path).ok())
-        .flat_map(|src| TEST_MODULE.captures_iter(&strip_comments(&src))
-            .map(|capture| capture[1].to_owned()).collect::<Vec<_>>())
+        .flat_map(|src| out_of_line_test_modules(&src))
         .collect();
     let Ok(read) = fs::read_dir(dir) else {
         return;
@@ -59,146 +56,102 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Strip line comments and block comments so we never match a literal that
-/// only appears in a doc comment. This is a coarse pass — it does not
-/// implement the full Rust tokenizer, but it correctly handles `// ...`
-/// to end-of-line and `/* ... */` (non-nested). Inline strings are not
-/// stripped because the bug is *about* a string literal.
-fn strip_comments(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        // Line comment
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            // Skip to end of line; preserve the newline so line counts roughly align.
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        // Block comment
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = i.saturating_add(2).min(bytes.len());
-            continue;
-        }
-        out.push(bytes[i] as char);
-        i += 1;
-    }
-    out
+fn rust_syntax(src: &str) -> Tree {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .expect("load Rust grammar");
+    parser.parse(src, None).expect("parse Rust source")
 }
 
-/// Blank inline `#[cfg(test)] mod ... { ... }` spans while preserving line
-/// breaks. The guard scans files under `src/`, where an inline test module is
-/// still present on disk but is not shipped production code.
-fn strip_cfg_test_modules(src: &str) -> String {
-    let mut out = src.as_bytes().to_vec();
-    let mut search_from = 0;
+fn is_comment(node: Node<'_>) -> bool {
+    matches!(node.kind(), "line_comment" | "block_comment")
+}
 
-    while let Some(offset) = src[search_from..].find("#[cfg(test)]") {
-        let attribute_start = search_from + offset;
-        let after_attribute = attribute_start + "#[cfg(test)]".len();
+fn is_test_cfg(node: Node<'_>, src: &str) -> bool {
+    let mut cursor = node.walk();
+    let Some(attribute) = node
+        .named_children(&mut cursor)
+        .find(|node| node.kind() == "attribute")
+    else {
+        return false;
+    };
+    let mut cursor = attribute.walk();
+    let name = attribute
+        .named_children(&mut cursor)
+        .find(|node| !is_comment(*node));
+    let Some(args) = attribute.child_by_field_name("arguments") else {
+        return false;
+    };
+    let mut cursor = args.walk();
+    name.is_some_and(|name| &src[name.byte_range()] == "cfg")
+        && args
+            .children(&mut cursor)
+            .filter(|node| !is_comment(*node))
+            .map(|node| &src[node.byte_range()])
+            .eq(["(", "test", ")"])
+}
 
-        let Some(open_brace) = cfg_test_module_open_brace(src, after_attribute) else {
-            search_from = after_attribute;
-            continue;
-        };
-        let Some(close_brace) = matching_brace(src, open_brace) else {
-            // Leave malformed source unchanged; rustc will report the actual
-            // syntax error, while this guard should remain conservative.
-            search_from = open_brace + 1;
-            continue;
-        };
+fn test_module_start(module: Node<'_>, src: &str) -> Option<usize> {
+    if module.kind() != "mod_item" {
+        return None;
+    }
+    let mut start = module.start_byte();
+    let mut gated = false;
+    let mut previous = module.prev_named_sibling();
+    while let Some(node) = previous {
+        if node.kind() == "attribute_item" {
+            gated |= is_test_cfg(node, src);
+            start = node.start_byte();
+        } else if !is_comment(node) {
+            break;
+        }
+        previous = node.prev_named_sibling();
+    }
+    gated.then_some(start)
+}
 
-        for byte in &mut out[attribute_start..=close_brace] {
+fn out_of_line_test_modules(src: &str) -> Vec<String> {
+    let tree = rust_syntax(src);
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    root.named_children(&mut cursor)
+        .filter(|node| {
+            test_module_start(*node, src).is_some() && node.child_by_field_name("body").is_none()
+        })
+        .filter_map(|node| node.child_by_field_name("name"))
+        .map(|node| src[node.byte_range()].to_owned())
+        .collect()
+}
+
+/// Mask the syntax spans that cannot contain production URLs. Keep the original
+/// line breaks and all literal bytes outside test modules for the URL audit.
+fn mask_non_production(node: Node<'_>, src: &str, out: &mut [u8]) {
+    let start = if is_comment(node) {
+        Some(node.start_byte())
+    } else {
+        test_module_start(node, src)
+    };
+    if let Some(start) = start {
+        for byte in &mut out[start..node.end_byte()] {
             if *byte != b'\n' {
                 *byte = b' ';
             }
         }
-        search_from = close_brace + 1;
-    }
-
-    String::from_utf8(out).expect("source bytes remain valid UTF-8")
-}
-
-/// Return the opening brace for the module immediately gated by `#[cfg(test)]`.
-fn cfg_test_module_open_brace(src: &str, after_attribute: usize) -> Option<usize> {
-    let bytes = src.as_bytes();
-    let mut i = after_attribute;
-
-    // `pub(crate) mod tests { ... }` is valid too, so seek the `mod` keyword
-    // before either the item's body or terminator.
-    while i < bytes.len() {
-        if bytes[i] == b'{' || bytes[i] == b';' {
-            return None;
-        }
-        if bytes[i..].starts_with(b"mod")
-            && (i == 0 || !is_identifier_byte(bytes[i - 1]))
-            && !is_identifier_byte(*bytes.get(i + 3).unwrap_or(&b' '))
-        {
-            let mut j = i + 3;
-            while j < bytes.len() && bytes[j] != b'{' && bytes[j] != b';' {
-                j += 1;
-            }
-            return (bytes.get(j) == Some(&b'{')).then_some(j);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn is_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-/// Find the closing brace for an inline module, ignoring braces in ordinary
-/// quoted literals. Comments are already stripped before this helper runs.
-fn matching_brace(src: &str, open_brace: usize) -> Option<usize> {
-    let bytes = src.as_bytes();
-    let mut depth = 0usize;
-    let mut i = open_brace;
-
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' | b'\'' => {
-                let quote = bytes[i];
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i += 2;
-                    } else if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
-            b'{' => {
-                depth += 1;
-                i += 1;
-            }
-            b'}' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(i);
-                }
-                i += 1;
-            }
-            _ => i += 1,
+    } else {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            mask_non_production(child, src, out);
         }
     }
-    None
 }
 
 fn pull_url_reference_lines(src: &str) -> Vec<usize> {
-    let without_comments = strip_comments(src);
-    let production_only = strip_cfg_test_modules(&without_comments);
-    production_only
+    let tree = rust_syntax(src);
+    let mut production_only = src.as_bytes().to_vec();
+    mask_non_production(tree.root_node(), src, &mut production_only);
+    std::str::from_utf8(&production_only)
+        .expect("source bytes remain valid UTF-8")
         .lines()
         .enumerate()
         .filter_map(|(i, line)| line.contains("/api/sync/pull").then_some(i + 1))
@@ -246,12 +199,20 @@ fn pull_url_scan_ignores_cfg_test_module_fixture() {
 }
 
 #[test]
-fn pull_url_scan_still_detects_production_reference() {
-    let src = "const PULL_PATH: &str = \"/api/sync/pull\";\n\
-               #[cfg(test)]\n\
-               mod tests { const MATCHER: &str = \"/api/sync/pull\"; }\n";
+fn pull_url_scan_distinguishes_test_and_production_literals() {
+    let src = r##"#[cfg(test)]
+mod tests {
+    const ENDPOINT: &str = "http://127.0.0.1:1";
+    const UNBALANCED_IN_LITERAL: &str = r#"\" }"#;
+    fn matcher<'a>(_: &'a str) -> &'a str {
+        "/api/sync/pull"
+    }
+}
+// The next literal is a production reference to /api/sync/pull.
+const PRODUCTION: &str = "https://example.invalid/api/sync/pull";
+"##;
 
-    assert_eq!(pull_url_reference_lines(src), vec![1]);
+    assert_eq!(pull_url_reference_lines(src), vec![10]);
 }
 
 #[test]
