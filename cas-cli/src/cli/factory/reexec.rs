@@ -176,13 +176,22 @@ pub(crate) struct UpdateOutcome {
 
 /// cas-e1e9: `cas update` re-execs each running factory session right after
 /// its own project's store is refreshed, so one slow project never delays
-/// another session. Sessions not handled per project re-exec in [`finish`].
+/// another session. cas-bacf: [`before_refresh`] does so for every session
+/// whose store is already migrated, ahead of host-wide discovery. Sessions not
+/// handled that way re-exec in [`finish`].
 ///
+/// [`before_refresh`]: LiveDaemonUpdate::before_refresh
 /// [`finish`]: LiveDaemonUpdate::finish
 pub(crate) struct LiveDaemonUpdate {
     timeout: Duration,
     handled: std::collections::BTreeSet<String>,
     outcomes: Vec<UpdateOutcome>,
+}
+
+fn session_store(session: &SessionInfo) -> Option<PathBuf> {
+    session.metadata.cas_root.as_ref().map(PathBuf::from).or_else(|| {
+        session.metadata.project_dir.as_ref().map(|dir| Path::new(dir).join(".cas"))
+    })
 }
 
 impl LiveDaemonUpdate {
@@ -194,15 +203,19 @@ impl LiveDaemonUpdate {
         Self { timeout, handled: Default::default(), outcomes: Vec::new() }
     }
 
+    /// Ask `prepare` to bring each running session's store current, and
+    /// re-exec the sessions for which it returns true. A listing failure is
+    /// reported by `finish`.
+    pub(crate) fn before_refresh(&mut self, mut prepare: impl FnMut(&Path) -> bool) {
+        let _ = self.run(|session| session_store(session).is_some_and(|store| prepare(&store)));
+    }
+
     /// Re-exec the running sessions whose store is `cas_root`. Call only
     /// after that store refreshed; a listing failure is reported by `finish`.
     pub(crate) fn after_project(&mut self, cas_root: &Path) {
         let root = cas_root.canonicalize().unwrap_or_else(|_| cas_root.to_path_buf());
         let _ = self.run(|session| {
-            let store = session.metadata.cas_root.as_ref().map(PathBuf::from).or_else(|| {
-                session.metadata.project_dir.as_ref().map(|dir| Path::new(dir).join(".cas"))
-            });
-            store.is_some_and(|store| store.canonicalize().unwrap_or(store) == root)
+            session_store(session).is_some_and(|store| store.canonicalize().unwrap_or(store) == root)
         });
     }
 
@@ -215,7 +228,7 @@ impl LiveDaemonUpdate {
         self.outcomes
     }
 
-    fn run(&mut self, select: impl Fn(&SessionInfo) -> bool) -> Result<(), UpdateOutcome> {
+    fn run(&mut self, mut select: impl FnMut(&SessionInfo) -> bool) -> Result<(), UpdateOutcome> {
         let failed = |session: &str, error: String| UpdateOutcome {
             session: session.into(),
             status: "failed",
@@ -278,8 +291,9 @@ mod tests {
     use std::time::Instant;
 
     /// cas-e1e9: prowl's sessions waited ~5 min behind 31 project refreshes.
-    /// A fast project's session re-execs while a slow project is still
-    /// refreshing, the slow one's right after its own, and each exactly once.
+    /// cas-bacf: and again behind host-wide discovery. A session whose store
+    /// migrates re-execs before any project sweep; one whose migration fails
+    /// re-execs right after its own refresh; each exactly once.
     #[test]
     fn each_session_reexecs_right_after_its_own_project_refresh() {
         let mut env = crate::test_env_guard::TestEnvGuard::temp_home();
@@ -305,8 +319,15 @@ mod tests {
             outcomes.iter().map(|outcome| outcome.session.clone()).collect::<Vec<_>>()
         };
         let mut live = LiveDaemonUpdate::with_timeout(Duration::from_millis(50));
+        let mut prepared = Vec::new();
+        live.before_refresh(|store| {
+            prepared.push(store.to_path_buf());
+            store.canonicalize().unwrap() == roots[0].canonicalize().unwrap()
+        });
+        // Discovery and the slow project's refresh have not started yet.
+        assert_eq!(prepared.len(), 2);
+        assert_eq!(sessions(&live.outcomes), ["fast"]);
         live.after_project(&roots[0]);
-        // The slow project's refresh is still running here.
         assert_eq!(sessions(&live.outcomes), ["fast"]);
         live.after_project(&roots[1]);
         assert_eq!(sessions(&live.outcomes), ["fast", "slow"]);

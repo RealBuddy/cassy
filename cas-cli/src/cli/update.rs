@@ -1732,6 +1732,53 @@ fn refresh_all_projects(
     )
 }
 
+/// A project's first refresh steps. A running session's daemon needs only
+/// these to re-exec, so they can run ahead of the rest of the sweep.
+struct ProjectHead {
+    retired_toml: crate::config::ConfigRetirement,
+    migration: ProjectPhase,
+    output: String,
+    docs: Vec<serde_json::Value>,
+    upkeep_notes: Vec<String>,
+}
+
+fn refresh_project_head(args: &UpdateArgs, cli: &Cli, cas_root: &Path) -> ProjectHead {
+    // Remove ignored TOML before migrations and managed-file readers load
+    // config. Ownership/discovery is unchanged; never initialize a store.
+    let retired_toml = crate::config::retire_config(cas_root, args.dry_run);
+    let mut upkeep_notes = Vec::new();
+    let (migration, output, docs) = capture_phase_documents(cli, || {
+        let phase = run_project_phase("migration", args.dry_run, || {
+            run_schema_migrations(args, cli, Some(cas_root))
+        });
+        // The schema phase skips its closure during a dry run. Compute
+        // upkeep's preview too, while retaining the schema failure gate.
+        let phase = if phase.failed() {
+            phase
+        } else {
+            match crate::config::refresh_upkeep(
+                cas_root, env!("CARGO_PKG_VERSION"), false, args.dry_run,
+            ) {
+                Ok(notes) => {
+                    if args.dry_run && !cli.json && !notes.is_empty() {
+                        println!("[DRY RUN] migration and docs upkeep:");
+                        for note in &notes {
+                            for line in findings::wrap(note, 72, false).0 {
+                                println!("  {line}");
+                            }
+                        }
+                    }
+                    upkeep_notes = notes;
+                    phase
+                }
+                Err(error) => ProjectPhase::Failed(format!("migration: {error:#}")),
+            }
+        };
+        name_store_lock_holders(phase, cas_root)
+    });
+    ProjectHead { retired_toml, migration, output, docs, upkeep_notes }
+}
+
 fn refresh_all_projects_with_user_refresh(
     args: &UpdateArgs,
     cli: &Cli,
@@ -1744,18 +1791,6 @@ fn refresh_all_projects_with_user_refresh(
     let _notices =
         crate::config::RetiredNoticeScope::begin(replay_retired_config_notices, cli.verbose);
     let started_at = Instant::now();
-    let mut discovery = discover_local_projects(current_cas_root);
-    for project in std::mem::take(&mut discovery.projects) {
-        if discovery.git_projects.contains(&project) {
-            discovery.projects.push(project);
-        } else {
-            discovery.skipped_unregistered.push(SkippedProject {
-                project,
-                reason: "not a Git project root".into(),
-            });
-        }
-    }
-    let mut receipts = Vec::with_capacity(discovery.projects.len());
 
     // Account registrations must converge before project proxies choose their
     // bearer. Keep this phase advisory and run it once for the whole update.
@@ -1790,14 +1825,45 @@ fn refresh_all_projects_with_user_refresh(
         }
     }
 
-    // One lifecycle pass and runtime/socket inventory for this whole invocation,
-    // including every project and every channel. Dry-run never reaps records.
-    let runtime_inventory = crate::coordination::binding_repair::RuntimeSnapshot::capture(!args.dry_run);
-    let names = findings::display_names(discovery.projects.iter().map(PathBuf::as_path));
-    // cas-e1e9: each running session re-execs right after its own project
-    // refreshes; the rest (failed or unmatched projects) re-exec at the end.
+    // cas-bacf: a running session's daemon needs only its own store migrated to
+    // re-exec. Do that before the host-wide discovery and the project loop,
+    // which on prowl took minutes; the loop reuses each result.
     let mut live_daemons = (hub_restart.is_some() && !args.dry_run && args.render_fixture.is_none())
         .then(super::factory::reexec::LiveDaemonUpdate::new);
+    let mut early: BTreeMap<PathBuf, ProjectHead> = BTreeMap::new();
+    if let Some(live) = &mut live_daemons {
+        live::set_activity("running sessions");
+        live.before_refresh(|store| {
+            if !store.is_dir() {
+                return false;
+            }
+            let key = store.canonicalize().unwrap_or_else(|_| store.to_path_buf());
+            let head = early
+                .entry(key)
+                .or_insert_with(|| refresh_project_head(args, cli, store));
+            !head.migration.failed()
+        });
+    }
+
+    live::set_activity("finding projects");
+    let mut discovery = discover_local_projects(current_cas_root);
+    for project in std::mem::take(&mut discovery.projects) {
+        if discovery.git_projects.contains(&project) {
+            discovery.projects.push(project);
+        } else {
+            discovery.skipped_unregistered.push(SkippedProject {
+                project,
+                reason: "not a Git project root".into(),
+            });
+        }
+    }
+    let mut receipts = Vec::with_capacity(discovery.projects.len());
+
+    // One lifecycle pass and runtime/socket inventory for this whole invocation,
+    // including every project and every channel. Dry-run never reaps records.
+    // Taken after the sessions re-exec so their new build is not a later change.
+    let runtime_inventory = crate::coordination::binding_repair::RuntimeSnapshot::capture(!args.dry_run);
+    let names = findings::display_names(discovery.projects.iter().map(PathBuf::as_path));
     for (index, project) in discovery.projects.iter().enumerate() {
         live::set_activity(format!(
             "{} of {} · {}",
@@ -1809,42 +1875,11 @@ fn refresh_all_projects_with_user_refresh(
         let cas_root = project.join(".cas");
         let mut details = String::new();
         let mut documents: Vec<(&'static str, Vec<serde_json::Value>)> = Vec::new();
-        // Remove ignored TOML before migrations and managed-file readers load
-        // config. Ownership/discovery is unchanged; never initialize a store.
-        let retired_toml = crate::config::retire_config(&cas_root, args.dry_run);
-
         // Run each phase independently. A malformed database must be visible
         // in the receipt, but must not leave another project stale.
-        let mut upkeep_notes = Vec::new();
-        let (migration, output, docs) = capture_phase_documents(cli, || {
-            let phase = run_project_phase("migration", args.dry_run, || {
-                run_schema_migrations(args, cli, Some(&cas_root))
-            });
-            // The schema phase skips its closure during a dry run. Compute
-            // upkeep's preview too, while retaining the schema failure gate.
-            let phase = if phase.failed() {
-                phase
-            } else {
-                match crate::config::refresh_upkeep(
-                    &cas_root, env!("CARGO_PKG_VERSION"), false, args.dry_run,
-                ) {
-                    Ok(notes) => {
-                        if args.dry_run && !cli.json && !notes.is_empty() {
-                            println!("[DRY RUN] migration and docs upkeep:");
-                            for note in &notes {
-                                for line in findings::wrap(note, 72, false).0 {
-                                    println!("  {line}");
-                                }
-                            }
-                        }
-                        upkeep_notes = notes;
-                        phase
-                    }
-                    Err(error) => ProjectPhase::Failed(format!("migration: {error:#}")),
-                }
-            };
-            name_store_lock_holders(phase, &cas_root)
-        });
+        let ProjectHead { retired_toml, migration, output, docs, upkeep_notes } = early
+            .remove(&cas_root.canonicalize().unwrap_or_else(|_| cas_root.clone()))
+            .unwrap_or_else(|| refresh_project_head(args, cli, &cas_root));
         details.push_str(&output);
         documents.push(("migration", docs));
         if !upkeep_notes.is_empty() {
