@@ -3482,7 +3482,8 @@ pub(crate) mod tests {
     #[test]
     fn approved_default_branch_delivery_asks_the_crown_holder_cas_fc18() {
         use crate::cloud::crown::{Supervisor, test_cloud};
-        let ApprovedTrainDelivery { _env, root, core, task, dispatch, .. } = approved_train_delivery("main");
+        // `..` would drop the fixture's temp dir, and its `.cas`, on this line.
+        let ApprovedTrainDelivery { _env, dir: _dir, root, core, task, dispatch, .. } = approved_train_delivery("main");
         let mut config = std::fs::read_to_string(root.join("config.toml")).unwrap();
         config.push_str("[project]\ncanonical_id='fixture'\n");
         std::fs::write(root.join("config.toml"), config).unwrap();
