@@ -230,3 +230,53 @@ Counted from the tables above.
 Limits: nothing was run against a live hub for this inventory. The captures in the critique use a fixture host with invented accounts, projects and gateway data. Row numbers are stable for cross-reference from the concepts page and the comparison.
 
 <!-- seat table follows -->
+
+## Where each state sits in the three concepts
+
+Rows are grouped by number. "Machine line" is the line under the title that names the machine in all three concepts. "Drawn in" names the moment on [the concepts page](2026-12-05-new-session-concepts.html) that shows it; each moment is drawn once per concept. "Not drawn" means the seat is decided here and no panel shows it.
+
+| Rows | A · Plan rows | B · Steps | C · Side by side | Drawn in |
+| --- | --- | --- | --- | --- |
+| 1-3 | Opens as the plan with the Project row open | Opens on step 1 | Opens with both columns | Just opened |
+| 4-10 | Machine line, with a Change button when there are two or more machines. A machine's state is a word on that line | Same | Same | Every moment, for a machine that is online. Other states: Not drawn |
+| 11-17 | Machine line turns amber and carries the sentence; "Pair again" is a button for row 11. The Project row is closed and dimmed | Same; step 1 is dimmed | Same; the left column is dimmed | Not drawn. The amber machine line is drawn in Refused: the machine |
+| 18 | Focus on the filter in the open Project row | Focus on the filter in step 1 | Focus on the filter | Not drawn: the page is static |
+| 19, 95 | × and Cancel in the same places; Esc closes | Same; Cancel is Back after step 1 | Same | Every moment |
+| 20-21 | No tabs. "Not in the list? Browse folders" under the project list | Same, in step 1 | Same, in the left column | Just opened |
+| 22, 27-29 | Project row, open: filter and list. Chosen: the row closes to the project's name and path | Step 1; the choice moves to the rail | Left column; the chosen row is tinted | Just opened, Ready to start. No match (row 27): Not drawn |
+| 23-24 | Inside the open Project row; a failed load gets a "Try again" button | Inside step 1 | Inside the left column | Not drawn |
+| 25-26 | "No projects on {machine} yet." with "Browse folders". Row 26 loses its instruction; what it says with nothing to browse is an open question | Same | Same | Not drawn |
+| 30 | One line under the list: "{project} is already running." with a quiet "Open {project}" | Same | Same | Just opened |
+| 31-38 | Browse opens inside the Project row, in place of the list | Inside step 1 | Inside the left column | Not drawn |
+| 39, 41, 43 | Supervisor row; Change opens a three-way control over the accounts | Step 2 | Top of the right column, always open | An account is signed out (A, B); every moment (C) |
+| 40, 42 | Gone: the default is the one preselected, and the legend is the only label | Same | Same | Every moment |
+| 44 | Supervisor row names the supervisor alone | Step 2 holds the control alone | No account list | Not drawn |
+| 45 | Supervisor row: "Finding accounts on {machine}. Start now uses its default account." | Step 2: placeholder rows and the same sentence | Right column: the same | Accounts still loading |
+| 46-50 | Amber note on the Supervisor row with "Try again"; row 47 adds "Sign in" | Amber note in step 2; the rail marks step 2 | Amber note above the account list | Not drawn. The note is drawn in Refused: the account |
+| 51-54 | Account list inside the open Supervisor row. Recommended and Default are the same outlined tag | Step 2 | Right column | An account is signed out (A, B); every moment (C) |
+| 55-58 | One line per account: what is left, and "under the floor" when that is why it is not recommended. The longer reason is not carried over | Same | Same; the week figure only | An account is signed out |
+| 59-67 | The same one line, as text. An old or missing reading is said in words on that line. No bars | Same | Same | A current reading: An account is signed out. Others: Not drawn |
+| 68-72 | Not on the sheet. Checking usage stays in the Accounts panel | Same | Same | Not drawn |
+| 73-74 | A signed-out account is listed last, without a radio, with "Sign in" | Same | Same | An account is signed out |
+| 75 | A duplicate is left out of the list | Same | Same | Not drawn |
+| 76 | Amber note on the Supervisor row with a "Sign in" button per account | Amber note in step 2 | Amber note above the list | Not drawn |
+| 77-79 | Workers row: a stepper from 0 to 16, starting at 0 | Step 3 | Right column | Every moment |
+| 80-81, 119 | Cannot happen: the stepper holds only 0 to 16 | Same | Same | Every moment |
+| 82-84 | A sentence under the worker count with one action: "Through the home gateway. Use direct". Absent with no workers | Two options in step 3, each with its scope in a line | The same sentence as A | Ready to start |
+| 85 | Gone. B's option lines say what the note said | The option's own line | Gone | Ready to start (B) |
+| 86 | "Direct. The home gateway is not running on {machine}." with "Start the gateway" | The Home gateway option cannot be picked and carries the button | Same as A | Gateway not running |
+| 87-92 | Gone: the three rows are the plan | Gone: the rail holds the answers | Gone: the chosen rows are the plan | Ready to start |
+| 93-94 | Start is always enabled. Pressed with no project, it marks the Project row | Next is always enabled and marks step 1 | Start marks the left column | Not drawn |
+| 96-100 | Machine line turns amber with "Allow starting sessions"; a failure stays there with "Try again" | Same | Same | Not drawn |
+| 101-103 | Machine line: "Pair again to allow it", which opens the Pair a machine dialog with session launch chosen. No command | Same | Same | Not drawn |
+| 104-108 | The sheet stays. The rows lose their controls and the footer becomes a progress rule: "Starting {project} on {machine}", the seconds, and Close | The rail stays and the step becomes a three-line summary | The chosen rows stay | Starting |
+| 109 | The sheet closes and the conversation opens | Same | Same | Not drawn |
+| 110, 113-117, 120 | Amber note on the Supervisor row with its buttons: "Sign in to {account}", "Use {other account}" | Back on step 2, marked amber in the rail | Amber note above the account list | Refused: the account (row 110). Others: Not drawn |
+| 111-112 | Amber note on the Workers row with "Use direct" and, for row 111, "Start the gateway" | Step 3 | Workers, in the right column | Not drawn |
+| 118 | Amber note on the Project row, which reopens | Back on step 1 | Amber note above the project list | Not drawn |
+| 121-128 | Machine line turns amber with "Check {machine}"; rows 123-124 carry "Pair again" | Same | Same | Refused: the machine (row 127). Others: Not drawn |
+| 129 | Open question: the machine's raw message has no seat yet | Same | Same | Not drawn |
+| 130 | The account list reloads behind the note | Same | Same | Not drawn |
+| 131-133 | Gone: no command, so nothing to copy | Same | Same | Every moment |
+
+Three buttons in this table need the hub to do something it does not do today: "Sign in", "Start the gateway" and "Check {machine}". The cost is set out in [the comparison](2026-12-05-new-session-comparison.md).

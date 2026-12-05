@@ -158,7 +158,7 @@ Checked against the Modern Web Guidance references for dialogs, forms, validatio
 | How a dialog closes is chosen on purpose | No `closedby` and no `cancel` handler: Esc closes and a click outside does not, by default and not by decision | `:328`, `:467-512` |
 | Help stays visible at every size; touch targets are at least 44px (`hub-web/DESIGN.md:240`) | Both hints are hidden on a landscape phone; the route's ⓘ is a 24px target | `css:2984`, `css:3873` |
 
-The parallel standards audit (cas-f06d, findings TAB-08 to TAB-13) found the same tab problems: arrow keys between the tabs discard the chosen project (`launch-session.ts:727`) and the selected tab changes weight, so the labels shift (`styles.css:2828`).
+The parallel standards audit of menus and tabs (findings TAB-08 to TAB-13) found the same tab problems: arrow keys between the tabs discard the chosen project (`launch-session.ts:727`) and the selected tab changes weight, so the labels shift (`styles.css:2828`).
 
 ## What is already right
 

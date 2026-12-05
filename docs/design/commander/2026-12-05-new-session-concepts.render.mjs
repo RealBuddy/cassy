@@ -60,7 +60,7 @@ const workersWord = (count) => count ? `${count} ${count === 1 ? "worker" : "wor
 
 function head(s) {
   const machine = s.refusal === "machine"
-    ? `<div class="mline warn"><p><i class="mdot on" role="img" aria-label="online"></i><b>${MACHINE}</b> could not start the session. Nothing was started.</p>${acts(btn(`Check ${MACHINE}`))}</div>`
+    ? `<div class="mline warn"><p><i class="mdot" role="img" aria-label="needs attention"></i><b>${MACHINE}</b> could not start the session. Nothing was started.</p>${acts(btn(`Check ${MACHINE}`))}</div>`
     : `<p class="mline"><i class="mdot on" role="img" aria-label="online"></i><b>${MACHINE}</b>${s.starting ? "" : `<span class="lnk">Change</span>`}</p>`;
   return `<header class="ns-head"><strong class="ns-title">New session</strong><span class="ns-x" role="img" aria-label="Close">×</span></header>${machine}`;
 }
@@ -151,10 +151,10 @@ const CONCEPTS = [
     lede: "The structure the sheet has today, with its faults removed: projects on the left, a settings column on the right in the order it is read, and one Start. Everything is visible at once on a desktop. On a phone the two columns become one long column, which is where today's sheet is weakest." },
 ];
 
-// Measured headless from this page at 390x844 (the phone form of each sheet). Re-measure after a CSS change:
-// node <artifacts>/cas-1227/concepts/measure.mjs. `first` is px from the top of the sheet to the first project
-// row in "Just opened"; `open` and `ready` are the sheet heights in those two moments.
-const MEASURED = { plan: { first: 191, open: 762, ready: 475 }, steps: { first: 254, open: 654, ready: 548 }, side: { first: 191, open: 1027, ready: 1048 } };
+// Measured headless from this page at 390x844 (the phone form of each sheet); re-measure after a CSS change.
+// `first` is px from the top of the sheet to the first project row in "Just opened"; `open` and `ready` are
+// the sheet heights in those two moments.
+const MEASURED = { plan: { first: 191, open: 745, ready: 475 }, steps: { first: 254, open: 637, ready: 548 }, side: { first: 191, open: 1010, ready: 1032 } };
 const TODAY_FIRST = 465;
 const COMPARE = [
   ["Presses on the usual path, from open to started", "2: a project, then Start", "4: a project, Next, Next, Start", "2: a project, then Start"],
@@ -276,7 +276,7 @@ h1 em{color:var(--color-verdict)}
 .mline .lnk{margin-left:auto}
 .mline.warn{display:block;margin:0 12px 4px;padding:10px 12px;border:var(--line-width) solid var(--state-warn);border-radius:var(--radius-control);color:var(--ink)}
 .mline.warn p{display:block}
-.mline.warn .mdot{display:inline-block;margin-right:8px}
+.mline.warn .mdot{display:inline-block;margin-right:8px;background:var(--state-warn)}
 .mdot{flex:none;width:8px;height:8px;border-radius:var(--radius-pill);background:var(--state-ok)}
 .lnk{color:var(--color-action);font:var(--weight-medium) var(--fs-meta)/1.4 var(--font-ui);white-space:nowrap}
 .k{display:block;color:var(--ink-mid);font:var(--weight-semibold) var(--fs-xs)/1.4 var(--font-ui);letter-spacing:var(--tracking-label);text-transform:uppercase}
@@ -373,6 +373,8 @@ h1 em{color:var(--color-verdict)}
 .ns-foot .acts .btn{flex:1}
 .ns-foot .acts .btn.primary{flex:2}
 .lnk{display:inline-flex;align-items:center;min-height:40px}
+.rail{grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,.9fr);gap:8px}
+.rail li{gap:5px}
 }
 
 .ledger{width:100%;border-collapse:collapse;font-size:14px;line-height:1.45}
