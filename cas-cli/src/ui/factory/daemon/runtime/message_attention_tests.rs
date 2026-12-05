@@ -1164,6 +1164,35 @@ async fn gh_2568_supervisor_scope_answer_retires_unconfirmed_request_alarm() {
     }
 }
 
+/// A supervisor answer retires only the request it answers: the linked row,
+/// else the worker's newest request still open. Before, any answer cleared
+/// every pending request from that worker.
+#[tokio::test]
+async fn supervisor_answer_retires_only_the_request_it_answers() {
+    let _env = env();
+    let f = Fixture::new();
+    let [oldest, middle, newest] = [0; 3].map(|_| handed_off_row(&f, "worker", SUPERVISOR));
+    let core = crate::mcp::CasCore::with_daemon(f.cas_dir.clone(), None, None);
+    core.set_agent_id_for_testing(format!("{SUPERVISOR}-id"));
+    #[cfg(feature = "mcp-proxy")]
+    let service = crate::mcp::CasService::new(core, None);
+    #[cfg(not(feature = "mcp-proxy"))]
+    let service = crate::mcp::CasService::new(core);
+    let retired = |id| f.queue.recipient_action_satisfies_alarm(id).unwrap();
+    for (step, (in_reply_to, expect_retired)) in [
+        (Some(newest), [false, false]),
+        (None, [false, true]),
+        (None, [true, true]),
+    ].into_iter().enumerate() {
+        let request = serde_json::from_value(serde_json::json!({
+            "action": "message", "target": "worker", "in_reply_to": in_reply_to,
+            "summary": "Unrelated", "message": format!("The build number is {step}.")
+        })).unwrap();
+        service.coordination(rmcp::handler::server::wrapper::Parameters(request)).await.unwrap();
+        assert_eq!([retired(oldest), retired(middle)], expect_retired, "step {step}");
+    }
+}
+
 #[test]
 fn cas_0cdaa_forged_outbound_source_is_not_recipient_action() {
     let _env = env();
