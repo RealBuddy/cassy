@@ -2,7 +2,7 @@
 //! their status, close note and SOW report written back (cas-4c88), and the
 //! rest of the integration API: items and their notes, attachments, assets
 //! and stored chats (cas-413f).
-use std::io::{IsTerminal, Read};
+use std::io::{ErrorKind, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -177,6 +177,9 @@ pub enum AttachmentCommands {
         /// Where to save it; default: its name, in this folder
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Overwrite an existing file
+        #[arg(long)]
+        force: bool,
     },
     /// Replace an attachment's file, keeping its name
     Replace {
@@ -454,6 +457,7 @@ fn record(command: &RecordCommands, child: Child, api: &Api, confirm: &dyn Fn(&s
     }
 }
 
+// gate-audit[force]: selector Selects local download overwrite mode; does not bypass Fixy access or Cassy admission checks.
 fn attachment(command: &AttachmentCommands, api: &Api, confirm: &dyn Fn(&str) -> anyhow::Result<bool>) -> anyhow::Result<()> {
     let read = |file: &Path| std::fs::read(file).with_context(|| format!("reading {}", file.display()));
     let mime = |mime: &Option<String>, file: &Path| mime.clone().unwrap_or_else(|| crate::fixy::mime_of(file).to_owned());
@@ -467,7 +471,7 @@ fn attachment(command: &AttachmentCommands, api: &Api, confirm: &dyn Fn(&str) ->
             let id = crate::fixy::record_id(&value)?;
             api.done(&value, format!("Attached {name} as {}", item.child(Child::Attachments, Some(id.as_str())).join("/")))
         }
-        AttachmentCommands::Download { item, id, output } => {
+        AttachmentCommands::Download { item, id, output, force } => {
             let item = api.item(item)?;
             let mut path = item.child(Child::Attachments, Some(id.as_str()));
             path.push("download");
@@ -481,7 +485,15 @@ fn attachment(command: &AttachmentCommands, api: &Api, confirm: &dyn Fn(&str) ->
                             api.client.get(&item.child(Child::Attachments, Some(id.as_str())))?["fileName"].as_str().context("the attachment has no fileName; pass --output")?,
                         ))?),
                     };
-                    std::fs::write(&output, &bytes).with_context(|| format!("writing {}", output.display()))?;
+                    let file = if *force { std::fs::File::create(&output) } else { std::fs::File::create_new(&output) };
+                    file.and_then(|mut file| file.write_all(&bytes)).map_err(|error| {
+                        let message = if !*force && error.kind() == ErrorKind::AlreadyExists {
+                            format!("{} already exists; pass --force to overwrite", output.display())
+                        } else {
+                            format!("writing {}", output.display())
+                        };
+                        anyhow::Error::new(error).context(message)
+                    })?;
                     api.done(&json!({"path": output, "bytes": bytes.len()}), format!("Saved {} ({} bytes)", output.display(), bytes.len()))
                 }
             }
