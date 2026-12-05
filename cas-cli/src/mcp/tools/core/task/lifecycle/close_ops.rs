@@ -1126,11 +1126,20 @@ fn has_platform_command(lower: &str) -> bool {
     })
 }
 
+/// Receipt text of an entry whose note type is `note_type`. Entries are stored
+/// as `[timestamp] <glyph> <TYPE> <receipt>`; only the type id identifies the
+/// entry, so the glyph the renderer picks never decides whether proof counts.
+fn typed_note_receipt<'a>(entry: &'a str, note_type: &str) -> Option<&'a str> {
+    let after_timestamp = entry.strip_prefix('[')?.split_once(']')?.1;
+    after_timestamp
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .strip_prefix(note_type)
+        .filter(|receipt| receipt.starts_with(char::is_whitespace))
+}
+
 fn has_platform_marker(lower: &str, required_platform: &str) -> bool {
     if required_platform == "Linux" {
-        return lower
-            .split_once("] ")
-            .and_then(|(_, note)| note.strip_prefix("🧪 platform_proof "))
+        return typed_note_receipt(lower, "platform_proof")
             .is_some_and(|receipt| {
                 let mut platforms = receipt
                     .split([';', ',', '|'])
@@ -3635,6 +3644,19 @@ mod risk_proof_tests {
 
         validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
             .expect("a typed xcodebuild PASS receipt should satisfy platform risk");
+    }
+
+    #[test]
+    fn linux_platform_proof_counts_whatever_glyph_the_note_renders_with() {
+        let receipt = "platform=linux; command=findmnt /srv/storage; result=PASS";
+        for header in ["🧪 PLATFORM_PROOF", "🔬 PLATFORM_PROOF", "PLATFORM_PROOF"] {
+            let notes = format!("[2026-12-05 03:10] {header} {receipt}");
+            assert_eq!(platform_proof_missing_evidence(&notes, "Linux"), None, "{header}");
+        }
+
+        // Another note type that merely quotes the receipt is not the typed proof.
+        let notes = format!("[2026-12-05 03:10] 📝 PROGRESS platform_proof {receipt}");
+        assert!(platform_proof_missing_evidence(&notes, "Linux").is_some());
     }
 
     #[test]
