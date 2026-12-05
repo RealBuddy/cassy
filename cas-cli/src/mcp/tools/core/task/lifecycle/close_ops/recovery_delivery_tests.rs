@@ -2816,7 +2816,7 @@ async fn reconcile_closes_landed_open_start_only_delivery() {
     tasks.update(&task).unwrap();
     open_agent_store(&root).unwrap().release_lease_for_task(TASK, "fixture reset").unwrap();
 
-    assert!(list_ready_tasks(&root, tasks.as_ref()).unwrap().iter().any(|task| task.id == TASK));
+    assert!(list_ready_tasks(&root, tasks.as_ref()).unwrap().0.iter().any(|task| task.id == TASK));
     crate::factory_delivery_wake::reconcile_contained(&root, "reconcile-fixture").await.unwrap();
     assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::Open);
     assert!(cas_store::get_latest_verification_dispatch(&root, TASK).unwrap().is_none());
@@ -2824,7 +2824,7 @@ async fn reconcile_closes_landed_open_start_only_delivery() {
     merge_into(repo, "main", BRANCH, "Merge submitted worker delivery");
     git(repo, &["worktree", "remove", "--force", f.worker_path.to_str().unwrap()]);
     git(repo, &["branch", "-d", BRANCH]);
-    assert!(!list_ready_tasks(&root, tasks.as_ref()).unwrap().iter().any(|task| task.id == TASK));
+    assert!(!list_ready_tasks(&root, tasks.as_ref()).unwrap().0.iter().any(|task| task.id == TASK));
 
     crate::factory_delivery_wake::reconcile_contained(&root, "reconcile-fixture").await.unwrap();
     let parked = tasks.get(TASK).unwrap();
