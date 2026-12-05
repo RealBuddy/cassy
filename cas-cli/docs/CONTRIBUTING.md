@@ -5022,6 +5022,17 @@ argument arrays can be asserted on their immutable parsed fields, including
 let-else command routing. Unrelated fields, generated values and substring or
 inequality prose checks retain the ordinary rejection rules.
 
+In JavaScript and TypeScript tests, `data-*` projections such as
+`el.dataset.retrievalState` are machine state. A string asserted back with
+`expect(..)[.not].toBe|toEqual|toStrictEqual|toContain("..")` is caller payload
+when an earlier top-level statement of the same `it`/`test` callback passed that
+exact literal as an object property in `controller.method(..)`, whose result is
+discarded, and `controller` is that callback's only declaration, `const
+controller = new Class(..)`. Queries, imports, aliases, factories, wrapped or
+nested calls and sibling tests grant nothing, and `.toThrow` stays refused; for
+any other shape assert the same `const` you passed in. The lint cannot see data
+flow, so it only refuses a literal the test never supplied.
+
 For recorded Python CLI calls, compare argument vectors rather than command
 sentences. The lint recognizes literal string lists compared directly with
 `shlex.split(calls.read_text())` using equality (either operand order), or list
