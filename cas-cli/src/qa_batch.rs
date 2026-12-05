@@ -1016,8 +1016,7 @@ pub(crate) fn prepare_receipt(
         };
     let mut heads = BTreeMap::new();
     let mut overrides = BTreeMap::new();
-    let mut production: Option<(cas_store::ProductionCandidate, PathBuf)> = None;
-    let mut production_journeys = Vec::new();
+    let mut walk = production::Walk::default();
     for id in task_ids {
         let task = tasks.get(id).map_err(|e| format!("task {id}: {e}"))?;
         if !crate::mcp::tools::core::task::task_owned_by_project(&task, root, Some(&project)) {
@@ -1051,20 +1050,15 @@ pub(crate) fn prepare_receipt(
                 "task {id} delivery anchor is not an ancestor of staging_sha"
             ));
         }
-        if batch_report.is_some()
-            && let Some((candidate, journeys)) = production::recording_candidate(root, &repo, &task, &anchor, &staging)?
-        {
-            if production.as_ref().is_some_and(|(existing, _)| existing != &candidate) {
-                return Err(format!("PRODUCTION_BATCH_QA_BUILD_MISMATCH candidate_sha={staging}"));
-            }
-            production = Some((candidate, repo.clone()));
-            production_journeys.extend(journeys);
+        if batch_report.is_some() {
+            walk.cover(root, &repo, &task, &anchor, &staging)?;
         }
         heads.insert(id.clone(), anchor);
     }
-    if let (Some((candidate, repo)), Some(report)) = (&production, &batch_report) {
-        production::validate_recording_ledger(repo, candidate, staging, &production_journeys, &body, &ledger, report)?;
-    }
+    let (production_candidate, production_carry) = match &batch_report {
+        Some(report) => walk.validate(staging, &body, &ledger, report)?,
+        None => (None, None),
+    };
     Ok(QaBatchReceipt {
         schema_version: schema,
         id: format!("qab-{}", uuid::Uuid::new_v4().simple()),
@@ -1074,7 +1068,8 @@ pub(crate) fn prepare_receipt(
         ledger_sha256: artifact.sha256,
         ledger_size_bytes: artifact.size_bytes,
         staging_sha: staging.to_ascii_lowercase(),
-        production_candidate: production.map(|(candidate, _)| candidate),
+        production_candidate,
+        production_carry,
         task_heads: heads,
         recorder_agent_id: recorder.id.clone(),
         recorded_at: chrono::Utc::now().to_rfc3339(),
@@ -1142,6 +1137,7 @@ pub(crate) fn prepare_release_tag_receipt(
         recorded_at: chrono::Utc::now().to_rfc3339(),
         release_tag: Some(tag.to_string()),
         production_candidate: None,
+        production_carry: None,
         ledger_author_id: None,
         ledger_author_role: None,
         author_overrides: BTreeMap::new(),

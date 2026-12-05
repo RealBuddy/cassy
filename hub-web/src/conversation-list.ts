@@ -6,7 +6,8 @@ import { joinSpoken } from "./spoken-names";
 import { machineAccentClass, machineMonogram } from "./machine-accent";
 import { plainTextMarkdown } from "./markdown-renderer";
 import { providerAvatarMarkup } from "./provider-mark";
-import { cassyLoaded, cassyLoadedBadge, supervisorBuildNotice, supervisorBuildWarning, supervisorVersion } from "./machine-version";
+import { cassyLoadedBadge, supervisorVersion } from "./machine-version";
+import type { BuildWord } from "./project-lanes";
 import { CODEX_RELOAD_CONFIRM, reloadWaitNode, type CommandReceipt } from "./supervisor-commands";
 import type { ProjectStatusLine } from "./progress-model";
 
@@ -64,8 +65,16 @@ export interface ConversationRow {
   /** When that MCP process loaded its build (cas-8c4f). */
   mcp_loaded_at?: string;
   installed_version?: string;
+  /** When the machine's binary was put in place (cas-b01a). */
+  installed_at?: string;
   mcp_reload_needed?: boolean;
   supervisor_build?: SupervisorBuildBadge;
+  /** Project cards (cas-b01a): the machine line this row's machine starts with, placed before the row. */
+  lead?: HTMLElement;
+  /** The row's one quiet word about its build, during an update or when it is behind. */
+  buildWord?: BuildWord;
+  /** The row's machine is offline and its machine line says so; the row goes quiet. */
+  machineOff?: boolean;
   reloadReceipt?: CommandReceipt;
   reloadPending?: boolean;
   reloadUnavailable?: string;
@@ -249,6 +258,7 @@ export function conversationRowSpokenName(row: ConversationRow): string {
     row.harness,
     row.account_email,
     rowVersion(row)?.description,
+    row.buildWord?.text,
     row.supervisorState === "needs-you" ? "needs you" : row.supervisorState,
     row.crownHeld ? "crown holder" : undefined,
     row.crownHeld ? crownCountdownText(row.crownHeld) : undefined,
@@ -293,19 +303,19 @@ function rowPreviewText(row: ConversationRow, fallback: string): string {
 }
 
 /**
- * One line per session (cas-da546): `avatar · Supervisor · machine · time ·
- * marks`. The project card names the project, so the row names the role and
- * where it runs. A second line appears only for a state the operator must
- * see: ended, unreachable, interrupted, its machine down, or a reply parked
- * here as a draft.
- * The last turn is spoken, not shown. The version shows only on skew.
+ * One line per session (cas-da546): `avatar · Supervisor · word · time ·
+ * marks`. The project card names the project and its machine line names where
+ * the row runs (cas-b01a), so the row names the role. A second line appears
+ * only for a state the operator must see: ended, unreachable, interrupted,
+ * its machine down with no machine line to say so, or a reply parked here as
+ * a draft. The last turn is spoken, not shown.
  */
 export function conversationRowMarkup(row: ConversationRow): string {
   const waiting = !row.ended && row.attention > 0;
   const unread = row.unread ?? 0;
   const draft = row.draft?.trim() && !row.selected;
   // A machine that is down says so ("Last known") rather than its last turn.
-  const outage = !row.ended && !row.unreachable && !row.interrupted && row.machine_online === false;
+  const outage = !row.ended && !row.unreachable && !row.interrupted && row.machine_online === false && !row.machineOff;
   const note = outage ? row.connection : row.ended || row.unreachable || row.interrupted || draft ? truncateConversationPreview(plainTextMarkdown(rowPreviewText(row, row.connection))) : "";
   // cas-6acf: assistive tech hears the time in words ("20 minutes ago"), not "20m".
   const time = row.when
@@ -315,19 +325,11 @@ export function conversationRowMarkup(row: ConversationRow): string {
   const count = unread > 0 ? `<span class="conversation-unread" aria-label="${unread} unread">${unread}</span>` : "";
   const flag = waiting ? `<span class="conversation-flag" role="img" aria-label="${row.attention === 1 ? "Waiting for you" : `${row.attention} waiting for you`}"></span>` : "";
   const marks = count || flag ? `<span class="conversation-marks">${count}${flag}</span>` : "";
-  const version = rowVersion(row);
-  const standby = row.standby ? `<span class="conversation-standby" title="Workers stopped; resume to bring them back">Standby</span>` : "";
-  // cas-8c4f: a current supervisor keeps its loaded build on the card until the next reload; cas-0d58: the
-  // pill shows the version alone so it never ellipsises, and its title carries the Eastern load time.
-  const build = canShowBuild(row) ? row.supervisor_build : undefined;
-  const warning = supervisorBuildWarning(build);
-  const notice = supervisorBuildNotice(build);
-  const running = build?.version ?? row.mcp_version;
-  const loaded = (build ? build.state === "current" : version && !version.update) ? cassyLoaded(running, row.mcp_loaded_at) : undefined;
-  const badge = standby + (warning ? `<span class="supervisor-version update-available runtime-warning" data-testid="supervisor-version" title="${escapeHtml(warning)}">${escapeHtml(warning)}</span>`
-    : notice ? `<span class="supervisor-version updating" data-testid="supervisor-version" title="${escapeHtml(notice)}">${escapeHtml(notice)}</span>`
-    : version?.update && !build ? `<span class="supervisor-version update-available" data-testid="supervisor-version" title="${escapeHtml(version.description)}">${escapeHtml(version.version)} <span aria-hidden="true">↑</span><span class="sr-only"> Update available</span></span>`
-    : loaded ? `<span class="supervisor-version loaded" data-testid="supervisor-version" title="${escapeHtml(cassyLoadedBadge(running, row.mcp_loaded_at)!)}">${escapeHtml(loaded.version)}</span>` : "");
+  const word = row.standby ? `<span class="conversation-standby" title="Workers stopped; resume to bring them back">Standby</span>`
+    : waiting ? `<span class="conversation-word ask" data-testid="conversation-word">needs you</span>`
+    : row.buildWord ? `<span class="conversation-word" data-testid="conversation-word" data-build-state="${row.buildWord.state}"${row.buildWord.version ? ` data-build-version="${escapeHtml(row.buildWord.version)}"` : ""}>${escapeHtml(row.buildWord.text)}</span>` : "";
+  // A current build's load time stays one hover away (cas-8c4f).
+  const loaded = canShowBuild(row) && !row.buildWord ? cassyLoadedBadge(row.supervisor_build?.version ?? row.mcp_version, row.mcp_loaded_at) : undefined;
   // Two sessions of one project on one machine read apart by their codename.
   // cas-6faf: such siblings reserve the same Most recent slot; inactive slots have no spoken name.
   const mark = row.showCodename && row.group ? `<span class="conversation-session-slot"${row.group.active ? "" : ' aria-hidden="true"'}><span class="conversation-session-mark" data-testid="conversation-session-mark">Most recent</span></span>` : "";
@@ -338,7 +340,7 @@ export function conversationRowMarkup(row: ConversationRow): string {
   const countdown = row.crownHeld ? crownCountdownMarkup(row.crownHeld) : "";
   const codename = row.showCodename ? `${row.showSupervisorName ? "" : `<span class="conversation-supervisor-name codename">${escapeHtml(name)}</span>`}${mark}` : "";
   return providerAvatarMarkup({ harness: row.harness, fallback: machineMonogram(row.host), state: row.supervisorState, className: "conversation-avatar" })
-    + `<span class="conversation-who" title="${escapeHtml(row.supervisor)}"><span class="conversation-role" data-testid="conversation-role">${escapeHtml(supervisorLabel)}</span>${crown}<span class="conversation-machine-name" data-testid="conversation-machine-name">${escapeHtml(machineName(row.host))}</span>${countdown}${codename}${badge}</span>`
+    + `<span class="conversation-who" title="${escapeHtml(loaded ? `${row.supervisor} · ${loaded}` : row.supervisor)}"><span class="conversation-role" data-testid="conversation-role">${escapeHtml(supervisorLabel)}</span>${crown}${countdown}${codename}${word}</span>`
     + time
     + marks
     + (note ? `<span data-testid="conversation-preview" class="conversation-preview${row.unreachable ? " unreachable" : row.interrupted ? " interrupted" : draft ? " draft" : ""}">${emojiMarkup(note)}</span>` : "")
@@ -448,6 +450,7 @@ export class ConversationList {
       return node;
     };
     for (const row of rows) {
+      if (row.lead) ordered.push(row.lead);
       if (row.group?.first) {
         const head = extra(`group:${row.group.key}`, () => { const node = document.createElement("p"); node.className = "conversation-group-head"; node.dataset.testid = "conversation-group-head"; return node; });
         if (head.textContent !== row.group.label) head.textContent = row.group.label;
@@ -471,7 +474,7 @@ export class ConversationList {
       // cas-339a: a row End session sits beside keeps a column of its own for
       // it on a phone, so the row's time and marks are never under the button.
       const offerBestow = Boolean(row.canBestow && bestow) || this.bestowing.get(row.key) === "passing";
-      const className = `conversation-row ${machineAccentClass(row.machineId)}${row.group ? " grouped" : ""}${row.canEnd && end ? " endable" : ""}${offerBestow ? " bestowable" : ""}`;
+      const className = `conversation-row ${machineAccentClass(row.machineId)}${row.group ? " grouped" : ""}${row.canEnd && end ? " endable" : ""}${offerBestow ? " bestowable" : ""}${row.machineOff ? " machine-off" : ""}`;
       if (node.className !== className) node.className = className;
       node.dataset.threadKey = row.key;
       node.dataset.machineId = row.machineId;

@@ -402,6 +402,13 @@ pub(crate) fn regenerated_merge_tree(repo: &Path, target: &str, source: &str) ->
         .map_err(|error| error.to_string())
 }
 
+pub(crate) fn prepared_merge_tree(repo: &Path, target: &str, source: &str) -> Option<String> {
+    let parents = format!("{target} {source} ");
+    git(repo, &["for-each-ref", "--format=%(parent) %(tree)", "refs/cas/verification-candidates"]).ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix(&parents).filter(|tree| !tree.contains(' ')).map(str::to_owned))
+}
+
 /// cas-d4b7: whitespace-exact, full-context (three-line) patch-id of the
 /// change `tree` adds to `target`. Patch-ids ignore hunk headers, so a
 /// zero-context id would hide a target edit beside a delivered hunk (`if ok`

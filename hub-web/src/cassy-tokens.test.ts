@@ -1,7 +1,3 @@
-// cas-eaa3: public/cassy-tokens.css is the one token source Commander and
-// Explorer share. It must be current with tokens.css and glass.css, hold only
-// token blocks, prove its own integrity, and the sync script must vendor it
-// and flag a hand edit or drift.
 import { createHash } from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -36,15 +32,15 @@ describe("cassy-tokens.css", () => {
   });
   afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
-  it("is current with tokens.css and glass.css", () => {
+  it("is current with tokens.css", () => {
     expect(() => execFileSync(process.execPath, [join(root, "scripts/build-cassy-tokens.mjs"), "--check"], { encoding: "utf8" })).not.toThrow();
   });
 
-  it("holds only scheme token blocks, the house and Glass roles, under an intact hash", () => {
+  it("holds only document token blocks under an intact hash", () => {
     const css = readFileSync(artifact, "utf8");
     const { header, body } = split(css);
     expect(header).toContain(`cassy-tokens-sha256: ${createHash("sha256").update(body).digest("hex")}`);
-    for (const role of ["--color-action", "--bg-root", "--ink", "--look-send", "--look-glass", "--look-aurora", "--font-ui", "--space-4"]) expect(body).toContain(`${role}:`);
+    for (const role of ["--color-action", "--bg-root", "--ink", "--light-canvas", "--shadow-overlay", "--font-ui", "--space-4"]) expect(body).toContain(`${role}:`);
     // No component rules: every rule selects the document, never a class or element.
     const selectors = [...body.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/^\s*([^@{}\s][^{}]*)\{/gm)].map((m) => m[1].trim());
     expect(selectors.length).toBeGreaterThan(5);

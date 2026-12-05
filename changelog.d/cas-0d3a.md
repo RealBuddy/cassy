@@ -1,0 +1,3 @@
+### Fixed — Production batch QA
+
+- **A production walk is briefed and checked by the receipt's own rule** — Was: `PRODUCTION_BATCH_QA_REQUIRED` asked for a browser walk without saying what its ledger had to contain, and `cas qa ledger check` passed ledgers that `batch_receipt` then refused for a missing strict sweep report or journey rows citing no capture from the candidate. Now: the refusal lists the required build header, sweep report path, sweep flags and affected journeys, `cas qa ledger init --task <walk task>` prints the same list in a checkout of the candidate, and `cas qa ledger check --task <walk task>` refuses the same ledgers the receipt refuses, before publishing.

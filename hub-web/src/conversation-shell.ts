@@ -167,12 +167,6 @@ export const composerClipMarkup = `<button type="button" id="message-attach" cla
 const SEND_GLYPH = '<svg class="send-glyph" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" focusable="false"><path d="M2.4 9.1l14.3-6.4c.7-.3 1.4.4 1.1 1.1l-6.4 14.3c-.3.7-1.4.6-1.5-.2l-.8-5.3-5.3-.8c-.8-.1-.9-1.2-.2-1.5z"/></svg>';
 
 /**
- * Pebble composer (cas-3800): the field is a pill on --panel with --lift, the
- * send button takes the machine accent from the shell root, and the attach
- * clip sits beside the field and opens the native file picker. Dresses the existing
- * `.message` region in place so the ids the live-region updater and the send
- * handler bind to are untouched.
- *
  * The field and the button lead with the project, never the generated
  * codename (journey F13): "Message the cas-src supervisor" and "Send". The
  * codename is an identifier, not a name to read in prose; the header shows it.
@@ -323,10 +317,10 @@ export function conversationListState(storageLoaded: boolean, machines: readonly
   return { kind: "text", text: conversationEmptyText(true, machines.length) };
 }
 
-/** Three placeholder rows in the list's own geometry, announced once as loading. */
+/** Three placeholder rows in the list's own geometry; "loading" is not announced. */
 export function conversationSkeletonMarkup(): string {
   const row = '<span class="conversation-skeleton-row" aria-hidden="true"><span class="conversation-skeleton-avatar"></span><span class="conversation-skeleton-lines"><span></span><span></span></span></span>';
-  return `<div class="conversation-skeleton" role="status"><span class="sr-only">Loading your conversations…</span>${row}${row}${row}</div>`;
+  return `<div class="conversation-skeleton"><span class="sr-only">Loading your conversations…</span>${row}${row}${row}</div>`;
 }
 
 /**
@@ -443,12 +437,30 @@ export function fitConversationHost(root: ParentNode): void {
     - (avatar ? avatar.getBoundingClientRect().width + (parseFloat(style.columnGap) || 0) : 0);
   // cas-d043 G02: the device in control, when another one is, keeps its place too.
   const control = host.querySelector<HTMLElement>("#conversation-control");
+  const badge = host.querySelector<HTMLElement>(":scope > #conversation-cassy");
   // The harness name leads the host line (DESIGN.md Conversation header).
   const harness = host.querySelector<HTMLElement>(":scope > .conversation-model");
   // cas-d043 QA round 1: on a phone the header's codename shows whole or
   // steps aside, never as a cut slot beside the machine.
   const phoneHeader = identity.ownerDocument.defaultView?.matchMedia?.("(max-width: 53rem), (max-height: 30rem) and (pointer: coarse)").matches === true;
-  fitMachineLine(host.querySelector<HTMLElement>(":scope > .host-where"), room - (control?.getBoundingClientRect().width ?? 0) - (harness && harness.getBoundingClientRect().width > 1 ? harness.getBoundingClientRect().width + 8 : 0), phoneHeader);
+  const harnessWidth = harness?.getBoundingClientRect().width ?? 0;
+  const fit = (): void => {
+    const badgeWidth = badge
+      ? badge.getBoundingClientRect().width + (parseFloat(getComputedStyle(badge).marginInlineStart) || 0)
+      : 0;
+    const hostRoom = room - badgeWidth - (control?.getBoundingClientRect().width ?? 0) - (harnessWidth > 1 ? harnessWidth + 8 : 0);
+    fitMachineLine(where, hostRoom, phoneHeader);
+  };
+  const where = host.querySelector<HTMLElement>(":scope > .host-where");
+  // The machine name outranks the loaded time: when the full badge leaves the
+  // machine cut short, the time steps aside (still heard) and the line refits.
+  host.classList.remove("badge-brief");
+  fit();
+  const machine = where?.querySelector<HTMLElement>(":scope > .host-machine");
+  if (badge?.querySelector(".conversation-cassy-time") && machine && machine.scrollWidth > machine.clientWidth + 1) {
+    host.classList.add("badge-brief");
+    fit();
+  }
 }
 
 /**

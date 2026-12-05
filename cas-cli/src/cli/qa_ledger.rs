@@ -42,19 +42,26 @@ pub(crate) fn check(path: &Path, task: Option<&cas_types::Task>) -> crate::qa_le
     task.map_or_else(|| crate::qa_ledger::check(path, 1), |task| crate::qa_ledger::check_for_task(path, task))
 }
 
+/// `cas qa ledger check --task`: the task's ledger rules and, when the ledger walks a production
+/// candidate, the rules that candidate's batch receipt enforces.
+pub(crate) fn check_task(root: &Path, path: &Path, task: &cas_types::Task) -> crate::qa_ledger::Report {
+    let mut report = check(path, Some(task));
+    if let Err(refusal) = crate::qa_batch::production::check_ledger(root, task, path, &report) {
+        report.refuse_production_walk(refusal);
+    }
+    report
+}
+
 pub fn execute(args: &LedgerArgs, cli: &Cli, cas_root: Option<&Path>) -> Result<()> {
     match &args.command {
         LedgerCommand::Check { path, task, covers } => {
-            let task = task
-                .as_ref()
-                .map(|id| -> Result<_> {
-                    Ok(crate::store::open_task_store(
-                        cas_root.context("--task requires a Cassy project")?,
-                    )?
-                    .get(id)?)
-                })
-                .transpose()?;
-            let mut report = check(path, task.as_ref());
+            let mut report = match task {
+                Some(id) => {
+                    let root = cas_root.context("--task requires a Cassy project")?;
+                    check_task(root, path, &crate::store::open_task_store(root)?.get(id)?)
+                }
+                None => check(path, None),
+            };
             report.require_coverage(covers);
             if cli.json {
                 let mut json = serde_json::to_value(&report)?;
@@ -79,7 +86,7 @@ pub fn execute(args: &LedgerArgs, cli: &Cli, cas_root: Option<&Path>) -> Result<
                     for value in [&d.message, &d.remedy] {
                         println!(
                             "  {}",
-                            if cli.verbose {
+                            if cli.verbose || d.code == "production_walk" {
                                 value.to_owned()
                             } else {
                                 crate::ui::widgets::truncate(value, 78)
@@ -156,6 +163,7 @@ pub fn execute(args: &LedgerArgs, cli: &Cli, cas_root: Option<&Path>) -> Result<
                 }
                 (None, None) => crate::qa_impact::io::resolve_ref(&repo, "HEAD")?,
             };
+            let production_walk = crate::qa_batch::production::walk_requirements(cas_root, &task, revision.trim());
             let mut covers = match &release {
                 Some((inventory, _)) => inventory.deliveries.iter().map(|d| d.task_id.clone()).collect(),
                 None if covers.is_empty() => vec![id.clone()],
@@ -221,6 +229,7 @@ pub fn execute(args: &LedgerArgs, cli: &Cli, cas_root: Option<&Path>) -> Result<
                 json["path"] = serde_json::json!(path);
                 json["task"] = serde_json::json!(id);
                 json["resumed"] = serde_json::json!(resumed);
+                json["production_walk"] = serde_json::json!(production_walk);
                 println!("{}", serde_json::to_string_pretty(&json)?);
             } else {
                 println!(
@@ -239,6 +248,9 @@ pub fn execute(args: &LedgerArgs, cli: &Cli, cas_root: Option<&Path>) -> Result<
                     crate::ui::widgets::truncate(&path.display().to_string(), 74)
                 );
                 println!("Use --json for the full path.");
+                if let Some(walk) = &production_walk {
+                    println!("Production walk: {walk}");
+                }
             }
             if resumed && !ok {
                 let error = anyhow::anyhow!(

@@ -532,6 +532,9 @@ pub struct HubSession {
     /// Installed CLI on this machine; may be newer than a connected MCP server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_version: Option<String>,
+    /// When that installed CLI was put in place on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     pub mcp_reload_needed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -618,6 +621,20 @@ pub trait SessionReadModel: Clone + Send + Sync + 'static {
     fn installed_version(&self) -> Option<String> {
         None
     }
+
+    /// Restart this machine's hub on the installed binary. Only the machine's
+    /// real catalog owns a hub process, so the default refuses.
+    fn restart_hub(&self) -> Result<()> {
+        anyhow::bail!("this hub cannot restart itself")
+    }
+}
+
+/// The command that restarts this machine's hub on `program` at the address
+/// it already listens on: the lifecycle path `cas update` takes.
+fn hub_restart_command(program: &std::path::Path, bind: &str, port: u16) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.args(["hub", "restart", "--bind", bind, "--port"]).arg(port.to_string());
+    command
 }
 
 /// The machine's real session catalog, read from session files and each
@@ -647,6 +664,7 @@ const MCP_VERSION_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 struct CachedVersions {
     read_at: std::time::Instant,
     snapshot: Option<(crate::factory_binary_skew::Snapshot, Option<String>)>,
+    installed_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The MCP front reports' directory stamp when read. A reload starts a new
     /// front, so a changed stamp means this snapshot predates it (cas-8c4f).
     fronts: Option<std::time::SystemTime>,
@@ -807,9 +825,10 @@ impl LocalSessionReadModel {
                 if !projected.dormant && projected.liveness == DaemonLiveness::Live
                     && let Some(root) = cas_root.as_deref()
                 {
-                    let snapshot = self.mcp_versions(root);
+                    let CachedVersions { snapshot, installed_at, .. } = self.mcp_versions(root);
                     let matches = snapshot.as_ref().map_or_else(Vec::new, |(snapshot, _)| {
                         projected.installed_version = Some(snapshot.installed.clone()).filter(|version| version != "unknown");
+                        projected.installed_at = installed_at.filter(|_| projected.installed_version.is_some());
                         snapshot.supervisor_servers(&session.name, &projected.supervisor)
                     });
                     let server = match matches.as_slice() { [server] => Some(*server), _ => None };
@@ -865,6 +884,7 @@ impl LocalSessionReadModel {
                 mcp_version: None,
                 mcp_loaded_at: None,
                 installed_version: None,
+                installed_at: None,
                 mcp_reload_needed: false,
                 supervisor_build: None,
                 crown: None,
@@ -896,24 +916,26 @@ impl LocalSessionReadModel {
         rows
     }
 
-    fn mcp_versions(&self, cas_root: &std::path::Path) -> Option<(crate::factory_binary_skew::Snapshot, Option<String>)> {
+    fn mcp_versions(&self, cas_root: &std::path::Path) -> CachedVersions {
         let mut cache = self.versions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let fronts = mcp_fronts_stamp(cas_root);
         if let Some(cached) = cache.get(cas_root)
             && cached.read_at.elapsed() < MCP_VERSION_TTL
             && cached.fronts == fronts
         {
-            return cached.snapshot.clone();
+            return cached.clone();
         }
         let (installed, build) = crate::factory_binary_skew::installed_identity()
             .unwrap_or_else(|| ("unknown".to_owned(), None));
         let snapshot = crate::factory_binary_skew::snapshot_with_installed(
             cas_root, &installed, chrono::Utc::now(),
         ).ok().map(|snapshot| (snapshot, build));
-        cache.insert(cas_root.to_path_buf(), CachedVersions {
-            read_at: std::time::Instant::now(), snapshot: snapshot.clone(), fronts,
-        });
-        snapshot
+        let cached = CachedVersions {
+            read_at: std::time::Instant::now(), snapshot, fronts,
+            installed_at: crate::factory_binary_skew::installed_at(),
+        };
+        cache.insert(cas_root.to_path_buf(), cached.clone());
+        cached
     }
 
     fn last_activity(&self, session: &SessionInfo) -> Option<(String, String)> {
@@ -1026,6 +1048,7 @@ fn hub_session(session: &SessionInfo) -> HubSession {
         mcp_version: None,
         mcp_loaded_at: None,
         installed_version: None,
+        installed_at: None,
         mcp_reload_needed: false,
         supervisor_build: None,
         crown: None,
@@ -1171,6 +1194,31 @@ impl SessionReadModel for LocalSessionReadModel {
     fn installed_version(&self) -> Option<String> {
         crate::factory_binary_skew::relaunch_version()
     }
+
+    fn restart_hub(&self) -> Result<()> {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let record = runtime::HubRuntimePaths::default_for_user()?.read_process_record()?;
+        let program = crate::factory_binary_skew::relaunch_program()
+            .ok_or_else(|| anyhow::anyhow!("no installed cas to restart the hub on"))?;
+        let mut command = hub_restart_command(&program, &record.bind, record.port);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // SAFETY: setsid is async-signal-safe. The restart stops this hub, so
+        // it must not die with the hub's session.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
 }
 
 /// Outcome of one catalog read. Both sides are shared among its callers.
@@ -1217,6 +1265,11 @@ impl<R: SessionReadModel> SessionCatalog<R> {
             .await
             .ok()
             .flatten()
+    }
+
+    pub async fn restart_hub(&self) -> Result<()> {
+        let read_model = self.read_model.clone();
+        tokio::task::spawn_blocking(move || read_model.restart_hub()).await?
     }
 
     pub async fn list(&self) -> Result<Vec<HubSession>> {
@@ -1267,6 +1320,7 @@ pub struct RecordingReadModel {
     sessions: Vec<HubSession>,
     reads: Arc<AtomicUsize>,
     installed: Option<String>,
+    restarts: Arc<AtomicUsize>,
 }
 
 #[cfg(test)]
@@ -1276,7 +1330,12 @@ impl RecordingReadModel {
             sessions,
             reads: Arc::new(AtomicUsize::new(0)),
             installed: None,
+            restarts: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    pub fn restart_count(&self) -> usize {
+        self.restarts.load(Ordering::Relaxed)
     }
 
     pub fn with_installed(mut self, version: &str) -> Self {
@@ -1311,6 +1370,11 @@ impl SessionReadModel for RecordingReadModel {
     fn installed_version(&self) -> Option<String> {
         self.installed.clone()
     }
+
+    fn restart_hub(&self) -> Result<()> {
+        self.restarts.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1320,6 +1384,7 @@ pub fn fixture_session(name: &str) -> HubSession {
         mcp_version: None,
         mcp_loaded_at: None,
         installed_version: None,
+        installed_at: None,
         mcp_reload_needed: false,
         supervisor_build: None,
         crown: None,

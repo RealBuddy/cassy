@@ -7,7 +7,7 @@
   padding: var(--space-3);
   box-sizing: border-box;
   border: var(--line-width) solid var(--line-strong);
-  border-radius: var(--radius-surface);
+  border-radius: var(--radius-container);
   background: var(--bg-panel);
   color: var(--ink);
   font-family: var(--font-ui);
@@ -28,7 +28,7 @@
 .image-viewer footer { justify-content: space-between; flex: none; }
 .image-viewer output { min-width: 4ch; text-align: center; font: var(--fs-meta)/var(--line-ui) var(--font-mono); }
 .image-viewer-retry { align-self: flex-start; }
-@media (forced-colors: none) { .image-viewer { box-shadow: var(--lift-strong); } }
+@media (forced-colors: none) { .image-viewer { box-shadow: var(--shadow-overlay); } }
 @media (max-width: 480px) {
   .image-viewer { width: 100vw; height: 100dvh; border-radius: 0; }
   .image-viewer footer { gap: var(--space-1); }
