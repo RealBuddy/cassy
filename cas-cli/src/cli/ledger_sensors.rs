@@ -650,8 +650,8 @@ mod tests {
         );
         assert_eq!(matched.median_minutes, Some(5.0));
 
-        // The v4.64.0 to v4.76.0 incident: deliveries merged to main, the sensor
-        // counted epic merges only, and every release read "0 of N parks merged".
+        // The incident: deliveries merged to main, the sensor counted epic merges
+        // only, and thirteen releases in a row read "0 of N parks merged".
         let temp = tempfile::tempdir().unwrap();
         let root = crate::store::init_cas_dir(temp.path()).unwrap();
         let mut task = cas_types::Task::new("cas-main".into(), "Delivered to main".into());
