@@ -104,10 +104,37 @@ export function fixtureManySessionRows(): ConversationRow[] {
   })));
 }
 
+/**
+ * cas-b01a: the Lanes card four minutes into an install of 4.75.0. cassy runs
+ * on three machines: soundwave is loading it, prowl has one of two supervisors
+ * on it while its hub still runs 4.74.2, and ravage went offline. pulse-card
+ * and accounting each sit on soundwave alone, so their line folds into the
+ * card head, and the update spans projects, so one line leads the cards.
+ */
+const LANE_MACHINES = [
+  { id: 'soundwave', label: 'soundwave', address: 'soundwave.test', connection: 'Connected', connected: true, lastSeen: 'Last seen just now', runtime: '4.75.0', installed: '4.75.0' },
+  { id: 'prowl', label: 'prowl', address: 'prowl.test', connection: 'Connected', connected: true, lastSeen: 'Last seen just now', runtime: '4.74.2', installed: '4.75.0' },
+  { id: 'ravage', label: 'ravage', address: 'ravage.test', connection: "Can't reach · retrying", connected: false, lastSeen: 'Last seen 6m ago', runtime: '4.74.2', installed: '4.74.2' },
+];
+
+export function fixtureLaneRows(now: number): ConversationRow[] {
+  const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+  const base = { freshness: 'Catalog checked just now', connection: 'Live', attention: 0, unread: 0, selected: false, harness: 'claude' as const, machine_online: true, installed_version: '4.75.0', installed_at: at(4) };
+  const on = (machine: string) => ({ machineId: machine, host: machine });
+  return [
+    { ...base, ...on('soundwave'), key: 'soundwave:hawk', session: 'cassy-agile-hawk-33', supervisor: 'agile-hawk-33', projectDir: '/projects/cassy', when: 'now', supervisorState: 'working', unread: 2, workerCount: 5, statusLine: { blocked: 11 }, supervisor_build: { state: 'updating', version: '4.75.0' } },
+    { ...base, ...on('prowl'), key: 'prowl:crow', session: 'cassy-lively-crow-47', supervisor: 'lively-crow-47', projectDir: '/projects/cassy', when: 'now', supervisorState: 'working', workerCount: 3, mcp_version: '4.75.0', mcp_loaded_at: at(2), supervisor_build: { state: 'current', version: '4.75.0' } },
+    { ...base, ...on('prowl'), key: 'prowl:pelican', session: 'cassy-fierce-pelican-9', supervisor: 'fierce-pelican-9', harness: 'codex', projectDir: '/projects/cassy', when: '12m', supervisorState: 'idle', mcp_version: '4.74.2', supervisor_build: { state: 'restart_needed', version: '4.74.2' } },
+    { ...base, ...on('ravage'), key: 'ravage:marten', session: 'cassy-quiet-marten-7', supervisor: 'quiet-marten-7', projectDir: '/projects/cassy', when: '6m', connection: 'Last known', machine_online: false, supervisorState: 'offline', installed_version: '4.74.2' },
+    { ...base, ...on('soundwave'), key: 'soundwave:hound', session: 'pulse-card-watchful-hound-2', supervisor: 'watchful-hound-2', projectDir: '/projects/pulse-card', when: '4m', attention: 1, supervisorState: 'needs-you', workerCount: 2, statusLine: { blocked: 0 }, supervisor_build: { state: 'updating', version: '4.75.0' } },
+    { ...base, ...on('soundwave'), key: 'soundwave:otter', session: 'accounting-calm-otter-12', supervisor: 'calm-otter-12', projectDir: '/projects/accounting', when: '2h', supervisorState: 'idle', standby: true, workerCount: 0, mcp_version: '4.75.0', mcp_loaded_at: at(3), supervisor_build: { state: 'current', version: '4.75.0' } },
+  ];
+}
+
 export function renderConversationFixture(app: HTMLElement, state: string): void {
   const sessions = state === 'conversation-sessions' || state === 'conversation-earlier';
   const supervisor = sessions ? 'calm-puma-34' : FIXTURE_SUPERVISOR;
-  const selected = !['conversations-list', 'conversations-sessions', 'conversations-session-ended', 'conversations-session-end-error', 'conversations-loading', 'conversations-unpaired', 'paired-machines', 'paired-machines-down', 'conversations-machine-down-long', 'conversations-machine-label-overlong'].includes(state);
+  const selected = !['conversations-list', 'conversations-sessions', 'conversations-session-ended', 'conversations-session-end-error', 'conversations-loading', 'conversations-unpaired', 'conversations-lanes', 'paired-machines', 'paired-machines-down', 'conversations-machine-down-long', 'conversations-machine-label-overlong'].includes(state);
   // Catalog loading: nothing is known yet, so no machine, no row, no pairing offer.
   const loading = state === 'conversations-loading';
   // First run: the catalog is loaded and empty, so the welcome offers pairing.
@@ -130,7 +157,12 @@ export function renderConversationFixture(app: HTMLElement, state: string): void
   app.innerHTML = conversationShellMarkup({ selected, supervisor, connectionLabel: state === "conversation" ? "Live" : undefined, projectDir: machine.projectDir, harness: "claude", model: "claude-opus-5-5", effort: "high", host: machine.host, machineId: machine.id, loaded: !loading, paired: !loading && !unpaired, explorerHref: explorerUrl(DEFAULT_EXPLORER_ORIGIN, selected ? "github.com/richards-llc/cassy" : null) });
   // cas-b452: Atlas's pairing was revoked with its conversation open; its rows stay listed, reading Needs pairing.
   const needsPairing = state === 'conversation-needs-pairing';
+  const lanes = state === 'conversations-lanes';
+  const now = Date.now();
+  // The machines as the card reads them, with a pairing that may restart a hub.
+  const laneOptions = lanes ? { now, restartHub: async () => {}, machines: LANE_MACHINES.map((machine) => ({ id: machine.id, label: machine.label, online: machine.connected, runtime: machine.runtime, installed: machine.installed, offlineSince: machine.connected ? undefined : now - 6 * 60_000 })) } : {};
   const listRows = loading || unpaired ? [] : sessions ? fixtureSessionRows() : state === 'conversations-sessions' || state === 'conversations-session-ended' || state === 'conversations-session-end-error' ? fixtureManySessionRows()
+    : lanes ? fixtureLaneRows(now)
     : needsPairing ? fixtureConversationRows(selected).map((row) => row.machineId === 'atlas-linux' ? { ...row, connection: 'Needs pairing', interrupted: true } : row)
     : fixtureConversationRows(selected);
   const conversationList = new ProjectNavigation();
@@ -140,9 +172,9 @@ export function renderConversationFixture(app: HTMLElement, state: string): void
   const endSession = async (ended: ConversationRow): Promise<void> => {
     if (state === 'conversations-session-end-error') throw new Error('End session request failed (500)');
     shownRows = groupConversationRows(shownRows.filter((row) => row.key !== ended.key));
-    conversationList.render(listNode, shownRows, () => {}, endSession);
+    conversationList.render(listNode, shownRows, () => {}, endSession, laneOptions);
   };
-  conversationList.render(listNode, listRows, () => {}, endSession);
+  conversationList.render(listNode, listRows, () => {}, endSession, laneOptions);
   // The End session confirmation, open on the idle session (cas-55a4).
   if (state === 'conversation-sessions') app.querySelectorAll<HTMLButtonElement>('#conversation-list .conversation-end-ask')[1]?.click();
   // cas-f60a: noble-cheetah-84 just ended; the list says so where its row was.
@@ -164,6 +196,7 @@ export function renderConversationFixture(app: HTMLElement, state: string): void
         // cas-c19d: one connected machine whose name is about 691px wide at
         // 390, so the phone footer shows the label itself beside its state.
         ? [{ ...FIXTURE_MACHINES[0]!, label: 'soundwave — a very long personal workstation name with several extra words and anunbrokentailthatneedstowrap' }]
+      : lanes ? LANE_MACHINES
       : needsPairing
         ? orderPairedMachines(FIXTURE_MACHINES.map((machine) => machine.id === 'atlas-linux' ? { ...machine, connection: 'Needs pairing', connected: false } : machine))
         : FIXTURE_MACHINES;
