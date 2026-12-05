@@ -1963,7 +1963,9 @@ impl FactoryApp {
                     ) { continue; }
                     if matches!(ready.ci, "failure" | "unknown") {
                         let prefix = self.supervisor_cli.backend().capabilities().tool_prefix;
-                        let decision = if ready.ci == "unknown" {
+                        let decision = if ready.lookup_throttled() {
+                            "CI lookup throttled for 10 minutes; CI was not read, so it is not known to be missing. Supervisor decision needed: wait for the GitHub backoff to clear and let Cassy read again, or confirm CI on GitHub before merging."
+                        } else if ready.ci == "unknown" {
                             "CI unknown for 10 minutes. Supervisor decision needed: inspect the missing workflow or unavailable CI service and confirm appropriate validation before merging."
                         } else {
                             "CI failed. Supervisor decision needed: rerun CI if infrastructure failed, or request repair if the delivery failed."

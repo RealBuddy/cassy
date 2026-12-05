@@ -5,7 +5,7 @@
 //! event delivery in multi-agent factory sessions.
 
 use chrono::{DateTime, TimeZone, Utc};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -125,6 +125,11 @@ const SUPERVISOR_QUEUE_PROMPT_DELIVERED_MIGRATION: &str = r#"
 ALTER TABLE supervisor_queue ADD COLUMN prompt_delivered_at TEXT;
 "#;
 
+/// cas-33fb: why an outbox row last failed to reach the prompt queue.
+const SUPERVISOR_QUEUE_HOLD_CAUSE_MIGRATION: &str = r#"
+ALTER TABLE supervisor_queue ADD COLUMN hold_cause TEXT;
+"#;
+
 /// Trait for supervisor queue operations
 pub trait SupervisorQueueStore: Send + Sync {
     /// Initialize the store (create tables)
@@ -179,6 +184,14 @@ pub trait SupervisorQueueStore: Send + Sync {
     /// Mark prompt_queue delivery complete for a durable notification (cas-17e4 outbox).
     /// Idempotent: safe to call again after success.
     fn mark_prompt_delivered(&self, notification_id: i64) -> Result<()>;
+
+    /// cas-33fb: record why a pending outbox row could not be admitted to the
+    /// prompt queue. The latest cause stays on the row, so the prompt that
+    /// finally admits it can say what held it.
+    fn record_hold_cause(&self, notification_id: i64, cause: &str) -> Result<()>;
+
+    /// The latest cause recorded by [`Self::record_hold_cause`], if any.
+    fn hold_cause(&self, notification_id: i64) -> Result<Option<String>>;
 
     /// Look up a notification by transition_key (repair / tests).
     fn get_by_transition_key(&self, transition_key: &str)
@@ -390,6 +403,12 @@ impl SupervisorQueueStore for SqliteSupervisorQueueStore {
                 "prompt_delivered_at",
                 SUPERVISOR_QUEUE_PROMPT_DELIVERED_MIGRATION,
             )?;
+            crate::shared_db::ensure_column(
+                &conn,
+                "supervisor_queue",
+                "hold_cause",
+                SUPERVISOR_QUEUE_HOLD_CAUSE_MIGRATION,
+            )?;
             Ok(())
         })
     }
@@ -567,6 +586,32 @@ impl SupervisorQueueStore for SqliteSupervisorQueueStore {
             )?;
             Ok(())
         })
+    }
+
+    fn record_hold_cause(&self, notification_id: i64, cause: &str) -> Result<()> {
+        if self.hold_cause(notification_id)?.as_deref() == Some(cause) {
+            return Ok(());
+        }
+        crate::shared_db::with_write_retry(|| {
+            let conn = crate::shared_db::lock_connection(&self.conn)?;
+            conn.execute(
+                "UPDATE supervisor_queue SET hold_cause = ? WHERE id = ? AND prompt_delivered_at IS NULL",
+                params![cause, notification_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn hold_cause(&self, notification_id: i64) -> Result<Option<String>> {
+        let conn = crate::shared_db::lock_connection(&self.conn)?;
+        Ok(conn
+            .query_row(
+                "SELECT hold_cause FROM supervisor_queue WHERE id = ?",
+                params![notification_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
     }
 
     fn get_by_transition_key(

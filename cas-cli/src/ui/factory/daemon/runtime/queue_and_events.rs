@@ -13655,14 +13655,24 @@ pub(super) fn ci_completed_candidates(
     session_name: &str,
 ) -> Vec<(cas_store::Reminder, super::ci_watch::CiCompleted)> {
     let event = super::ci_watch::EXTERNAL_CI_COMPLETED_EVENT;
-    let reminders = crate::store::open_reminder_store(cas_dir)
-        .ok()
+    let store = crate::store::open_reminder_store(cas_dir).ok();
+    let tasks = crate::store::open_task_store_local(cas_dir).ok();
+    let reminders = store
+        .as_ref()
         .and_then(|store| store.get_event_reminders(event).ok())
         .unwrap_or_default();
     reminders
         .into_iter()
         .filter(|r| {
             reminder_matches_factory_session(r.session_id.as_deref(), r.cross_session, session_name)
+        })
+        // cas-33fb: a delivery's CI watch ends with the delivery it named.
+        .filter(|r| {
+            let replaced = tasks.as_deref().is_some_and(|tasks| crate::factory_delivery_wake::replaced(tasks, r));
+            if replaced && let Some(store) = &store {
+                let _ = store.cancel(r.id, &r.owner_id);
+            }
+            !replaced
         })
         .filter_map(|r| {
             let condition = super::ci_watch::parse_ci_completed(r.trigger_filter.as_ref()?).ok()?;

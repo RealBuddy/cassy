@@ -484,6 +484,14 @@ pub(super) struct Ready {
     pub worker: Option<String>,
 }
 
+impl Ready {
+    /// cas-33fb: an unread CI answer because GitHub or this machine's backoff
+    /// refused the lookup. That is temporary, unlike a missing workflow.
+    pub(super) fn lookup_throttled(&self) -> bool {
+        self.ci == "unknown" && crate::gh_budget::names_rate_limit(&self.ci_source)
+    }
+}
+
 pub(super) fn ready_prompt(
     ready: &Ready, data: &DirectorData, supervisor: &str, cli: cas_mux::SupervisorCli,
 ) -> Option<crate::ui::factory::director::Prompt> {

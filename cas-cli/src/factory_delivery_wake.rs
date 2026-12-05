@@ -346,6 +346,20 @@ pub(crate) fn advance_task(root: &Path, task: &Task, actor: &str, previous: Opti
     Ok(())
 }
 
+/// cas-33fb: a delivery watch whose commit its task has since replaced (a
+/// conflict re-park or request-changes reopen). Explicit reminders carry no
+/// `delivery_wake` flag and keep SHA-only meaning; an unreadable task keeps
+/// the watch, so only a retired anchor of the same task drops it.
+pub(crate) fn replaced(tasks: &dyn cas_store::TaskStore, row: &cas_store::Reminder) -> bool {
+    let (Some(task), Some(filter)) = (row.task_id.as_deref(), row.trigger_filter.as_ref()) else { return false };
+    let Some(sha) = filter.get("sha").or_else(|| filter.get("commit")).and_then(Value::as_str) else { return false };
+    if filter["delivery_wake"] != true { return false }
+    let Ok(task) = tasks.get(task) else { return false };
+    let deliverables = &task.deliverables;
+    deliverables.factory_branch_anchor.as_deref().is_none_or(|anchor| !anchor.eq_ignore_ascii_case(sha))
+        && deliverables.historical_factory_branch_anchors.iter().any(|old| old.eq_ignore_ascii_case(sha))
+}
+
 pub(crate) fn arm_task_id(root: &Path, task: &str, actor: &str) {
     let result = (|| -> Result<()> {
         let task = crate::store::open_task_store_local(root)?.get(task)?;

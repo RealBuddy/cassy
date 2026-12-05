@@ -1259,6 +1259,31 @@ fn cas_9efb_missing_ci_has_one_bounded_unknown_decision() {
     assert!(no_code.relay().is_empty(), "declared no-code work has no missing-CI decision");
 }
 
+/// cas-33fb: a CI lookup GitHub's rate limit or this machine's backoff refused
+/// reads as unknown CI. It must stay distinguishable from CI that is missing.
+#[test]
+fn cas_33fb_throttled_ci_lookup_is_distinct_from_missing_ci() {
+    let f = Fixture::new();
+    crate::test_paths::warm_stub(
+        &f.app.cas_dir.join("gh-fixture"),
+        "#!/bin/sh\nif [ \"$1 $2\" = 'repo view' ]; then printf '%s\\n' '{\"nameWithOwner\":\"acme/cas\"}'; elif [ -e .cas/throttled ]; then echo 'GitHub rate-limit backoff: not sent; Cassy retries GitHub in 90s' >&2; exit 75; else cat .cas/ci.json; fi\n",
+    );
+    let read = || merge_alert::read_delivery(
+        &std::sync::Arc::new(merge_alert::Probes::default()),
+        &f.event, &f.app.director_data, f.repo.path(), Utc::now(), "test-supervisor",
+    ).0.expect("unknown CI is still a delivery read");
+    let throttle = f.app.cas_dir.join("throttled");
+    std::fs::write(&throttle, "").unwrap();
+    let throttled = read();
+    assert_eq!(throttled.ci, "unknown");
+    assert!(throttled.lookup_throttled());
+    std::fs::remove_file(&throttle).unwrap();
+    std::fs::write(f.app.cas_dir.join("ci.json"), "{\"check_runs\":[]}").unwrap();
+    let missing = read();
+    assert_eq!(missing.ci, "unknown");
+    assert!(!missing.lookup_throttled());
+}
+
 /// cas-2421 (GH #2051): replay of gabber-studio tip 498b2dae at its alert
 /// time. Every test job had been skipped beside a green Vercel preview, so CI
 /// was unknown. The decision must name the query it read and what it saw.

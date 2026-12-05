@@ -1358,6 +1358,7 @@ fn emit_task_lifecycle_transition_in_project(
     // cas-ecff: with an owning supervisor, prompt delivery store is required.
     // Missing/failed open must leave durable pending (no stamp) and surface repair.
     let Some(pq) = prompt_queue else {
+        record_outbox_hold(supervisor_queue, notification_id, "prompt_queue unavailable");
         return Err(format!(
             "prompt_queue unavailable after durable enqueue \
              (notification_id={notification_id}, transition_key={key}); \
@@ -1729,6 +1730,19 @@ pub fn emit_qa_dispatch_handoff(
         .map_err(|error| format!("qa-dispatch handoff enqueue failed: {error}"))
 }
 
+/// cas-33fb: the stage a notice waits in while its durable row is not yet a
+/// prompt, as it appears beside the recorded cause on the admitted prompt.
+const OUTBOX_HOLD_STAGE: &str = "outbox_before_prompt_admission";
+
+/// Keep why a pending outbox row could not be admitted, as one bounded line.
+fn record_outbox_hold(supervisor_queue: &dyn SupervisorQueueStore, notification_id: i64, cause: &str) {
+    let line = cause.split_whitespace().collect::<Vec<_>>().join(" ");
+    let bounded: String = line.chars().take(200).collect();
+    if let Err(error) = supervisor_queue.record_hold_cause(notification_id, &bounded) {
+        tracing::warn!(notification_id, %error, "outbox hold cause not recorded");
+    }
+}
+
 /// Idempotent prompt handoff + stamp for one durable notification (cas-ecff).
 ///
 /// Uses `lifecycle-outbox:{notification_id}` as prompt_queue dedupe_key so a
@@ -1768,7 +1782,11 @@ fn deliver_prompt_for_notification(
         occurrence_id,
         branch_tip,
     );
-    let summary = format!("{}: {} ({})", kind.as_event_type(), task_id, occurrence_id);
+    let mut summary = format!("{}: {} ({})", kind.as_event_type(), task_id, occurrence_id);
+    // cas-33fb: a row that waited in the outbox says where and why.
+    if let Some(cause) = supervisor_queue.hold_cause(notification_id).ok().flatten() {
+        summary.push_str(&format!(" [waiting_stage={OUTBOX_HOLD_STAGE} cause={cause}]"));
+    }
     let source = if quiet_blocked_wait {
         body = format!("{}\n{body}", crate::supervisor_message_wakes::QUIET);
         format!("{LIFECYCLE_SOURCE_PREFIX}{notification_id}")
@@ -2076,6 +2094,7 @@ fn drain_lifecycle_outbox_inner(
                     .push(format!("id={}: unexpected {result:?} during drain", n.id));
             }
             Err(e) => {
+                record_outbox_hold(supervisor_queue, n.id, &e);
                 report.failed += 1;
                 report.errors.push(format!("id={}: {e}", n.id));
             }
@@ -2759,6 +2778,8 @@ mod tests {
             row.prompt_delivered_at.is_none(),
             "must NOT stamp success when prompt path missing"
         );
+        // cas-33fb: the hold's cause is on the row, not only in the error.
+        let cause = sq.hold_cause(row.id).unwrap().expect("hold cause recorded");
 
         // Drain with real prompt store repairs exactly once.
         let pq = SqlitePromptQueueStore::open(temp.path()).unwrap();
@@ -2766,6 +2787,9 @@ mod tests {
         let report = drain_lifecycle_outbox(&sq, &pq, 10).unwrap();
         assert_eq!(report.recovered, 1);
         assert_eq!(report.failed, 0);
+        // The prompt that finally admits the row names the stage and cause.
+        let summary = pq.peek_all(10).unwrap()[0].summary.clone().unwrap();
+        assert!(summary.contains(OUTBOX_HOLD_STAGE) && summary.contains(&cause), "{summary}");
         assert!(
             sq.get_by_transition_key(key)
                 .unwrap()
