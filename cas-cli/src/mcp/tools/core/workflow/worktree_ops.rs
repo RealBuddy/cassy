@@ -1014,6 +1014,36 @@ pub(crate) fn check_runs_still_running(runs: &[serde_json::Value]) -> bool {
         && latest.into_iter().any(check_run_unfinished)
 }
 
+pub(crate) fn check_suite_passed(runs: &[serde_json::Value]) -> bool {
+    let (latest, superseded) = select_latest_check_runs(runs);
+    !superseded
+        && !latest.is_empty()
+        && latest.iter().all(|run| {
+            matches!(run.get("conclusion").and_then(serde_json::Value::as_str), Some("success" | "neutral" | "skipped"))
+        })
+}
+
+fn displaced_check_run(run: &serde_json::Value, runs: &[serde_json::Value]) -> bool {
+    let suite = |run: &serde_json::Value| run.pointer("/check_suite/id").and_then(serde_json::Value::as_u64);
+    let at = |run: &serde_json::Value, field: &str| {
+        run.get(field).and_then(serde_json::Value::as_str)
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+    };
+    let (Some(own), Some(cancelled_at)) = (suite(run), at(run, "completed_at")) else { return false };
+    let cancelled = |other: &serde_json::Value| {
+        other.get("conclusion").and_then(serde_json::Value::as_str) == Some("cancelled")
+    };
+    if runs.iter().filter(|other| suite(*other) == Some(own) && cancelled(*other)).count() != 1 {
+        return false;
+    }
+    runs.iter().any(|later| {
+        suite(later) == Some(own)
+            && later.get("conclusion").and_then(serde_json::Value::as_str) == Some("success")
+            && later.get("name").and_then(serde_json::Value::as_str).is_some_and(|name| is_test_check_run(later, name))
+            && at(later, "started_at").is_some_and(|started| started > cancelled_at)
+    })
+}
+
 /// The verdict-bearing run of each check: the newest completed non-cancelled
 /// run per name, falling back to its newest unfinished run. A queued duplicate
 /// at the same SHA cannot erase a completed verdict. Unnamed runs pass through.
@@ -1043,9 +1073,10 @@ fn select_latest_check_runs(runs: &[serde_json::Value]) -> (Vec<&serde_json::Val
         let same = runs
             .iter()
             .filter(|other| other.get("name").and_then(serde_json::Value::as_str) == Some(name));
-        match same.filter(|run| !cancelled(run))
+        match same.clone().filter(|run| !cancelled(run))
             .max_by_key(|run| (!check_run_unfinished(run), id(run))) {
             Some(run) => latest.push(run),
+            None if same.clone().all(|run| displaced_check_run(run, runs)) => {}
             None => superseded = true,
         }
     }
@@ -6456,6 +6487,36 @@ mod tests {
             ));
             env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
             assert_eq!(super::retry_ci_status(None, &tip, "main", repo.path(), &code_sha), expected, "tip CI: {tip_response}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn displaced_heavy_slot_job_does_not_cancel_a_green_lane_cas_7dd2d() {
+        use crate::factory_ci_retry::CiStatus;
+        let mut env = crate::test_support::TestEnvGuard::new();
+        let incident: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/ci_displaced_job/run-47460159236-check-runs.json"
+        )).unwrap();
+        let mut fan_in_cancelled = incident.clone();
+        for check in fan_in_cancelled["check_runs"].as_array_mut().unwrap() {
+            match check["name"].as_str().unwrap() {
+                "Full lane / Fast Validation — suite archive build (heavy slot)" => check["conclusion"] = "skipped".into(),
+                "Full lane / Fast Validation" => check["conclusion"] = "cancelled".into(),
+                _ => {}
+            }
+        }
+        for (checks, expected) in [
+            (incident, CiStatus::Green),
+            (fan_in_cancelled, CiStatus::Cancelled {
+                repo: "acme/cas".into(), runs: vec!["47460159236".into()], checks: vec![145498159701],
+            }),
+        ] {
+            let (repo, code_sha, _tip) = delivery_ci_fixture_with(true, &checks.to_string(), "");
+            env.set(crate::github_issue_attach::GH_BIN_ENV, repo.path().join("gh-fixture"));
+            let state = super::lookup_branch_ci(&code_sha, "main", repo.path()).state;
+            assert_eq!(admit_branch_ci(&state).is_ok(), expected == CiStatus::Green, "{state:?}");
+            assert_eq!(super::retry_ci_status(None, &code_sha, "main", repo.path(), &code_sha), expected);
         }
     }
 

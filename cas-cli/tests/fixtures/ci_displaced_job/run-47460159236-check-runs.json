@@ -1,0 +1,304 @@
+{
+  "check_runs": [
+    {
+      "id": 145483437925,
+      "name": "Full lane / Classify CI diff",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T01:17:13Z",
+      "completed_at": "2026-12-05T01:17:50Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145483437925",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145483439604,
+      "name": "Full lane / Panic Isolation — release profile (named subset, not the suite)",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:15:45Z",
+      "completed_at": "2026-12-05T01:15:44Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145483439604",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145483439791,
+      "name": "Full lane / Panic Isolation — release-fast profile (named subset, not the suite)",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:15:45Z",
+      "completed_at": "2026-12-05T01:15:44Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145483439791",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145483439862,
+      "name": "Full lane / Build Benchmark & Timings (measurement only, no test suite)",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:15:45Z",
+      "completed_at": "2026-12-05T01:15:44Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145483439862",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484226321,
+      "name": "Full lane / Fast Validation — suite archive build",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T01:23:14Z",
+      "completed_at": "2026-12-05T01:35:02Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484226321",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484226435,
+      "name": "Full lane / Fast Validation — CI tiers, Commander web and Slack bridge",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T01:24:22Z",
+      "completed_at": "2026-12-05T01:27:19Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484226435",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484226516,
+      "name": "Full lane / Scoped Validation (fast)",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T01:24:05Z",
+      "completed_at": "2026-12-05T01:24:56Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484226516",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484227243,
+      "name": "Full lane / Fast Validation — suite archive build (heavy slot)",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "started_at": "2026-12-05T01:17:51Z",
+      "completed_at": "2026-12-05T01:18:35Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484227243",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484228180,
+      "name": "Full lane / Test Compile Guard (compile-only, executes nothing)",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:17:51Z",
+      "completed_at": "2026-12-05T01:17:51Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484228180",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484228247,
+      "name": "Full lane / Fail fast — journeys",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:17:51Z",
+      "completed_at": "2026-12-05T01:17:51Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484228247",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484228874,
+      "name": "Full lane / Fast Validation — Commander journeys ${{ matrix.shard }}/2",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:17:51Z",
+      "completed_at": "2026-12-05T01:17:51Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484228874",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484228904,
+      "name": "Full lane / Fast Validation — preflight (no test suite)",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:17:51Z",
+      "completed_at": "2026-12-05T01:17:51Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484228904",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484228907,
+      "name": "Full lane / Docs Lint",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:17:51Z",
+      "completed_at": "2026-12-05T01:17:51Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484228907",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484228943,
+      "name": "Full lane / Scoped Validation (factory/PR)",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:17:51Z",
+      "completed_at": "2026-12-05T01:17:51Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484228943",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145484229357,
+      "name": "Full lane / Fail fast — test compile",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:17:51Z",
+      "completed_at": "2026-12-05T01:17:51Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145484229357",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145487698918,
+      "name": "Full lane / Fail fast — light",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:27:19Z",
+      "completed_at": "2026-12-05T01:27:19Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145487698918",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145490415900,
+      "name": "Full lane / Fast Validation — suite shard 4/6",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T01:35:16Z",
+      "completed_at": "2026-12-05T01:39:53Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145490415900",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145490415927,
+      "name": "Full lane / Fast Validation — suite shard 1/6",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T01:45:28Z",
+      "completed_at": "2026-12-05T01:49:38Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145490415927",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145490415932,
+      "name": "Full lane / Fast Validation — suite shard 3/6",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T01:42:19Z",
+      "completed_at": "2026-12-05T01:45:52Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145490415932",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145490415973,
+      "name": "Full lane / Fast Validation — suite shard 6/6",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T01:47:12Z",
+      "completed_at": "2026-12-05T01:50:57Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145490415973",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145490416011,
+      "name": "Full lane / Fast Validation — suite shard 2/6",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T01:53:13Z",
+      "completed_at": "2026-12-05T01:57:32Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145490416011",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145490416065,
+      "name": "Full lane / Fast Validation — suite shard 5/6",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T01:53:49Z",
+      "completed_at": "2026-12-05T01:57:40Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145490416065",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145490418825,
+      "name": "Full lane / Fail fast — suite-build",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:35:03Z",
+      "completed_at": "2026-12-05T01:35:02Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145490418825",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145498159701,
+      "name": "Full lane / Fast Validation",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-05T02:06:17Z",
+      "completed_at": "2026-12-05T02:06:46Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145498159701",
+      "check_suite": {
+        "id": 128339858932
+      }
+    },
+    {
+      "id": 145498160606,
+      "name": "Full lane / Fail fast — suite-shards",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-05T01:57:40Z",
+      "completed_at": "2026-12-05T01:57:40Z",
+      "html_url": "https://github.com/Richards-LLC/cassy/actions/runs/47460159236/job/145498160606",
+      "check_suite": {
+        "id": 128339858932
+      }
+    }
+  ]
+}
