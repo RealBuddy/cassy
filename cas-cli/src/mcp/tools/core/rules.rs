@@ -208,8 +208,6 @@ impl CasCore {
         stakeholder: Option<&str>,
         words: &str,
     ) -> Result<RuleApprovalReceipt, McpError> {
-        let failure =
-            |err: cas_store::StoreError| Self::error(ErrorCode::INTERNAL_ERROR, err.to_string());
         let invalid = || {
             Self::error(
                 ErrorCode::INVALID_PARAMS,
@@ -217,9 +215,9 @@ impl CasCore {
             )
         };
         let row = crate::store::open_prompt_queue_store(&self.cas_root)
-            .map_err(failure)?
+            .map_err(|err| Self::error(ErrorCode::INTERNAL_ERROR, err.to_string()))?
             .queued_prompt(notification_id)
-            .map_err(failure)?
+            .map_err(|err| Self::error(ErrorCode::INTERNAL_ERROR, err.to_string()))?
             .ok_or_else(invalid)?;
         let operator = row
             .operator
