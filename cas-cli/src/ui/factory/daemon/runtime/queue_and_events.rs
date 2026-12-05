@@ -4952,7 +4952,7 @@ impl FactoryDaemon {
         });
         // cas-5f88: launches whose requesting MCP exited; off the writer.
         let (launch_dir, launch_session) = (self.app.cas_dir().to_path_buf(), self.session_name.clone());
-        self.relay_jobs.submit_blocking_write(&mut self.queue_jobs, "verifier-launch-retry", move || {
+        self.relay_jobs.submit_verifier_launch_retry(&mut self.queue_jobs, move || {
             let _budget = cas_store::wait_budget::bound_waits_for(
                 crate::mcp::tools::core::workflow::premerge_verification::VERIFIER_FACTORY_STORE_BUDGET,
             );

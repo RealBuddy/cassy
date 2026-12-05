@@ -4524,7 +4524,9 @@ pub(crate) fn execute_sync_with_summaries(
     cli: &Cli,
     cas_root: &Path,
 ) -> anyhow::Result<Vec<SyncSummary>> {
-    execute_sync_with_output(args, cli, cas_root, false)
+    crate::cloud::with_sync_project_aliases(cas_root, || {
+        execute_sync_with_output(args, cli, cas_root, false)
+    })
 }
 
 fn execute_sync_with_output(

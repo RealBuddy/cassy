@@ -1446,9 +1446,23 @@ async fn reexec_flush_refusal_names_writes_stuck_behind_the_store_writer_gh2227(
     };
     let mut read = super::super::factory_jobs::delivery_read_spec(1);
     read.lane = Lane::External;
-    jobs.submit_external(read.clone(), gated(&released));
+    let (started, running) = std::sync::mpsc::channel();
+    let hold_delivery = gated(&released);
+    jobs.submit_external(read.clone(), move || {
+        started.send(()).unwrap();
+        hold_delivery()
+    });
+    running.recv_timeout(Duration::from_secs(5)).unwrap();
     read.generation = 2;
     jobs.submit_external(read, || Box::new(()));
+    let (retried, retry) = std::sync::mpsc::channel();
+    let mut relays = super::super::relay_jobs::RelayJobs::default();
+    assert!(relays.submit_verifier_launch_retry(&mut jobs, move || {
+        retried.send(()).unwrap();
+        super::super::relay_jobs::RelayOutput::ProbeWritten
+    }));
+    jobs.flush_for_reexec(&cas_dir, Duration::from_secs(5)).await.unwrap();
+    retry.try_recv().unwrap();
     let probe = super::super::factory_jobs::worker_health_spec;
     jobs.submit_external(probe("slow-worker", "cas-1", 1), gated(&released));
     jobs.submit_external(probe("next-worker", "cas-2", 1), || Box::new(()));

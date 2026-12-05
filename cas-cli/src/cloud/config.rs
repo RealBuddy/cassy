@@ -27,6 +27,29 @@ use std::fmt;
 /// project with no registered aliases must not re-read config.toml per row.
 static CACHED_PROJECT_ALIAS_CLASS: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
+struct SyncProjectAliases {
+    root: PathBuf,
+    cached: Option<Vec<String>>,
+}
+
+thread_local! {
+    static SYNC_PROJECT_ALIASES: std::cell::RefCell<Option<SyncProjectAliases>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn with_sync_project_aliases<T>(cas_root: &Path, sync: impl FnOnce() -> T) -> T {
+    struct Restore(Option<SyncProjectAliases>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SYNC_PROJECT_ALIASES.with(|scope| scope.replace(self.0.take()));
+        }
+    }
+
+    let _restore = Restore(SYNC_PROJECT_ALIASES.with(|scope| {
+        scope.replace(Some(SyncProjectAliases { root: cas_root.to_path_buf(), cached: None }))
+    }));
+    sync()
+}
+
 /// Get the canonical project ID for the current Cassy project.
 ///
 /// See [`resolve_canonical_id`] for the full read chain: explicit
@@ -470,6 +493,13 @@ pub fn set_project_aliases_in_config_toml(
 /// same way [`get_project_canonical_id`] is, because `project_ids_match` runs
 /// once per pulled row.
 fn cached_project_alias_class() -> Vec<String> {
+    if let Some(class) = SYNC_PROJECT_ALIASES.with(|scope| {
+        let mut scope = scope.borrow_mut();
+        let SyncProjectAliases { root, cached } = scope.as_mut()?;
+        Some(cached.get_or_insert_with(|| project_alias_class(root)).clone())
+    }) {
+        return class;
+    }
     let mut cached = CACHED_PROJECT_ALIAS_CLASS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -481,22 +511,32 @@ fn cached_project_alias_class() -> Vec<String> {
         // than caching an empty class for the process lifetime.
         return Vec::new();
     };
+    let class = project_alias_class(&cas_root);
+    *cached = Some(class.clone());
+    class
+}
+
+fn project_alias_class(cas_root: &Path) -> Vec<String> {
     let mut class = Vec::new();
-    if let Some(id) = resolve_canonical_id(&cas_root) {
+    if let Some(id) = resolve_canonical_id(cas_root) {
         class.push(id);
     }
-    for alias in project_aliases_from_config_toml(&cas_root) {
+    for alias in project_aliases_from_config_toml(cas_root) {
         if !class.contains(&alias) {
             class.push(alias);
         }
     }
-    *cached = Some(class.clone());
     class
 }
 
 /// Drop the cached alias class so the next ownership check re-reads
 /// `[project] aliases` from disk. Called after a pull refreshes the record.
 pub fn invalidate_cached_project_alias_class() {
+    SYNC_PROJECT_ALIASES.with(|scope| {
+        if let Some(SyncProjectAliases { cached, .. }) = scope.borrow_mut().as_mut() {
+            *cached = None;
+        }
+    });
     let mut cached = CACHED_PROJECT_ALIAS_CLASS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -3462,6 +3502,25 @@ mod tests {
                 "alias {alias} must match the explicit remote pin",
             );
         }
+    }
+
+    #[test]
+    fn project_refresh_matches_aliases_from_each_store() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        for (root, aliases) in [(first.path(), "[\"first-legacy\"]"), (second.path(), "[]")] {
+            std::fs::write(root.join("config.toml"), format!(
+                "[project]\ncanonical_id = \"canonical-project\"\naliases = {aliases}\n"
+            )).unwrap();
+        }
+        with_sync_project_aliases(first.path(), || {
+            assert!(project_ids_match("first-legacy", "canonical-project"));
+        });
+        with_sync_project_aliases(second.path(), || {
+            assert!(!project_ids_match("first-legacy", "canonical-project"));
+            set_project_aliases_in_config_toml(second.path(), &["second-legacy".into()]).unwrap();
+            assert!(project_ids_match("second-legacy", "canonical-project"));
+        });
     }
 
     #[test]
