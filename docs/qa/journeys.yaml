@@ -3443,6 +3443,7 @@ owner_groups:
     globs:
     - hub-web/e2e/journeys/receipt-directory.mjs
     - hub-web/src/cloud-brand.ts
+    - hub-web/src/html.ts
     - hub-web/src/render-model.ts
     - hub-web/src/usage.ts
 invariants:
