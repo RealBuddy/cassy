@@ -208,7 +208,7 @@ pub(crate) fn review_content(core: &CasCore, req: &VerificationAddRequest) -> Re
 fn is_production_source(file: &str) -> bool {
     let test_word = |part: &str| part
         .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| matches!(word, "test" | "tests" | "spec" | "fixture" | "fixtures"));
+        .any(|word| matches!(word, "test" | "tests" | "spec" | "fixture" | "fixtures" | "mock" | "mocks" | "fake" | "fakes" | "double" | "doubles"));
     let path = file.trim().to_ascii_lowercase();
     let mut parts = path.rsplit('/');
     let Some((stem, ext)) = parts.next().and_then(|name| name.rsplit_once('.')) else {
@@ -1976,7 +1976,7 @@ mod lifecycle_friction_tests {
         assert!(files("cas-cli/src/mcp/latest.rs", "missing_validation"));
         assert!(files("hub-web/src/view.ts", "Missing-Edge-Case"));
         for file in ["docs/guide.md", "cas-cli/tests/view.rs", "cas-cli/src/qa_batch/production_tests.rs",
-            "scripts/test-policy.py", "hub-web/e2e/flow.journey.ts", "cas-cli/src/hooks/handlers/handlers_tests/basic.rs", "web/src/__tests__/view.ts", "[REDACTED_PATH]", ".github/workflows/ci.yml"] {
+            "scripts/test-policy.py", "hub-web/e2e/flow.journey.ts", "cas-cli/src/hooks/handlers/handlers_tests/basic.rs", "web/src/__tests__/view.ts", "cas-cli/src/hub/server/hub_double_schema.rs", "cas-cli/src/store/mock/task_store.rs", "[REDACTED_PATH]", ".github/workflows/ci.yml"] {
             assert!(!files(file, "correctness"), "{file}");
         }
         assert!(!files("src/view.rs", "readability"));
