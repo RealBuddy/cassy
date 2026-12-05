@@ -1,8 +1,7 @@
 import cassyMark from "../public/favicon.svg?raw";
+import { escapeHtml } from "./html";
 
-export function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
-}
+export { escapeHtml };
 
 export function projectName(path: string | undefined): string {
   return projectTitle(path) || "Project unavailable";

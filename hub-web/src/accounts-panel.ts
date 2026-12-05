@@ -4,7 +4,8 @@ import "./accounts-panel.css";
 import { escapeHtml } from "./cloud-brand";
 import { accountLoginCommand } from "./launch-session";
 import { menuButton, menuButtonAttributes, menuList, watchMenu } from "./menu";
-import { accountTime, type AccountChange, type AccountOperation, type AccountRow, type AccountsCatalog, type GatewayInventory } from "./accounts-model";
+import { accountTime, type AccountChange, type AccountOperation, type AccountRow, type AccountsCatalog, type GatewayInventory, type HubAccount } from "./accounts-model";
+import { html, trustedHtml, type SafeHtml } from "./html";
 import { FACTORY_MANAGE_SCOPE, scopeGrantCommand } from "./pairing-scopes";
 import { HARNESS_NAME, providerAvatarMarkup } from "./provider-mark";
 import type { Scope } from "./types";
@@ -58,24 +59,28 @@ const HUB_STATE: Record<string, [string, string]> = { active: ["Active", "active
  * the hub's account list are independent: a machine with only the dashboard
  * keys says routing is off and still lists the hub's accounts read-only.
  */
-export function gatewaySection(machine: AccountsMachine, gateway: GatewayInventory | undefined): string {
-  if (!gateway || !["off", "ready", "unavailable"].includes(gateway.status) || !Array.isArray(gateway.accounts)) return "";
-  const name = escapeHtml(machine.label);
+export function gatewaySection(machine: AccountsMachine, gateway: GatewayInventory | undefined): SafeHtml {
+  if (!gateway || !["off", "ready", "unavailable"].includes(gateway.status) || !Array.isArray(gateway.accounts)) return html``;
+  const name = machine.label;
   const off = gateway.status === "off";
-  if (off && gateway.inventory === "off") return `<section class="accounts-gateway" data-testid="accounts-gateway" data-gateway-status="off" aria-label="Home gateway on ${name}"><div class="accounts-group-head"><h4 class="accounts-provider">Home gateway · Off</h4></div><p class="accounts-quiet">Gateway routing is off on ${name}. Workers run direct.</p></section>`;
+  if (off && gateway.inventory === "off") return html`<section class="accounts-gateway" data-testid="accounts-gateway" data-gateway-status="off" aria-label="Home gateway on ${name}"><div class="accounts-group-head"><h4 class="accounts-provider">Home gateway · Off</h4></div><p class="accounts-quiet">Gateway routing is off on ${name}. Workers run direct.</p></section>`;
   const ready = gateway.status === "ready";
   const where = gateway.host === "loopback" ? "on this machine" : gateway.host === "tailnet" ? "on the tailnet" : "";
-  const reason = gateway.reason ? `<p class="accounts-flag" data-testid="gateway-reason">${escapeHtml(gateway.reason)}. Gateway-routed workers start direct until the hub is ready.</p>` : "";
-  const team = gateway.team_accounts ? `<p class="accounts-quiet" data-testid="gateway-team">${gateway.team_accounts} Team account${gateway.team_accounts === 1 ? " is" : "s are"} on the hub and not listed; Cassy doesn't use Team.</p>` : "";
-  const rows = gateway.inventory === "off" ? `<p class="accounts-quiet">Hub accounts aren't listed: set <code>factory.gateway.dashboard</code> and <code>factory.gateway.dashboard_key_file</code> on ${name}.</p>`
-    : gateway.inventory === "unavailable" ? `<p class="accounts-flag" role="status">Couldn't read the hub's accounts${gateway.inventory_reason ? `: ${escapeHtml(gateway.inventory_reason)}` : ""}.</p>`
-    : gateway.accounts.length ? `<div class="accounts-cols" aria-hidden="true"><span>Hub account</span><span>State</span><span>Requests${gateway.accounts[0]?.recent_minutes ? ` · last ${gateway.accounts[0].recent_minutes >= 120 ? `${Math.round(gateway.accounts[0].recent_minutes / 60)} h` : `${gateway.accounts[0].recent_minutes} min`}` : ""}</span></div><ul class="accounts-ledger">${gateway.accounts.map(account => {
-      const [label, tone] = HUB_STATE[account.state] ?? ["State unknown", "open"];
-      const provider = HARNESS_NAME[account.provider as keyof typeof HARNESS_NAME] ?? account.provider;
-      return `<li class="accounts-row accounts-hub-row" data-testid="gateway-row" data-hub-state="${escapeHtml(account.state)}"><div class="accounts-who">${providerAvatarMarkup({ harness: account.provider, fallback: account.provider.slice(0, 2).toUpperCase(), size: "row" })}<div class="accounts-name"><strong title="${escapeHtml(account.label)}">${escapeHtml(account.label)}</strong><span class="accounts-sub">${escapeHtml(provider)}</span></div></div><div class="accounts-cell"><span class="status-chip status-chip--${tone}">${label}</span></div><div class="accounts-cell accounts-num"><span>${account.recent_requests} request${account.recent_requests === 1 ? "" : "s"}</span>${account.recent_failed ? `<span class="accounts-flag"> · ${account.recent_failed} failed</span>` : ""}</div></li>`;
-    }).join("")}</ul><p class="accounts-quiet" data-testid="gateway-attribution">Which hub account served each worker is shown in the hub's own dashboard.</p>` : `<p class="accounts-quiet">No accounts on the hub.</p>`;
-  const routing = off ? `<p class="accounts-quiet" data-testid="gateway-routing-off">Gateway routing is off on ${name}; its workers run direct. The hub's accounts are listed read-only.</p>` : "";
-  return `<section class="accounts-gateway" data-testid="accounts-gateway" data-gateway-status="${gateway.status}" aria-label="Home gateway on ${name}"><div class="accounts-group-head"><h4 class="accounts-provider" title="${escapeHtml(off ? "read-only hub inventory" : `${where ? `${where} · ` : ""}gateway-routed workers draw on these; the hub picks per request`)}">Home gateway · ${off ? "Routing off" : ready ? "Ready" : "Not ready"}</h4></div>${routing}${reason}${rows}${team}</section>`;
+  const reason = gateway.reason ? html`<p class="accounts-flag" data-testid="gateway-reason">${gateway.reason}. Gateway-routed workers start direct until the hub is ready.</p>` : "";
+  const team = gateway.team_accounts ? html`<p class="accounts-quiet" data-testid="gateway-team">${gateway.team_accounts} Team account${gateway.team_accounts === 1 ? " is" : "s are"} on the hub and not listed; Cassy doesn't use Team.</p>` : "";
+  const minutes = gateway.accounts[0]?.recent_minutes;
+  const recent = minutes ? ` · last ${minutes >= 120 ? `${Math.round(minutes / 60)} h` : `${minutes} min`}` : "";
+  const hubRow = (account: HubAccount) => {
+    const [label, tone] = HUB_STATE[account.state] ?? ["State unknown", "open"];
+    const provider = HARNESS_NAME[account.provider as keyof typeof HARNESS_NAME] ?? account.provider;
+    return html`<li class="accounts-row accounts-hub-row" data-testid="gateway-row" data-hub-state="${account.state}"><div class="accounts-who">${trustedHtml(providerAvatarMarkup({ harness: account.provider, fallback: account.provider.slice(0, 2).toUpperCase(), size: "row" }))}<div class="accounts-name"><strong title="${account.label}">${account.label}</strong><span class="accounts-sub">${provider}</span></div></div><div class="accounts-cell"><span class="status-chip status-chip--${tone}">${label}</span></div><div class="accounts-cell accounts-num"><span>${account.recent_requests} request${account.recent_requests === 1 ? "" : "s"}</span>${account.recent_failed ? html`<span class="accounts-flag"> · ${account.recent_failed} failed</span>` : ""}</div></li>`;
+  };
+  const rows = gateway.inventory === "off" ? html`<p class="accounts-quiet">Hub accounts aren't listed: set <code>factory.gateway.dashboard</code> and <code>factory.gateway.dashboard_key_file</code> on ${name}.</p>`
+    : gateway.inventory === "unavailable" ? html`<p class="accounts-flag" role="status">Couldn't read the hub's accounts${gateway.inventory_reason ? `: ${gateway.inventory_reason}` : ""}.</p>`
+    : gateway.accounts.length ? html`<div class="accounts-cols" aria-hidden="true"><span>Hub account</span><span>State</span><span>Requests${recent}</span></div><ul class="accounts-ledger">${gateway.accounts.map(hubRow)}</ul><p class="accounts-quiet" data-testid="gateway-attribution">Which hub account served each worker is shown in the hub's own dashboard.</p>` : html`<p class="accounts-quiet">No accounts on the hub.</p>`;
+  const routing = off ? html`<p class="accounts-quiet" data-testid="gateway-routing-off">Gateway routing is off on ${name}; its workers run direct. The hub's accounts are listed read-only.</p>` : "";
+  const title = off ? "read-only hub inventory" : `${where ? `${where} · ` : ""}gateway-routed workers draw on these; the hub picks per request`;
+  return html`<section class="accounts-gateway" data-testid="accounts-gateway" data-gateway-status="${gateway.status}" aria-label="Home gateway on ${name}"><div class="accounts-group-head"><h4 class="accounts-provider" title="${title}">Home gateway · ${off ? "Routing off" : ready ? "Ready" : "Not ready"}</h4></div>${routing}${reason}${rows}${team}</section>`;
 }
 
 /** Body-mounted modal: shell redraws do not destroy edits or confirmations. */
