@@ -4866,7 +4866,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
   if (keepHeaderMenu && phoneLayout() && !contextSheetOpen()) {
     document.getElementById("conversation-more")?.click();
     const restored = focusedControl ? document.getElementById(focusedControl) : null;
-    if (restored?.closest("#conversation-more-menu")) restored.focus({ preventScroll: true });
+    if (restored?.closest("#conversation-more, #conversation-more-menu")) restored.focus({ preventScroll: true });
   }
   slashCommands?.palette.reconcile();
   if (attentionFocus?.isConnected && document.activeElement === document.body) attentionFocus.focus({ preventScroll: true });
@@ -6215,11 +6215,16 @@ function bindEvents(): void {
   };
   const showWorkToggle = document.querySelector<HTMLButtonElement>("#conversation-show-work");
   if (showWorkToggle) showWorkToggle.onclick = toggleShowWork;
-  if (moreMenu && more && phoneLayout()) {
+  if (moreMenu && more) {
+    more.setAttribute("aria-controls", "conversation-more-menu supervisor-command-palette");
     moreMenu.popover = "manual";
-    showWorkToggle?.removeAttribute("aria-pressed");
-    showWorkToggle?.setAttribute("role", "menuitemcheckbox");
-    showWorkToggle?.setAttribute("aria-checked", String(workPicture.showWork));
+    let list: ReturnType<typeof menuList> | undefined;
+    const phoneMenu = () => {
+      showWorkToggle?.removeAttribute("aria-pressed");
+      showWorkToggle?.setAttribute("role", "menuitemcheckbox");
+      showWorkToggle?.setAttribute("aria-checked", String(workPicture.showWork));
+      return list ??= menuList(moreMenu, { afterCheckboxEnter: () => close(true) });
+    };
     const open = () => moreMenu.matches(":popover-open");
     let stopWatching: (() => void) | undefined;
     const close = (restore: boolean) => {
@@ -6228,23 +6233,23 @@ function bindEvents(): void {
       if (open()) moreMenu.hidePopover();
       if (restore) more.focus();
     };
-    const list = menuList(moreMenu, { afterCheckboxEnter: () => close(true) });
+    if (phoneLayout()) phoneMenu();
     menuButton(more, false, (enter, forceOpen) => {
-      if (open()) { if (forceOpen) list.focus(enter); else close(true); return; }
+      if (!phoneLayout()) return;
+      const navigation = phoneMenu();
+      if (open()) { if (forceOpen) navigation.focus(enter); else close(true); return; }
       moreMenu.showPopover();
-      list.refresh();
+      navigation.refresh();
       stopWatching = watchMenu(moreMenu, more, close);
-      if (enter) list.focus(enter);
+      if (enter) navigation.focus(enter);
     });
     moreMenu.addEventListener("toggle", () => { if (stopWatching && !open()) close(false); });
     moreMenu.addEventListener("click", (event) => {
       const item = (event.target as Element).closest("button");
       if (item && item !== showWorkToggle && open()) close(true);
     }, { capture: true });
-    if (commands) commands.onclick = (event) => showCommands(event.detail === 0 ? "first" : undefined);
-  } else if (commands) {
-    menuButton(commands, false, showCommands);
   }
+  if (commands) menuButton(commands, false, showCommands);
   const interrupt = document.querySelector<HTMLButtonElement>("#conversation-interrupt");
   if (interrupt) interrupt.onclick = () => { void interruptSupervisor(); };
   const rawOutputToggle = document.querySelector<HTMLButtonElement>("#conversation-raw-output");

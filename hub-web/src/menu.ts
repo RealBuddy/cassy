@@ -8,7 +8,7 @@ export function menuButton(trigger: HTMLElement, expanded: boolean, toggle: (ent
     toggle(event.detail === 0 ? "first" : undefined);
   };
   trigger.addEventListener("keydown", (event) => {
-    if (event.defaultPrevented || event.isComposing || trigger.getAttribute("aria-disabled") === "true" || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+    if (event.defaultPrevented || event.isComposing || trigger.getAttribute("role") === "menuitem" || trigger.getAttribute("aria-disabled") === "true" || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
     event.preventDefault();
     toggle(event.key === "ArrowDown" ? "first" : "last", true);
   });
@@ -84,7 +84,7 @@ export function menuList(list: HTMLElement, options: MenuListOptions = {}) {
 type DismissMenu = (restore: boolean) => void;
 const openMenus = new WeakMap<Document, DismissMenu>();
 
-export function watchMenu(surface: HTMLElement, trigger: HTMLElement, close: DismissMenu): () => void {
+export function watchMenu(surface: HTMLElement, trigger: HTMLElement, close: DismissMenu, focusOwner = trigger): () => void {
   const document = surface.ownerDocument;
   openMenus.get(document)?.(false);
   const events = new AbortController();
@@ -92,6 +92,7 @@ export function watchMenu(surface: HTMLElement, trigger: HTMLElement, close: Dis
     if (events.signal.aborted) return;
     events.abort();
     trigger.setAttribute("aria-expanded", "false");
+    if (focusOwner !== trigger) focusOwner.setAttribute("aria-expanded", "false");
     if (openMenus.get(document) === dismiss) openMenus.delete(document);
   };
   const dismiss: DismissMenu = (restore) => {
@@ -100,10 +101,12 @@ export function watchMenu(surface: HTMLElement, trigger: HTMLElement, close: Dis
   };
   openMenus.set(document, dismiss);
   trigger.setAttribute("aria-expanded", "true");
-  const inside = (target: EventTarget | null) => target instanceof Node && (surface.contains(target) || trigger.contains(target));
+  if (focusOwner !== trigger) focusOwner.setAttribute("aria-expanded", "true");
+  const onTrigger = (target: EventTarget | null) => target instanceof Node && (trigger.contains(target) || focusOwner.contains(target));
+  const inside = (target: EventTarget | null) => onTrigger(target) || (target instanceof Node && surface.contains(target));
   let tabbing = false;
   document.addEventListener("focusin", (event) => {
-    const returnedToTrigger = tabbing && event.target instanceof Node && trigger.contains(event.target);
+    const returnedToTrigger = tabbing && onTrigger(event.target);
     tabbing = false;
     if (returnedToTrigger || !inside(event.target)) dismiss(false);
   }, { signal: events.signal });
@@ -120,11 +123,12 @@ export function watchMenu(surface: HTMLElement, trigger: HTMLElement, close: Dis
     if (event.defaultPrevented) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismiss(true); }
     if (event.key === "Tab") {
-      if (event.currentTarget === trigger) dismiss(false);
+      if (onTrigger(event.currentTarget)) dismiss(false);
       else tabbing = true;
     }
   };
   trigger.addEventListener("keydown", keydown, { signal: events.signal });
+  if (focusOwner !== trigger) focusOwner.addEventListener("keydown", keydown, { signal: events.signal });
   surface.addEventListener("keydown", keydown, { signal: events.signal });
   return stop;
 }

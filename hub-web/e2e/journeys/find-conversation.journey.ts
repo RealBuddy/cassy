@@ -239,8 +239,10 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
   // Ctrl/Cmd+K lands in the list search; pressed again from there, it opens
   // the command palette.
   const openPaletteFromKeyboard = async () => {
-    await page.keyboard.press("ControlOrMeta+k");
-    await expect(search).toBeFocused();
+    if (!await search.evaluate(element => element === document.activeElement)) {
+      await page.keyboard.press("ControlOrMeta+k");
+      await expect(search).toBeFocused();
+    }
     await page.keyboard.press("ControlOrMeta+k");
     await expect(filter).toBeFocused();
   };

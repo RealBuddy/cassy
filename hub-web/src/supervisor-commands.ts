@@ -189,9 +189,11 @@ export class SlashCommands {
       else if (command?.confirm) this.renderConfirmation(command, intent);
       else this.notice("Requesting command…");
     }
-    const trigger = this.visibleAnchor() ?? this.input;
-    if (intent.phase !== "sending") this.stopWatching = watchMenu(this.panel, trigger, (restore) => { if (restore) this.dismiss(); else this.close(); });
-    else trigger.setAttribute("aria-expanded", "true");
+    if (intent.phase !== "sending") this.watch();
+    else {
+      (this.anchor ?? this.input).setAttribute("aria-expanded", "true");
+      this.visibleAnchor()?.setAttribute("aria-expanded", "true");
+    }
     this.positionDropdown();
   }
   sync(): void {
@@ -201,9 +203,8 @@ export class SlashCommands {
     const suggestion = this.input.value.startsWith("/") && commands.some(command => commandMatches(command.id, query));
     this.panel.hidden = this.escaped || (!this.open && !suggestion);
     this.stopWatching?.();
-    const trigger = this.visibleAnchor() ?? this.input;
     if (this.panel.hidden) return;
-    this.stopWatching = watchMenu(this.panel, trigger, (restore) => { if (restore) this.dismiss(); else this.close(); });
+    this.watch();
     this.panel.replaceChildren();
     const heading = document.createElement("strong"); heading.textContent = `Commands · ${this.options.label()}`; this.panel.append(heading);
     const unavailable = this.options.unavailable();
@@ -239,6 +240,10 @@ export class SlashCommands {
     const supported = commandsForHarness(this.options.harness()).find(item => item.id === command.id);
     if (text.trimEnd() === token && supported) this.choose(supported);
     return true;
+  }
+  private watch(): void {
+    this.stopWatching = watchMenu(this.panel, this.anchor ?? this.input,
+      (restore) => { if (restore) this.dismiss(); else this.close(); }, this.visibleAnchor());
   }
   private notice(text: string): void {
     const notice = document.createElement("p"); notice.setAttribute("role", "status"); notice.textContent = text; this.panel.append(notice);

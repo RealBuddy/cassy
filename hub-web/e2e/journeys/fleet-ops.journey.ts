@@ -458,13 +458,13 @@ test("HUB-J17 a merge request stays on its machine and permissions explain refus
     const header = statusRail(page).getByTestId("fleet-ops-header");
     await expect(header.getByRole("button")).toHaveCount(0);
     const permissions = header.getByTestId("fleet-permissions");
-    await expect(permissions.getByTestId("fleet-permissions-summary")).toBeVisible();
-    await permissions.getByTestId("fleet-permissions-summary").click();
-    await expect(permissions).toBeVisible();
     const before = hub.operations.length;
     await stop.click({ force: true });
     expect(hub.operations.length, "a disabled item sends nothing").toBe(before);
-    await page.keyboard.press("Escape");
+    await expect(permissions.getByTestId("fleet-permissions-summary")).toBeVisible();
+    await permissions.getByTestId("fleet-permissions-summary").click();
+    await expect(permissions).toBeVisible();
+    await expect(stop).toHaveCount(0);
     // The footer opener reads "<n> paired machines <state>" with two machines paired.
     await page.getByRole("complementary", { name: "Supervisor conversations" }).getByRole("button", { name: /^2 paired machines\b/ }).click();
     const paired = page.getByRole("dialog", { name: "Paired machines", exact: true });
