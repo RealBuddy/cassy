@@ -357,6 +357,7 @@ mod tests {
     fn stakeholder_scope_is_verbatim_and_optional_cas_4f87() {
         let mut provenance = cas_types::Rule::new("rule-177".into(), "SMS send constraint".into());
         provenance.stakeholder = Some(cas_types::StakeholderAttribution {
+            approval: None,
             name: "Ben".into(),
             quote: "Please limit SMS sending".into(),
             scope: "Only SMS sends".into(),

@@ -538,7 +538,7 @@ impl CasService {
             let action = req.action.clone();
             let is_mutating = matches!(
                 req.action.as_str(),
-                "create" | "update" | "delete" | "restore" | "helpful" | "promote" | "harmful" | "sync" | "observe"
+                "create" | "update" | "delete" | "restore" | "helpful" | "promote" | "harmful" | "sync" | "observe" | "reconcile"
             );
 
             let result = match req.action.as_str() {
@@ -558,10 +558,11 @@ impl CasService {
                 "observe" => this.rule_observe(req).await,
                 "candidates" => this.inner.cas_rule_candidates().await,
                 "drift" => this.inner.cas_rule_drift(req.peer_snapshot).await,
+                "reconcile" => this.inner.cas_rule_reconcile(req).await,
                 _ => Err(Self::error(
                     ErrorCode::INVALID_PARAMS,
                     format!(
-                        "Unknown rule action: {}. Valid: create, show, update, delete, list, list_all, history, restore, helpful, promote, harmful, sync, check_similar, observe, candidates, drift",
+                        "Unknown rule action: {}. Valid: create, show, update, delete, list, list_all, history, restore, helpful, promote, harmful, sync, check_similar, observe, candidates, drift, reconcile",
                         req.action
                     ),
                 )),

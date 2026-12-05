@@ -15,7 +15,8 @@ use crate::store::{
     WorktreeStore, open_agent_store, open_entity_store, open_rule_store, open_skill_store,
     open_store, open_task_store, open_verification_store, open_worktree_store,
 };
-use cas_core::{SkillSyncer, Syncer};
+use crate::sync::Syncer;
+use cas_core::SkillSyncer;
 use tracing::{debug, info, warn};
 
 use crate::hybrid_search::SearchIndex;
@@ -1049,13 +1050,14 @@ impl CasCore {
     }
 
     /// Sync rules to Claude Code
-    pub(crate) fn sync_rules(&self) -> Result<usize, McpError> {
+    pub(crate) fn sync_rules(&self) -> Result<crate::sync::SyncReport, McpError> {
         let config = self.load_config();
         let project_root = self.cas_root.parent().unwrap_or(&self.cas_root);
         let syncer = Syncer::new(
             project_root.join(&config.sync.target),
             config.sync.min_helpful,
-        );
+        )
+        .with_project_root(project_root);
 
         let rule_store = self.open_rule_store()?;
         let mut rules = rule_store.list().map_err(|e| {
@@ -1069,14 +1071,12 @@ impl CasCore {
         crate::store::foreign_project_guard::ForeignProjectGuard::for_project_root(project_root)
             .retain_syncable_rules(&mut rules);
 
-        let report = syncer.sync_all(&rules).map_err(|e| {
+        syncer.sync_all(&rules).map_err(|e| {
             Self::error(
                 ErrorCode::INTERNAL_ERROR,
                 format!("Failed to sync rules: {e}"),
             )
-        })?;
-
-        Ok(report.synced)
+        })
     }
 
     /// Sync skills to Claude Code

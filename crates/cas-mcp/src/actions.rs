@@ -80,6 +80,7 @@ pub const RULE_ACTIONS: &[&str] = &[
     "observe",
     "candidates",
     "drift",
+    "reconcile",
 ];
 
 pub const SKILL_ACTIONS: &[&str] = &[

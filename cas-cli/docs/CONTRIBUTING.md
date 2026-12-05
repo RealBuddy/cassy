@@ -5387,10 +5387,25 @@ missing or different `[cloud]` sync settings. Capture time is shown; an imported
 snapshot does not prove the peer's current state. No rule is retired, synced or
 otherwise changed by this check. Absence of a peer snapshot is reported explicitly.
 
+Drift and sync report pending tracked deletions with the repository path and
+Git evidence. The store rule stays active while sync leaves its projection alone.
+Use `rule action=reconcile id=<rule-id> decision=keep` to regenerate the file or
+`decision=retire` to retire the store rule with history. A supervisor can relay
+the operator's decision with `approval_notification_id` from a verified
+Commander message sent to this project with the body `keep <rule-id> <revision>`
+or `retire <rule-id> <revision>`. Use the full Git revision from the report or
+`worktree` for an unstaged deletion. Untracked generated files still regenerate
+on ordinary sync.
+
 When an instruction is attributed to a stakeholder, supply `stakeholder`,
 `stakeholder_quote` and `stakeholder_scope` on `rule action=create` or `update`.
 The quote is stored exactly as provided, separately from the interpreted rule
 content. Attributed hard rules also require a future RFC3339 `review_after`.
+When a supervisor relays an attributed hard-rule approval, set
+`approval_notification_id` to the original verified Commander message in this
+project. The stakeholder name and exact quote must match the message's verified
+sender and stored body. Cassy records the message's machine, ID and send time
+with the attribution and in version history for review.
 `rule action=show` displays the evidence and deadline. Existing rules remain
 unattributed until someone supplies evidence; migration never guesses or backfills
 someone's words. Optional provenance travels with normal rule/cloud serialization.
