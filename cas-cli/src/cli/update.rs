@@ -1831,9 +1831,9 @@ fn refresh_all_projects_with_user_refresh(
     let mut live_daemons = (hub_restart.is_some() && !args.dry_run && args.render_fixture.is_none())
         .then(super::factory::reexec::LiveDaemonUpdate::new);
     let mut early: BTreeMap<PathBuf, ProjectHead> = BTreeMap::new();
-    if let Some(live) = &mut live_daemons {
+    if let Some(daemons) = &mut live_daemons {
         live::set_activity("running sessions");
-        live.before_refresh(|store| {
+        daemons.before_refresh(|store| {
             if !store.is_dir() {
                 return false;
             }
