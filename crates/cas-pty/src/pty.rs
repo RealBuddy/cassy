@@ -367,8 +367,6 @@ pub const PROTECTED_OPERATOR_ENV: &[&str] = &[
     "BROWSERLESS_API_KEY",
 ];
 
-/// Database connection variables a factory worker never inherits (cas-cf1fc),
-/// plus every libpq variable starting with [`WORKER_DATABASE_ENV_PREFIX`].
 const WORKER_DATABASE_ENV: &[&str] = &["DATABASE_URL", "DIRECT_URL"];
 const WORKER_DATABASE_ENV_PREFIX: &str = "PG";
 
@@ -1080,9 +1078,6 @@ impl PtyConfig {
                 self.env_remove.push((*key).to_string());
             }
         }
-        // cas-cf1fc: a worker's database login comes only from Cassy's
-        // handout, the worktree env file it sources after launch. A launcher
-        // value would bypass the worker DB guard and the read-only role.
         let database: std::collections::BTreeSet<String> = WORKER_DATABASE_ENV
             .iter()
             .map(|key| (*key).to_string())

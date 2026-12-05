@@ -1079,9 +1079,6 @@ allowlist = ["vercel.get_runtime_errors"]
     assert!(stripped(&ungranted, "NEON_API_KEY"));
 }
 
-/// Stock worker launches strip the operator's Neon API key and the
-/// supervisor's database login (cas-cf1fc) while keeping the task database
-/// file readable; no Neon or Postgres service is contacted.
 #[tokio::test]
 async fn default_workers_get_only_the_handed_out_database_login() {
     let mut env = TestEnvGuard::temp_home();
@@ -1111,9 +1108,6 @@ async fn default_workers_get_only_the_handed_out_database_login() {
             "{cli:?}: {:?}", env_value(&worker, "CAS_FACTORY_WORKER_LAUNCH_ERROR"));
         assert!(env_value(&worker, "NEON_API_KEY").is_none());
         assert!(worker.env_remove.iter().any(|name| name == "NEON_API_KEY"));
-        // Keep the actual environment/spawn path, replacing only the harness
-        // executable with a bounded local probe: no launcher login arrives,
-        // and the handed-out DB file still sets the task's own URL.
         worker.command = "/bin/sh".into();
         worker.args = vec!["-c".into(),
             "test -z \"${NEON_API_KEY+x}${DATABASE_URL+x}${DIRECT_URL+x}\" && ! env | grep -q '^PG' && . ./.env.cas-db && test \"$DATABASE_URL\" = postgresql://task-db.invalid/task && printf 'task-db-only\\n'".into()];
