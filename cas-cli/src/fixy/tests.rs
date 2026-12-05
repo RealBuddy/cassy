@@ -316,7 +316,8 @@ fn board_fake(board: &Arc<Mutex<Board>>) -> Fake {
             ("GET", "/workspaces") => (200, json!([{"uid": "w1", "name": "Agency", "projects": [], "workspaceStatuses": b.statuses}])),
             ("GET", "/workspaces/w1/items") => {
                 let assigned = |item: &Value| request.query.get("assignee").is_none_or(|uid| item["assignee"] == uid.as_str());
-                (200, json!({"data": [vec![b.item()], b.made.clone()].concat().into_iter().filter(assigned).collect::<Vec<_>>(), "nextOffset": null}))
+                let data: Vec<Value> = std::iter::once(b.item()).chain(b.made.clone()).filter(assigned).collect();
+                (200, json!({"data": data, "nextOffset": null}))
             }
             ("POST", "/workspaces/w1/items") => {
                 let mut made = body.clone();
