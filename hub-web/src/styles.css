@@ -2005,9 +2005,12 @@ dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
 .conversation-identity .host-where.codename-squeezed > :is(.codename, .host-sep) { position: absolute; width: var(--line-width); height: var(--line-width); min-width: 0; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; }
 .conversation-identity .host-where.codename-squeezed > .host-machine { min-width: 0; }
 #conversation-control { flex: none; white-space: pre; }
-/* cas-0d58: the loaded-build pill keeps its size; the machine and codename
-   text beside it truncates first, so it is never cut or under the actions. */
-#conversation-cassy { flex: none; align-self: center; margin-inline-start: var(--space-2); }
+#conversation-cassy { flex: none; align-self: center; margin-inline-start: var(--space-2); overflow: clip; }
+#conversation-cassy.loaded { display: block; position: relative; }
+.badge-brief .conversation-cassy-time { position: absolute; width: var(--line-width); height: var(--line-width); overflow: hidden; clip-path: inset(50%); }
+@container conversation-thread-heading (max-width: 27rem) {
+  .conversation-cassy-time { position: absolute; width: var(--line-width); height: var(--line-width); overflow: hidden; clip-path: inset(50%); }
+}
 /* cas-e1db: the state chip is one fixed-height line in any font, so swapping
    Live for a reconnecting state cannot change the header's height and move
    the reader's thread. */

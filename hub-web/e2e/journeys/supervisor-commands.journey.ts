@@ -335,6 +335,14 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         expect(await inkOverlaps(page, "[data-testid=conversation-cassy]", "[data-testid=conversation-header-actions]")).toBe(false);
         expect(await inkOverlaps(page, "[data-testid=conversation-cassy]", "[data-testid=host-machine]")).toBe(false);
         expect(await wholeInView(page, "[data-testid=conversation-cassy]")).toBe(true);
+        if (phone) {
+          await expect.poll(() => page.getByTestId("host-machine").evaluate(machine => {
+            const name = document.createRange();
+            name.selectNode(machine.firstChild!);
+            const visibleRight = Math.min(machine.getBoundingClientRect().right, machine.parentElement!.getBoundingClientRect().right);
+            return name.getBoundingClientRect().right <= visibleRight + 0.5;
+          })).toBe(true);
+        }
         if (phone) await page.getByRole("button", { name: "‹ Conversations", exact: true }).click();
         await expect(rowWord()).toHaveCount(0);
         await captureReload(page, "badges-clear", viewport.width);
