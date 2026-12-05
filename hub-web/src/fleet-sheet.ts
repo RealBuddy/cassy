@@ -13,7 +13,7 @@ export function presentFleetSheet(container: HTMLElement, dismiss: () => void): 
   // the dialog and drops its own name, so the name is announced once.
   const labelledBy = content.getAttribute("aria-labelledby");
   // cas-5d53: a menu's sheet shows the name it acts on ("Actions for swift-lark-3") as its title.
-  const title = content.matches(".fleet-ops-menu") ? document.createElement("h2") : undefined;
+  const title = content.matches(".fleet-ops-menu, .fleet-ops-task-action") ? document.createElement("h2") : undefined;
   if (labelledBy) { sheet.setAttribute("aria-labelledby", labelledBy); content.removeAttribute("aria-labelledby"); }
   else if (title) {
     title.id = "fleet-sheet-title"; title.className = "fleet-sheet-title"; title.textContent = content.getAttribute("aria-label") ?? "Fleet actions";
@@ -28,7 +28,9 @@ export function presentFleetSheet(container: HTMLElement, dismiss: () => void): 
   // Native dialog containment includes the browser's document focus stop.
   // Keep keyboard navigation on a control when wrapping the action sheet.
   sheet.onkeydown = (event) => {
-    if (event.key === "Tab" && sheetKeydown(event, sheet, document.activeElement, dismiss)) event.preventDefault();
+    if (sheetKeydown(event, sheet, document.activeElement, dismiss)) {
+      event.preventDefault(); event.stopPropagation();
+    }
   };
   content.before(sheet);
   sheet.append(close, ...(title ? [title] : []), content);

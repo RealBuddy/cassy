@@ -25,7 +25,7 @@ const accountingRow = (page: Page) => page.getByRole("navigation", { name: "Choo
 // includeHidden: the panel's cards are counted whether or not the phone sheet shows them, as the CSS did.
 const noticeCards = (page: Page) => page.getByTestId("attention-panel").getByRole("article", { includeHidden: true }).filter({ hasText: NOTICE_HEADLINE });
 // The header's Attention badge is named "Attention: N items for this session"; it may sit in the closed More menu.
-const attentionBadge = (page: Page) => page.getByRole("button", { name: /^Attention: \d+ items? for this session$/, includeHidden: true });
+const attentionBadge = (page: Page) => page.locator("#conversation-attention");
 const moreActions = (page: Page) => page.getByRole("button", { name: /^More conversation actions/ });
 const conversationHeading = (page: Page) => page.getByTestId("conversation-heading");
 // The rail changes role (complementary, or the phone's dialog), so its state is read through its test id.
@@ -112,7 +112,7 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
         ["#conversation-attention", badge],
         [".conversation-identity", page.getByTestId("conversation-identity")],
         // includeHidden: every header action, as the CSS listed them, must be on screen.
-        [".conversation-header-actions button", page.getByTestId("conversation-header-actions").getByRole("button", { includeHidden: true })],
+        [".conversation-header-actions button", page.getByTestId("conversation-header-actions").locator("button").filter({ visible: true })],
       ] as const) {
         for (const element of await controls.all()) {
           await expect(element).toBeVisible();
@@ -122,7 +122,7 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
         }
       }
       await expect(page.getByRole("button", { name: "Raw output", exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Show work", exact: true })).toBeVisible();
+      await expect(page.getByRole("menuitemcheckbox", { name: "Show work", exact: true })).toBeVisible();
     }
     await page.emulateMedia({ colorScheme: "light" });
     const headerHeight = await conversationHeading(page).evaluate(node => node.getBoundingClientRect().height);

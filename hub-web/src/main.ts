@@ -13,6 +13,7 @@ import { releaseHeader, workerTaskLine } from "./progress-view";
 import { deliveryPreview, displayCounts, projectEpics, projectStatusLine, operatorActions, releaseSnapshots, type ReconciledReleaseScope, type EpicSessionProgress } from "./progress-model";
 import { liveEpicsSection, projectSessions } from "./epic-progress";
 import { presentFleetSheet } from "./fleet-sheet";
+import { menuButton, menuList, watchMenu } from "./menu";
 import { CAUSE_COPY } from "./connection-diagnostics";
 import { withRequestDeadline } from "./request-deadline";
 import { projectTitle } from "./cloud-brand";
@@ -535,6 +536,7 @@ let pairingExchangeInFlight = false;
 let pairingDraft = createPairingDraft(location.origin, preselectedScopes(pendingPairing), pendingPairing?.kind === "invitation" ? pendingPairing : undefined);
 const revealDormant = dormantRevealed(location.search, workerVisibilityStorage());
 let commandPaletteOpen = false;
+let commandPaletteOpener: HTMLElement | undefined;
 /** Whether the open palette was opened by a touch tap (cas-990d). Its filter
  * then took focus under a soft keyboard, so the keyboard's Enter in it must
  * land to read, not in the reply box: that would keep the keyboard up over
@@ -2640,7 +2642,7 @@ function syncConversationActions(): void {
   applyActionAvailability(document.querySelector<HTMLButtonElement>("#conversation-interrupt"), document.querySelector<HTMLElement>("#conversation-interrupt-reason"), interruptUnavailableReason());
   applyActionAvailability(document.querySelector<HTMLButtonElement>("#conversation-raw-output"), document.querySelector<HTMLElement>("#conversation-raw-output-reason"), rawOutputUnavailableReason());
   const showWork = document.querySelector<HTMLButtonElement>("#conversation-show-work");
-  showWork?.setAttribute("aria-pressed", String(workPicture.showWork));
+  showWork?.setAttribute(phoneLayout() ? "aria-checked" : "aria-pressed", String(workPicture.showWork));
   applyActionAvailability(showWork, document.querySelector<HTMLElement>("#conversation-show-work-reason"), showWorkUnavailableReason());
 }
 
@@ -4738,7 +4740,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
     commandPaletteOpen,
     pairingView,
   };
-  const signatureTail = JSON.stringify([selectedHubSession?.project_dir, selectedHubSession?.harness, selectedHubSession?.model, selectedHubSession?.effort, infoItems.length > 0, launchAvailability()]);
+  const signatureTail = JSON.stringify([selectedHubSession?.project_dir, selectedHubSession?.harness, selectedHubSession?.model, selectedHubSession?.effort, infoItems.length > 0, launchAvailability(), phoneLayout()]);
   const signature = shellSignature(signatureParts) + signatureTail;
   const active = document.activeElement;
   // Focus anywhere inside the open palette counts as composing too: a rebuild
@@ -4799,11 +4801,11 @@ function render(captureDraft = true, stoppedSelection = false): void {
         <header><strong>Commands</strong><button id="command-palette-close" type="button" aria-label="Close command palette">×</button></header>
         <input id="command-palette-query" type="search" aria-label="Filter commands" placeholder="Type a command or conversation">
         <div class="palette-commands" data-testid="palette-commands">
-          <section class="palette-group" data-palette-group="conversations" aria-labelledby="palette-group-conversations">
+          <section class="palette-group" data-palette-group="conversations" role="group" aria-labelledby="palette-group-conversations">
             <h3 id="palette-group-conversations" class="palette-group-heading" data-testid="palette-group-heading">Conversations</h3>
             ${sessionCommands || '<p class="palette-empty">No live conversations yet.</p>'}
           </section>
-          <section class="palette-group" data-palette-group="machines" aria-labelledby="palette-group-machines">
+          <section class="palette-group" data-palette-group="machines" role="group" aria-labelledby="palette-group-machines">
             <h3 id="palette-group-machines" class="palette-group-heading" data-testid="palette-group-heading">Machines</h3>
             ${launchAvailability() === "ready" ? '<button type="button" class="palette-command" data-palette-action="new-session"><span>New session</span><small>Start a supervisor on a project</small></button>' : ""}
             <button type="button" class="palette-command" id="palette-paired-machines"><span>Paired machines</span><small>Hosts, connection and last seen</small></button>
@@ -4811,9 +4813,9 @@ function render(captureDraft = true, stoppedSelection = false): void {
             ${launchAvailability() === "grant" ? '<button type="button" class="palette-command" data-palette-action="new-session" data-launch-grant="true"><span>New session</span><small>Asks this browser\'s permission first</small></button>' : ""}
             ${infoItems.length > 0 ? `<button type="button" class="palette-command" data-palette-action="dismiss-info"><span>Dismiss all info</span><small>${infoItems.length} outstanding</small></button>` : ""}
           </section>
-          <section class="palette-group" data-palette-group="appearance" aria-labelledby="palette-group-appearance">
+          <section class="palette-group" data-palette-group="appearance" role="group" aria-labelledby="palette-group-appearance">
             <h3 id="palette-group-appearance" class="palette-group-heading" data-testid="palette-group-heading">Appearance</h3>
-            ${(["system", "light", "dark"] as const).map((scheme) => `<button type="button" class="palette-command" data-palette-scheme="${scheme}"><span><span class="palette-check" data-testid="palette-check" aria-hidden="true" hidden>✓</span>Appearance · ${scheme === "system" ? "System" : scheme === "light" ? "Light" : "Dark"}</span><small data-testid="palette-command-hint">${scheme === "system" ? "Follow this device" : "Use this scheme"}</small></button>`).join("")}
+            ${(["system", "light", "dark"] as const).map((scheme) => `<button type="button" class="palette-command" role="menuitemradio" aria-checked="${schemePreference() === scheme}" data-palette-scheme="${scheme}"><span>Appearance · ${scheme === "system" ? "System" : scheme === "light" ? "Light" : "Dark"}</span><small data-testid="palette-command-hint">${scheme === "system" ? "Follow this device" : "Use this scheme"}</small></button>`).join("")}
           </section>
           <details class="palette-group palette-advanced" data-palette-group="advanced">
             <summary class="palette-group-heading" data-testid="palette-group-heading">Advanced</summary>
@@ -4863,6 +4865,8 @@ function render(captureDraft = true, stoppedSelection = false): void {
   renderRegions({ selected, session: selectedSession, status, connectionSnapshot, liveRegions });
   if (keepHeaderMenu && phoneLayout() && !contextSheetOpen()) {
     document.getElementById("conversation-more")?.click();
+    const restored = focusedControl ? document.getElementById(focusedControl) : null;
+    if (restored?.closest("#conversation-more-menu")) restored.focus({ preventScroll: true });
   }
   slashCommands?.palette.reconcile();
   if (attentionFocus?.isConnected && document.activeElement === document.body) attentionFocus.focus({ preventScroll: true });
@@ -5664,6 +5668,7 @@ function fleetOpsContext(status: Record<string, unknown>): FleetOpsViewContext |
   const supervisors = [session?.supervisor, ...agents.filter(agent => agent.name === session?.supervisor).map(agent => agent.id)].filter((name): name is string => Boolean(name));
   const currentEpic = typeof status.focused_epic === "string" ? status.focused_epic : (((status.epics as any[]) ?? []).find((epic) => epic?.focused)?.id ?? null);
   const tasks = [...((status.tasks_in_progress as any[]) ?? []), ...((status.tasks_ready as any[]) ?? [])] as FleetTask[];
+  const menuFocus = (key: string, trigger: string, opening: boolean, enter?: "first" | "last") => opening && enter ? `${key}:${enter}-item` : trigger;
   return {
     state: fleetOps,
     phone: phoneLayout(),
@@ -5678,7 +5683,11 @@ function fleetOpsContext(status: Record<string, unknown>): FleetOpsViewContext |
     asked: fleetAskedFor(selectedMachineId, selectedSession),
     relative: (at) => { const label = relativeTimestamp(at); return label === "now" ? "just now" : `${label} ago`; },
     on: {
-      toggleMenu: (rowKey) => { const opening = fleetOps.menuFor !== rowKey; fleetOps.toggleMenu(rowKey); rerender(opening ? `${rowKey}:first-item` : `${rowKey}:trigger`); },
+      toggleMenu: (rowKey, enter, forceOpen) => {
+        const opening = fleetOps.menuFor !== rowKey;
+        if (opening || !forceOpen) fleetOps.toggleMenu(rowKey);
+        rerender(menuFocus(rowKey, `${rowKey}:trigger`, opening || !!forceOpen, enter));
+      },
       choose: (rowKey, action) => {
         const run = fleetOps.choose(rowKey, action);
         if (rowKey === "header") fleetHeaderPanel = undefined;
@@ -5690,13 +5699,17 @@ function fleetOpsContext(status: Record<string, unknown>): FleetOpsViewContext |
       openPreview: (rowKey, task) => { fleetOps.openPreview(rowKey, task); rerender(`${rowKey}:preview-cancel`); },
       sendMerge: (rowKey, task) => { fleetOps.closeMenus(); void runFleetAction(rowKey, fleetMergeAction(task)); },
       closePanels: () => { if (phoneLayout()) { dismissFleetPanel(); return; } const rowKey = fleetOps.preview?.rowKey ?? fleetOps.assignFor; fleetOps.closeMenus(); fleetHeaderPanel = undefined; rerender(rowKey ? `${rowKey}:ask` : undefined); },
-      toggleAssign: (rowKey) => { const opening = fleetOps.assignFor !== rowKey; fleetOps.closeMenus(); fleetOps.assignFor = opening ? rowKey : undefined; rerender(opening ? phoneLayout() ? `${rowKey}:search` : `${rowKey}:first-item` : `${rowKey}:assign`); },
-      toggleHeader: (panel) => {
+      toggleAssign: (rowKey, enter, forceOpen) => {
+        const opening = fleetOps.assignFor !== rowKey || !!forceOpen;
+        fleetOps.closeMenus(); fleetOps.assignFor = opening ? rowKey : undefined;
+        rerender(opening && phoneLayout() ? `${rowKey}:search` : menuFocus(rowKey, `${rowKey}:assign`, opening, enter));
+      },
+      toggleHeader: (panel, enter, forceOpen) => {
         fleetOps.closeMenus();
-        fleetHeaderPanel = fleetHeaderPanel === panel ? undefined : panel;
+        fleetHeaderPanel = fleetHeaderPanel === panel && !forceOpen ? undefined : panel;
         const grantKey = selectedMachineId && selectedSession ? sessionKey(selectedMachineId, selectedSession) : undefined;
         if (fleetHeaderPanel === "grant" && writeGrantSession !== grantKey) { writeGrant.reset(tasks); writeGrantSession = grantKey; }
-        rerender(fleetHeaderPanel === "focus" ? phoneLayout() ? "header:search" : "header:first-item" : fleetHeaderPanel === "add" ? "header:add-go" : fleetHeaderPanel === "grant" ? "header:grant-task" : `header:${panel}`);
+        rerender(fleetHeaderPanel === "focus" ? phoneLayout() ? "header:search" : menuFocus("header", "header:focus", true, enter) : fleetHeaderPanel === "add" ? "header:add-go" : fleetHeaderPanel === "grant" ? "header:grant-task" : `header:${panel}`);
       },
       undo: () => { const run = fleetOps.takeUndo(Date.now()); if (run) void runFleetAction(run.request.op.kind === "assign_task" ? `task:${String(run.request.op.task_id)}` : run.request.op.kind === "focus_epic" ? "header" : `agent:${String(run.request.op.worker)}`, run); },
       dismissNotice: () => rerender(progressSheetOpen() ? "header:add" : "phone-notice-dismiss"),
@@ -5891,7 +5904,7 @@ function renderStatus(status?: Record<string, unknown>): void {
   // A shell replacement preserves this selection's in-flight request ownership.
   syncFleetSelection();
   container.onkeydown = (event) => {
-    if (event.key !== "Escape" || !container.querySelector(".fleet-ops-menu, .fleet-ops-confirm, .fleet-ops-preview, .fleet-ops-panel")) return;
+    if (event.defaultPrevented || event.key !== "Escape" || !container.querySelector(".fleet-ops-confirm, .fleet-ops-preview, .fleet-ops-panel")) return;
     event.preventDefault(); event.stopPropagation();
     // cas-42c0: Escape on a Write access confirmation backs out to the form,
     // like Cancel, and puts focus back on the action that opened it.
@@ -5917,9 +5930,11 @@ function renderStatus(status?: Record<string, unknown>): void {
     const want = fleetFocusNext ?? (undoFocused ? "undo" : hadFocus);
     fleetFocusNext = undefined;
     if (!want) return;
-    const target = want.endsWith(":first-item")
-      ? container.querySelector<HTMLElement>(`[data-fleet-focus^="${CSS.escape(want.replace(/:first-item$/, ""))}:item:"]`)
-      : [...(phoneLayout() ? document : container).querySelectorAll<HTMLElement>(`[data-fleet-focus="${CSS.escape(want)}"]`)].find((node) => node.getClientRects().length > 0);
+    const edge = want.match(/:(first|last)-item$/)?.[1];
+    const findControl = (key: string) => [...(phoneLayout() ? document : container).querySelectorAll<HTMLElement>(`[data-fleet-focus="${CSS.escape(key)}"]`)].find((node) => node.getClientRects().length > 0);
+    const rowKey = edge ? want.replace(/:(first|last)-item$/, "") : "";
+    const entries = edge ? [...container.querySelectorAll<HTMLElement>(`[data-fleet-focus^="${CSS.escape(rowKey)}:item:"]:not([hidden])`)] : [];
+    const target = edge ? entries.at(edge === "first" ? 0 : -1) ?? findControl(rowKey === "header" ? "header:focus" : `${rowKey}:${rowKey.startsWith("agent:") || phoneLayout() ? "trigger" : "assign"}`) : findControl(want);
     if (target) {
       target.focus({ preventScroll: false });
       // cas-68d0 F02: focus alone may leave the receipt under the rail's
@@ -6113,6 +6128,18 @@ function renderStatus(status?: Record<string, unknown>): void {
   }
   syncWorkerTimeline();
   if (phoneLayout()) presentFleetSheet(container, dismissFleetPanel);
+  for (const popup of container.querySelectorAll<HTMLElement>("[data-fleet-menu-trigger]")) {
+    const key = popup.dataset.fleetMenuTrigger!;
+    const trigger = container.querySelector<HTMLElement>(`[data-fleet-focus="${CSS.escape(key)}"]`);
+    if (!trigger) continue;
+    watchMenu(popup, trigger, (restore) => {
+      if (!popup.isConnected) return;
+      fleetOps.closeMenus();
+      if (key === "header:focus") fleetHeaderPanel = undefined;
+      popup.remove();
+      if (restore) trigger.focus({ preventScroll: true });
+    });
+  }
   restoreFocus();
   // New feedback stays in normal flow after the tasks. Reveal it once, without
   // pulling the reader back down on a heartbeat or covering a task's controls.
@@ -6124,7 +6151,11 @@ function renderStatus(status?: Record<string, unknown>): void {
 /** `event` is the toggle's click; Ctrl/Cmd+K passes none (cas-990d). */
 function openCommandPalette(event?: MouseEvent): void {
   const wasOpen = document.querySelector<HTMLDialogElement>("#command-palette")?.open === true;
-  if (!wasOpen) commandPaletteOpenedByTouch = touchActivation(event);
+  if (!wasOpen) {
+    commandPaletteOpenedByTouch = touchActivation(event);
+    const opener = event?.currentTarget ?? document.activeElement;
+    commandPaletteOpener = opener instanceof HTMLElement && opener !== document.body ? opener : undefined;
+  }
   commandPaletteOpen = true;
   render();
   // Closing a dialog does not rebuild the shell. Reopening can therefore have
@@ -6135,7 +6166,7 @@ function openCommandPalette(event?: MouseEvent): void {
   // no-match line. Every fresh open starts from the full list; Ctrl+K on an
   // already open palette keeps what is being typed.
   const query = document.querySelector<HTMLInputElement>("#command-palette-query");
-  if (query && !wasOpen && query.value) {
+  if (query && !wasOpen) {
     query.value = "";
     query.dispatchEvent(new Event("input"));
   }
@@ -6176,20 +6207,48 @@ function bindEvents(): void {
     queueMicrotask(() => returnToConversationRow(opened));
   };
   const moreMenu = document.querySelector<HTMLElement>("#conversation-more-menu");
-  moreMenu?.addEventListener("click", (event) => {
-    if ((event.target as Element).closest("button") && moreMenu.matches(":popover-open")) moreMenu.hidePopover();
-  }, { capture: true });
+  const more = document.querySelector<HTMLButtonElement>("#conversation-more");
   const commands = document.querySelector<HTMLButtonElement>("#conversation-commands");
-  if (commands) commands.onclick = () => {
+  const showCommands = (enter?: "first" | "last", forceOpen?: boolean) => {
     const input = document.querySelector<HTMLTextAreaElement>("#message-text");
-    if (input) { bindSlashCommands(input); slashCommands?.palette.show(commands); }
+    if (input && commands) { bindSlashCommands(input); slashCommands?.palette.show(commands, enter, forceOpen); }
   };
+  const showWorkToggle = document.querySelector<HTMLButtonElement>("#conversation-show-work");
+  if (showWorkToggle) showWorkToggle.onclick = toggleShowWork;
+  if (moreMenu && more && phoneLayout()) {
+    moreMenu.popover = "manual";
+    showWorkToggle?.removeAttribute("aria-pressed");
+    showWorkToggle?.setAttribute("role", "menuitemcheckbox");
+    showWorkToggle?.setAttribute("aria-checked", String(workPicture.showWork));
+    const open = () => moreMenu.matches(":popover-open");
+    let stopWatching: (() => void) | undefined;
+    const close = (restore: boolean) => {
+      stopWatching?.();
+      stopWatching = undefined;
+      if (open()) moreMenu.hidePopover();
+      if (restore) more.focus();
+    };
+    const list = menuList(moreMenu, { afterCheckboxEnter: () => close(true) });
+    menuButton(more, false, (enter, forceOpen) => {
+      if (open()) { if (forceOpen) list.focus(enter); else close(true); return; }
+      moreMenu.showPopover();
+      list.refresh();
+      stopWatching = watchMenu(moreMenu, more, close);
+      if (enter) list.focus(enter);
+    });
+    moreMenu.addEventListener("toggle", () => { if (stopWatching && !open()) close(false); });
+    moreMenu.addEventListener("click", (event) => {
+      const item = (event.target as Element).closest("button");
+      if (item && item !== showWorkToggle && open()) close(true);
+    }, { capture: true });
+    if (commands) commands.onclick = (event) => showCommands(event.detail === 0 ? "first" : undefined);
+  } else if (commands) {
+    menuButton(commands, false, showCommands);
+  }
   const interrupt = document.querySelector<HTMLButtonElement>("#conversation-interrupt");
   if (interrupt) interrupt.onclick = () => { void interruptSupervisor(); };
   const rawOutputToggle = document.querySelector<HTMLButtonElement>("#conversation-raw-output");
   if (rawOutputToggle) rawOutputToggle.onclick = openRawOutput;
-  const showWorkToggle = document.querySelector<HTMLButtonElement>("#conversation-show-work");
-  if (showWorkToggle) showWorkToggle.onclick = toggleShowWork;
   // Phone compose FAB: open the thread that is waiting on the operator, else
   // the first one, and land in its composer; with nothing paired, pair.
   const compose = document.querySelector<HTMLButtonElement>("#compose-fab");
@@ -6246,10 +6305,11 @@ function bindEvents(): void {
   const closePalette = () => {
     commandPaletteOpen = false;
     palette.close();
-    paletteToggle?.focus();
+    const opener = commandPaletteOpener?.isConnected ? commandPaletteOpener : document.getElementById(commandPaletteOpener?.id ?? "");
+    (opener?.getClientRects().length ? opener : paletteToggle)?.focus({ preventScroll: true });
   };
   document.querySelector<HTMLButtonElement>("#command-palette-close")!.onclick = closePalette;
-  palette.oncancel = () => { commandPaletteOpen = false; };
+  palette.oncancel = (event) => { event.preventDefault(); closePalette(); };
   // Any other close settles the same flag, so a command that closes the
   // palette can never leave render() to reopen it (cas-dfc8). A dialog a
   // shell rebuild replaced is detached and must not reset it.
@@ -6259,6 +6319,9 @@ function bindEvents(): void {
     if (lastShellSignatureWithPaletteClosed !== undefined) lastShellSignature = lastShellSignatureWithPaletteClosed;
   };
   const paletteQuery = document.querySelector<HTMLInputElement>("#command-palette-query")!;
+  const paletteItems = menuList(palette.querySelector<HTMLElement>(".palette-commands")!, {
+    selector: ".palette-command", entry: paletteQuery, preferred: () => markPaletteEnterTarget(), enterAction: "run",
+  });
   const paletteAdvanced = palette.querySelector<HTMLDetailsElement>(".palette-advanced");
   // Commands in order, grouped Conversations / This conversation / Machines /
   // Appearance / Advanced (3.30.0 journey F4: lease and machine commands are
@@ -6311,26 +6374,15 @@ function bindEvents(): void {
       if (conversationNeedsYou(paletteMachine, paletteSession)) command.dataset.paletteNeedsYou = "true"; else delete command.dataset.paletteNeedsYou;
     }
     const first = paletteEnterTarget(commands.filter((command) => paletteRowShown(command) && !command.disabled), paletteQuery.value);
-    commands.forEach((command, index) => {
-      if (!command.id) command.id = `palette-command-${index}`;
+    commands.forEach((command) => {
       if (command === first) command.dataset.enterTarget = "true"; else delete command.dataset.enterTarget;
     });
-    if (first) paletteQuery.setAttribute("aria-activedescendant", first.id); else paletteQuery.removeAttribute("aria-activedescendant");
+    paletteItems.refresh(palette.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined);
     return first;
   };
   markPaletteEnterTarget();
   refreshPaletteEnterTarget = () => { if (palette.isConnected) markPaletteEnterTarget(); };
   if (paletteAdvanced) paletteAdvanced.ontoggle = () => { if (!paletteAdvanced.open) delete paletteAdvanced.dataset.autoOpened; markPaletteEnterTarget(); };
-  paletteQuery.onkeydown = (event) => {
-    if (event.key !== "ArrowDown" && event.key !== "Enter") return;
-    // Session "Jump to" rows lead the Conversations group, so a query that
-    // names a session lands Enter and ArrowDown on the conversation.
-    const first = markPaletteEnterTarget();
-    if (!first) return;
-    event.preventDefault();
-    if (event.key === "Enter") first.click();
-    else first.focus();
-  };
   for (const command of palette.querySelectorAll<HTMLButtonElement>("[data-palette-machine]")) {
     command.onclick = (event) => {
       // Close the dialog itself, not just the flag: Enter in the filter

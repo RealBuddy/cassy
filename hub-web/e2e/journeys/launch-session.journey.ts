@@ -294,8 +294,19 @@ test("HUB-J13 check native account usage before starting without switching", jou
       for (const provider of ["claude", "codex"]) {
         // A phone row keeps its width for the name: the check sits in the ⋯ menu there.
         if (width === 390) {
-          await dialog.getByLabel(`More actions for ${provider} main`, { exact: true }).click();
-          await dialog.locator(`[data-account-key="${provider}:main"] .accounts-menu`).getByRole("button", { name: "Refresh usage", exact: true }).click();
+          const trigger = dialog.getByRole("button", { name: `More actions for ${provider} main`, exact: true });
+          const menu = dialog.getByRole("menu", { name: `More actions for ${provider} main`, exact: true });
+          const refresh = menu.getByRole("menuitem", { name: "Refresh usage", exact: true });
+          await trigger.press("ArrowDown");
+          await expect(refresh).toBeFocused();
+          await page.keyboard.press("End");
+          await page.keyboard.press("Home");
+          await expect(refresh).toBeFocused();
+          await page.keyboard.press("Escape");
+          await expect(trigger).toBeFocused();
+          await expect(menu).toBeHidden();
+          await trigger.press("Enter");
+          await refresh.press("Enter");
         } else await dialog.getByRole("button", { name: `Check usage for ${provider}:main`, exact: true }).click();
         // The check's windows land on the row's meters as "% left"; its reason reaches the status.
         const row = dialog.locator(`[data-account-key="${provider}:main"]`);

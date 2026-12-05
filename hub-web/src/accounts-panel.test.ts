@@ -64,7 +64,7 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
       expect(input.value).toBe("");
       expect(document.querySelector(".accounts-editor h3")!.textContent).toBe("");
       expect(document.querySelector(".accounts-explanation")!.textContent).toBe("");
-      expect(document.activeElement).toBe(document.querySelector('[data-operation="remove"]'));
+      expect(document.activeElement).toBe(document.querySelector('[data-testid="account-actions"] > button'));
       expect(host.change).not.toHaveBeenCalled();
       click('[data-operation="remove"]');
       input.value = "closed confirmation";
