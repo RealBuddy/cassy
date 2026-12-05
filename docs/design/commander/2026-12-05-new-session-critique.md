@@ -5,7 +5,7 @@ Captured headless from the production sheet at source tree `ecfc0f1e77` on Decem
 
 **Verdict:** the sheet states one plan three times, spends more than half a phone screen before the first choice, and answers every refusal by taking the form away and showing a small red box, often with a command to type.
 
-**Was:** on a phone the first project sits 465px down an 844px screen and the form runs 2.2 screens. The plan is on screen three times. The sheet changes height between views, from 736px to 318px on desktop. Four places hand the operator a command. **Now, in all three concepts:** the plan is stated once, every remedy is a button, errors stay beside the choice they belong to, and the sheet keeps one size.
+**Was:** on a phone the first project sits 465px down an 844px screen and the form runs 1,776px, more than two screens. The plan is on screen three times. The sheet changes height between views, from 736px to 318px on desktop. Four places hand the operator a command. **Now, in all three concepts:** the plan is stated once, every remedy is a button, errors stay beside the choice they belong to, and the sheet keeps one size.
 
 The rule from the operator, December 5: Commander never tells the operator to type a command; an action is a button.
 

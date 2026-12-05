@@ -174,12 +174,12 @@ const COMPARE = [
 ];
 
 function page() {
-  const fill = (text) => text.replace(/\{(\w+)\.(\w+)\}/g, (_, concept, value) => MEASURED[concept][value]);
+  const fill = (text) => text.replace(/\{(\w+)\.(\w+)\}/g, (_, concept, value) => MEASURED[concept][value].toLocaleString("en-US"));
   const opened = SCENARIOS[0];
   const pct = (px) => `${((px / 844) * 100).toFixed(2)}%`;
   const sections = CONCEPTS.map((concept, index) => `<section class="sec${concept.pick ? " pick" : ""}" id="${concept.key}" aria-labelledby="${concept.key}-h">
 <p class="eyebrow">${String(index + 1).padStart(2, "0")} / 04 · ${concept.eyebrow}</p><h2 id="${concept.key}-h">${concept.title}${concept.pick ? ` <span class="picktag">The pick</span>` : ""}</h2><p class="lede">${concept.lede}</p>
-<p class="facts"><span class="eyebrow">On a phone</span><span><b>${MEASURED[concept.key].first} px</b> to the first project</span><span><b>${MEASURED[concept.key].open} px</b> long when it opens</span><span><b>${concept.presses}</b> presses to start</span></p>
+<p class="facts"><span class="eyebrow">On a phone</span><span><b>${MEASURED[concept.key].first} px</b> to the first project</span><span><b>${MEASURED[concept.key].open.toLocaleString("en-US")} px</b> long when it opens</span><span><b>${concept.presses}</b> presses to start</span></p>
 <div class="multiples m-${concept.key}">${SCENARIOS.map((scenario, n) => `<figure class="panel" data-concept="${concept.key}" data-scenario="${scenario.key}"><figcaption><span class="num">${n + 1}</span> ${scenario.label}<small>${esc(scenario.note)}</small></figcaption>${concept.render(scenario, concept)}</figure>`).join("")}</div></section>`).join("\n");
   return `<!doctype html>
 <html lang="en">

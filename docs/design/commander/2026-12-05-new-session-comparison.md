@@ -5,7 +5,7 @@ Drawn in [the concepts page](2026-12-05-new-session-concepts.html). What is wron
 
 **Pick: A · Plan rows.** Most starts change nothing but the project. Plan rows is the only concept built on that: it shows the plan, asks for the project, and opens another choice only when asked. It is the same sheet on a phone and on a desktop.
 
-**Was:** on a phone the first project sits 465px down an 844px screen, the form runs 1,776px, the plan is on screen three times, and a refusal swaps the form for a smaller sheet that hands the operator a command. **Now, in all three concepts:** no command text, one violet button per sheet, a refusal stays on the form beside the choice it belongs to, the worker count is a stepper, and the plan is stated once.
+**Was:** on a phone the first project sits 465px down an 844px screen, the form runs 1,776px, the plan is on screen three times, and a refusal swaps the form for a smaller sheet that hands the operator a command. **Now, in all three concepts:** no command text, never more than one violet button on a sheet, a refusal stays on the form beside the choice it belongs to, the worker count is a stepper, and the plan is stated once.
 
 ## The three, side by side
 
@@ -15,8 +15,8 @@ Positions and lengths are the phone form of each sheet at 390×844, measured hea
 | --- | --- | --- | --- |
 | Presses on the usual path, from open to started | 2: a project, then Start | 4: a project, Next, Next, Start | 2: a project, then Start |
 | Where the first project sits on a phone (today 465px down) | 191px | 254px | 191px |
-| Sheet length on a phone, just opened (today 1,776px, 2.2 screens) | 745px | 637px | 1,010px |
-| Sheet length on a phone, ready to start | 475px | 548px | 1,032px |
+| Sheet length on a phone, just opened (today 1,776px, more than two screens) | 758px | 637px | 1,021px |
+| Sheet length on a phone, ready to start | 466px | 548px | 1,042px |
 | How often the plan is stated (today 3 times) | Once: the rows are the plan | Once, in the rail, a word per step | Once: the chosen rows |
 | Where a refused account shows (today a different sheet) | On the Supervisor row, with its two buttons | Back on step 2, marked in the rail | Above the account list |
 | Where a machine problem shows | The machine line | The machine line | The machine line |
@@ -28,7 +28,7 @@ Positions and lengths are the phone form of each sheet at 390×844, measured hea
 ## Why not the other two
 
 - **Steps** is the shortest sheet when it opens and the easiest to read on a phone, and it charges for that on every start: two presses of Next that choose nothing when the defaults are right. The plan is never on one screen until the session is already starting.
-- **Side by side** is the cheapest to build and shows everything at once on a desktop. On a phone it is 1,010px against 745px, still longer than one screen, and the account list sits in front of every start although most starts never change it. It repairs today's sheet without changing what the sheet asks.
+- **Side by side** is the cheapest to build and shows everything at once on a desktop. On a phone it is 1,021px against 758px, still longer than one screen, and the account list sits in front of every start although most starts never change it. It repairs today's sheet without changing what the sheet asks.
 
 ## What Plan rows should take from them
 

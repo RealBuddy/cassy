@@ -254,7 +254,7 @@ Rows are grouped by number. "Machine line" is the line under the title that name
 | 45 | Supervisor row: "Finding accounts on {machine}. Start now uses its default account." | Step 2: placeholder rows and the same sentence | Right column: the same | Accounts still loading |
 | 46-50 | Amber note on the Supervisor row with "Try again"; row 47 adds "Sign in" | Amber note in step 2; the rail marks step 2 | Amber note above the account list | Not drawn. The note is drawn in Refused: the account |
 | 51-54 | Account list inside the open Supervisor row. Recommended and Default are the same outlined tag | Step 2 | Right column | An account is signed out (A, B); every moment (C) |
-| 55-58 | One line per account: what is left, and "under the floor" when that is why it is not recommended. The longer reason is not carried over | Same | Same; the week figure only | An account is signed out |
+| 55-58 | One line per account: what is left, and "under the floor" when that is why it is not recommended. The longer reason is not carried over | Same | Same | An account is signed out |
 | 59-67 | The same one line, as text. An old or missing reading is said in words on that line. No bars | Same | Same | A current reading: An account is signed out. Others: Not drawn |
 | 68-72 | Not on the sheet. Checking usage stays in the Accounts panel | Same | Same | Not drawn |
 | 73-74 | A signed-out account is listed last, without a radio, with "Sign in" | Same | Same | An account is signed out |
@@ -262,16 +262,16 @@ Rows are grouped by number. "Machine line" is the line under the title that name
 | 76 | Amber note on the Supervisor row with a "Sign in" button per account | Amber note in step 2 | Amber note above the list | Not drawn |
 | 77-79 | Workers row: a stepper from 0 to 16, starting at 0 | Step 3 | Right column | Every moment |
 | 80-81, 119 | Cannot happen: the stepper holds only 0 to 16 | Same | Same | Every moment |
-| 82-84 | A sentence under the worker count with one action: "Through the home gateway. Use direct". Absent with no workers | Two options in step 3, each with its scope in a line | The same sentence as A | Ready to start |
+| 82-84 | A line under the Workers row with one action: "Through the home gateway. Use direct". Absent with no workers | Two options in step 3, each with its scope in a line | The same sentence as A | Ready to start |
 | 85 | Gone. B's option lines say what the note said | The option's own line | Gone | Ready to start (B) |
 | 86 | "Direct. The home gateway is not running on {machine}." with "Start the gateway" | The Home gateway option cannot be picked and carries the button | Same as A | Gateway not running |
 | 87-92 | Gone: the three rows are the plan | Gone: the rail holds the answers | Gone: the chosen rows are the plan | Ready to start |
 | 93-94 | Start is always enabled. Pressed with no project, it marks the Project row | Next is always enabled and marks step 1 | Start marks the left column | Not drawn |
 | 96-100 | Machine line turns amber with "Allow starting sessions"; a failure stays there with "Try again" | Same | Same | Not drawn |
 | 101-103 | Machine line: "Pair again to allow it", which opens the Pair a machine dialog with session launch chosen. No command | Same | Same | Not drawn |
-| 104-108 | The sheet stays. The rows lose their controls and the footer becomes a progress rule: "Starting {project} on {machine}", the seconds, and Close | The rail stays and the step becomes a three-line summary | The chosen rows stay | Starting |
+| 104-108 | The sheet stays. The rows lose their controls and the footer becomes a progress rule: "Starting {project} on {machine}", the seconds, and Close | The rail shows three finished steps and the step becomes a three-line summary | The chosen rows stay as plain lines | Starting |
 | 109 | The sheet closes and the conversation opens | Same | Same | Not drawn |
-| 110, 113-117, 120 | Amber note on the Supervisor row with its buttons: "Sign in to {account}", "Use {other account}" | Back on step 2, marked amber in the rail | Amber note above the account list | Refused: the account (row 110). Others: Not drawn |
+| 110, 113-117, 120 | Amber note on the Supervisor row with two buttons: "Sign in to {account}", "Use {other account}" | Back on step 2, marked amber in the rail, with the same note and buttons | The same note and buttons above the account list | Refused: the account (row 110). Others: Not drawn |
 | 111-112 | Amber note on the Workers row with "Use direct" and, for row 111, "Start the gateway" | Step 3 | Workers, in the right column | Not drawn |
 | 118 | Amber note on the Project row, which reopens | Back on step 1 | Amber note above the project list | Not drawn |
 | 121-128 | Machine line turns amber with "Check {machine}"; rows 123-124 carry "Pair again" | Same | Same | Refused: the machine (row 127). Others: Not drawn |

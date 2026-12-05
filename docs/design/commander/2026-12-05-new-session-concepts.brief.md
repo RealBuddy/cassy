@@ -13,7 +13,7 @@ Before/after pair. The same phone at the same moment, the sheet just opened, is 
 
 ## Emotional register
 
-Calm, exact, finished. Earned by: one violet button on every sheet, no red anywhere (a refusal is amber and sits on the row it belongs to), monospace only for a project's path, and the same eight moments in the same order under every concept so the eye compares shapes and not layouts.
+Calm, exact, finished. Earned by: never more than one violet button on a sheet, no red anywhere (a refusal is amber and sits on the row it belongs to), monospace only for a project's path, and the same eight moments in the same order under every concept so the eye compares shapes and not layouts.
 
 ## Distinctive move
 
