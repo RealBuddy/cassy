@@ -28,7 +28,7 @@ async function controlBoxes(page: Page, surface: string) {
 for (const [fixture, surface] of [
   ["conversations-list", ".conversation-list-heading"],
   ["conversation", ".conversation-heading"],
-  ["launch-form", ".launch-sheet"],
+  ["launch-open", ".launch-sheet"],
 ] as const) {
   test(`installed iPhone: ${surface} clears the status bar (${fixture})`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });

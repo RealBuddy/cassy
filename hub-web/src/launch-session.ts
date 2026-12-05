@@ -829,8 +829,8 @@ export class LaunchSheet {
       this.fill(note, html);
     }
     for (const list of this.dialog!.querySelectorAll<HTMLElement>("[data-launch-list]")) {
-      list.toggleAttribute("aria-invalid", this.projectMissing);
-      if (this.projectMissing) { list.setAttribute("aria-invalid", "true"); list.setAttribute("aria-describedby", "launch-project-note"); } else list.removeAttribute("aria-describedby");
+      if (this.projectMissing) { list.setAttribute("aria-invalid", "true"); list.setAttribute("aria-describedby", "launch-project-note"); }
+      else { list.removeAttribute("aria-invalid"); list.removeAttribute("aria-describedby"); }
     }
   }
 
@@ -1006,7 +1006,8 @@ export class LaunchSheet {
       this.renderAll();
       this.announce(this.refusal.text);
       const seat = this.refusal.seat === "machine" ? "[data-testid=launch-machine]" : `[data-launch-note="${this.refusal.seat}"]`;
-      this.$(`${seat} .launch-acts button`).focus();
+      // A machine that went offline meanwhile says so instead and may offer no button.
+      (this.dialog!.querySelector<HTMLElement>(`${seat} .launch-acts button`) ?? this.$("#launch-title")).focus();
     };
     this.refusal = undefined;
     this.showStarting(selection.name, machine.label, `${supervisorCliLabel(cli)}${profile ? ` · ${profile}` : ""}`, routing);
