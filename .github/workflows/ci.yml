@@ -204,6 +204,7 @@ jobs:
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           ROUTE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          VERSION_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
         run: |
           route="$RUNNER_TEMP/mac-ci-route.sh"
           if git show "$ROUTE_BASE_SHA:scripts/mac-ci-route.sh" > "$route"; then
