@@ -29,7 +29,9 @@ export type FleetOperation =
   /** cas-ab04: grant or revoke a task's write access outside its worktree. */
   | "write-access"
   /** Pass the project crown to another supervisor. */
-  | "bestow-crown";
+  | "bestow-crown"
+  /** Restart a machine's hub on its installed binary (cas-b01a). */
+  | "restart-hub";
 
 
 /**
@@ -49,6 +51,7 @@ const OPERATION_SCOPE: Readonly<Record<FleetOperation, Scope>> = {
   "end-session": FACTORY_MANAGE_SCOPE,
   "write-access": FACTORY_MANAGE_SCOPE,
   "bestow-crown": FACTORY_MANAGE_SCOPE,
+  "restart-hub": FACTORY_MANAGE_SCOPE,
 };
 
 export function fleetOperationScope(operation: FleetOperation): Scope {

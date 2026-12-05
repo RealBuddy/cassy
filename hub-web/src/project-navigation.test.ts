@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConversationHistory, waitingQuestion } from "./conversation-history";
-import { ProjectNavigation } from "./project-navigation";
+import { ProjectNavigation, type NavigationMachine } from "./project-navigation";
 import { isNewerRelease, machineVersionMarkup } from "./machine-version";
 import type { ConversationRow } from "./conversation-list";
 
@@ -84,28 +84,94 @@ describe("project-first navigation", () => {
       ["3.87.0", "invalid", false], ["3.87.0", "3.88.0-rc.1", false],
     ] as const) expect(isNewerRelease(current, latest), `${current} → ${latest}`).toBe(newer);
   });
-  it("names a hub still running an older binary than the installed one, and offers only releases beyond it (cas-d786)", () => {
+  it("marks a hub still running an older binary than the installed one, and offers only releases beyond it (cas-d786)", () => {
     const shown = (runtime: string, latest: string, installed?: string) => {
       const span = document.createElement("span");
-      span.innerHTML = machineVersionMarkup(runtime, latest, undefined, installed);
-      return span.textContent;
+      span.innerHTML = machineVersionMarkup(runtime, latest, undefined, installed, "idle");
+      return [span.querySelector("[data-hub-restart]") !== null, span.querySelector(".machine-version-update") !== null];
     };
-    for (const [runtime, latest, installed, text] of [
-      ["9.99.0", "9.99.2", "9.99.2", "Hub 9.99.0 · installed 9.99.2 Run cas hub restart"],
-      ["9.99.0", "9.99.3", "9.99.2", "Hub 9.99.0 · installed 9.99.2 Run cas hub restart Update available → 9.99.3"],
-      ["9.99.2", "9.99.2", "9.99.2", "Cassy 9.99.2"],
-      ["9.99.2", "9.99.3", "9.99.2", "Cassy 9.99.2 Update available → 9.99.3"],
-      ["9.99.0", "9.99.2", undefined, "Cassy 9.99.0 Update available → 9.99.2"],
-    ] as const) expect(shown(runtime, latest, installed), `${runtime}/${installed}/${latest}`).toBe(text);
+    for (const [runtime, latest, installed, restart, release] of [
+      ["9.99.0", "9.99.2", "9.99.2", true, false],
+      ["9.99.0", "9.99.3", "9.99.2", true, true],
+      ["9.99.2", "9.99.2", "9.99.2", false, false],
+      ["9.99.2", "9.99.3", "9.99.2", false, true],
+      ["9.99.0", "9.99.2", undefined, false, true],
+    ] as const) expect(shown(runtime, latest, installed), `${runtime}/${installed}/${latest}`).toEqual([restart, release]);
   });
-  it("keeps a project's blocked count calm while its supervisor updates (cas-bacf)", () => {
-    const nav = setup();
-    const status = { train: { open: 3, in_progress: 1, merged: 1, total: 5 }, blocked: 2 };
-    for (const [build, alarm] of [[{ state: "updating", version: "4.75.0" }, false], [{ state: "unverified" }, true]] as const) {
-      new ProjectNavigation().render(nav, [row("lead", { machine_online: true, workerCount: 1, statusLine: status, supervisor_build: build })], vi.fn());
-      expect(nav.querySelector(".project-card-summary")?.textContent).toContain("2 blocked");
-      expect(nav.querySelector(".project-card-blocked") !== null).toBe(alarm);
-    }
+  describe("machine lines (cas-b01a)", () => {
+    const NOW = Date.parse("2026-12-05T15:00:00Z");
+    const live = (key: string, extra: Partial<ConversationRow> = {}) => row(key, { machine_online: true, installed_version: "4.76.0", ...extra });
+    const prowl = { machineId: "prowl", host: "prowl · macOS" };
+    const lane = (nav: HTMLElement, machine: string) => nav.querySelector<HTMLElement>(`[data-lane-state][data-machine="${machine}"]`)!;
+
+    it("shows a machine's version only when machines differ or its hub lags, never for a release alone", () => {
+      const nav = setup(); const list = new ProjectNavigation();
+      const shown = (other: string, soundwave: Partial<NavigationMachine> = {}) => {
+        list.render(nav, [live("a"), live("b", { ...prowl, installed_version: other })], vi.fn(), undefined, { now: NOW, machines: [
+          { id: "soundwave", label: "soundwave · Linux", online: true, runtime: "4.76.0", ...soundwave }, { id: "prowl", label: "prowl · macOS", online: true, runtime: other }] });
+        return [lane(nav, "soundwave").dataset.versionShown, lane(nav, "prowl").dataset.versionShown];
+      };
+      expect(shown("4.76.0")).toEqual(["false", "false"]);
+      expect(shown("4.75.0")).toEqual(["true", "true"]);
+      expect(shown("4.76.0", { latestRelease: "4.77.0" })).toEqual(["false", "false"]);
+      expect(shown("4.76.0", { runtime: "4.75.0" })).toEqual(["true", "false"]);
+      expect(lane(nav, "soundwave").dataset.hubLag).toBe("4.75.0");
+    });
+
+    it("states an update and its progress on the machine line, gives each row its place in it, and clears on its own", () => {
+      const nav = setup(); const list = new ProjectNavigation();
+      const installed_at = new Date(NOW - 60_000).toISOString();
+      const rows = [
+        live("a", { installed_at, mcp_version: "4.76.0", mcp_loaded_at: installed_at, supervisor_build: { state: "current", version: "4.76.0" } }),
+        live("b", { installed_at, mcp_version: "4.75.0", mcp_reload_needed: true, supervisor_build: { state: "updating", version: "4.76.0" } }),
+        live("c", { installed_at, supervisor_build: { state: "unverified" } }),
+        live("d", prowl),
+      ];
+      const word = (key: string) => nav.querySelector<HTMLElement>(`[data-thread-key="${key}"] [data-build-state]`)?.dataset;
+      list.render(nav, rows, vi.fn(), undefined, { now: NOW });
+      const updating = lane(nav, "soundwave");
+      expect([updating.dataset.laneState, updating.dataset.updateVersion, updating.dataset.updateProgress]).toEqual(["updating", "4.76.0", "1/3"]);
+      expect(lane(nav, "prowl").dataset.laneState).toBe("steady");
+      expect(["a", "b", "c", "d"].map(key => word(key)?.buildState)).toEqual(["loaded", "next", "loading", undefined]);
+      // Every supervisor on the new build: the line and the words are gone.
+      list.render(nav, rows.map(item => ({ ...item, mcp_reload_needed: false, supervisor_build: item.supervisor_build && { state: "current" as const, version: "4.76.0" } })), vi.fn(), undefined, { now: NOW });
+      expect(lane(nav, "soundwave").dataset.laneState).toBe("steady");
+      expect(nav.querySelector("[data-build-state]")).toBeNull();
+      // Past the window, a supervisor that never loaded the build is behind, not updating.
+      list.render(nav, [rows[0]!, { ...rows[1]!, supervisor_build: { state: "restart_needed", version: "4.75.0" } }], vi.fn(), undefined, { now: NOW + 20 * 60_000 });
+      expect(lane(nav, "soundwave").dataset.laneState).toBe("steady");
+      expect([word("b")?.buildState, word("b")?.buildVersion]).toEqual(["behind", "4.75.0"]);
+    });
+
+    it("says an update once above the cards only when it spans more than one project", () => {
+      const nav = setup(); const list = new ProjectNavigation();
+      const updating = { supervisor_build: { state: "updating" as const, version: "4.76.0" } };
+      const fleet = () => nav.querySelector<HTMLElement>('[data-testid="fleet-update"]');
+      list.render(nav, [live("a", updating), live("b", { ...prowl, projectDir: "/projects/pulse-card" })], vi.fn(), undefined, { now: NOW });
+      expect(fleet()).toBeNull();
+      list.render(nav, [live("a", updating), live("b", { projectDir: "/projects/pulse-card" })], vi.fn(), undefined, { now: NOW });
+      expect([fleet()?.dataset.updateVersion, fleet()?.dataset.updateProjects]).toEqual(["4.76.0", "2"]);
+      expect(fleet()?.nextElementSibling?.classList.contains("project-card")).toBe(true);
+    });
+
+    it("offers Restart hub on a lagging hub's line only to a pairing that may, and clears it when the hub catches up", () => {
+      const nav = setup(); const list = new ProjectNavigation();
+      const restartHub = vi.fn(async () => undefined);
+      const render = (runtime: string, denied?: string) => list.render(nav, [live("a")], vi.fn(), undefined, { now: NOW, restartHub, hubRestartDenied: () => denied,
+        machines: [{ id: "soundwave", label: "soundwave · Linux", online: true, runtime }] });
+      const button = () => nav.querySelector<HTMLButtonElement>("[data-hub-restart]");
+      render("4.75.0", "Needs the manage permission.");
+      expect(lane(nav, "soundwave").dataset.hubLag).toBe("4.75.0");
+      expect(button()).toBeNull();
+      render("4.75.0");
+      expect(button()?.dataset.hubRestart).toBe("idle");
+      button()!.click();
+      expect(restartHub).toHaveBeenCalledWith("soundwave");
+      expect([button()?.dataset.hubRestart, button()?.disabled]).toEqual(["restarting", true]);
+      render("4.76.0");
+      expect(lane(nav, "soundwave").dataset.hubLag).toBeUndefined();
+      expect(button()).toBeNull();
+    });
   });
   it("contains supervisors across machines in one project and renders only supplied identity", () => {
     const nav = setup();
@@ -113,13 +179,16 @@ describe("project-first navigation", () => {
     const cards = nav.querySelectorAll(".project-card");
     expect(cards).toHaveLength(2);
     expect(cards[0]!.querySelectorAll(".conversation-row")).toHaveLength(2);
-    expect(cards[0]!.querySelectorAll(".project-machine-chip")).toHaveLength(2);
-    expect(cards[0]!.querySelectorAll(".project-machine-chip")[1]!.getAttribute("aria-label")).toContain("prowl");
+    // cas-b01a: each machine's rows sit under its line, machines in name order; an offline one says so there.
+    const lanes = [...cards[0]!.querySelectorAll<HTMLElement>(".project-lane")];
+    expect(lanes.map(lane => [lane.dataset.machine, lane.dataset.laneState, lane.dataset.versionShown])).toEqual([["prowl", "offline", "false"], ["soundwave", "steady", "false"]]);
+    expect(lanes.map(lane => lane.nextElementSibling?.getAttribute("data-thread-key"))).toEqual(["mighty-eagle-86", "nimble-fox-66"]);
+    expect(cards[0]!.querySelector('[data-thread-key="mighty-eagle-86"]')?.classList.contains("machine-off")).toBe(true);
+    expect(cards[0]!.querySelectorAll(".project-machine-chip")[0]!.getAttribute("aria-label")).toContain("prowl");
     // cas-da546: one status line — the train, workers and blocked — and a version only on skew.
     expect(cards[0]!.querySelector(".project-card-summary")?.textContent).toContain("1/5");
     expect(cards[0]!.querySelector(".project-card-summary .split-bar")).not.toBeNull();
     expect(cards[0]!.querySelector(".project-card-blocked")).not.toBeNull();
-    expect([...cards[0]!.querySelectorAll(".project-machine-chip")].map(chip => chip.querySelector(".machine-version") !== null)).toEqual([false, true]);
     expect(cards[0]!.classList.contains("is-quiet")).toBe(false);
     // DESIGN.md Avatars: the provider's drawn mark, never a tiny glyph.
     expect(cards[0]!.querySelector('[data-harness="codex"]')?.getAttribute("title")).toBe("OpenAI");
@@ -129,6 +198,9 @@ describe("project-first navigation", () => {
     // A quiet project without a reported train steps back.
     expect(cards[1]!.classList.contains("is-quiet")).toBe(true);
     expect(cards[1]!.querySelector(".project-machine-chip")?.getAttribute("aria-label")).toContain("soundwave");
+    // One machine: its line folds into the card head.
+    expect(cards[1]!.querySelector(".project-lane")).toBeNull();
+    expect(cards[1]!.querySelector<HTMLElement>(".project-card-head [data-lane-state]")?.dataset.machine).toBe("soundwave");
     // Both provider marks and machine-monogram fallbacks expose the same state contract.
     for (const [key, state] of [["nimble-fox-66", "Working"], ["solo", "Idle"], ["mighty-eagle-86", "Offline"]]) {
       const dot = nav.querySelector(`[data-thread-key="${key}"] .supervisor-state`)!;
@@ -154,7 +226,7 @@ describe("project-first navigation", () => {
     expect(role("blank")).toBe("Supervisor");
   });
 
-  it("orders cards by project name and rows by supervisor, and activity never moves either (cas-ade2)", () => {
+  it("orders cards by project name and rows by machine then supervisor, and activity never moves either (cas-ade2)", () => {
     const nav = setup();
     const navigation = new ProjectNavigation();
     const machines = [{ id: "soundwave", label: "soundwave · Linux", online: true }, { id: "prowl", label: "prowl · macOS", online: true }];
@@ -170,7 +242,8 @@ describe("project-first navigation", () => {
     ]);
     navigation.render(nav, rows(1), vi.fn(), undefined, { machines });
     const first = layout();
-    expect(first).toEqual([["Atlas", "amber-fox-1"], ["cassy", "bright-lynx-4", "quiet-heron-7"], ["widget", "zesty-otter-2"]]);
+    // cas-b01a: prowl's lane precedes soundwave's, so its row leads the card.
+    expect(first).toEqual([["Atlas", "amber-fox-1"], ["cassy", "quiet-heron-7", "bright-lynx-4"], ["widget", "zesty-otter-2"]]);
     const nodes = [...nav.querySelectorAll(".conversation-row")];
     const recent = () => nav.querySelector<HTMLElement>('[data-most-recent="true"]')?.dataset.threadKey;
     expect(recent()).toBe("bright-lynx-4");

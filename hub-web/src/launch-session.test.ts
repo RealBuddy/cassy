@@ -466,6 +466,9 @@ describe("the machine line", () => {
     const projects = () => dialog().querySelectorAll('input[name="launch-project"]');
     expect(machineState(dialog())).toBe("offline");
     expect(dialog().querySelector('[data-launch-action="pair-again"]')).not.toBeNull();
+    // What it says on opening is announced inside the modal, not in the inert page behind it (cas-5e11).
+    expect(dialog().querySelector("[data-announcer]")).not.toBeNull();
+    expect(document.body.querySelector(":scope > [data-announcer]")).toBeNull();
     expect(steps.disabled).toBe(true);
     expect([foot(dialog(), "next").disabled, foot(dialog(), "start").disabled]).toEqual([true, true]);
     // No account search that can never finish.

@@ -214,6 +214,7 @@ pub fn router<R: SessionReadModel>(state: HubState<R>) -> Router {
         .route("/v1/accounts/gateway", get(account_routes::gateway::<R>).options(preflight::<R>))
         .route("/v1/accounts/operations", post(account_routes::operate::<R>).options(preflight::<R>))
         .route("/v1/machine", get(machine::<R>).options(preflight::<R>))
+        .route("/v1/machine/restart", post(restart_machine_hub::<R>).options(preflight::<R>))
         .route(
             "/v1/launch/profiles",
             get(launch_profiles::<R>).options(preflight::<R>),
@@ -752,6 +753,53 @@ async fn machine<R: SessionReadModel>(
         .into_response(),
         &headers,
     )
+}
+
+/// Restart this machine's hub on the installed binary, for a hub that an
+/// install left running the old one. The restart runs detached and stops this
+/// process, so the answer is an acceptance, not an outcome.
+async fn restart_machine_hub<R: SessionReadModel>(
+    State(state): State<HubState<R>>,
+    headers: HeaderMap,
+) -> Response {
+    let context = match authorize(
+        &state,
+        HubAction::Mutation,
+        Scope::FactoryManage,
+        &headers,
+        "POST",
+        "/v1/machine/restart",
+    ) {
+        Ok(context) => context,
+        Err(error) if error.to_string() == "scope denied" => {
+            return with_cors((StatusCode::FORBIDDEN, Json(serde_json::json!({"error":"scope_denied", "required_scope":"factory:manage"}))).into_response(), &headers);
+        }
+        Err(error) => return with_cors(unauthorized_for(&error), &headers),
+    };
+    let audited = state.auth.clone().zip(context);
+    let audit = |outcome: &str, detail: Option<String>| {
+        audited.as_ref().map_or(Ok(()), |(auth, context)| {
+            auth.audit_operation(context, outcome, "hub_restart", Scope::FactoryManage, &state.machine.id, detail, chrono::Utc::now())
+        })
+    };
+    if let Err(error) = audit("requested", None) {
+        return with_cors(launch_error(StatusCode::INTERNAL_SERVER_ERROR, "audit_unavailable", &error.to_string()), &headers);
+    }
+    let response = match state.catalog.restart_hub().await {
+        Ok(()) => {
+            if let Err(error) = audit("accepted", None) {
+                tracing::warn!(%error, "hub restart outcome audit row could not be written");
+            }
+            (StatusCode::ACCEPTED, Json(serde_json::json!({"restarting": true}))).into_response()
+        }
+        Err(error) => {
+            if let Err(audit_error) = audit("failed", Some(error.to_string())) {
+                tracing::warn!(error = %audit_error, "hub restart outcome audit row could not be written");
+            }
+            launch_error(StatusCode::INTERNAL_SERVER_ERROR, "restart_failed", &error.to_string())
+        }
+    };
+    with_cors(response, &headers)
 }
 
 #[derive(Deserialize)]

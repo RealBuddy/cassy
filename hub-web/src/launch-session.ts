@@ -15,7 +15,7 @@ import type { AccountWindow, UsageSource } from "./accounts-model";
 //        202/200 {session, attached} · error {error, detail} · 403 scope_denied
 import { escapeHtml, projectTitle } from "./cloud-brand";
 import { bindForm, fieldFeedback } from "./form-submit";
-import { announceTo } from "./live-region";
+import { announce } from "./live-region";
 import { LAUNCH_SCOPE, canEnableSessionLaunch } from "./pairing-scopes";
 import { providerMark } from "./provider-mark";
 import { BROWSER_BLOCKED, BROWSER_UNSUPPORTED, CANT_REACH_RETRYING, NEEDS_PAIRING, UNSTEADY } from "./connection-state";
@@ -338,7 +338,6 @@ export function launchSheetMarkup(): string {
       ${step(3, `<div class="launch-count"><output data-launch-workers-word></output><span class="launch-stepper" role="group" aria-label="Workers"><button type="button" data-launch-action="fewer" aria-label="Fewer workers">−</button><span data-launch-workers aria-hidden="true"></span><button type="button" data-launch-action="more" aria-label="More workers">+</button></span></div>${note(3)}<div data-launch-route data-testid="launch-route" hidden></div>`)}
     </fieldset>
     <dl class="launch-recap" data-testid="launch-recap" hidden></dl>
-    <p class="sr-only" role="status" data-launch-announce></p>
     <footer class="dialog-actions launch-foot">
       <div class="launch-progress" hidden><p class="launch-prog"><span data-launch-prog></span><span class="launch-elapsed" aria-hidden="true"></span></p><p class="launch-sub">You can close this. It keeps starting and shows up in your conversations.</p></div>
       <button type="button" data-launch-action="close">Cancel</button><button type="button" data-launch-action="back" hidden>Back</button><button type="button" data-launch-action="next">Next</button><button type="submit" class="primary" data-launch-action="start" disabled>Start</button>
@@ -414,8 +413,9 @@ export class LaunchSheet {
     this.route = undefined;
     this.query = "";
     this.workers = 0;
-    this.selectMachine(chosen?.id);
+    // Open first: what the machine line says on opening is spoken inside the dialog (cas-5e11).
     if (!dialog.open) dialog.showModal();
+    this.selectMachine(chosen?.id);
     this.focusFirst();
   }
 
@@ -448,8 +448,13 @@ export class LaunchSheet {
     (same ?? root.closest("[data-launch-step]")?.querySelector<HTMLElement>("h3") ?? this.$("#launch-title")).focus();
   }
 
-  private announce(text: string): void {
-    announceTo(this.$("[data-launch-announce]"), text, { repeat: true });
+  /**
+   * Spoken by Commander's one announcer, which sits inside this dialog while
+   * it is open (cas-5e11): a result politely, a failure assertively, and ""
+   * to clear. A sentence that is true again is heard again.
+   */
+  private say(text: string, assertive = false): void {
+    announce(text, { assertive, repeat: true });
   }
 
   private bind(dialog: HTMLDialogElement): void {
@@ -503,7 +508,11 @@ export class LaunchSheet {
     });
     dialog.addEventListener("input", (event) => {
       const target = event.target as HTMLInputElement;
-      if (target.name === "launch-query") { this.query = target.value; this.renderKnown(); }
+      if (target.name !== "launch-query") return;
+      this.query = target.value;
+      this.renderKnown();
+      // A filter that leaves nothing says so; one that leaves rows says nothing.
+      this.say(dialog.querySelector('[data-launch-list="known"] .launch-empty')?.textContent ?? "");
     });
   }
 
@@ -549,6 +558,8 @@ export class LaunchSheet {
     this.allowed = canLaunch(machine);
     this.signature = this.machinesSignature();
     this.renderAll();
+    // A machine that can't answer says so aloud as well (cas-0e14 F30); any other machine clears the last sentence.
+    this.say(machine && this.allowed && !this.reachable ? launchOfflineNotice(machine) : "");
     if (machine && this.usable()) { void this.loadCatalog(machine.id); void this.loadProfiles(machine.id); }
   }
 
@@ -686,7 +697,7 @@ export class LaunchSheet {
     } catch {
       if (signal.aborted || this.machineId !== machineId) return;
       this.catalog = { status: "failed" };
-      this.announce(`Couldn't load ${this.label()}'s projects.`);
+      this.say(`Couldn't load ${this.label()}'s projects.`, true);
     }
     this.renderKnown();
     // The sheet opened on its title while the list loaded; the filter is next.
@@ -728,7 +739,7 @@ export class LaunchSheet {
       if (!current()) return;
       this.listing = { status: "failed" };
       this.renderBrowse();
-      this.announce("Couldn't open that folder.");
+      this.say("Couldn't open that folder.", true);
     });
   }
 
@@ -986,7 +997,7 @@ export class LaunchSheet {
     this.grantNeedsInvitation = failure instanceof SessionLaunchGrantError && failure.status === 403;
     this.grantFailure = failure instanceof Error && failure.message ? failure.message : "Could not allow starting sessions.";
     this.renderMachine();
-    this.announce(this.grantFailure);
+    this.say(this.grantFailure, true);
     this.focusFirst();
   }
 
@@ -1006,7 +1017,7 @@ export class LaunchSheet {
       if (result.code === "not_logged_in" && profile) this.signedOut.add(`${cli}:${profile}`);
       if (this.refusal.seat !== "machine") this.step = this.refusal.seat;
       this.renderAll();
-      this.announce(this.refusal.text);
+      this.say(this.refusal.text, true);
       const seat = this.refusal.seat === "machine" ? "[data-testid=launch-machine]" : `[data-launch-note="${this.refusal.seat}"]`;
       // A machine that went offline meanwhile says so instead and may offer no button.
       (this.dialog!.querySelector<HTMLElement>(`${seat} .launch-acts button`) ?? this.$("#launch-title")).focus();
@@ -1055,7 +1066,7 @@ export class LaunchSheet {
     this.$("[data-testid=launch-recap]").innerHTML = [["Project", project], ["Supervisor", supervisor], ["Workers", workers]].map(([term, value]) => `<div><dt>${term}</dt><dd>${escapeHtml(value!)}</dd></div>`).join("");
     this.$("[data-launch-prog]").innerHTML = `Starting <b>${escapeHtml(project)}</b> on ${escapeHtml(machine)}`;
     this.renderAll();
-    this.announce(`Starting ${project} on ${machine}`);
+    this.say(`Starting ${project} on ${machine}`);
     this.startedAt = Date.now();
     this.stopTicker();
     const tick = () => { this.$(".launch-elapsed").textContent = `${Math.floor((Date.now() - this.startedAt) / 1000)} s`; };

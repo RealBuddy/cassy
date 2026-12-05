@@ -124,7 +124,7 @@ test("HUB-J28 see who holds the project crown and pass it on", async ({ page, jo
     await page.clock.fastForward(5 * MINUTE);
     await expect(countdown).toHaveAttribute("data-crown-state", "counting");
     await expect(countdown).toBeVisible();
-    await expect(row(NEXT).getByTestId("conversation-machine-name")).toBeVisible();
+    await expect(row(NEXT).getByTestId("conversation-role")).toBeVisible();
     const first = await countdown.textContent();
     expect(first).toMatch(/\d/);
     await page.clock.fastForward(2 * MINUTE);

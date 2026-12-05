@@ -97,7 +97,7 @@ export class QualitySheet {
     const signal = this.loads.signal;
     dialog.querySelector(".quality-project")!.textContent = project;
     const body = dialog.querySelector<HTMLElement>(".quality-body")!;
-    setHtml(body, html`<p role="status">Reading the friction ledger…</p>`);
+    setHtml(body, html`<p>Reading the friction ledger…</p>`);
     if (!dialog.open) dialog.showModal();
     dialog.querySelector<HTMLButtonElement>("[data-quality-close]")!.focus();
     void this.host.load(signal).then(report => {

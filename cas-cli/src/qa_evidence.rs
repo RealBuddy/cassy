@@ -1261,6 +1261,11 @@ pub(crate) struct BatchVisualCapture {
     pub sha256: String,
 }
 
+/// Where a batch walk's sweep report sits, relative to its ledger.
+pub(crate) const BATCH_VISUAL_REPORT: &str = "visual-qa/visual-qa.json";
+/// The sweep flags that record what `check_visual_build` requires of that report.
+pub(crate) const BATCH_SWEEP_FLAGS: &str = "--strict --require-build";
+
 pub(crate) fn batch_visual_evidence(
     dir: &Path,
     not_before: i64,
@@ -1268,7 +1273,7 @@ pub(crate) fn batch_visual_evidence(
     base: Option<&str>,
 ) -> Result<(Vec<PathBuf>, Vec<BatchVisualCapture>), String> {
     let dir = dir.canonicalize().map_err(|error| error.to_string())?;
-    let report = resolve_bundle_file(&dir, "visual_qa_json", "visual-qa/visual-qa.json")
+    let report = resolve_bundle_file(&dir, "visual_qa_json", BATCH_VISUAL_REPORT)
         .map_err(|refusal| refusal.problem)?;
     let claim = "Batch visual QA";
     let run = read_visual_qa_run(&report, claim)?;

@@ -1,16 +1,23 @@
 import { escapeHtml, projectTitle } from "./cloud-brand";
-import { machineVersionMarkup, machineVersionSkew } from "./machine-version";
+import type { HubRestartState } from "./machine-version";
+import { buildWord, fleetUpdate, installedVersion, laneMarkup, machineLane, machineUpdate, markLane, type Lane, type LaneMachine } from "./project-lanes";
 import { splitBar } from "./progress-view";
 import { plainTextMarkdown } from "./markdown-renderer";
 import { ConversationList, machineName, mostRecentConversation, rowProjectName, type ConversationRow } from "./conversation-list";
 import { crownCountdownMarkup, crownMarkup, holdsCrown, projectCrown } from "./project-crown";
 
-export interface NavigationMachine { id: string; label: string; online?: boolean; runtime?: string; installed?: string; latestRelease?: string }
+export type NavigationMachine = LaneMachine;
 type Filter = "all" | "needs-you" | `machine:${string}`;
 type Open = (row: ConversationRow, event?: MouseEvent) => void;
 type End = (row: ConversationRow) => Promise<void>;
-interface Options { machines?: readonly NavigationMachine[]; searchActive?: boolean; reload?: (row: ConversationRow) => void; resume?: (row: ConversationRow) => void; bestow?: (row: ConversationRow) => Promise<void>; canBestow?: (row: ConversationRow) => boolean }
-interface Card { node: HTMLElement; heading: HTMLElement; toggle: HTMLButtonElement; chips: HTMLElement; chipMarkup?: string; summary: HTMLElement; summaryKey?: string; crown: HTMLElement; body: HTMLElement; rows: ConversationList }
+interface Options { machines?: readonly NavigationMachine[]; searchActive?: boolean; reload?: (row: ConversationRow) => void; resume?: (row: ConversationRow) => void; bestow?: (row: ConversationRow) => Promise<void>; canBestow?: (row: ConversationRow) => boolean;
+  /** Restart a machine's lagging hub on its installed binary (cas-b01a). */
+  restartHub?: (machineId: string) => Promise<void>;
+  /** Why this pairing may not restart that machine's hub; nothing when it may. */
+  hubRestartDenied?: (machineId: string) => string | undefined;
+  /** The clock an update's settling window is read against; the wall clock by default. */
+  now?: number }
+interface Card { node: HTMLElement; heading: HTMLElement; toggle: HTMLButtonElement; chips: HTMLElement; head: { markup?: string }; lanes: Map<string, { node: HTMLElement; markup?: string }>; summary: HTMLElement; summaryKey?: string; crown: HTMLElement; body: HTMLElement; rows: ConversationList }
 const COLLAPSED_KEY = "commander.collapsed-projects";
 const needsYou = (row: ConversationRow) => row.attention > 0 || row.needsYou === true;
 const projectName = (row: ConversationRow) => rowProjectName(row) || row.supervisor;
@@ -23,7 +30,8 @@ const projectKey = sessionProjectKey;
  * cas-ade2: the register's order is alphabetical and never follows activity,
  * so a live update cannot move a card or a row. Cards sort by project name
  * (case-insensitive, then canonical id); rows by supervisor name, then
- * machine, then session.
+ * machine, then session. cas-b01a: a card on several machines keeps each
+ * machine's rows together under its line, machines in name order.
  */
 const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
 const byText = (a: string, b: string) => collator.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
@@ -44,6 +52,9 @@ export class ProjectNavigation {
   private shortcuts = new Map<string, HTMLButtonElement>();
   private pinned?: HTMLElement;
   private empty?: HTMLElement;
+  private fleet?: HTMLElement;
+  /** A pressed Restart hub, until that machine's hub no longer lags. */
+  private restarts = new Map<string, Exclude<HubRestartState, "idle">>();
   private filter: Filter = "all";
   private collapsed = new Set<string>();
   private latest?: { container: HTMLElement; rows: readonly ConversationRow[]; open: Open; end?: End; options: Options };
@@ -62,8 +73,30 @@ export class ProjectNavigation {
 
   setFilter(filter: Filter): void {
     this.filter = filter;
+    this.repaint();
+  }
+
+  private repaint(): void {
     const latest = this.latest;
     if (latest) this.render(latest.container, latest.rows, latest.open, latest.end, latest.options);
+  }
+
+  /** Draw one machine line into its element and wire its two controls. */
+  private paintLane(node: HTMLElement, kept: { markup?: string }, lane: Lane, options: Options): void {
+    if (!lane.hubLag) this.restarts.delete(lane.machineId);
+    const denied = options.restartHub ? options.hubRestartDenied?.(lane.machineId) : "";
+    const markup = laneMarkup(lane, denied === undefined ? { state: this.restarts.get(lane.machineId) ?? "idle" } : { denied });
+    // Compare the generated input so an unchanged catalog tick keeps the focused control.
+    if (kept.markup !== markup) { node.innerHTML = markup; kept.markup = markup; }
+    markLane(node, lane);
+    const chip = node.querySelector<HTMLButtonElement>("[data-project-machine]");
+    if (chip) chip.onclick = () => this.setFilter(`machine:${lane.machineId}`);
+    const restart = node.querySelector<HTMLButtonElement>("[data-hub-restart]");
+    if (restart) restart.onclick = () => {
+      this.restarts.set(lane.machineId, "restarting");
+      this.repaint();
+      void options.restartHub!(lane.machineId).catch(() => { this.restarts.set(lane.machineId, "failed"); this.repaint(); });
+    };
   }
 
   /** The footer's existing machine chooser uses the same filter state. */
@@ -135,10 +168,16 @@ export class ProjectNavigation {
     if (filters) this.quickFilters(filters, machines, rows.filter(needsYou).length);
     const matches = (row: ConversationRow) => this.filter === "all" || (this.filter === "needs-you" ? needsYou(row) : row.machineId === this.filter.slice(8));
     const groups = new Map<string, ConversationRow[]>();
+    const machineRows = new Map<string, ConversationRow[]>();
     for (const row of rows) {
       const key = projectKey(row);
       groups.set(key, [...groups.get(key) ?? [], row]);
+      machineRows.set(row.machineId, [...machineRows.get(row.machineId) ?? [], row]);
     }
+    const now = options.now ?? Date.now();
+    const machineOf = (id: string) => options.machines?.find(machine => machine.id === id);
+    const updates = new Map([...machineRows].flatMap(([id, members]) => { const update = machineUpdate(members, now, machineOf(id)); return update ? [[id, update] as const] : []; }));
+    const fleetSkew = new Set([...new Set([...machineRows.keys(), ...machines.map(machine => machine.id)])].flatMap(id => installedVersion(machineRows.get(id) ?? [], machineOf(id)) ?? [])).size > 1;
     const ordered: HTMLElement[] = [];
     const decisions = rows.filter((row) => needsYou(row) && matches(row))
       .sort((a, b) => byText(projectName(a), projectName(b)) || compareSupervisorRows(a, b));
@@ -183,7 +222,7 @@ export class ProjectNavigation {
         const body = document.createElement("div"); body.className = "project-card-rows"; body.id = `project-rows-${encodeURIComponent(key)}`;
         toggle.setAttribute("aria-controls", body.id);
         node.append(heading, header, summary, crown, body);
-        card = { node, heading, toggle, chips, summary, crown, body, rows: new ConversationList() };
+        card = { node, heading, toggle, chips, head: {}, lanes: new Map(), summary, crown, body, rows: new ConversationList() };
         this.cards.set(key, card);
       }
       const name = projectName(members[0]!);
@@ -203,22 +242,6 @@ export class ProjectNavigation {
         current.toggle.setAttribute("aria-expanded", String(!current.body.hidden));
         this.save();
       };
-      const chipMarkup = hosts.map((row) => {
-        const machine = options.machines?.find(machine => machine.id === row.machineId);
-        const online = machine?.online ?? row.machine_online;
-        return `<button type="button" class="project-machine-chip" data-project-machine="${escapeHtml(row.machineId)}" aria-label="Filter conversations on ${escapeHtml(machineName(row.host))}${online === undefined ? "" : online ? ", online" : ", offline"}"><span class="machine-online-dot${online === true ? " online" : online === false ? " offline" : ""}" aria-hidden="true"></span>${escapeHtml(machineName(row.host))}<span class="sr-only">${online === undefined ? "" : online ? ", online" : ", offline"}</span>${machineVersionSkew(machine?.runtime, machine?.latestRelease, machine?.installed) ? machineVersionMarkup(machine?.runtime, machine?.latestRelease, undefined, machine?.installed) : ""}</button>`;
-      }).join("");
-      // The live DOM also contains aria-description added below. Compare the
-      // generated input so an unchanged catalog tick keeps the focused chip.
-      if (card.chipMarkup !== chipMarkup) {
-        card.chips.innerHTML = chipMarkup;
-        card.chipMarkup = chipMarkup;
-      }
-      for (const chip of card.chips.querySelectorAll<HTMLButtonElement>("button")) {
-        const version = chip.querySelector(".machine-version")?.textContent;
-        if (version) chip.setAttribute("aria-description", version); else chip.removeAttribute("aria-description");
-        chip.onclick = () => this.setFilter(`machine:${chip.dataset.projectMachine!}`);
-      }
       // cas-da546: "train 1/5 · 14 workers · 0 blocked". Each fact shows only
       // when a status or the catalog reported it; a quiet project says idle.
       const live = members.filter((row) => !row.ended && row.machine_online === true && row.workerCount !== undefined);
@@ -226,18 +249,16 @@ export class ProjectNavigation {
       const lines = [...members].sort((a, b) => Number(b.selected) - Number(a.selected) || compareSupervisorRows(a, b)).flatMap(row => row.statusLine ? [row.statusLine] : []);
       const train = lines.find(line => line.train)?.train;
       const blocked = lines.length ? Math.max(...lines.map(line => line.blocked)) : undefined;
-      // cas-bacf: while an install reloads a supervisor, its blocked count is not an alarm.
-      const updating = members.some(row => !row.ended && row.supervisor_build?.state === "updating");
       const quiet = !members.some(row => needsYou(row) || row.supervisorState === "working") && !train?.in_progress;
       const parts = [train ? `train ${train.merged}/${train.total}` : quiet ? "idle" : "",
         live.length ? workerCount ? `${workerCount} ${workerCount === 1 ? "worker" : "workers"}` : "no workers" : ""].filter(Boolean);
-      const summaryKey = JSON.stringify([train, parts, blocked, updating]);
+      const summaryKey = JSON.stringify([train, parts, blocked]);
       if (card.summaryKey !== summaryKey) {
         card.summaryKey = summaryKey;
         const text = document.createElement("span"); text.className = "project-card-status";
         text.textContent = parts.join(" · ");
         if (blocked !== undefined) {
-          const count = document.createElement("span"); count.className = blocked && !updating ? "project-card-blocked" : "";
+          const count = document.createElement("span"); count.className = blocked ? "project-card-blocked" : "";
           count.textContent = `${blocked} blocked`;
           text.append(parts.length ? " · " : "", count);
         }
@@ -245,7 +266,31 @@ export class ProjectNavigation {
       }
       card.summary.hidden = !card.summary.textContent && !train;
       card.node.classList.toggle("is-quiet", quiet);
-      const sorted = [...visible].sort(compareSupervisorRows);
+      const fold = hosts.length === 1;
+      const sorted = [...visible].sort((a, b) => (fold ? 0 : byText(machineName(a.host), machineName(b.host)) || byText(a.machineId, b.machineId)) || compareSupervisorRows(a, b));
+      // One machine: its facts fold into the card head. Several: each gets a
+      // line above its rows.
+      const lanes = new Map(hosts.flatMap((host) => {
+        const mine = sorted.filter(row => row.machineId === host.machineId);
+        return mine.length ? [[host.machineId, machineLane(host, mine, machineRows.get(host.machineId) ?? mine, machineOf(host.machineId), updates.get(host.machineId), fleetSkew, now)] as const] : [];
+      }));
+      const leads = new Map<string, HTMLElement>();
+      for (const [id, kept] of card.lanes) if (fold || !lanes.has(id)) { kept.node.remove(); card.lanes.delete(id); }
+      if (fold) {
+        this.paintLane(card.chips, card.head, lanes.get(hosts[0]!.machineId)!, options);
+      } else {
+        if (card.head.markup !== "") { card.chips.innerHTML = ""; card.head.markup = ""; markLane(card.chips, undefined); }
+        for (const [id, lane] of lanes) {
+          let kept = card.lanes.get(id);
+          if (!kept) {
+            const node = document.createElement("div"); node.className = "project-lane"; node.dataset.testid = "project-lane";
+            kept = { node }; card.lanes.set(id, kept);
+          }
+          this.paintLane(kept.node, kept, lane, options);
+          leads.set(sorted.find(row => row.machineId === id)!.key, kept.node);
+        }
+      }
+      card.chips.hidden = !fold;
       // The most recent session is marked where it stands; it never moves.
       const newest = mostRecentConversation(sorted);
       // The card supplies the heading; the row primitive supplies the row,
@@ -258,9 +303,19 @@ export class ProjectNavigation {
       if (card.crown.innerHTML !== crownMarkupNow) card.crown.innerHTML = crownMarkupNow;
       card.crown.hidden = !crownMarkupNow;
       const offered = (row: ConversationRow) => crown && row !== holder && row.machine_online !== false && row.supervisorState !== "offline" && !row.unreachable && options.canBestow?.(row) ? crown : undefined;
-      const nested = sorted.map((row) => ({ ...row, crownHeld: row === holder ? crown : undefined, canBestow: offered(row), showCodename: shared.has(row.machineId), showSupervisorName: true, supervisorState: needsYou(row) ? "needs-you" as const : row.supervisorState ?? (row.machine_online === false ? "offline" as const : "idle" as const), group: { key, label, size: sorted.length, first: false, active: sorted.length > 1 && row === newest } }));
+      const nested = sorted.map((row) => ({ ...row, lead: leads.get(row.key), buildWord: buildWord(row, updates.get(row.machineId)), machineOff: lanes.get(row.machineId)?.state === "offline", crownHeld: row === holder ? crown : undefined, canBestow: offered(row), showCodename: shared.has(row.machineId), showSupervisorName: true, supervisorState: needsYou(row) ? "needs-you" as const : row.supervisorState ?? (row.machine_online === false ? "offline" as const : "idle" as const), group: { key, label, size: sorted.length, first: false, active: sorted.length > 1 && row === newest } }));
       card.rows.render(card.body, nested, open, end, options.reload, options.resume, options.bestow);
       ordered.push(card.node);
+    }
+    // One line above the cards when an update spans more than one project.
+    const fleet = ordered.some(node => node !== this.pinned) ? fleetUpdate([...groups.values()], updates, machineRows, new Map(machines.map(machine => [machine.id, machineName(machine.label)]))) : undefined;
+    if (fleet) {
+      const line = this.fleet ??= document.createElement("p");
+      line.className = "fleet-update"; line.dataset.testid = "fleet-update";
+      line.dataset.updateProjects = String(fleet.projects);
+      if (fleet.version) line.dataset.updateVersion = fleet.version; else delete line.dataset.updateVersion;
+      if (line.textContent !== fleet.text) line.textContent = fleet.text;
+      ordered.splice(ordered[0] === this.pinned ? 1 : 0, 0, line);
     }
     if (!ordered.length && rows.length) {
       const empty = this.empty ??= document.createElement("p"); empty.className = "project-nav-empty";

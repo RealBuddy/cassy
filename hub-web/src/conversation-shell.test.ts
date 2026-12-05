@@ -74,7 +74,8 @@ describe("cold-load list states (journey F14)", () => {
     expect(mixed.kind).toBe("text");
     const skeleton = document.createElement("div");
     skeleton.innerHTML = conversationSkeletonMarkup();
-    expect(skeleton.querySelector('[role="status"]')?.textContent).toBeTruthy();
+    // cas-5e11: placeholder rows are not a live region; "loading" is not announced.
+    expect(skeleton.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
     expect(skeleton.querySelectorAll(".conversation-skeleton-row")).toHaveLength(3);
   });
 

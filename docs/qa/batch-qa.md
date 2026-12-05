@@ -135,7 +135,21 @@ published PASS ledger walked (`build:` equal to that head, `covers:` naming the
 walk task). The receipt then covers every deferred rendered delivery that head
 carries into the production branch, each still checked as above, and the
 ledger must pass each affected journey with a capture from that build. A
-`PRODUCTION_BATCH_QA_REQUIRED` refusal names this command for its candidate.
+`PRODUCTION_BATCH_QA_REQUIRED` refusal names this command for its candidate
+and states the walk it requires in four fields:
+
+| Field | The walk publishes |
+| --- | --- |
+| `walk_build` | the ledger's single `build:` header |
+| `walk_bundle` | the sweep report, at this path beside the ledger |
+| `walk_sweep` | the flags that sweep ran with, against `walk_build` |
+| `walk_journeys` | a PASS row per listed journey citing a capture from that sweep; at least one such row when it reads `none` |
+
+The receipt validates the ledger against the same rule, and so does
+`cas qa ledger check <path> --task <walk task>` before publishing: its
+`production_walk` diagnostic carries the refusal the receipt would return.
+`cas qa ledger init --task <walk task>`, run in a checkout of the candidate,
+prints the same fields (`production_walk` with `--json`).
 A walk of the same source stays valid when the production branch moves after
 it, as long as no rendered path differs between the walked base and the
 current one; otherwise the refusal lists them as `drifted_paths`.
