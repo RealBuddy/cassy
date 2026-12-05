@@ -46,8 +46,9 @@ user-facing change they never ran.
 
 In `qa.mode=batch`, a rendered change, including a rendered fast-lane delivery,
 needs visual evidence before park. Only the journey walk is deferred. A change
-is rendered when its own diff touches a `qa.user_facing_paths` file outside
-`qa.api_paths`; backend code that a catalog journey reaches, API-only and
+is rendered when its own diff touches a style or template file (CSS, HTML,
+Vue, Svelte, email or view templates) or a `qa.user_facing_paths` file outside
+`qa.api_paths`, unless a configured `!glob` excludes it; backend code that a catalog journey reaches, API-only and
 demo-only changes owe none. The pre-merge verifier reads the same
 classification as `qa.rendered_surface`. A strict worker sweep satisfies it, as
 do committed image artifacts that a task note cites beside the exact delivered

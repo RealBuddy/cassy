@@ -697,12 +697,28 @@ pub(crate) fn rendered_surface_paths(qa: &QaConfig, paths: &[String]) -> Vec<Str
     }).cloned().collect()
 }
 
+/// Style and template files render whatever `qa.user_facing_paths` lists.
+const RENDERED_STYLE_AND_TEMPLATE_GLOBS: &[&str] = &[
+    "**/*.css", "**/*.scss", "**/*.sass", "**/*.less", "**/*.html", "**/*.vue", "**/*.svelte",
+    "**/*.mjml", "**/*.hbs", "**/*.handlebars", "**/*.liquid", "**/*.mustache",
+];
+
 /// Whether a delivery owes visual evidence: its own diff changes a rendered
-/// surface path. A journey that backend code reaches owes none (cas-f28b).
+/// style or template file or a `qa.user_facing_paths` file outside
+/// `qa.api_paths`. A configured `!glob` still excludes a style file. Backend
+/// code that a journey reaches owes none.
 pub(crate) fn owes_visual_evidence(task: &Task, qa: &QaConfig, paths: &[String]) -> bool {
+    let rendered: Vec<String> = RENDERED_STYLE_AND_TEMPLATE_GLOBS.iter().map(|glob| (*glob).to_owned())
+        .chain(qa.user_facing_paths.iter().cloned())
+        .collect();
     task.task_type != TaskType::Epic
         && !task.labels.iter().any(|label| label == QA_PASS_LABEL)
-        && !rendered_surface_paths(qa, paths).is_empty()
+        && paths.iter().any(|path| {
+            let one = std::slice::from_ref(path);
+            !is_non_surface_path(path)
+                && first_user_facing_path(one, &qa.api_paths).is_none()
+                && first_user_facing_path(one, &rendered).is_some()
+        })
 }
 
 fn logged_waiver(pass: &QaPass) -> bool {
@@ -727,7 +743,7 @@ pub(crate) fn tip_visual_waiver(
     if let Some(exact) = passes.iter().find(|pass| logged_waiver(pass) && same_sha(&pass.bound_head, head)) {
         return Some(exact.clone());
     }
-    if !rendered_surface_paths(qa, delivery_paths).is_empty() {
+    if owes_visual_evidence(task, qa, delivery_paths) {
         return None;
     }
     let latest = passes
@@ -2929,6 +2945,22 @@ mod tests {
         assert_ne!(same_source, reviewed);
         assert_eq!(source_patch_id(repo, &reviewed, "main"), source_patch_id(repo, &same_source, "main"));
         assert!(carry_verdict(cas.path(), repo, &task, &failed, &same_source, Some("main")).is_none());
+    }
+
+    #[test]
+    fn style_files_outside_a_custom_list_still_owe_visual_evidence_cas_f28b() {
+        let qa = QaConfig {
+            user_facing_paths: vec!["web/**".into(), "!dist/**".into()],
+            api_paths: vec!["server/**".into()],
+            ..QaConfig::default()
+        };
+        let task = Task::new("cas-f28b-custom".into(), "Custom rendered list".into());
+        let owes = |path: &str| owes_visual_evidence(&task, &qa, &[path.to_owned()]);
+        assert_eq!(
+            ["styles/app.css", "web/src/main.rs", "lib/ranking.rs", "dist/app.css", "server/mail.html",
+                "scripts/visual-qa-fixtures/page.html"].map(owes),
+            [true, true, false, false, false, false],
+        );
     }
 
     /// cas-7aed, replaying cas-4139: a backend delivery that a catalog journey

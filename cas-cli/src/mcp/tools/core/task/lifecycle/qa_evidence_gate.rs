@@ -182,7 +182,7 @@ pub(crate) fn task_evidence_dir(cas_root: &Path, task: &Task) -> Result<PathBuf,
 }
 
 /// Visual evidence for `head`: a strict sweep cited in LEDGER.md, or
-/// published images bound to that exact tip (cas-f28b).
+/// published images bound to that exact tip.
 pub(crate) fn check_batch_visual_evidence(
     cas_root: &Path,
     task: &Task,
@@ -1170,8 +1170,6 @@ mod tests {
             (vec!["G-171"], vec!["G-171"], vec!["G-171"], vec!["G-171"]));
     }
 
-    /// A batch repo whose committed selector maps every path to HUB-J27, as
-    /// Cassy's catalog maps `ui/factory/daemon` Rust to Commander.
     fn journey_mapped_batch_repo(env: &mut crate::test_support::TestEnvGuard) -> (tempfile::TempDir, PathBuf, String) {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path();
@@ -1189,8 +1187,6 @@ mod tests {
         crate::gates::codes_in(&evidence.notes.join("\n")).contains(&"G-171")
     }
 
-    /// cas-f28b, replaying cas-260d: Rust that a Commander journey reaches
-    /// owes no screenshots; a CSS change still does.
     #[test]
     fn batch_visual_ask_follows_the_delivery_rendered_paths_cas_f28b() {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
@@ -1209,8 +1205,6 @@ mod tests {
         assert_eq!(asked, [(backend, false), (style, true)]);
     }
 
-    /// cas-f28b, replaying cas-4aaf: a published PNG cited beside the exact
-    /// tip answers the ask; the same PNG cited beside another commit does not.
     #[test]
     fn tip_bound_published_images_satisfy_the_batch_visual_ask_cas_f28b() {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
