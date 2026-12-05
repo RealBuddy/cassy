@@ -50,6 +50,72 @@ function atlasLaunch(): LaunchWorld {
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
+for (const [width, colorScheme, phone] of [[1280, "light", false], [390, "dark", true]] as const) {
+  test.describe(`Field errors at ${width}`, () => {
+    test.use({ viewport: { width, height: 844 }, colorScheme, isMobile: phone, hasTouch: phone });
+    test(`HUB-J13 makes account confirmation and Workers errors actionable at ${width}`, journeyPart, async ({ page, journey }) => {
+      const hub = await journey.hub({ machines: [structuredClone(ATLAS)], paired: ["atlas"], scopes: { atlas: [...SCOPES, "session-launch", "factory-manage"] }, launch: { atlas: atlasLaunch() } });
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,dpop,content-type", "access-control-allow-methods": "GET,POST,OPTIONS" };
+      const accounts = [{ key: "claude:work", provider: "claude", name: "work", display_name: "work", login_state: "logged_in", disabled: false, duplicate_of: null, is_default: false, recommendation: null, windows: [], usage_observed_at: null, capabilities: { remove: null, disable: null, enable: "Already enabled", rename: null, set_default: null } }];
+      const mutations: unknown[] = [];
+      await page.route(/^https:\/\/atlas\.test\/v1\/accounts$/, route => route.fulfill({ headers, json: { accounts } }));
+      await page.route(/^https:\/\/atlas\.test\/v1\/accounts\/operations$/, route => {
+        if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        mutations.push(route.request().postDataJSON());
+        return route.fulfill({ status: 400, headers, json: { error: "unexpected_operation" } });
+      });
+      await journey.open();
+      const editor = page.getByRole("dialog", { name: "Accounts", exact: true }).getByTestId("accounts-editor");
+      const confirmation = editor.getByRole("textbox");
+      await journey.stage("Wrong capitalization gets an error in the account card", async () => {
+        await page.getByRole("button", { name: "Accounts", exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: "Accounts", exact: true });
+        await dialog.getByRole("button", { name: "More actions for work", exact: true }).click();
+        await dialog.getByRole("menu", { name: "More actions for work", exact: true })
+          .getByRole("menuitem", { name: "Remove", exact: true }).click();
+        await confirmation.fill("Claude:work");
+        if (phone) await editor.getByRole("button", { name: "Confirm", exact: true }).click();
+        else await confirmation.press("Enter");
+        await expect(confirmation).toHaveAttribute("aria-invalid", "true");
+        await expect(confirmation).toBeFocused();
+        const alert = editor.getByRole("alert");
+        await expect(alert).toBeVisible();
+        await expect(confirmation).toHaveAccessibleDescription((await alert.textContent())!);
+        expect(mutations).toEqual([]);
+      });
+      await confirmation.fill(accounts[0]!.key);
+      await expect(confirmation).toHaveAttribute("aria-invalid", "false");
+      await page.getByRole("button", { name: "Close accounts" }).click();
+      const sheet = page.getByRole("dialog", { name: "New session", exact: true });
+      const workers = sheet.getByRole("textbox", { name: /^Workers/ });
+      let hint: string | null = null;
+      await journey.stage("Workers out of range keeps the hint and gets its own error", async () => {
+        await newSession(page).click();
+        const start = sheet.getByRole("button", { name: "Start", exact: true });
+        await start.click();
+        await expect(sheet.getByRole("searchbox", { name: "Filter projects" })).toBeFocused();
+        await expect(sheet.getByRole("radiogroup", { name: "Projects" })).toHaveAttribute("aria-invalid", "true");
+        await sheet.getByRole("radio", { name: /ledger-api/ }).check();
+        hint = await workers.getAttribute("aria-describedby");
+        await workers.fill("99");
+        if (phone) await start.click();
+        else await workers.press("Enter");
+        await expect(workers).toHaveAttribute("aria-invalid", "true");
+        await expect(workers).toBeFocused();
+        const ids = (await workers.getAttribute("aria-describedby"))!.split(/\s+/);
+        expect(ids).toContain(hint);
+        const alert = sheet.locator(`[id="${ids.find(id => id !== hint)}"]`);
+        await expect(alert).toHaveAttribute("role", "alert");
+        await expect(alert).toBeVisible();
+        expect(hub.launches).toEqual([]);
+      });
+      await workers.fill("2");
+      await expect(workers).toHaveAttribute("aria-invalid", "false");
+      await expect(workers).toHaveAttribute("aria-describedby", hint!);
+    });
+  });
+}
+
 // Independent goals have their own budget; each still enters through Commander.
 test("HUB-J13 grant launch and keep the permission across a reload", journeyPart, async ({ page, journey }) => {
   const hub = await journey.hub({ machines: [structuredClone(ATLAS)], paired: ["atlas"], launch: { atlas: atlasLaunch() } });
@@ -110,7 +176,7 @@ test("HUB-J13 recover from a refused launch by browsing a folder", journeyPart, 
     await page.getByRole("button", { name: "New session", exact: true }).tap();
     await sheet.getByRole("radio", { name: /old-notes/ }).check();
     await sheet.getByRole("button", { name: "Start", exact: true }).tap();
-    const alert = sheet.getByRole("alert");
+    const alert = sheet.locator('[data-launch-view="error"]').getByRole("alert");
     await expect(alert).toBeVisible();
     // cas-cee5 (journey F32): the login command is code with Copy, as a
     // logged-out account row shows it, not prose to retype.

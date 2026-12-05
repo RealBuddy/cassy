@@ -9,6 +9,7 @@
 
 import { announce } from "../live-region";
 import { renderMarkdown } from "../markdown-renderer";
+import { bindForm, fieldFeedback } from "../form-submit";
 import { relativeTimestamp } from "../time";
 import { commandStatusLabel } from "./commands";
 import type { CommandState } from "./store";
@@ -512,16 +513,16 @@ export class InboxView {
       return form;
     }
     const label = el("label", { for: "operator-inbox-reply" }, `Reply — ${machine.label ?? "the machine"} gets it when it’s back`);
-    const text = el("textarea", { id: "operator-inbox-reply", rows: "3", maxlength: "8000" });
+    const text = el("textarea", { id: "operator-inbox-reply", rows: "3", maxlength: "8000", required: "" });
     const draftKey = JSON.stringify([thread.hubId, thread.projectId, thread.sessionId]);
     text.value = this.replyDrafts.get(draftKey) ?? "";
     text.oninput = () => this.replyDrafts.set(draftKey, text.value);
     const send = el("button", { type: "submit", class: "primary", id: "operator-inbox-send" }, this.busy ? "Queuing…" : "Queue reply");
     form.append(label, text, send);
-    form.onsubmit = (event) => {
-      event.preventDefault();
+    const feedback = fieldFeedback(text);
+    bindForm(form, () => {
       const body = text.value.trim();
-      if (!body) return;
+      if (!body) { feedback.show("Write a reply first."); return; }
       void this.act(async () => {
         await this.controller.queueMessage(
           { machineId: machine.machineId, hubId: thread.hubId, projectId: thread.projectId, sessionId: thread.sessionId, sessionName: thread.session },
@@ -530,7 +531,7 @@ export class InboxView {
         this.replyDrafts.delete(draftKey);
         text.value = "";
       }, "The reply was not queued.");
-    };
+    });
     return form;
   }
 }

@@ -101,6 +101,7 @@ export class ComposerUploads {
   private paint(): void {
     const field = this.root?.querySelector<HTMLTextAreaElement>("#message-text");
     if (!field) return;
+    field.setAttribute("aria-required", String(!this.files.length));
     let strip = this.root?.querySelector<HTMLElement>(".composer-uploads");
     if (!strip) {
       strip = document.createElement("div"); strip.className = "composer-uploads"; strip.dataset.testid = "composer-uploads";

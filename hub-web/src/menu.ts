@@ -1,3 +1,5 @@
+import { isComposingKey } from "./form-submit";
+
 export const menuButtonAttributes = 'aria-haspopup="menu" aria-expanded="false"';
 
 export function menuButton(trigger: HTMLElement, expanded: boolean, toggle: (enter?: "first" | "last", forceOpen?: boolean) => void, popup: "menu" | "dialog" = "menu"): void {
@@ -8,7 +10,7 @@ export function menuButton(trigger: HTMLElement, expanded: boolean, toggle: (ent
     toggle(event.detail === 0 ? "first" : undefined);
   };
   trigger.addEventListener("keydown", (event) => {
-    if (event.defaultPrevented || event.isComposing || trigger.getAttribute("role") === "menuitem" || trigger.getAttribute("aria-disabled") === "true" || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+    if (event.defaultPrevented || isComposingKey(event) || trigger.getAttribute("role") === "menuitem" || trigger.getAttribute("aria-disabled") === "true" || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
     event.preventDefault();
     toggle(event.key === "ArrowDown" ? "first" : "last", true);
   });
@@ -54,7 +56,7 @@ export function menuList(list: HTMLElement, options: MenuListOptions = {}) {
     if (event.target instanceof HTMLElement) refresh(event.target.closest<HTMLElement>(selector) ?? undefined);
   }, { signal });
   list.addEventListener("keydown", (event) => {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (event.defaultPrevented || isComposingKey(event)) return;
     const visible = items();
     const index = visible.indexOf(list.ownerDocument.activeElement as HTMLElement);
     if (index < 0) return;
@@ -68,7 +70,7 @@ export function menuList(list: HTMLElement, options: MenuListOptions = {}) {
     if (target) { event.preventDefault(); target.focus(); }
   }, { signal });
   entry?.addEventListener("keydown", (event) => {
-    if (!list.isConnected || event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!list.isConnected || event.defaultPrevented || isComposingKey(event) || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
     const enter = event.key === "Enter" && enterAction;
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && !enter) return;
     const visible = items();
@@ -120,7 +122,7 @@ export function watchMenu(surface: HTMLElement, trigger: HTMLElement, close: Dis
     });
   }, { signal: events.signal });
   const keydown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || isComposingKey(event)) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismiss(true); }
     if (event.key === "Tab") {
       if (onTrigger(event.currentTarget)) dismiss(false);

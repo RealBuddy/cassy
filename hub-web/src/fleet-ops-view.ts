@@ -27,6 +27,7 @@ import {
 } from "./fleet-ops";
 import { epicTitle, focusEpicChoices, type ReleaseEpic } from "./progress-model";
 import { fleetControlGate, type FleetControlGate } from "./fleet-permissions";
+import { bindForm } from "./form-submit";
 import { menuButton, menuList } from "./menu";
 import { labelled, writeAccessPanel, type WriteAccessContext } from "./write-grant-view";
 import type { Scope } from "./types";
@@ -415,9 +416,8 @@ export function headerControls(document: Document, context: FleetOpsViewContext,
   }
   if (panel === "add" && addGate.allowed) {
     // cas-5d53: titled and labelled like Write access; the heading names the group and its phone sheet.
-    const form = document.createElement("div");
+    const form = document.createElement("form");
     form.className = "fleet-ops-panel fleet-ops-add-panel";
-    form.setAttribute("role", "group");
     form.setAttribute("aria-labelledby", "fleet-ops-add-title");
     form.dataset.closeLabel = "Close add workers";
     const title = document.createElement("h3"); title.id = "fleet-ops-add-title"; title.className = "write-grant-title"; title.textContent = "Add workers";
@@ -426,7 +426,9 @@ export function headerControls(document: Document, context: FleetOpsViewContext,
     const start = document.createElement("select"); start.className = "fleet-ops-start-on";
     start.append(new Option("No task yet", ""));
     for (const task of context.tasks.filter(readyTask)) start.append(new Option(`${task.id}${task.title ? ` · ${task.title}` : ""}`, task.id));
-    const go = button(document, "Add", "fleet-ops-add-go primary", "header:add-go", () => context.on.choose("header", spawnAction(Number(count.value), start.value || undefined)));
+    const go = button(document, "Add", "fleet-ops-add-go primary", "header:add-go");
+    go.type = "submit";
+    bindForm(form, () => context.on.choose("header", spawnAction(Number(count.value), start.value || undefined)));
     const actions = document.createElement("div"); actions.className = "write-grant-actions"; actions.append(go);
     form.append(title, labelled(document, "How many", count), labelled(document, "Start on", start), actions);
     wrap.append(form);
