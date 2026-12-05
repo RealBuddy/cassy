@@ -136,14 +136,19 @@ fn normalize(branch: &str) -> &str {
     branch.strip_prefix("origin/").unwrap_or(branch)
 }
 
-/// Record the poll's completed runs on shared branches: the integration branch
-/// and `epic/` branches. A worker's own `factory/` lane is excluded: its pushes
-/// are its owner's fix attempts and the red-lane relay already routes them.
+/// Record the poll's completed runs on shared branches: the repository's
+/// default branch, the configured integration branch and `epic/` branches. A
+/// worker's own `factory/` lane is excluded: its pushes are its owner's fix
+/// attempts and the red-lane relay already routes them.
 pub(crate) fn observe(cas_dir: &Path, session_name: &str, transport: &dyn CiTransport, runs: &[CiRun]) {
-    let integration = crate::mcp::tools::core::task::repo_context::integration_branch(cas_dir).map(|(_, branch)| branch);
+    use crate::mcp::tools::core::task::repo_context::{integration_branch, resolve_default_branch};
+    let shared: Vec<String> = [integration_branch(cas_dir).map(|(_, branch)| branch), resolve_default_branch(cas_dir).ok()]
+        .into_iter()
+        .flatten()
+        .collect();
     let mut runs: Vec<&CiRun> = runs
         .iter()
-        .filter(|run| run.head_branch.starts_with("epic/") || integration.as_deref() == Some(run.head_branch.as_str()))
+        .filter(|run| run.head_branch.starts_with("epic/") || shared.contains(&run.head_branch))
         .filter(|run| matches!(run.conclusion.as_deref(), Some("success" | "failure")))
         .collect();
     runs.sort_by_key(|run| (run.id, run.run_attempt));
@@ -386,12 +391,13 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
     (output.status.success() && !out.is_empty()).then_some(out)
 }
 
-/// What a `git push` run from `cwd` writes, resolved as Git resolves it: each
-/// refspec's destination (`HEAD` is the current branch, `:` every branch),
-/// else the current branch's push destination, or every local branch for
-/// `--all`/`--mirror`. A pattern destination such as `refs/heads/*` is kept
-/// whole for [`writes`]. `None` when `args` are not a push; a destination Git
-/// itself cannot resolve is left out.
+/// What a `git push` run from `cwd` writes, resolved as Git resolves it
+/// (builtin/push.c): each refspec's destination (`HEAD` is the current branch,
+/// `:` every branch, a typed branch name mapped through the remote's `push`
+/// refspecs); with none, the remote's `mirror` or `push` configuration, else
+/// `push.default`; every local branch for `--all`/`--mirror`. A pattern
+/// destination such as `refs/heads/*` is kept whole for [`writes`]. `None`
+/// when `args` are not a push; a destination Git cannot resolve is left out.
 fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
     // Git's own options come before its subcommand; some take a value.
     let mut index = 0;
@@ -402,30 +408,66 @@ fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
         return None;
     }
     let git = |query: &[&str]| git_output(cwd, &[&args[..index], query].concat());
+    let config = |key: &str| git(&["config", "--get", key]);
     let current = || git(&["symbolic-ref", "--short", "HEAD"]);
     let branches = || -> Vec<String> {
         let refs = git(&["for-each-ref", "--format=%(refname)", "refs/heads"]).unwrap_or_default();
         refs.lines().map(|branch| normalize(branch).to_string()).collect()
     };
     let mut positional = Vec::new();
+    let mut repo = None;
     let mut words = args[index + 1..].iter().copied();
     while let Some(word) = words.next() {
         match word {
             "--all" | "--branches" | "--mirror" => return Some(branches()),
-            "-o" | "--push-option" | "--repo" | "--receive-pack" | "--exec" => { words.next(); }
+            "--repo" => repo = words.next(),
+            "-o" | "--push-option" | "--receive-pack" | "--exec" => { words.next(); }
             "--" => positional.extend(words.by_ref()),
+            _ if word.starts_with("--repo=") => repo = word.strip_prefix("--repo="),
             _ if word.starts_with('-') => {}
             _ => positional.push(word),
         }
     }
     // Git takes the first positional word as the repository even after
-    // `--repo` (builtin/push.c), so only the rest are refspecs.
-    let refspecs = positional.get(1..).unwrap_or_default();
-    if refspecs.is_empty() {
-        let push = git(&["rev-parse", "--symbolic-full-name", "@{push}"])
-            .and_then(|tracking| Some(tracking.strip_prefix("refs/remotes/")?.split_once('/')?.1.to_string()));
-        return Some(push.or_else(current).into_iter().collect());
+    // `--repo`, so only the rest are refspecs.
+    let remote = positional.first().copied().or(repo).map(str::to_string).or_else(|| {
+        let branch = current()?;
+        [format!("branch.{branch}.pushRemote"), "remote.pushDefault".to_string(), format!("branch.{branch}.remote")]
+            .iter()
+            .find_map(|key| config(key.as_str()))
+    }).unwrap_or_else(|| "origin".to_string());
+    if git(&["config", "--type=bool", "--get", format!("remote.{remote}.mirror").as_str()]).as_deref() == Some("true") {
+        return Some(branches());
     }
+    let push_config = git(&["config", "--get-all", format!("remote.{remote}.push").as_str()]).unwrap_or_default();
+    let configured: Vec<&str> = push_config.lines().collect();
+    let push_default = config("push.default").unwrap_or_default();
+    let upstream = |branch: &str| {
+        matches!(push_default.as_str(), "upstream" | "tracking")
+            .then(|| config(format!("branch.{branch}.merge").as_str()))
+            .flatten()
+    };
+    let typed = positional.get(1..).unwrap_or_default();
+    let refspecs: Vec<String> = if !typed.is_empty() {
+        typed.iter().map(|spec| {
+            let branch = spec.trim_start_matches('+');
+            let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+            let full = format!("refs/heads/{branch}");
+            if spec.contains(':') || git(&["rev-parse", "--verify", "--quiet", full.as_str()]).is_none() {
+                return spec.to_string();
+            }
+            let mapped = configured.iter().find_map(|refspec| map_ref(refspec, &full)).or_else(|| upstream(branch));
+            mapped.map_or_else(|| spec.to_string(), |destination| format!("{spec}:{destination}"))
+        }).collect()
+    } else if !configured.is_empty() {
+        configured.iter().map(|spec| spec.to_string()).collect()
+    } else {
+        match push_default.as_str() {
+            "nothing" => Vec::new(),
+            "matching" => vec![":".to_string()],
+            _ => current().map(|branch| upstream(&branch).unwrap_or(branch)).into_iter().collect(),
+        }
+    };
     Some(refspecs.iter().flat_map(|spec| {
         let spec = spec.trim_start_matches('+');
         let (source, destination) = spec.rsplit_once(':').unwrap_or((spec, ""));
@@ -437,6 +479,16 @@ fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
             branch => vec![normalize(branch).to_string()],
         }
     }).collect())
+}
+
+/// Where a configured push refspec sends the local ref `full`
+/// (remote.c query_refspecs): an exact source, or a pattern source.
+fn map_ref(refspec: &str, full: &str) -> Option<String> {
+    let (source, destination) = refspec.trim_start_matches('+').split_once(':')?;
+    match source.split_once('*') {
+        Some((prefix, suffix)) => Some(destination.replacen('*', full.strip_prefix(prefix)?.strip_suffix(suffix)?, 1)),
+        None => (source == full).then(|| destination.to_string()),
+    }
 }
 
 /// Whether a pushed destination writes `branch`: the branch itself, or a
