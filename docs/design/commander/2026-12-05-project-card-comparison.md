@@ -16,7 +16,7 @@ Heights are the cassy card (three supervisors, two machines) at 347px wide, meas
 | Where state lives | Four fixed columns; values change in place | On the machine line; rows keep only what is theirs | One sentence per card, chosen by priority |
 | Where an update is stated | Build column of each row, plus one caption | The machine line, once per machine | One line above all the cards |
 | Card height, normal (today 219px) | 250px | 237px | 201px |
-| Card height, mid-update (today 295px) | 330px | 256px | 217px, plus the line above the cards |
+| Card height, mid-update (today 295px) | 330px | 256px | 201px, plus the line above the cards |
 | Machine offline | Each of its rows says Offline and when | One machine line says it; its rows turn quiet | The sentence says it |
 | Which supervisor is behind | Readable at any time | A word on the row during the update | Not shown until a reload is overdue |
 | New wording to keep true | Column heads and one caption | Six machine-line phrases | A sentence for every combination of states |

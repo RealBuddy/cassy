@@ -100,7 +100,7 @@ function ledger(card) {
   const caption = card.updating ? `<p class="pc-cap">Updating to ${card.updating.to} since ${card.updating.since}. Supervisors reload one at a time; nothing to do yet.${card.machines.filter((m) => m.hub).map((m) => ` ${m.name}'s hub is still on <span class="mono">${m.hub}</span>: run <span class="mono">cas hub restart</span> there after the last reload.`).join("")}</p>` : "";
   return shell(card, `<header class="pc-head"><strong class="pc-name">${card.name}</strong><span class="pc-facts">${card.train ? `${bar(card.train)}<span>train ${card.train.merged}/${card.train.total}</span>` : `<span>${card.quiet ? "idle" : "no train"}</span>`}<span class="${card.blocked ? "blocked" : ""}">${card.blocked} blocked</span></span></header>
 <div class="lg lg-h"><div>Supervisor</div><div>State</div><div>Build</div><div class="end">Last</div></div>${rows}
-<div class="lg lg-r lg-sum"><div><span class="l2 chips">${machines}</span></div><div><span class="l2">${workersText(card.workers)}</span></div><div><span class="l2">${current} of ${card.sups.length} on <span class="mono">${card.updating?.to ?? card.sups[0].v}</span></span></div><div></div></div>${caption}${action(card)}`);
+<div class="lg lg-r lg-sum"><div><span class="l2 chips">${machines}</span></div><div><span class="l2">${workersText(card.workers)}</span></div><div><span class="l2">${current} of ${card.sups.length}</span><span class="l2">on <span class="mono">${card.updating?.to ?? card.sups[0].v}</span></span></div><div></div></div>${caption}${action(card)}`);
 }
 
 // ---------------------------------------------------------------- B: Lanes
@@ -125,12 +125,12 @@ function lanes(card) {
 // ---------------------------------------------------------------- C: Briefing
 function briefing(card) {
   const chips = card.machines.map((m) => `<span class="chip">${mdot(m)}${m.name}</span>`).join("");
-  const sups = card.sups.map((s) => `<div class="sup${s.state === "offline" ? " off" : ""}"><span class="l1"><span class="imark">${mark(s.harness)}<i class="sd ${s.state}" title="${STATE[s.state]}"></i></span><span class="role">${s.name}</span>${s.crown ? CROWN : ""}</span><span class="l2 l2m"><span>${s.machine} · ${s.state === "offline" ? "last known" : s.build === "loading" ? "reloading" : s.standby ? "standby" : s.when}</span><span class="marks">${marks(s)}</span></span></div>`).join("");
+  const sups = card.sups.map((s) => `<div class="sup${s.state === "offline" ? " off" : ""}"><span class="l1"><span class="imark">${mark(s.harness)}<i class="sd ${s.state}" title="${STATE[s.state]}"></i></span><span class="role">${s.name}</span>${s.crown ? CROWN : ""}</span><span class="l2 l2m"><span>${s.machine} · ${s.state === "offline" ? "last known" : s.build === "loading" ? "loading" : s.standby ? "standby" : s.when}</span><span class="marks">${marks(s)}</span></span></div>`).join("");
   const facts = [card.train ? `train ${card.train.merged}/${card.train.total}` : "", workersText(card.workers), `${card.blocked} blocked`].filter(Boolean).join(" · ");
   return shell(card, `<header class="pc-head"><strong class="pc-name">${card.name}</strong><span class="pc-chips">${chips}</span></header>
-<p class="say">${card.say}</p><p class="pc-sum">${card.train ? bar(card.train) : ""}<span>${facts}</span></p><div class="sups">${sups}</div>${card.act ? `<p class="pc-act"><span></span><span class="btn">${esc(card.act.label)}</span></p>` : ""}`);
+<p class="say">${card.say}</p><p class="pc-sum">${card.train ? bar(card.train) : ""}<span>${facts}</span></p><div class="sups">${sups}</div>${card.act ? `<p class="pc-act"><span class="btn">${esc(card.act.label)}</span></p>` : ""}`);
 }
-const fleetLine = (fleet) => `<p class="fleet"><b>Cassy <span class="mono">${fleet.to}</span> is installing</b> · since ${fleet.since}<br>${fleet.machines}<br>${fleet.hub}'s hub restarts with <span class="mono">cas hub restart</span> after its last reload</p>`;
+const fleetLine = (fleet) => `<p class="fleet"><b>Cassy <span class="mono">${fleet.to}</span> is installing</b> · since ${fleet.since}<br>${fleet.machines}<br>after the last reload, run <span class="mono">cas hub restart</span> on ${fleet.hub}</p>`;
 
 // ---------------------------------------------------------------- page
 const CONCEPTS = [
@@ -145,7 +145,7 @@ const CONCEPTS = [
 ];
 
 // Card heights in px at 347px wide, measured headless at 1280x800 from this page. Re-measure after a CSS change.
-const HEIGHTS = { today: { normal: 219, update: 295 }, ledger: { normal: 250, update: 330 }, lanes: { normal: 237, update: 256 }, briefing: { normal: 201, update: 217 } };
+const HEIGHTS = { today: { normal: 219, update: 295 }, ledger: { normal: 250, update: 330 }, lanes: { normal: 237, update: 256 }, briefing: { normal: 201, update: 201 } };
 const COMPARE = [
   ["Where an update is stated", "The build column of each row, plus one caption on the card", "The machine line, once per machine", "One line above all the cards"],
   ["Amber and red marks on cassy at 9:03 AM (today: 3 amber, 1 red)", "0", "0", "0"],
@@ -185,7 +185,7 @@ ${CSS}
 <h1>An update is one event per machine. Say it <em>once, on the machine</em>.</h1>
 <div class="pair">
 <figure class="was"><figcaption><span class="eyebrow">Was · today, 9:03 AM</span></figcaption>${today(update)}<p class="count">3 amber outlines and 1 red count.</p></figure>
-<figure class="now"><figcaption><span class="eyebrow verdict">Now · Lanes, 9:03 AM</span></figcaption>${lanes(update)}<p class="count">One line per machine. No amber, no red.</p></figure>
+<figure class="now"><figcaption><span class="eyebrow verdict">Now · Lanes, 9:03 AM</span></figcaption>${lanes(update)}<p class="count">Stated once on each machine line. No amber, no red.</p></figure>
 <aside class="hero-note"><p class="eyebrow">Same card, same minute</p><p>4.75.0 was installed at 8:59 AM. Supervisors reload one at a time, so for about eight minutes some run the old build. That is expected.</p><p>Today each supervisor and each machine raises its own warning. Lanes states the update once per machine, and the blocked count loses its red because blocked tasks never wait on you.</p><p class="prov">Today's card is rebuilt from the code, not captured. <a href="2026-12-05-project-card-states.md">All 59 states</a></p></aside>
 </div>
 </header>
@@ -223,7 +223,7 @@ a{color:var(--color-action)}
 h1{font:var(--weight-regular) clamp(26px,3.3vw,40px)/1.14 var(--font-display);letter-spacing:-.015em;margin:14px 0 16px;max-width:26ch}
 h1 em{color:var(--color-verdict)}
 .pair{display:grid;grid-template-columns:374px 374px minmax(0,1fr);gap:8px 24px;align-items:start}
-.pair figcaption{margin-bottom:6px}
+.pair figcaption{display:flex;margin-bottom:6px}
 .count{margin-top:6px;font-size:13px;color:var(--ink-mid)}
 .now .count{color:var(--ink)}
 .hero-note{display:flex;flex-direction:column;gap:10px;font-size:14px;line-height:1.45;border-left:1px solid var(--line-subtle);padding-left:24px}
@@ -238,7 +238,7 @@ h1 em{color:var(--color-verdict)}
 .panel figcaption{font:var(--weight-semibold) 13px/1.4 var(--font-ui);color:var(--ink)}
 .panel figcaption .num{font-family:var(--font-mono);color:var(--ink-mid);margin-right:4px}
 .panel figcaption small{display:block;font:var(--weight-regular) 12px/1.4 var(--font-ui);color:var(--ink-mid);min-height:50px}
-.fleet{font-size:12px;line-height:1.5;color:var(--ink-mid);padding:0 4px}
+.fleet{font-size:12px;line-height:1.5;color:var(--ink-mid)}
 .fleet b{color:var(--ink);font-weight:var(--weight-medium)}
 
 .pc{display:flex;flex-direction:column;min-width:0;padding:4px;border:var(--line-width) solid var(--line-subtle);border-radius:var(--radius-surface);background:var(--bg-raised);color:var(--ink);font:var(--weight-regular) var(--fs-meta)/1.35 var(--font-ui);text-align:left}
@@ -327,6 +327,7 @@ h1 em{color:var(--color-verdict)}
 .say b{font-weight:var(--weight-semibold)}
 .sups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px}
 .sup{display:flex;flex-direction:column;justify-content:center;gap:2px;min-width:0;min-height:44px;padding:4px 8px;border:var(--line-width) solid var(--line-subtle);border-radius:var(--radius-control)}
+.sup:last-child:nth-child(odd){grid-column:1/-1}
 .sup .l1{gap:0 6px}
 .sup .imark{margin-right:2px}
 .nb{white-space:nowrap}
