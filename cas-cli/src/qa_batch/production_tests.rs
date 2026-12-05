@@ -83,6 +83,7 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         std::fs::write(repo.join("visual-qa/visual-qa.json"), report.to_string()).unwrap();
         format!("visual-qa/{name}")
     };
+    let code = |error: String| error.split_ascii_whitespace().next().unwrap().to_owned();
     let receive_for = |covering: &str, head: &str, build: &str, cited: Option<&str>| {
         let ledger = repo.join("LEDGER.md");
         let (counts, row) = match cited {
@@ -101,7 +102,16 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         let receipt = prepare_receipt(
             &root, &recorder, "external-reviewer", &[covering.to_owned()], head,
             &artifact.id, &ledger, cas_store::QA_BATCH_RECEIPT_SCHEMA,
-        )?;
+        );
+        // cas-0d3a: before publishing, `cas qa ledger check` refuses the ledger exactly when the
+        // receipt for the candidate it names would.
+        if head == build {
+            let local = crate::cli::qa_ledger::check_task(&root, &ledger, &owner);
+            let walk = local.diagnostics.iter().find(|d| d.code == "production_walk").map(|d| code(d.message.clone()));
+            let expected = receipt.as_ref().err().cloned().map(code).filter(|code| code.starts_with("PRODUCTION_"));
+            assert_eq!(walk, expected, "{:?}", local.diagnostics);
+        }
+        let receipt = receipt?;
         cas_store::record_qa_batch_receipt(&root, &receipt).map_err(|error| error.to_string())?;
         Ok::<_, String>(receipt)
     };
@@ -145,14 +155,23 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     configure("");
     let refused = || {
         let error = admit().unwrap_err();
-        let mut fields = error.split_ascii_whitespace();
-        assert_eq!(fields.next(), Some("PRODUCTION_BATCH_QA_REQUIRED"));
-        assert_eq!(fields.next(), Some(format!("candidate_sha={source}").as_str()));
+        let fields: Vec<_> = error.split_ascii_whitespace().collect();
+        assert_eq!(fields[..2], ["PRODUCTION_BATCH_QA_REQUIRED", format!("candidate_sha={source}").as_str()]);
         // GH #2831: the refusal names the command that records this candidate's receipt.
-        let staging = format!("staging_sha={source}");
-        assert!(fields.clone().any(|field| field == "action=batch_receipt") && fields.any(|field| field == staging), "{error}");
+        // cas-0d3a: and the walk that receipt requires, from the validator's own rules.
+        for field in [
+            "action=batch_receipt".to_owned(), format!("staging_sha={source}"), format!("walk_build={source}"),
+            format!("walk_bundle={}", crate::qa_evidence::BATCH_VISUAL_REPORT), "walk_journeys=none".to_owned(),
+        ] {
+            assert!(fields.contains(&field.as_str()), "{field}: {error}");
+        }
+        assert!(fields.iter().any(|field| field.starts_with("walk_sweep=")), "{error}");
     };
     refused();
+    // cas-0d3a: `cas qa ledger init` states the same walk for the walk task at that candidate.
+    let build = format!("walk_build={source}");
+    assert!(production::walk_requirements(&root, &owner, &source).is_some_and(|walk| walk.split_ascii_whitespace().any(|field| field == build)));
+    assert_eq!(production::walk_requirements(&root, &owner, &base), None);
     configure("[qa]\nuser_facing_paths=['src/**']\n");
     refused();
     configure("[qa]\nuser_facing_paths=['web/**']\n");
@@ -179,10 +198,11 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     }
     assert_eq!(raw_merge("supervisor", "staging", &base, &pinned), None);
     assert!(ensure_deferred_close(&root, &task, Some(&source), None).is_err());
+    // cas-0d3a: no strict sweep bundle beside the ledger.
+    assert_eq!(code(receive(&anchor, &anchor, Some("unrelated.png")).unwrap_err()), "PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED");
     let walked = sweep(&anchor);
     receive(&anchor, &anchor, Some(&walked)).unwrap();
     refused();
-    let code = |error: String| error.split_ascii_whitespace().next().unwrap().to_owned();
     assert_eq!(code(receive(&source, &anchor, Some(&walked)).unwrap_err()), "PRODUCTION_BATCH_QA_BUILD_MISMATCH");
     assert_eq!(code(receive(&source, &source, Some(&walked)).unwrap_err()), "PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED");
     let walked = sweep(&source);

@@ -238,7 +238,7 @@ fn batch_visual_refusal(repo: &Path, dir: &Path, task: &Task, head: &str, proble
     let command = scripts.iter().find(|path| path.is_file()).map(|path| {
         let script = path.to_string_lossy();
         let script = shell_words::quote(&script);
-        format!("printf 'Delivered local URL: '; IFS= read -r qa_url && npm exec --yes --package=playwright -- node {script} --strict --require-build --artifact-dir {sweep} \"$qa_url\"")
+        format!("printf 'Delivered local URL: '; IFS= read -r qa_url && npm exec --yes --package=playwright -- node {script} {} --artifact-dir {sweep} \"$qa_url\"", crate::qa_evidence::BATCH_SWEEP_FLAGS)
     }).unwrap_or_else(|| "Install or refresh the cas-ui-craft skill to obtain the runnable visual-qa.mjs sweep.".into());
     // gate[G-171 park as-of]: Batch visual evidence for a rendered delivery
     crate::gates::tag("G-171", format!(
