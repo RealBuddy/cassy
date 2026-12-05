@@ -16504,6 +16504,7 @@ mod tests {
         // cas-d8295: only a stakeholder rule's citation asks for markers.
         let mut rule = cas_types::Rule::new("rule-177".into(), "Only SMS sends".into());
         rule.stakeholder = Some(cas_types::StakeholderAttribution {
+            approval: None,
             name: "Ben".into(), quote: "Only SMS sends".into(), scope: "Only SMS sends".into(),
         });
         crate::store::open_rule_store(&cas_dir).unwrap().add(&rule).unwrap();

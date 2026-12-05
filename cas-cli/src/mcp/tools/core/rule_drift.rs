@@ -7,7 +7,7 @@ use rmcp::model::{CallToolResult, ContentBlock, ErrorCode};
 use serde::{Deserialize, Serialize};
 
 use crate::mcp::server::CasCore;
-use crate::sync::Syncer;
+use crate::sync::{Syncer, rule_projection::RuleFileDeletion};
 use cas_types::Rule;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,6 +26,31 @@ struct RuleSnapshot {
     rules: Vec<Rule>,
 }
 
+const RECONCILE_GUIDANCE: &str = "Ask the operator to choose `rule action=reconcile id=<rule-id> decision=keep` or `decision=retire`. To relay the decision, set approval_notification_id to the verified Commander message for `keep <rule-id> <revision>` or `retire <rule-id> <revision>`. Use `worktree` for a deletion with no revision.";
+
+fn describe_deletion(id: &str, deletion: &RuleFileDeletion) -> String {
+    let revision = deletion
+        .revision
+        .as_deref()
+        .map_or(String::new(), |sha| format!(" {sha}"));
+    format!(
+        "{id}: active store rule, tracked projection {} deleted in {}{revision}",
+        deletion.path.display(),
+        deletion.location
+    )
+}
+
+pub(crate) fn describe_deletions(deletions: &[(String, RuleFileDeletion)]) -> String {
+    if deletions.is_empty() {
+        return String::new();
+    }
+    let findings: String = deletions
+        .iter()
+        .map(|(id, deletion)| format!("\n- {}", describe_deletion(id, deletion)))
+        .collect();
+    format!("{findings}\n{RECONCILE_GUIDANCE}")
+}
+
 impl CasCore {
     pub(crate) async fn cas_rule_drift(
         &self,
@@ -38,9 +63,10 @@ impl CasCore {
             .map_err(|e| failure(format!("Cannot read policy configuration: {e}")))?;
         let project_root = self.cas_root.parent().unwrap_or(&self.cas_root);
         let target = project_root.join(&config.sync.target);
-        let syncer = Syncer::new(target.clone(), config.sync.min_helpful);
-        let rules = self
-            .open_rule_store()?
+        let syncer =
+            Syncer::new(target.clone(), config.sync.min_helpful).with_project_root(project_root);
+        let rules = crate::store::open_rule_store_local(&self.cas_root)
+            .map_err(|e| failure(format!("Cannot open rule source: {e}")))?
             .list()
             .map_err(|e| failure(format!("Cannot read rule source: {e}")))?;
         let local = RuleSnapshot {
@@ -82,6 +108,15 @@ impl CasCore {
             .filter(|r| syncer.should_sync(r))
             .map(|r| (r.id.clone(), Syncer::render_rule(r)))
             .collect();
+        let mut pending_deletions = BTreeMap::new();
+        for rule in &syncable {
+            if let Some(deletion) = syncer
+                .pending_deletion(rule)
+                .map_err(|err| failure(err.to_string()))?
+            {
+                pending_deletions.insert(rule.id.as_str(), deletion);
+            }
+        }
         let mut generated = BTreeMap::new();
         match fs::read_dir(&target) {
             Ok(entries) => {
@@ -113,6 +148,10 @@ impl CasCore {
             }
         }
         for (id, content) in &expected {
+            if let Some(deletion) = pending_deletions.get(id.as_str()) {
+                findings.push(describe_deletion(id, deletion));
+                continue;
+            }
             match generated.get(id) {
                 None => findings.push(format!("{id}: generated file is missing")),
                 Some(actual) if actual != content => {
@@ -198,9 +237,15 @@ impl CasCore {
         for finding in &findings {
             output.push_str(&format!("- {finding}\n"));
         }
+        if !pending_deletions.is_empty() {
+            output.push_str(RECONCILE_GUIDANCE);
+            output.push('\n');
+        }
         output.push_str("Export structured_content.snapshot for a peer's rule action=drift peer_snapshot. Snapshots describe their capture time; no live peer check or policy change is implied.");
         let mut result = CallToolResult::success(vec![ContentBlock::text(output)]);
-        result.structured_content = Some(serde_json::json!({"snapshot": local, "findings": findings}));
+        result.structured_content = Some(serde_json::json!({
+            "snapshot": local, "findings": findings, "pending_deletions": pending_deletions,
+        }));
         Ok(result)
     }
 }

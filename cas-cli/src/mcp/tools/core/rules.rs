@@ -1,8 +1,18 @@
+use super::rule_drift::describe_deletions;
 use crate::config::{Config, parse_promotion_evidence};
 use crate::mcp::tools::core::imports::*;
 use crate::store::foreign_project_guard::ForeignProjectGuard;
+use crate::sync::{Syncer, rule_projection::lock_decision};
 use cas_store::{RetrievalAggregate, SqliteRetrievalStore};
+use cas_types::RuleApprovalReceipt;
 use std::collections::HashSet;
+
+fn approval_source(approval: &RuleApprovalReceipt) -> String {
+    format!(
+        "Commander message {} on {} ({})",
+        approval.notification_id, approval.machine, approval.sent_at.to_rfc3339()
+    )
+}
 
 /// Explicit attribution prevents an agent's interpretation from becoming the evidence.
 fn apply_stakeholder_attribution(
@@ -25,7 +35,7 @@ fn apply_stakeholder_attribution(
     let has_input = name.is_some() || quote.is_some() || scope.is_some() || tagged_name.is_some();
     if has_input {
         let old = rule.stakeholder.take();
-        let attribution = cas_types::StakeholderAttribution {
+        let mut attribution = cas_types::StakeholderAttribution {
             name: name
                 .or(tagged_name)
                 .or_else(|| old.as_ref().map(|s| s.name.clone()))
@@ -36,7 +46,15 @@ fn apply_stakeholder_attribution(
             scope: scope
                 .or_else(|| old.as_ref().map(|s| s.scope.clone()))
                 .unwrap_or_default(),
+            approval: None,
         };
+        if let Some(old) = old.filter(|old| {
+            old.name == attribution.name
+                && old.quote == attribution.quote
+                && old.scope == attribution.scope
+        }) {
+            attribution.approval = old.approval;
+        }
         if attribution.name.trim().is_empty()
             || attribution.quote.trim().is_empty()
             || attribution.scope.trim().is_empty()
@@ -184,6 +202,104 @@ fn demotion_threshold(config: &Config) -> i32 {
 }
 
 impl CasCore {
+    fn verified_rule_approval(
+        &self,
+        notification_id: i64,
+        stakeholder: Option<&str>,
+        words: &str,
+    ) -> Result<RuleApprovalReceipt, McpError> {
+        let invalid = || {
+            Self::error(
+                ErrorCode::INVALID_PARAMS,
+                "Approval must cite a verified Commander message in this project with the operator's exact words",
+            )
+        };
+        let row = crate::store::open_prompt_queue_store(&self.cas_root)
+            .map_err(|err| Self::error(ErrorCode::INTERNAL_ERROR, err.to_string()))?
+            .queued_prompt(notification_id)
+            .map_err(|err| Self::error(ErrorCode::INTERNAL_ERROR, err.to_string()))?
+            .ok_or_else(invalid)?;
+        let operator = row
+            .operator
+            .as_ref()
+            .filter(|stamp| stamp.verified)
+            .filter(|stamp| !stamp.device_id.is_empty())
+            .filter(|stamp| {
+                row.origin
+                    .as_ref()
+                    .and_then(cas_store::QueueOrigin::verified_device_id)
+                    == Some(stamp.device_id.as_str())
+            })
+            .ok_or_else(invalid)?;
+        if !row.source.starts_with("commander:")
+            || row.prompt != words
+            || stakeholder.is_some_and(|name| name != operator.operator)
+        {
+            return Err(invalid());
+        }
+        Ok(RuleApprovalReceipt {
+            machine: self
+                .load_config()
+                .cloud
+                .as_ref()
+                .and_then(|cloud| cloud.machine_label.clone())
+                .or_else(|| {
+                    hostname::get()
+                        .ok()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| "unknown".into()),
+            notification_id,
+            device_id: operator.device_id.clone(),
+            sent_at: row.created_at,
+        })
+    }
+
+    fn apply_rule_approval(
+        &self,
+        rule: &mut Rule,
+        author: Option<&str>,
+        notification_id: Option<i64>,
+        changed: bool,
+    ) -> Result<(), McpError> {
+        let hard = rule.looks_like_hard_rule();
+        let active = rule.status == RuleStatus::Proven || rule.is_active_operator_hard_rule();
+        if !hard
+            && changed
+            && let Some(attribution) = &mut rule.stakeholder
+        {
+            attribution.approval = None;
+        }
+        let Some(attribution) = rule.stakeholder.as_mut().filter(|_| hard) else {
+            return if notification_id.is_some() {
+                Err(Self::error(
+                    ErrorCode::INVALID_PARAMS,
+                    "Approval requires an attributed hard rule",
+                ))
+            } else {
+                Ok(())
+            };
+        };
+        if let Some(id) = notification_id {
+            attribution.approval = Some(self.verified_rule_approval(
+                id,
+                Some(&attribution.name),
+                &attribution.quote,
+            )?);
+        } else if changed {
+            if author.is_some_and(|author| author.starts_with("supervisor:"))
+                || (active && author.is_none())
+            {
+                return Err(Self::error(
+                    ErrorCode::INVALID_PARAMS,
+                    "Relayed hard-rule approval requires approval_notification_id from the operator's original Commander message",
+                ));
+            }
+            attribution.approval = None;
+        }
+        Ok(())
+    }
+
     // ========================================================================
     // Rule Tools (10)
     // ========================================================================
@@ -601,6 +717,9 @@ impl CasCore {
                     .map(|d| d.to_rfc3339())
                     .unwrap_or_else(|| "not set".into())
             ));
+            if let Some(approval) = &attribution.approval {
+                output.push_str(&format!("\nApproval source: {}", approval_source(approval)));
+            }
         }
         Ok(Self::success(output))
     }
@@ -640,12 +759,6 @@ impl CasCore {
 
         let rule_store = self.open_rule_store()?;
 
-        let id = rule_store.generate_id().map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to generate ID: {e}")),
-            data: None,
-        })?;
-
         // Validate auto_approve_tools if provided
         if let Some(ref tools) = req.auto_approve_tools {
             let tool_list: Vec<&str> = tools.split(',').map(|t| t.trim()).collect();
@@ -669,7 +782,7 @@ impl CasCore {
 
         let mut rule = Rule {
             origin_project: None,
-            id: id.clone(),
+            id: String::new(),
             scope: Scope::default(),
             content: req.content,
             paths: req.paths.unwrap_or_default(),
@@ -715,9 +828,22 @@ impl CasCore {
         let hard_rule_author = rule
             .looks_like_hard_rule()
             .then(|| self.operator_hard_rule_author());
+        self.apply_rule_approval(
+            &mut rule,
+            hard_rule_author
+                .as_ref()
+                .and_then(|author| author.as_ref().ok())
+                .map(String::as_str),
+            req.approval_notification_id,
+            true,
+        )?;
         if let Some(Ok(author)) = &hard_rule_author {
             rule.authorize_operator_hard_rule(author);
         }
+        let id = rule_store.generate_id().map_err(|e| {
+            Self::error(ErrorCode::INTERNAL_ERROR, format!("Failed to generate ID: {e}"))
+        })?;
+        rule.id.clone_from(&id);
 
         rule_store.add(&rule).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
@@ -946,9 +1072,83 @@ impl CasCore {
     /// Sync rules to Claude Code
     pub async fn cas_rule_sync(&self) -> Result<CallToolResult, McpError> {
         self.refresh_retrieval_demotions()?;
-        let synced = self.sync_rules()?;
+        let report = self.sync_rules()?;
         Ok(Self::success(format!(
-            "Synced {synced} rules to Claude Code"
+            "Synced {} rules to Claude Code{}",
+            report.synced,
+            describe_deletions(&report.pending_deletions),
+        )))
+    }
+
+    pub(crate) async fn cas_rule_reconcile(
+        &self,
+        req: cas_mcp::RuleRequest,
+    ) -> Result<CallToolResult, McpError> {
+        let invalid = |message| Self::error(ErrorCode::INVALID_PARAMS, message);
+        let failure = |message: String| Self::error(ErrorCode::INTERNAL_ERROR, message);
+        let id = req
+            .id
+            .as_deref()
+            .ok_or_else(|| invalid("Rule ID required"))?;
+        let decision = req
+            .decision
+            .as_deref()
+            .filter(|decision| matches!(*decision, "keep" | "retire"))
+            .ok_or_else(|| invalid("Choose decision=keep or decision=retire"))?;
+        let author = self
+            .operator_hard_rule_author()
+            .map_err(|err| Self::error(ErrorCode::INVALID_REQUEST, err))?;
+        let config = Config::load(&self.cas_root).map_err(|err| failure(err.to_string()))?;
+        let root = self.cas_root.parent().unwrap_or(&self.cas_root);
+        let _decision_lock = lock_decision(root, id).map_err(|err| failure(err.to_string()))?;
+        let syncer = Syncer::new(root.join(&config.sync.target), config.sync.min_helpful)
+            .with_project_root(root);
+        let rule_store = self.open_rule_store()?;
+        let rule = rule_store
+            .get(id)
+            .map_err(|err| Self::error(ErrorCode::INVALID_PARAMS, err.to_string()))?;
+        let deletion = syncer
+            .pending_deletion(&rule)
+            .map_err(|err| failure(err.to_string()))?
+            .ok_or_else(|| invalid("No pending tracked projection deletion for this rule"))?;
+        let approval = if author.starts_with("supervisor:") {
+            let receipt = req
+                .approval_notification_id
+                .ok_or_else(|| invalid("A relayed decision requires approval_notification_id"))?;
+            let evidence = deletion.revision.as_deref().unwrap_or(deletion.location);
+            Some(self.verified_rule_approval(
+                receipt, None, &format!("{decision} {id} {evidence}"),
+            )?)
+        } else {
+            None
+        };
+        let receipt = serde_json::json!({"decision": decision, "deletion": deletion, "approval": approval, "actor": author});
+        if decision == "keep" {
+            if let Some(refusal) =
+                ForeignProjectGuard::for_project_root(root).check_rule(&rule.content, &rule.tags)
+            {
+                return Err(Self::error(ErrorCode::INVALID_PARAMS, refusal.to_string()));
+            }
+            syncer
+                .keep_rule_projection(&rule, &receipt)
+                .map_err(|err| failure(err.to_string()))?;
+            return Ok(Self::success(format!(
+                "Kept {id} and synced its projection to Claude Code"
+            )));
+        }
+        let note = receipt.to_string();
+        rule_store
+            .delete_with_metadata(id, Some(&author), Some(&note))
+            .map_err(|err| failure(err.to_string()))?;
+        let cleanup = rule_store
+            .get(id)
+            .ok()
+            .map(|after| {
+                self.rule_cleanup_suffix(&after, &crate::rule_refs::update_changes(&rule, &after))
+            })
+            .unwrap_or_default();
+        Ok(Self::success(format!(
+            "Retired rule: {id} (history retained){cleanup}"
         )))
     }
 
@@ -1051,10 +1251,9 @@ impl CasCore {
             req.stakeholder_scope,
             req.review_after,
         )?;
-        if attribution_changed {
+        if attribution_changed || req.approval_notification_id.is_some() {
             changes.push("stakeholder provenance");
         }
-
         if changes.is_empty() {
             return Ok(Self::success("No changes specified"));
         }
@@ -1077,10 +1276,39 @@ impl CasCore {
         // cas-5372: an authorised caller's edit re-authorises the hard rule
         // for its new text. Anyone else's content edit leaves the old
         // authorisation bound to the old text, which no longer matches.
-        let was_hard_rule = rule.is_operator_hard_rule();
+        let was_hard_rule = before.is_operator_hard_rule();
+        let author = rule
+            .looks_like_hard_rule()
+            .then(|| self.operator_hard_rule_author().ok())
+            .flatten();
+        let approval_changed = rule.content != before.content
+            || rule.paths != before.paths
+            || rule.tags != before.tags
+            || rule.stakeholder != before.stakeholder
+            || rule.auto_approve_paths != before.auto_approve_paths
+            || rule.auto_approve_tools != before.auto_approve_tools;
+        self.apply_rule_approval(
+            &mut rule,
+            author.as_deref(),
+            req.approval_notification_id,
+            approval_changed,
+        )?;
+        if approval_changed
+            && req.approval_notification_id.is_some()
+            && before
+                .stakeholder
+                .as_ref()
+                .and_then(|a| a.approval.as_ref())
+                == rule.stakeholder.as_ref().and_then(|a| a.approval.as_ref())
+        {
+            return Err(Self::error(
+                ErrorCode::INVALID_PARAMS,
+                "A changed hard rule requires a new approval message",
+            ));
+        }
         if rule.looks_like_hard_rule()
             && (changes.contains(&"content") || changes.contains(&"tags"))
-            && let Ok(author) = self.operator_hard_rule_author()
+            && let Some(author) = author
         {
             rule.authorize_operator_hard_rule(&author);
         }
@@ -1144,6 +1372,13 @@ impl CasCore {
                 version.changed_at.format("%Y-%m-%d %H:%M:%S UTC"),
                 preview,
             ));
+            if let Some(approval) = serde_json::from_str::<Rule>(&version.snapshot_json)
+                .ok()
+                .and_then(|rule| rule.stakeholder)
+                .and_then(|stakeholder| stakeholder.approval)
+            {
+                output.push_str(&format!("  Approval source: {}\n", approval_source(&approval)));
+            }
         }
         Ok(Self::success(output))
     }
@@ -1469,6 +1704,7 @@ mod tests {
 
     fn update_rule(id: &str, tags: Option<&str>, sources: Option<&str>) -> RuleUpdateRequest {
         RuleUpdateRequest {
+            approval_notification_id: None,
             stakeholder: None,
             stakeholder_quote: None,
             stakeholder_scope: None,
@@ -1542,6 +1778,7 @@ mod tests {
                 let result = match action {
                     "create" => {
                         core.cas_rule_create(Parameters(RuleCreateRequest {
+                            approval_notification_id: None,
                             stakeholder: None,
                             stakeholder_quote: None,
                             stakeholder_scope: None,
@@ -1779,6 +2016,7 @@ mod tests {
         git(&["add", "src", "tests"]);
         let mut rule = Rule::new(id.into(), "Limit SMS sending".into());
         rule.stakeholder = Some(cas_types::StakeholderAttribution {
+            approval: None,
             name: "Ben".into(),
             quote: "Please limit sending".into(),
             scope: "All sending".into(),

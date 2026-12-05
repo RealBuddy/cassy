@@ -28745,6 +28745,7 @@ mod merge_state_gate_tests {
         let scope = "Do not add comments in source or tests";
         let mut rule = Rule::new("rule-198".into(), scope.into());
         rule.stakeholder = Some(cas_types::StakeholderAttribution {
+            approval: None,
             name: "Operator".into(),
             quote: scope.into(),
             scope: scope.into(),
@@ -28800,6 +28801,7 @@ mod merge_state_gate_tests {
         rules.add(&Rule::new("rule-176".into(), "Release flow: one cycle".into())).unwrap();
         let mut rule = Rule::new("rule-177".into(), "Only the SMS send path".into());
         rule.stakeholder = Some(cas_types::StakeholderAttribution {
+            approval: None,
             name: "Ben".into(), quote: "Only the SMS send path".into(), scope: "Only the SMS send path".into(),
         });
         rules.add(&rule).unwrap();

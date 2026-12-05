@@ -709,6 +709,12 @@ pub struct TaskRequest {
 /// Unified rule operations request
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct RuleRequest {
+    /// Verified Commander message ID for relayed hard-rule approval or a deletion decision.
+    #[serde(default)]
+    pub approval_notification_id: Option<i64>,
+    /// For reconcile, keep or retire the active store rule whose tracked file was deleted.
+    #[serde(default)]
+    pub decision: Option<String>,
     /// Person; quote/scope required. Update "" clears.
     #[serde(default)]
     pub stakeholder: Option<String>,
@@ -727,7 +733,7 @@ pub struct RuleRequest {
     /// Action to perform
     #[schemars(
         schema_with = "crate::actions::rule_action_schema",
-        description = "list=proven; helpful=vote; promote needs change_note; delete=tombstone; drift=read-only source/generated/peer comparison."
+        description = "list=proven; helpful=vote; promote needs change_note; delete=tombstone; drift=read-only comparison; reconcile=choose keep or retire after a tracked deletion."
     )]
     pub action: String,
 

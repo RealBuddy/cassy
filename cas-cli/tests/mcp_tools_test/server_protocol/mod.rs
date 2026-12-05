@@ -199,6 +199,7 @@ async fn test_all_store_types_accessible() {
 
     // Test rule store
     let req = RuleCreateRequest {
+        approval_notification_id: None,
         stakeholder: None,
         stakeholder_quote: None,
         stakeholder_scope: None,

@@ -21,6 +21,14 @@ pub use rescue::RescuedWork;
 pub(crate) const MANAGED_SYNC_SUBJECT: &str = concat!("chore(cas): sync managed files to v", env!("CARGO_PKG_VERSION"));
 pub(crate) const MANAGED_RECONCILE_SUBJECT: &str = "chore(cassy): reconcile managed project files";
 
+pub(crate) fn is_managed_sync_commit(author: &str, email: &str, subject: &str) -> bool {
+    author == "Cassy"
+        && email == "cassy@localhost"
+        && subject
+            .strip_prefix("chore(cas): sync managed files to v")
+            .is_some_and(|version| semver::Version::parse(version).is_ok())
+}
+
 pub(crate) struct ReconcileCommits {
     pub count: usize,
     pub total: usize,
