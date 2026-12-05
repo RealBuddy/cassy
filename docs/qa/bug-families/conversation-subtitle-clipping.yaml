@@ -1,0 +1,4 @@
+title: A loaded Cassy version pill hard-clips the machine name in a narrow conversation header
+tasks: [cas-4aaf]
+invariants: [HUB-J9-GOAL, HUB-J27-RELOAD-PROOF]
+journeys: [HUB-J9, HUB-J27]

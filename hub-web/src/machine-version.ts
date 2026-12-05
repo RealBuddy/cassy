@@ -48,8 +48,12 @@ export function cassyLoadedBadge(running: string | undefined, loadedAt: string |
 export function cassyLoaded(running: string | undefined, loadedAt: string | undefined): { version: string; time: string } | undefined {
   const at = loadedAt ? new Date(loadedAt) : undefined;
   if (!parsed(running) || !at || !Number.isFinite(at.getTime())) return undefined;
-  const time = at.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", hour12: true });
-  return { version: running!.trim().replace(/^v/, ""), time };
+  return { version: running!.trim().replace(/^v/, ""), time: easternTime(at) };
+}
+
+/** The same Eastern clock time every machine fact uses ("9:01 AM"). */
+export function easternTime(at: number | Date): string {
+  return new Date(at).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", hour12: true });
 }
 
 /** cas-bacf: while an install reloads a machine's supervisors they read as updating, never as a warning. */
@@ -65,26 +69,26 @@ export function supervisorBuildWarning(build: SupervisorBuildBadge | undefined):
 
 /**
  * The hub's own running version beside the binary installed on its machine.
- * A hub older than the installed binary is named as such, with the command
- * that loads it; a published release is offered only beyond what is
- * installed (cas-d786).
+ * A hub older than the installed binary is named as such, with the button
+ * that restarts it when this pairing may; a published release is offered
+ * only beyond what is installed (cas-d786).
  */
-export function machineVersionMarkup(runtime: string | undefined, latest?: string, unknownLabel = "Version unknown", installed?: string): string {
+export function machineVersionMarkup(runtime: string | undefined, latest?: string, unknownLabel = "Version unknown", installed?: string, restart?: HubRestartState): string {
   const known = typeof runtime === "string" && runtime && runtime !== "unknown";
   const stale = known && isNewerRelease(runtime, installed);
   const label = !known ? escapeHtml(unknownLabel)
     : stale ? `Hub ${escapeHtml(runtime)} · installed ${escapeHtml(installed!.replace(/^v/, ""))}` : `Cassy ${escapeHtml(runtime)}`;
-  const restart = stale ? ` <span class="machine-version-update" title="This machine's hub is still the process started before ${escapeHtml(installed!.replace(/^v/, ""))} was installed. Run cas hub restart there to load it.">Run cas hub restart</span>` : "";
+  const action = stale && restart ? ` ${hubRestartMarkup(restart)}` : "";
   const update = isNewerRelease(stale ? installed : runtime, latest);
-  return `<span class="machine-version" data-testid="machine-version"><span class="machine-version-installed${known ? "" : " unknown"}">${label}</span>${restart}${update ? ` <span class="machine-version-update">Update available → ${escapeHtml(latest!.replace(/^v/, ""))}</span>` : ""}</span>`;
+  return `<span class="machine-version" data-testid="machine-version"><span class="machine-version-installed${known ? "" : " unknown"}">${label}</span>${action}${update ? ` <span class="machine-version-update">Update available → ${escapeHtml(latest!.replace(/^v/, ""))}</span>` : ""}</span>`;
 }
 
-/** cas-da546: a machine's version is shown only when it is out of step: its
- * hub runs an older binary than the one installed, or a newer release is out. */
-export function machineVersionSkew(runtime: string | undefined, latest?: string, installed?: string): boolean {
-  if (typeof runtime !== "string" || !runtime || runtime === "unknown") return false;
-  const stale = isNewerRelease(runtime, installed);
-  return stale || isNewerRelease(stale ? installed : runtime, latest);
+/** A press of Restart hub: waiting for the hub to come back, or refused. */
+export type HubRestartState = "idle" | "restarting" | "failed";
+
+/** The one control that restarts a machine's lagging hub on its installed binary (cas-b01a); a refused press says so beside it. */
+export function hubRestartMarkup(state: HubRestartState): string {
+  return `${state === "failed" ? '<span data-testid="hub-restart-failed">did not restart</span> ' : ""}<button type="button" class="hub-restart" data-hub-restart="${state}"${state === "restarting" ? " disabled" : ""}>${state === "restarting" ? "Restarting…" : "Restart hub"}</button>`;
 }
 
 /** Persist attempts as well as successes: offline reloads never hammer GitHub.

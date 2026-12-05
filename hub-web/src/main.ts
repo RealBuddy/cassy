@@ -23,6 +23,7 @@ import { pendingSessionLabel, reconcileCatalog, sessionReachable, sessionRunning
 import "./styles.css";
 import { activityTime, filterConversationRows, groupConversationRows, machineActivityAt, machineName, plainActivity, type ConversationRow } from "./conversation-list";
 import { ProjectNavigation, sessionProjectKey } from "./project-navigation";
+import { installedVersion } from "./project-lanes";
 import { projectCrown, updateCrownCountdowns } from "./project-crown";
 import { paletteEnterTarget, sessionJumpCommandMarkup } from "./palette-commands";
 import { HistoryPageState, ConversationHistory, supervisorWorking, waitingQuestion } from "./conversation-history";
@@ -75,7 +76,7 @@ import { fleetControlGate } from "./fleet-permissions";
 import { FleetOpsState, UNDO_WINDOW_MS, newOperationId, requestMergeAction as requestMergeActionFor, type FleetAction, type FleetAgent, type FleetTask } from "./fleet-ops";
 import { phoneFleetNotice, agentControls, headerControls, taskControls, undoBar, resultBar, type FleetHeaderPanel, type FleetOpsViewContext } from "./fleet-ops-view";
 import { WriteGrantState, focusAfterResult, sendWriteGrant } from "./write-grant";
-import { announceTo, type AnnounceOptions } from "./live-region";
+import { announce, announceTo, openModalDialog, type AnnounceOptions } from "./live-region";
 import { runFleetOperation } from "./fleet-ops-request";
 import { detectSpeechInput, focusAfterDictation, SpeechDictationController, type SpeechInputCapability, type SpeechInputState } from "./speech-input";
 import { clearStoredSelection, forgetMachine, loadStoredSelection, pairedSessionToOpen, restorableSession, saveStoredSelection, selectionAfterPairing, selectSelection, type SelectionState, type SelectionStorage, type SessionSelection } from "./session-selection";
@@ -218,7 +219,7 @@ async function reloadCassy(row: ConversationRow): Promise<void> {
     runPendingReload(row.machineId, row.session);
   } catch (error) {
     if (pendingReload?.machineId === row.machineId && pendingReload.session === row.session) pendingReload = undefined;
-    toast(String(error)); renderConversationList();
+    toast(String(error), { failure: true }); renderConversationList();
   }
 }
 /** The operator's first message resumes a standby session: its supervisor brings the workers back and reloads its handoff (cas-0699). */
@@ -231,7 +232,7 @@ async function resumeStandby(row: ConversationRow): Promise<void> {
     await submitSupervisorMessage({ text: STANDBY_RESUME_MESSAGE });
     void connections.get(row.machineId)?.refreshSessions();
   } catch (error) {
-    toast(String(error));
+    toast(String(error), { failure: true });
   }
 }
 function runPendingReload(machineId: string, session: string): void {
@@ -247,7 +248,7 @@ function runPendingReload(machineId: string, session: string): void {
   // The row's Restart and reload button is the Codex confirmation (cas-8c4f).
   void supervisorCommandSession(machineId, session).run("mcp", current.harness === "codex")
     .then(() => countUsage("supervisor.command"))
-    .catch(error => { toast(String(error)); renderConversationList(); });
+    .catch(error => { toast(String(error), { failure: true }); renderConversationList(); });
 }
 function bindSlashCommands(input: HTMLTextAreaElement): void {
   const machineId = selectedMachineId; const session = selectedSession;
@@ -676,8 +677,8 @@ function mountConversation(key: string, mount: HTMLElement): void {
       // says Retry will go through once this reads live (cas-d15c).
       sessionLive: () => conversationConnection(threadMachineId, threadSession)?.phase === "live",
       commandReceipts: () => supervisorCommandSession(threadMachineId, threadSession).visibleReceipts,
-      commandDismiss: ref => { void supervisorCommandSession(threadMachineId, threadSession).dismiss(ref).catch(error => toast(String(error), { thread: threadKey })); },
-      commandStep: (ref, key) => { void supervisorCommandSession(threadMachineId, threadSession).step(ref, key).catch(error => toast(String(error), { thread: threadKey })); },
+      commandDismiss: ref => { void supervisorCommandSession(threadMachineId, threadSession).dismiss(ref).catch(error => toast(String(error), { thread: threadKey, failure: true })); },
+      commandStep: (ref, key) => { void supervisorCommandSession(threadMachineId, threadSession).step(ref, key).catch(error => toast(String(error), { thread: threadKey, failure: true })); },
       // cas-1730 (cas-008f N01): while another device holds control and this
       // one cannot force a takeover, the refused message names that device
       // and says to take control once it is released, as the composer does.
@@ -1052,7 +1053,7 @@ function createConnection(machine: StoredMachine): HubConnectionSupervisor {
       attachStates.set(key, state);
       if (state.phase === "live") queueMicrotask(() => runPendingReload(machine.id, session));
       else if ((state.phase === "failed" || state.phase === "backoff") && pendingReload?.machineId === machine.id && pendingReload.session === session) {
-        pendingReload = undefined; toast("Reload Cassy was not sent. Try again once connected."); renderConversationList();
+        pendingReload = undefined; toast("Reload Cassy was not sent. Try again once connected.", { failure: true }); renderConversationList();
       }
       // cas-ff22: answers in flight on the old socket never come; a live
       // attach re-reads the newest work of whatever shows it.
@@ -1463,7 +1464,7 @@ function openAccounts(): void {
   }));
   void accountsSheet.then(sheet => sheet.open()).catch(() => {
     accountsSheet = undefined;
-    toast("Could not open Accounts. Try again or reload Commander.");
+    toast("Could not open Accounts. Try again or reload Commander.", { failure: true });
   });
 }
 
@@ -1479,7 +1480,7 @@ function openQuality(): void {
   qualityTarget = { machineId, session };
   void qualitySheet.then(sheet => sheet.open(conversationLabel(machineId, session))).catch(() => {
     qualitySheet = undefined;
-    toast("Could not open Quality. Try again or reload Commander.");
+    toast("Could not open Quality. Try again or reload Commander.", { failure: true });
   });
 }
 let qualityTarget: { machineId: string; session: string } | undefined;
@@ -1589,6 +1590,19 @@ function conversationConnection(machineId: string, session: string | undefined):
  * that stream retries; otherwise the machine's own state. The footer's
  * session retries never lower it.
  */
+/** The binary installed on a machine: the newest its hub or its sessions reported. The hub's own
+ * reading is taken at connect, so a later install shows first on its sessions (cas-b01a). */
+function machineInstalledVersion(machineId: string): string | undefined {
+  return installedVersion(sessions.get(machineId) ?? [], { installed: machineInfo.get(machineId)?.installed_version });
+}
+
+/** Restart a machine's hub on its installed binary; its reconnect re-reads the version it runs (cas-b01a). */
+async function restartHub(machineId: string): Promise<void> {
+  const connection = connections.get(machineId);
+  if (!connection) throw new Error("This machine is not connected.");
+  await connection.restartHub();
+}
+
 function reachableMachineState(machineId: string): ConnectionState | undefined {
   const footer = machineFooterConnection(machineId);
   return footer?.phase === "live" ? footer : connectionStates.get(machineId);
@@ -2660,17 +2674,6 @@ function toggleShowWork(): void {
   syncConversationActions();
 }
 
-/**
- * cas-d043 G02: while another device holds control of the open session, the
- * header says which ("· Studio iPad in control"), so Interrupt taking it over,
- * or being refused, is never the first the operator hears of it.
- */
-/**
- * cas-8c4f: the open supervisor's durable Reload Cassy result in its header,
- * read from the live catalog each sync. cas-0d58: a pill that never shrinks
- * ("9.99.2 · 5:44 PM"); the machine and codename text beside it truncates
- * first, and its title and spoken text say "cassy 4.52.0 · loaded 5:44 PM ET".
- */
 function syncCassyBadge(): void {
   const host = document.querySelector<HTMLElement>(".conversation-identity .conversation-host");
   if (!host) return;
@@ -2689,7 +2692,12 @@ function syncCassyBadge(): void {
   badge.dataset.badge = text; badge.title = text;
   const spoken = (words: string) => { const span = document.createElement("span"); span.className = "sr-only"; span.textContent = words; return span; };
   if (warning || notice || !parts) badge.textContent = text;
-  else badge.replaceChildren(spoken("cassy "), `${parts.version} · `, spoken("loaded "), parts.time, spoken(" ET"));
+  else {
+    const time = document.createElement("span");
+    time.className = "conversation-cassy-time";
+    time.append(" · ", spoken("loaded "), parts.time, spoken(" ET"));
+    badge.replaceChildren(spoken("cassy "), parts.version, time);
+  }
   scheduleConversationLayout();
 }
 
@@ -2740,13 +2748,13 @@ async function interruptSupervisor(): Promise<void> {
       if (!take.taken) {
         toast(holder
           ? `${holder} is in control of this session. Interrupt works once it releases control, or from a pairing with administrator access, which can take over.`
-          : "Couldn't take control of this session to interrupt it. Check that it's live, then try again.", { thread: key });
+          : "Couldn't take control of this session to interrupt it. Check that it's live, then try again.", { thread: key, failure: true });
         return;
       }
     }
     const took = holder ? `Took control from ${holder}. ` : "";
     if (!sendControl(machine.id, session, { InterruptPane: { pane_id: paneId } })) {
-      if (took) toast(`${took}The interrupt didn't go through; try again once the conversation is live.`, { thread: key });
+      if (took) toast(`${took}The interrupt didn't go through; try again once the conversation is live.`, { thread: key, failure: true });
       return;
     }
     countUsage("supervisor.control");
@@ -3087,8 +3095,10 @@ function dismissToast(): void {
   toastScope = undefined;
   if (!output) return;
   output.classList.remove("visible");
-  // Hidden text in a status region is still read and still in the tree.
-  output.textContent = "";
+  if (typeof output.hidePopover === "function" && output.matches(":popover-open")) output.hidePopover();
+  // Hidden text is still in the accessibility tree.
+  output.replaceChildren();
+  announce("");
 }
 
 /** Retire a scoped toast whose conversation is no longer open or whose state has ended. */
@@ -3098,23 +3108,63 @@ function retireStaleToast(): void {
   if ((toastScope.thread !== undefined && toastScope.thread !== open) || toastScope.until?.()) dismissToast();
 }
 
-function toast(message: string, scope?: { thread?: string; until?: () => boolean }): void {
+/** The toast sits where the operator can see it: in the open modal dialog's top layer, else the page. */
+function seatToast(output: HTMLElement): void {
+  const host = openModalDialog() ?? document.body;
+  if (output.parentElement !== host) host.append(output);
+  // In the top layer the toast clears any dialog and the phone's own chrome; an
+  // engine without popovers keeps the stylesheet's fixed placement.
+  if (typeof output.showPopover === "function" && !output.matches(":popover-open")) output.showPopover();
+}
+
+/** Seat the toast, then clear the banner on the page; inside a dialog the stylesheet's top is its own. */
+function placeToast(output: HTMLElement): void {
+  seatToast(output);
+  if (openModalDialog()) { output.style.removeProperty("top"); output.style.removeProperty("right"); } else placeToastClearOfBanner(output);
+}
+
+/**
+ * A toast is what is seen; what is heard is the announcer's (cas-5e11). A
+ * failure, like "Copy failed" or a refused send, stays until the operator
+ * dismisses it and is spoken assertively; anything else is polite and expires.
+ */
+function toast(message: string, scope?: { thread?: string; until?: () => boolean; failure?: boolean }): void {
   let output = document.querySelector<HTMLElement>("#toast");
   if (!output) {
-    output = document.createElement("div");
-    output.id = "toast";
-    output.setAttribute("role", "status");
-    output.setAttribute("aria-label", "Notice");
-    document.body.append(output);
+    const created = document.createElement("div");
+    created.id = "toast";
+    created.setAttribute("role", "status");
+    created.setAttribute("aria-label", "Notice");
+    created.setAttribute("aria-live", "off");
+    created.setAttribute("popover", "manual");
+    // A dialog that closes takes its toast with it; the toast goes back to the page.
+    document.addEventListener("close", (event) => {
+      if (!(event.target instanceof HTMLDialogElement) || !event.target.contains(created)) return;
+      document.body.append(created);
+      if (created.classList.contains("visible")) seatToast(created);
+    }, true);
+    output = created;
   }
-  output.textContent = message;
+  const failure = scope?.failure === true;
+  output.replaceChildren(message);
+  if (failure) {
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "toast-dismiss";
+    dismiss.setAttribute("aria-label", "Dismiss notice");
+    dismiss.onclick = dismissToast;
+    output.append(dismiss);
+  }
+  output.classList.toggle("failure", failure);
   toastScope = scope;
-  placeToastClearOfBanner(output);
+  placeToast(output);
   output.classList.add("visible");
+  announce(message, { assertive: failure, repeat: true });
   if (toastTimer !== undefined) window.clearTimeout(toastTimer);
-  // Expiry retires the announcement too: an opacity-zero live region must
-  // not keep an old connection claim in the accessibility tree.
-  toastTimer = window.setTimeout(dismissToast, 3200);
+  toastTimer = undefined;
+  // Expiry retires the toast from the accessibility tree too: an opacity-zero
+  // notice must not keep an old connection claim there.
+  if (!failure) toastTimer = window.setTimeout(dismissToast, 3200);
 }
 
 /** The re-pair command shown under the status that introduces it (cas-093d F02). */
@@ -4255,7 +4305,7 @@ function settleSendsForStoppedSessions(machine: StoredMachine, listed: readonly 
     if (messageDelivery?.session === key && retiredIds.has(messageDelivery.clientRef)) messageDelivery = undefined;
     if (messageStatus?.session === key && !heldSends.get(key)?.length) messageStatus = undefined;
   }
-  if (unsent) toast(`${unsent === 1 ? "1 waiting message was" : `${unsent} waiting messages were`} not sent because the session stopped. Saved on this browser.`);
+  if (unsent) toast(`${unsent === 1 ? "1 waiting message was" : `${unsent} waiting messages were`} not sent because the session stopped. Saved on this browser.`, { failure: true });
   void persistPendingSends();
 }
 
@@ -4287,7 +4337,7 @@ async function saveStoppedDraft(machine: StoredMachine, key: string, draft: Draf
     // Keep the original draft for the next catalog/reload to try again. The
     // in-memory notice still lets the operator copy it before leaving.
     item.detail = "Browser storage could not save this draft. Keep this page open and copy the words from Details.";
-    toast("Could not save the stopped session's draft. Copy it from Saved messages before leaving this page.");
+    toast("Could not save the stopped session's draft. Copy it from Saved messages before leaving this page.", { failure: true });
   } finally {
     savingStoppedDrafts.delete(draft.id);
     render();
@@ -4795,6 +4845,8 @@ function render(captureDraft = true, stoppedSelection = false): void {
   // pairing step; the operator keeps their place in it rather than the
   // dialog's autofocus pulling them back to the top (cas-207a).
   const pairPlace = pairDialogWasOpen && pairingView === lastPairingView ? pairDialogPlace() : undefined;
+  const standingToast = document.querySelector<HTMLElement>("#toast");
+  if (standingToast && app.contains(standingToast)) document.body.append(standingToast);
   // The open conversation's grid (its thread, connection card and hidden pane
   // host) survives a rebuild, so a heartbeat never remounts the thread.
   const preservedGrid = selectedThreadKey && currentGrid?.dataset.sessionKey === selectedThreadKey ? currentGrid : undefined;
@@ -4850,7 +4902,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
   // A toast raised before the shell changed (a conversation opening while
   // "connected" is up) follows the new layout rather than covering a heading.
   const visibleToast = document.querySelector<HTMLElement>("#toast.visible");
-  if (visibleToast) placeToastClearOfBanner(visibleToast);
+  if (visibleToast) placeToast(visibleToast);
   restoreMessageDraft();
   if (composerWasFocused) queueMicrotask(() => document.querySelector<HTMLTextAreaElement>("#message-text")?.focus());
   if (threadWasFocused && !composerWasFocused) landFocus([focusTargets.thread], { keep: true, waitMs: 500 });
@@ -4873,6 +4925,8 @@ function render(captureDraft = true, stoppedSelection = false): void {
     if (pairPlace) restorePairDialogPlace(pairPlace);
     if (pairingFeedbackWasFocused) focusPairingFeedback(dialog);
   }
+  const raisedToast = document.querySelector<HTMLElement>("#toast.visible");
+  if (raisedToast && openModalDialog()) placeToast(raisedToast);
   renderRegions({ selected, session: selectedSession, status, connectionSnapshot, liveRegions });
   if (keepHeaderMenu && phoneLayout() && !contextSheetOpen()) {
     document.getElementById("conversation-more")?.click();
@@ -5189,7 +5243,7 @@ function renderConversationList(): void {
       mcp_reload_needed: session.mcp_reload_needed,
       supervisor_build: session.supervisor_build,
       crown: projectCrown([session, { crown: bestowedCrowns.get(key) }]),
-      key, reloadReceipt: (supervisorCommands.get(key)?.visibleReceipts ?? []).filter(receipt => receipt.command === "mcp").at(-1), reloadPending: pendingReload?.machineId === machine.id && pendingReload.session === session.name, reloadUnavailable: !machine.scopes.includes("pane-input") ? "This browser was paired without command control. Pair again with pane:input." : undefined, mcp_version: !session.dormant && session.liveness === "live" ? session.mcp_version : undefined, mcp_loaded_at: !session.dormant && session.liveness === "live" ? session.mcp_loaded_at : undefined, installed_version: session.installed_version, ended: session.ended, dismissed: session.dismissed, harness: session.harness, account_email: session.account_email, project: session.project, projectName: session.project_name, machine_online: machineOnline, workerCount: session.workers.length, needsYou, operatorReason: waiting > 0 ? "Waiting for your answer" : undefined, operatorQuestion: waiting > 0 ? waitingQuestion(history) : undefined, statusLine: projectStatusLine(statuses.get(key), [session.supervisor, ...((statuses.get(key)?.agents as FleetAgent[] | undefined) ?? []).filter(agent => agent.name === session.supervisor).map(agent => agent.id)].filter((name): name is string => Boolean(name))),  supervisorState: needsYou ? "needs-you" : !machineOnline ? "offline" : working || (summary && !["idle", "blocked"].includes(summary.phase)) ? "working" : "idle", machineId: machine.id, session: session.name, supervisor: session.supervisor, projectDir: session.project_dir, host: machine.label, activityAt: active, ...(Number.isFinite(started) ? { startedAt: started } : {}), canEnd: !session.ended && fleetControlGate(machine.scopes, "end-session", location.origin).allowed, freshness: activityLabel ?? "No activity seen yet", when: time?.short, whenSpoken: time?.spoken, preview: conversationHistories.get(key)?.preview(), draft: conversationDrafts.get(key)?.text, activityLine: plainActivity(session.last_activity), unreachable: Boolean(session.unreachable), standby: session.standby === true, connection: machineOutage ? "Last known" : pendingSessionLabel(session, machineState?.phase === "live") ?? (session.dormant ? "Dormant" : session.liveness === "live" ? `${conversationStatusLabel(machine.id, session.name)}${session.stale ? " · last known" : ""}` : "Session unavailable"), interrupted: !machineOutage && session.liveness === "live" && (session.stale === true || INTERRUPTED_LABELS.has(conversationStatusLabel(machine.id, session.name))), attention: waiting, unread: unreadCount, selected };
+      key, reloadReceipt: (supervisorCommands.get(key)?.visibleReceipts ?? []).filter(receipt => receipt.command === "mcp").at(-1), reloadPending: pendingReload?.machineId === machine.id && pendingReload.session === session.name, reloadUnavailable: !machine.scopes.includes("pane-input") ? "This browser was paired without command control. Pair again with pane:input." : undefined, mcp_version: !session.dormant && session.liveness === "live" ? session.mcp_version : undefined, mcp_loaded_at: !session.dormant && session.liveness === "live" ? session.mcp_loaded_at : undefined, installed_version: session.installed_version, installed_at: session.installed_at, ended: session.ended, dismissed: session.dismissed, harness: session.harness, account_email: session.account_email, project: session.project, projectName: session.project_name, machine_online: machineOnline, workerCount: session.workers.length, needsYou, operatorReason: waiting > 0 ? "Waiting for your answer" : undefined, operatorQuestion: waiting > 0 ? waitingQuestion(history) : undefined, statusLine: projectStatusLine(statuses.get(key), [session.supervisor, ...((statuses.get(key)?.agents as FleetAgent[] | undefined) ?? []).filter(agent => agent.name === session.supervisor).map(agent => agent.id)].filter((name): name is string => Boolean(name))),  supervisorState: needsYou ? "needs-you" : !machineOnline ? "offline" : working || (summary && !["idle", "blocked"].includes(summary.phase)) ? "working" : "idle", machineId: machine.id, session: session.name, supervisor: session.supervisor, projectDir: session.project_dir, host: machine.label, activityAt: active, ...(Number.isFinite(started) ? { startedAt: started } : {}), canEnd: !session.ended && fleetControlGate(machine.scopes, "end-session", location.origin).allowed, freshness: activityLabel ?? "No activity seen yet", when: time?.short, whenSpoken: time?.spoken, preview: conversationHistories.get(key)?.preview(), draft: conversationDrafts.get(key)?.text, activityLine: plainActivity(session.last_activity), unreachable: Boolean(session.unreachable), standby: session.standby === true, connection: machineOutage ? "Last known" : pendingSessionLabel(session, machineState?.phase === "live") ?? (session.dormant ? "Dormant" : session.liveness === "live" ? `${conversationStatusLabel(machine.id, session.name)}${session.stale ? " · last known" : ""}` : "Session unavailable"), interrupted: !machineOutage && session.liveness === "live" && (session.stale === true || INTERRUPTED_LABELS.has(conversationStatusLabel(machine.id, session.name))), attention: waiting, unread: unreadCount, selected };
   }));
   conversationRows = rows;
   // cas-55a4: a project's live sessions on one machine sit together, most
@@ -5208,7 +5262,13 @@ function renderConversationList(): void {
   }, endConversationSession, { bestow: bestowProjectCrown, canBestow: row => {
     const session = sessions.get(row.machineId)?.find(item => item.name === row.session);
     return session?.liveness === "live" && !session.dormant && fleetControlGate(machines.get(row.machineId)?.scopes ?? [], "bestow-crown", location.origin).allowed;
-  }, reload: row => { void reloadCassy(row); }, resume: row => { void resumeStandby(row); }, machines: [...machines.values()].map((machine) => ({ id: machine.id, label: machine.label, online: reachableMachineState(machine.id)?.phase === "live", runtime: machineInfo.get(machine.id)?.version, installed: machineInfo.get(machine.id)?.installed_version, latestRelease: latestRelease.version })), searchActive: Boolean(conversationSearchQuery.trim()) });
+  }, reload: row => { void reloadCassy(row); }, resume: row => { void resumeStandby(row); }, machines: [...machines.values()].map((machine) => {
+    const state = reachableMachineState(machine.id);
+    return { id: machine.id, label: machine.label, online: state?.phase === "live", offlineSince: state && state.phase !== "live" ? state.connectingSince ?? state.since : undefined, runtime: machineInfo.get(machine.id)?.version, installed: machineInstalledVersion(machine.id), latestRelease: latestRelease.version };
+  }), restartHub, hubRestartDenied: id => {
+    const gate = fleetControlGate(machines.get(id)?.scopes ?? [], "restart-hub", location.origin);
+    return gate.allowed ? undefined : gate.reason;
+  }, searchActive: Boolean(conversationSearchQuery.trim()) });
   renderStoppedMessageNotices(container);
   markConversationEnterTarget(container);
   // cas-786a: an unread reply or a new wait changes what palette Enter picks.
@@ -6491,8 +6551,7 @@ function bindEvents(): void {
     }),
     cancelPendingPairing,
   );
-  // cas-093d F02: the re-pair command's Copy, announced inside the dialog
-  // (a toast outside a modal dialog is not read).
+  // cas-093d F02: the re-pair command's Copy, announced inside the dialog.
   for (const copy of document.querySelectorAll<HTMLButtonElement>("#pair-dialog .pair-command-copy")) {
     copy.onclick = () => {
       const status = copy.parentElement?.querySelector<HTMLElement>(".pair-command-status");
@@ -6510,7 +6569,7 @@ function bindEvents(): void {
     // phone screen is the error-prone step in this whole flow.
     void navigator.clipboard.writeText(pairCopy.dataset.pairCommand ?? "")
       .then(() => toast("Command copied"))
-      .catch(() => toast("Copy failed — type the command shown above"));
+      .catch(() => toast("Copy failed — type the command shown above", { failure: true }));
   };
   // cas-a56c: the code goes to whoever runs the machine, through the phone's
   // share sheet or, failing that, the clipboard; the result is said in the dialog.
@@ -6613,7 +6672,7 @@ function bindEvents(): void {
       // A pairing failure is stated inside the dialog beside Pair; a toast
       // behind the backdrop only duplicated it. Anything else still surfaces.
       if (error instanceof PairingExchangeError) return;
-      toast(error instanceof Error ? error.message : "Pairing failed");
+      toast(error instanceof Error ? error.message : "Pairing failed", { failure: true });
     });
   });
   bindSpeechComposer();
@@ -6691,7 +6750,7 @@ app.addEventListener("click", (event) => {
       // the header shows, rather than the one it had at the click.
       const restate = artifactFailureFollowsConnection(result) ? () => artifactOpenFailure(result, machineLabel, artifactMachineReach(machineId)) : undefined;
       if (onCard && setAttachmentNote(document, artifactId, message, { machineId, transient: !artifactFailureIsAboutTheFile(result), ...(restate ? { restate } : {}) }) > 0) return;
-      toast(message);
+      toast(message, { failure: result?.ok === false });
     },
     machineLabel,
     machineLive: () => artifactMachineReach(machineId),
@@ -6760,7 +6819,7 @@ function pairedMachineRows(): PairedMachineRow[] {
         : state?.phase === "failed" && state.fatal === true ? { cause: `This browser can't connect. ${fatalConnectionRecovery(state.reason)}` } : {}),
       lastSeen: updated ? `Last seen ${relativeTimestamp(Date.parse(updated))} · ${clockLabel(Date.parse(updated))}` : 'Not yet seen in this visit',
       runtime: machineInfo.get(machine.id)?.version,
-      installed: machineInfo.get(machine.id)?.installed_version,
+      installed: machineInstalledVersion(machine.id),
       latestRelease: latestRelease.version,
       // cas-d382: what this pairing may do to the fleet, and how to get the rest.
       fleet: { operate: fleetControlGate(machine.scopes, "add-workers", location.origin), manage: fleetControlGate(machine.scopes, "stop-worker", location.origin) } };
@@ -6823,6 +6882,7 @@ function renderMachineRegister(): void {
     reorder: !dialog.open,
     copy: (text) => navigator.clipboard.writeText(text),
     allowManagingWorkers: allowManagingWorkers,
+    restartHub,
     installations: (id) => {
       const machine = machines.get(id);
       const connection = connections.get(id);
@@ -6869,7 +6929,7 @@ async function forgetPairedMachine(id: string): Promise<void> {
     if (machine) await sendJournal.purge(id, credentialFence(machine));
     await catalog.remove(id);
   }
-  catch { if (error) { error.hidden = false; error.textContent = 'Could not remove this pairing. Try again.'; } else toast('Could not remove this pairing. Try again.'); return; }
+  catch { if (error) { error.hidden = false; error.textContent = 'Could not remove this pairing. Try again.'; } else toast('Could not remove this pairing. Try again.', { failure: true }); return; }
   connections.get(id)?.stop(); firstConnections.forget(id);
   connections.delete(id); machines.delete(id); sessions.delete(id); cachedCatalogs.delete(id);
   if (previewedSession?.machineId === id) previewedSession = undefined;

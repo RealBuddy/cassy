@@ -297,6 +297,14 @@ fn installed_program_in(path: Option<std::ffi::OsString>, launched_as: Option<st
         .or_else(|| launched_as.map(std::path::PathBuf::from).filter(|path| path.is_absolute() && executable(path)))
 }
 
+/// When the installed `cas` was last replaced: its inode change time, which
+/// an install's rename sets and a later read of the file leaves alone.
+pub(crate) fn installed_at() -> Option<DateTime<Utc>> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = installed_program()?.metadata().ok()?;
+    DateTime::from_timestamp(meta.ctime(), u32::try_from(meta.ctime_nsec()).ok()?)
+}
+
 /// Lib tests may not change process PATH; a fixture names the installed build here.
 #[cfg(test)]
 pub(crate) static INSTALLED_VERSION_FOR_TEST: Mutex<Option<String>> = Mutex::new(None);
@@ -315,6 +323,15 @@ pub(crate) fn relaunch_version() -> Option<String> {
         Some(program) => installed_version_of(&program),
         None => installed_version(),
     }
+}
+
+/// The binary a restart of this long-lived process would run: see [`relaunch_version`].
+pub(crate) fn relaunch_program() -> Option<std::path::PathBuf> {
+    std::env::args_os()
+        .next()
+        .map(std::path::PathBuf::from)
+        .filter(|program| program.is_absolute())
+        .or_else(installed_program)
 }
 
 /// The version `program --version` reports, cached for ten seconds per

@@ -1050,6 +1050,12 @@ export class HubConnectionSupervisor {
     return this.request("DELETE", `/v1/sessions/${encodeURIComponent(session)}`);
   }
 
+  /** Restart this machine's hub on its installed binary (cas-b01a). The hub
+   * answers before it stops; the reconnect re-reads its version. */
+  async restartHub(): Promise<void> {
+    await this.request("POST", "/v1/machine/restart");
+  }
+
   async releaseLease(session: string): Promise<void> {
     await this.request("DELETE", `/v1/sessions/${encodeURIComponent(session)}/lease`);
   }

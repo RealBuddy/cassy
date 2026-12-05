@@ -43,17 +43,9 @@ it("shows the live supervisor's own Cassy version and flags an installed upgrade
   ]) {
     const row = { ...base, ...state };
     view.innerHTML = conversationRowMarkup(row);
-    const badge = view.querySelector<HTMLElement>(".supervisor-version");
-    if (!state.shown) { expect(badge).toBeNull(); continue; }
-    expect(conversationRowSpokenName(row)).toContain(state.shown);
-    // cas-da546: the row shows a version only on skew; the spoken name always says it.
-    if (!state.update) { expect(badge).toBeNull(); continue; }
-    expect(badge?.textContent).toContain(state.shown);
-    expect(badge?.classList.contains("update-available")).toBe(true);
-    if (state.update) {
-      expect(badge?.title).toContain("3.91.1");
-      expect(badge?.textContent).toContain("↑");
-    }
+    // cas-b01a: the row carries no version pill; the spoken name still says it.
+    expect(view.querySelector(".supervisor-version")).toBeNull();
+    if (state.shown) expect(conversationRowSpokenName(row)).toContain(state.shown);
   }
 });
 
@@ -63,30 +55,11 @@ it("names the build a supervisor's live MCP loaded and when, in Eastern time (ca
   expect(badge).toContain("5:44 PM");
   expect(cassyLoadedBadge("unknown", "2026-11-23T22:44:00Z")).toBeUndefined();
   expect(cassyLoadedBadge("4.52.0", undefined)).toBeUndefined();
-  // The supervisor card keeps it while current; an older build keeps its update arrow instead.
+  // cas-b01a: a current supervisor's row keeps its load time one hover away.
   const base: ConversationRow = { key: "atlas:lead", machineId: "atlas", session: "lead", supervisor: "lead", projectDir: "/projects/cas-src", host: "Atlas", freshness: "now", connection: "Live", attention: 0, selected: false, machine_online: true };
   const view = document.createElement("div");
   view.innerHTML = conversationRowMarkup({ ...base, mcp_version: "4.52.0", installed_version: "4.52.0", mcp_loaded_at: "2026-11-23T22:44:00Z" });
-  const card = view.querySelector<HTMLElement>("[data-testid=supervisor-version]");
-  expect(card?.textContent).toContain("4.52.0");
-  // cas-0d58: the pill holds the version alone; the load time is in its title.
-  expect(card?.title).toContain("5:44 PM");
-  view.innerHTML = conversationRowMarkup({ ...base, mcp_version: "4.51.0", installed_version: "4.52.0", mcp_loaded_at: "2026-11-23T22:44:00Z" });
-  expect(view.querySelector(".supervisor-version")?.classList.contains("update-available")).toBe(true);
-});
-
-it("calls a supervisor mid-install Updating, not Build unverified, and clears when it settles (cas-bacf)", () => {
-  const base: ConversationRow = { key: "atlas:lead", machineId: "atlas", session: "lead", supervisor: "lead", projectDir: "/projects/cas-src", host: "Atlas", freshness: "now", connection: "Live", attention: 0, selected: false, machine_online: true, mcp_version: "4.74.1", installed_version: "4.75.0", mcp_loaded_at: "2026-12-05T14:03:00Z" };
-  const view = document.createElement("div");
-  const pill = (supervisor_build: ConversationRow["supervisor_build"]) => {
-    view.innerHTML = conversationRowMarkup({ ...base, supervisor_build });
-    return view.querySelector<HTMLElement>("[data-testid=supervisor-version]");
-  };
-  const updating = pill({ state: "updating", version: "4.75.0" });
-  expect(updating?.textContent).toBe("Updating to 4.75.0");
-  expect(updating?.classList.contains("update-available") || updating?.classList.contains("runtime-warning")).toBe(false);
-  expect(pill({ state: "unverified" })?.textContent).toBe("Build unverified");
-  expect(pill({ state: "current", version: "4.75.0" })?.textContent).toBe("4.75.0");
+  expect(view.querySelector(".conversation-who")?.getAttribute("title")).toContain("5:44 PM");
 });
 
 const reply = { notification_id: 42, reply_to: 41, message: 'Actual supervisor reply <safe>', summary: '', device_id: 'device', operator_label: 'Daniel' };
@@ -502,9 +475,10 @@ describe('conversation evidence', () => {
     expect(unread.className).toBe('conversation-row machine-accent-1');
     expect(waiting.querySelector('.conversation-avatar')?.textContent).toBe('A');
     // cas-da546: one line, role then machine; the card names the project.
-    expect(waiting.querySelector('.conversation-who')?.textContent).toBe('SupervisorAtlas');
+    expect(waiting.querySelector('.conversation-role')?.textContent).toBe('Supervisor');
+    expect(waiting.querySelector('.conversation-word.ask')).not.toBeNull();
+    expect(quiet.querySelector('.conversation-word')).toBeNull();
     expect(waiting.querySelector('.conversation-who')?.getAttribute('title')).toBe('patient-pelican-9');
-    expect(unread.querySelector('.conversation-machine-name')?.textContent).toBe('Studio Mac');
     expect(waiting.querySelector('.conversation-preview')).toBeNull();
     expect(waiting.querySelector('.conversation-when')?.className).toBe('conversation-when hot');
     expect(waiting.querySelector('.conversation-flag')?.getAttribute('aria-label')).toBeTruthy();

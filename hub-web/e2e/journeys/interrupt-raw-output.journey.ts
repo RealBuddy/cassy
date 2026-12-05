@@ -292,6 +292,7 @@ for (const [width, colorScheme] of [[390, "light"], [1280, "dark"]] as const) {
           await hub.waitFor(() => interrupts(hub).length === 2);
         } else {
           await expect(toast).toContainText("Studio iPad");
+          await expect(toast.getByRole("button", { name: "Dismiss notice" }), "a refusal stays until dismissed").toBeVisible();
           expect(interrupts(hub), "nothing interrupted while another device holds control").toHaveLength(1);
         }
         expect(hub.leaseTakes.filter((take) => take.status !== 200 || take.force).at(-1)).toMatchObject({ session: PELICAN, force: admin, status: admin ? 200 : 409 });

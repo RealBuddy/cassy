@@ -1098,7 +1098,7 @@ main {
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) { .skip-link { display: none; } }
 /* Appended to body, past the app's full-height shell: fixed so a screen-reader
    region cannot make the page scroll (it added 15 px to every page). */
-#fleet-ops-announcer { position: fixed; top: 0; margin: 0; }
+#fleet-ops-announcer, .sr-only[data-announcer] { position: fixed; top: 0; margin: 0; }
 .sr-only {
   position: absolute;
   width: var(--line-width);
@@ -1668,6 +1668,13 @@ dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
 
 #toast.visible { opacity: 1; transform: none; }
 
+/* In the top layer (a popover) the browser centres the box and borders it; the
+   toast keeps the placement above, and a failure takes a Dismiss. */
+:where(#toast[popover]) { left: auto; bottom: auto; width: auto; height: auto; margin: 0; overflow: visible; border-inline: 0; border-bottom: 0; }
+#toast.failure.visible { pointer-events: auto; }
+.toast-dismiss { min-width: var(--button-height); min-height: var(--button-height); margin-block: calc(-1 * var(--space-2)); margin-inline: var(--space-2) calc(-1 * var(--space-2)); vertical-align: middle; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+.toast-dismiss::before { content: "×"; font-size: var(--fs-lg); }
+
 /* == Phone layout == */
 /* The phone rule, kept identical to PHONE_MEDIA_QUERY in viewport.ts. A
    width-only breakpoint is a narrow-window test, not a phone test: a rotated
@@ -1817,16 +1824,10 @@ dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
    growing into the room left), ellipsised there; it wraps only when under 6ch
    would be left. */
 .conversation-machine { display: inline-flex; flex: 1 1 0; align-items: center; gap: 7px; min-width: 6ch; max-width: calc(100% + 10px); margin-inline-start: -10px; color: var(--ink-mid); font: var(--weight-medium) var(--fs-meta)/1.35 var(--font-ui); white-space: nowrap; }
-/* cas-1ca1: a long machine name ellipsises inside the title column, clear of the time stamp. */
-/* cas-1ca1 F01: the glyph box of a 13px/1.35 line sits about 1px taller than
-   the line, so the clipping span gets 2px of block padding (given back by the
-   margin) to hold whole glyphs; the CI visual gate flagged the shaved tops. */
-.conversation-machine-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-block: 2px; margin-block: -2px; }
 /* cas-7374/cas-2078: the resting row keeps that deliberate ellipsis, but the
    focused or open row shows the whole machine name, wrapped inside the title
    column, so keyboard and touch users can read it without the hover title. */
 .conversation-row:is(:focus-visible, [aria-current="true"]) .conversation-machine { white-space: normal; }
-.conversation-row:is(:focus-visible, [aria-current="true"]) .conversation-machine-name { overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .conversation-supervisor { flex-basis: 100%; color: var(--ink-soft); font: var(--weight-regular) var(--fs-xs)/1.35 var(--font-mono); }
 .conversation-when { justify-self: end; font-size: var(--fs-xs); color: var(--ink-soft); white-space: nowrap; }
 .conversation-when.hot { color: var(--warn-text); font-weight: var(--weight-semibold); }
@@ -2004,9 +2005,12 @@ dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
 .conversation-identity .host-where.codename-squeezed > :is(.codename, .host-sep) { position: absolute; width: var(--line-width); height: var(--line-width); min-width: 0; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; }
 .conversation-identity .host-where.codename-squeezed > .host-machine { min-width: 0; }
 #conversation-control { flex: none; white-space: pre; }
-/* cas-0d58: the loaded-build pill keeps its size; the machine and codename
-   text beside it truncates first, so it is never cut or under the actions. */
-#conversation-cassy { flex: none; align-self: center; margin-inline-start: var(--space-2); }
+#conversation-cassy { flex: none; align-self: center; margin-inline-start: var(--space-2); overflow: clip; }
+#conversation-cassy.loaded { display: block; position: relative; }
+.badge-brief .conversation-cassy-time { position: absolute; width: var(--line-width); height: var(--line-width); overflow: hidden; clip-path: inset(50%); }
+@container conversation-thread-heading (max-width: 27rem) {
+  .conversation-cassy-time { position: absolute; width: var(--line-width); height: var(--line-width); overflow: hidden; clip-path: inset(50%); }
+}
 /* cas-e1db: the state chip is one fixed-height line in any font, so swapping
    Live for a reconnecting state cannot change the header's height and move
    the reader's thread. */
@@ -3449,17 +3453,32 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .supervisor-state.idle { background: var(--state-idle); }
 .supervisor-state.needs-you { background: var(--state-warn); }
 .supervisor-state.offline { background: var(--state-off); }
-.project-card-head { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
-.project-card-toggle { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1); min-width: 0; min-height: 32px; padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-control); background: var(--color-transparent); color: var(--ink); text-align: left; }
+.project-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); min-width: 0; }
+.project-card-toggle { display: flex; flex: 1 0 auto; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; min-height: 32px; padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-control); background: var(--color-transparent); color: var(--ink); text-align: left; }
 .project-card-toggle:hover { background: var(--bg-hover); color: var(--ink); }
 .project-card-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--weight-semibold) var(--fs-md)/var(--line-ui) var(--font-ui); }
 .project-card-chevron { color: var(--ink-mid); font-size: var(--fs-xs); opacity: 0; }
 .project-card-toggle:is(:hover, :focus-visible) .project-card-chevron, .project-card-toggle[aria-expanded="false"] .project-card-chevron { opacity: 1; }
 .project-card-toggle[aria-expanded="false"] .project-card-chevron { rotate: -90deg; }
-.project-machine-chips { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 0 var(--space-1); min-width: 0; }
+/* cas-b01a: machine facts sit on the machine line. One machine folds into the
+   card head; several each get a line above their rows. */
+.project-machine-chips, .project-lane { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); min-width: 0; color: var(--ink-mid); font: var(--weight-regular) var(--fs-xs)/var(--line-ui) var(--font-ui); }
+.project-machine-chips { flex: 0 1 auto; justify-content: flex-end; max-width: 100%; margin-inline-start: auto; }
+.project-machine-chips .lane-state { margin-inline-start: 0; }
+.project-machine-chips[hidden] { display: none; }
+.project-lane { margin: 0 var(--space-2); padding-top: var(--space-1); border-top: var(--line-width) solid var(--line-subtle); }
+.project-lane:first-child { border-top-color: var(--line-strong); }
+.project-lane .project-machine-chip { margin-inline-start: calc(-1 * var(--space-1)); color: var(--ink); font-weight: var(--weight-semibold); }
+.project-lane[data-lane-state="offline"] .project-machine-chip { color: var(--ink-mid); }
+.project-card .project-lane + .conversation-row { border-top: 0; }
+.lane-state { min-width: 0; margin-inline-start: auto; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.lane-note { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 var(--space-2); min-width: 0; text-align: right; }
+.hub-restart { min-height: 28px; padding: 0 var(--space-2); border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink); font: var(--weight-medium) var(--fs-xs)/var(--line-ui) var(--font-ui); }
+.hub-restart:hover:not(:disabled) { background: var(--bg-hover); }
+.hub-restart:disabled { border-color: var(--color-transparent); color: var(--ink-mid); }
+.fleet-update { margin: 0 var(--space-2) var(--space-2); padding: 0 var(--space-2); color: var(--ink-mid); font: var(--weight-regular) var(--fs-xs)/var(--line-ui) var(--font-ui); overflow-wrap: anywhere; }
 .project-machine-chip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; min-height: 28px; padding: 0 var(--space-1); border: 0; border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink-mid); font: var(--weight-regular) var(--fs-xs)/var(--line-ui) var(--font-ui); overflow-wrap: anywhere; }
 .project-machine-chip:hover { background: var(--bg-hover); color: var(--ink); }
-.project-machine-chip .machine-version { padding: 0 var(--space-1); border: var(--line-width) solid var(--state-warn); border-radius: var(--radius-control); }
 .machine-version { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); min-width: 0; max-width: 100%; color: var(--warn-text); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .machine-version-installed { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .machine-version-update { color: var(--warn-text); }
@@ -3470,7 +3489,8 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .project-card-summary[hidden] { display: none; }
 .project-card-summary > .split-bar { flex: 0 0 64px; }
 .project-card-status { min-width: 0; overflow-wrap: anywhere; }
-.project-card-blocked { color: var(--state-crit); font-weight: var(--weight-semibold); }
+/* A blocked count is a fact, not an alarm: ink at medium weight, never red (cas-b01a). */
+.project-card-blocked { color: var(--ink); font-weight: var(--weight-medium); }
 .project-card.is-quiet .project-card-name { color: var(--ink-mid); }
 .project-card-rows { display: flex; flex-direction: column; min-width: 0; }
 .project-card-rows[hidden] { display: none; }
@@ -3481,18 +3501,13 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .project-card .conversation-avatar .supervisor-state { width: 8px; height: 8px; border-width: 1px; }
 .project-card .conversation-who { flex-wrap: nowrap; gap: var(--space-1); min-width: 0; overflow: hidden; white-space: nowrap; font: var(--weight-regular) var(--fs-meta)/1.35 var(--font-ui); }
 .conversation-role { flex: none; color: var(--ink); font-weight: var(--weight-medium); }
-/* cas-d898: in a narrow card the machine name and an unused Most recent slot give way; the supervisor name keeps its width and ellipsizes only when it alone exceeds the line (less its two gaps). */
+/* cas-d898: in a narrow card an unused Most recent slot gives way; the supervisor name keeps its width and ellipsizes only when it alone exceeds the line (less its two gaps). */
 .project-card .conversation-role { max-width: calc(100% - var(--space-2)); overflow: hidden; text-overflow: ellipsis; }
-.project-card .conversation-machine-name { flex: 0 1000 auto; color: var(--ink-mid); font-size: var(--fs-xs); }
-.project-card .conversation-session-slot[aria-hidden="true"] { flex: 0 1000 auto; min-width: 0; overflow: hidden; }
-.project-card .conversation-machine-name::before { content: "· "; }
-/* cas-0d58: in the card the version badge yields before the machine name and
-   ellipsises in its own box; its title keeps the whole line. Its weight dwarfs
-   the name's 1000 because even a sub-pixel loss shows the name's ellipsis. The
-   open row's machine name clips too: the one-line card cannot wrap it. */
-.project-card .supervisor-version { display: block; flex: 0 10000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.project-card .supervisor-version.runtime-warning, .project-card .supervisor-version.updating { flex-shrink: 1; }
-.project-card .conversation-row:is(:focus-visible, [aria-current="true"]) .conversation-machine-name { overflow: hidden; text-overflow: ellipsis; }
+.project-card .conversation-session-slot[aria-hidden="true"] { flex: 0 10000000 auto; min-width: 0; overflow: hidden; }
+.conversation-word { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--ink-mid); font-size: var(--fs-xs); }
+.project-card .conversation-who:has(> .conversation-word) { flex-wrap: wrap; row-gap: 0; }
+.conversation-word.ask { color: var(--warn-text); }
+.project-card .conversation-row.machine-off .conversation-role { color: var(--ink-mid); font-weight: var(--weight-regular); }
 .project-card .conversation-supervisor-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-soft); font: var(--weight-regular) var(--fs-xs)/1.35 var(--font-mono); }
 .project-card .conversation-when { font-family: var(--font-mono); }
 .project-card .conversation-marks { grid-column: 4; grid-row: 1; display: inline-flex; align-items: center; gap: var(--space-1); }
@@ -3510,12 +3525,10 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .project-card-crown-machine, .team-crown-machine { flex: none; }
 .project-card-crown-machine::before, .team-crown-machine::before { content: "· "; }
 .team-head .team-crown { flex-basis: 100%; margin-top: var(--space-1); }
-/* A crowned or bestowable line is short: its unused Most recent slot gives way before the machine name. */
-.project-card .conversation-row.bestowable .conversation-session-slot[aria-hidden="true"], .project-card .conversation-who:has(> .project-crown) > .conversation-session-slot[aria-hidden="true"] { flex-shrink: 10000000; }
 /* A silent holder reads "name, crown, machine, passes in N min": on one line where it fits, else the countdown wraps under the name inside the avatar's height. The separator sits left of the clip edge at a line start, so a wrapped countdown starts clean. */
 .project-card .conversation-who:has(> .crown-countdown:not([data-crown-state="quiet"])) { flex-wrap: wrap; row-gap: 0; margin-left: -7px; clip-path: inset(0 0 0 5px); }
 .project-card .conversation-who:has(> .crown-countdown:not([data-crown-state="quiet"])) > .conversation-role { margin-left: 7px; }
-.project-card .conversation-who:has(> .crown-countdown:not([data-crown-state="quiet"])) > .conversation-session-slot[aria-hidden="true"] { display: none; }
+.project-card .conversation-who:has(> .crown-countdown:not([data-crown-state="quiet"]), > .conversation-word) > .conversation-session-slot[aria-hidden="true"] { display: none; }
 .project-card .conversation-who > .crown-countdown { position: relative; margin-left: 7px; }
 .project-card .conversation-who > .crown-countdown::before { position: absolute; right: 100%; width: 11px; text-align: center; content: "·"; }
 /* Bestow is a trailing column of a non-holder's row; its one confirmation opens under the row. */
@@ -3586,7 +3599,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
   .conversation-list-title { margin-top: var(--space-2); }
   .conversation-search-row { margin-top: var(--space-2); }
   .conversation-filter { min-height: var(--rail-item-min); }
-  .project-machine-chip { min-height: var(--rail-item-min); }
+  .project-machine-chip, .hub-restart { min-height: var(--rail-item-min); }
   /* One-line sessions keep a 44px touch target on a phone. */
   .project-card .conversation-row { min-height: var(--rail-item-min); }
   .project-card .conversation-end[data-state="idle"] .conversation-end-ask { bottom: var(--space-1); }
@@ -3594,7 +3607,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
   .project-card .conversation-row.endable { padding-right: 56px; }
 }
 @media (forced-colors: active) {
-  .project-card, .needs-you-section, .project-machine-chip, .conversation-filter { border-color: CanvasText; background: Canvas; color: CanvasText; }
+  .project-card, .needs-you-section, .project-machine-chip, .hub-restart, .conversation-filter { border-color: CanvasText; background: Canvas; color: CanvasText; }
   .conversation-filter[aria-pressed="true"] { border-color: Highlight; background: Canvas; color: Highlight; }
   .supervisor-state,
   .supervisor-state.working,
@@ -3784,11 +3797,12 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
   .live-epic-tasks[hidden], .live-epic[hidden] { display: grid; }
 }
 
-/* cas-85bfb: a reply's inline image. Bounded so a screenshot never takes over
-   the thread; the image viewer enlarges it. */
-.markdown-image { display: block; max-width: 100%; margin: var(--space-2) 0; padding: 0; overflow: hidden; border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-control); background: var(--bg-raised); cursor: zoom-in; }
-.markdown-image img { display: block; max-width: 100%; max-height: min(24rem, 60vh); width: auto; height: auto; object-fit: contain; }
-.markdown-image[data-state="loading"] img { min-width: var(--space-16); min-height: var(--space-12); }
+/* cas-85bfb: a reply's inline image. The box is reserved at a fixed 16:9 before
+   any bytes arrive (the machine publishes no dimensions) and the image sits
+   inside it, so the thread below never moves when the image loads; a bounded
+   box also keeps a screenshot from taking over the thread. The viewer enlarges it. */
+.markdown-image { display: block; width: min(100%, 40rem); max-height: min(24rem, 60vh); aspect-ratio: 16 / 9; margin: var(--space-2) 0; padding: 0; overflow: hidden; border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-control); background: var(--bg-raised); cursor: zoom-in; }
+.markdown-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .markdown-image:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 @media (forced-colors: active) { .markdown-image { border-color: CanvasText; } }
 
@@ -4025,5 +4039,3 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
   :root .conversation-identity .conversation-host > .conversation-model { position: absolute; width: var(--line-width); height: var(--line-width); min-width: 0; margin: 0; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; }
 }
 :root .conversation-identity .conversation-host { font-family: var(--font-ui); }
-
-:root .project-machine-chip .machine-version-installed.unknown { font-family: var(--font-ui); font-variant-numeric: normal; }

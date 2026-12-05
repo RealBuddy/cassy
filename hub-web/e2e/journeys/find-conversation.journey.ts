@@ -4,7 +4,7 @@ import { test, expect, journeyPart, RECEIPTS } from "./journey";
 import { journeyStamp } from "./clock";
 import { ATLAS, STUDIO, PELICAN, OTTER } from "./world";
 import type { DoubleOptions, Machine } from "./hub-double";
-import { LATEST_RELEASE_URL } from "./hub-double";
+import { LATEST_RELEASE_URL, SCOPES } from "./hub-double";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 
@@ -18,7 +18,8 @@ const conversationRow = (page: Page, spokenStart: string) => conversationList(pa
 const conversationRows = (page: Page, projects: readonly string[]) => conversationList(page).getByRole("button", { name: new RegExp(`^(?:${projects.map(escapeRegExp).join("|")}) on `), includeHidden: true });
 const projectCards = (page: Page) => conversationList(page).getByTestId("project-card");
 const projectCardNames = (page: Page) => projectCards(page).getByTestId("project-card-name");
-const machineChip = (page: Page, machine: string) => conversationList(page).getByRole("button", { name: new RegExp(`^Filter conversations on ${escapeRegExp(machine)}(?:,|$)`) });
+// cas-b01a: a machine's facts sit on its line (the card head when the project runs on one machine).
+const machineLane = (page: Page, machineId: string) => conversationList(page).locator(`[data-lane-state][data-machine="${machineId}"]`);
 // The row Enter opens has no ARIA state of its own; the search names it as its active descendant.
 const listEnterTarget = (page: Page) => conversationList(page).locator('[data-enter-target="true"]');
 const conversationHeading = (page: Page) => page.getByTestId("conversation-heading");
@@ -52,29 +53,29 @@ test("HUB-J3 machine versions distinguish installed runtimes, cached updates and
   const versions = { atlas: "3.9.0", studio: "3.88.0" };
   const installedVersions: Record<string, string> = {};
   const supervisors: Machine[] = [
-    { ...ATLAS, sessions: ATLAS.sessions.map(session => ({ ...session, harness: "claude", mcp_version: "3.90.0", installed_version: "3.91.1" })) },
-    { ...STUDIO, sessions: STUDIO.sessions.map(session => ({ ...session, harness: "codex", mcp_version: "3.91.1", installed_version: "3.91.1" })) },
+    { ...ATLAS, sessions: ATLAS.sessions.map(session => ({ ...session, harness: "claude", mcp_version: "3.80.0", installed_version: "3.88.0" })) },
+    { ...STUDIO, sessions: STUDIO.sessions.map(session => ({ ...session, harness: "codex", mcp_version: "3.88.0", installed_version: "3.88.0" })) },
   ];
-  await journey.hub({ machines: supervisors, paired: ["atlas", "studio"], versions, installedVersions });
+  const hub = await journey.hub({ machines: supervisors, paired: ["atlas", "studio"], versions, installedVersions, scopes: { atlas: [...SCOPES, "factory-manage"] } });
   await journey.open();
   // seedPaired clears localStorage during fixture setup. Measure the cache
   // after the real returning-user navigation, independently of that warm-up.
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("commander.latest-release.v1") ?? "null")?.version)).toBe("3.88.0");
   const initialChecks = checks;
-  const atlas = machineChip(page, "Atlas");
-  const studio = machineChip(page, "Studio Mac");
-  await expect(atlas).toContainText("3.9.0");
+  const atlas = machineLane(page, "atlas");
+  const studio = machineLane(page, "studio");
+  // Atlas's hub still runs the binary from before 3.88.0 was installed.
+  await expect(atlas).toHaveAttribute("data-hub-lag", "3.9.0");
   await expect(atlas).toContainText("3.88.0");
   // cas-da546: a version shows only on skew.
-  await expect(studio.getByTestId("machine-version")).toHaveCount(0);
+  await expect(studio).toHaveAttribute("data-version-shown", "false");
   await expect(webBuild(page)).toHaveText(/^Web \d+\.\d+\.\d+ · [a-f0-9]{8}$/);
-  const atlasSupervisor = conversationRow(page, `cas-src on Atlas, ${PELICAN},`).getByTestId("supervisor-version");
-  const studioSupervisor = conversationRow(page, `gabber-studio on Studio Mac, ${OTTER},`).getByTestId("supervisor-version");
+  const atlasSupervisor = conversationRow(page, `cas-src on Atlas, ${PELICAN},`).getByTestId("conversation-word");
+  const studioSupervisor = conversationRow(page, `gabber-studio on Studio Mac, ${OTTER},`).getByTestId("conversation-word");
   await journey.stage("Read each supervisor's MCP version and the installed upgrade (cas-8125)", async () => {
-    await expect(atlasSupervisor).toContainText("3.90.0");
-    await expect(atlasSupervisor).toContainText("↑");
-    await expect(atlasSupervisor).toHaveAttribute("title", /3\.91\.1/);
-    // In step with its machine: no version on the row (cas-da546).
+    await expect(atlasSupervisor).toHaveAttribute("data-build-state", "behind");
+    await expect(atlasSupervisor).toHaveAttribute("data-build-version", "3.80.0");
+    // In step with its machine: no word on the row (cas-da546).
     await expect(studioSupervisor).toHaveCount(0);
   });
   const captureVersions = async (name: string) => {
@@ -112,7 +113,7 @@ test("HUB-J3 machine versions distinguish installed runtimes, cached updates and
     supervisors[1]!.sessions[0]!.mcp_version = undefined;
     await page.reload();
     await expect(studio).toBeVisible();
-    await expect(studio.getByTestId("machine-version")).toHaveCount(0);
+    await expect(studio).toHaveAttribute("data-version-shown", "false");
     await expect(studioSupervisor).toHaveCount(0);
     await expect(atlas).toContainText("3.88.0");
     expect(checks).toBe(initialChecks);
@@ -126,10 +127,19 @@ test("HUB-J3 machine versions distinguish installed runtimes, cached updates and
     await expect(atlas).toContainText("3.88.0");
     expect(checks).toBe(initialChecks + 1);
   });
-  await journey.stage("A hub older than its installed binary names the restart, not an update (cas-d786)", async () => {
+  await journey.stage("A hub older than its installed binary is restarted from its machine line (cas-d786, cas-b01a)", async () => {
     installedVersions.atlas = "3.88.0";
     await page.reload();
-    await expect(atlas.getByTestId("machine-version")).toBeVisible();
+    // Studio's pairing may not manage the machine; Atlas's may.
+    const restart = atlas.getByRole("button", { name: "Restart hub" });
+    await expect(restart).toHaveAttribute("data-hub-restart", "idle");
+    await restart.click();
+    await expect(atlas.locator("[data-hub-restart]")).toHaveAttribute("data-hub-restart", "restarting");
+    expect(hub.hubRestarts).toEqual([{ machine: "atlas", scopes: [...SCOPES, "factory-manage"] }]);
+    // The restarted hub runs the installed binary; its reconnect re-reads that (a reload stands in for it here).
+    await page.reload();
+    await expect(atlas).toHaveAttribute("data-version-shown", "false");
+    await expect(atlas.locator("[data-hub-restart]")).toHaveCount(0);
 
     await machinesToggle(page).click();
     await expect(pairedMachine(page, ATLAS.label).getByTestId("paired-machine-runtime")).toBeVisible();
@@ -271,9 +281,10 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     await expectOneRowHeading();
     firstWelcome = await welcomeLayout();
     expect(firstWelcome).toMatchObject({ contextOpen: false, railWidth: 0, mainRight: 1280, centred: true });
-    // cas-ade2: project cards sort by name (cas-src, gabber-studio, lighthouse); each row names its role and machine (cas-da546).
+    // cas-ade2: project cards sort by name (cas-src, gabber-studio, lighthouse); each row names its role (cas-da546).
     await expect(projectCardNames(page)).toHaveText(["cas-src", "gabber-studio", "lighthouse"]);
-    await expect(list.getByTestId("conversation-machine-name")).toHaveText(["Atlas", "Studio Mac", "Forge build box with an unusual hostname"]);
+    // cas-b01a: each one-machine project names its machine in the card head.
+    expect(await list.locator("[data-lane-state]").evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.machine))).toEqual(["atlas", "studio", "forge"]);
     await expect(search).toBeVisible();
     await expect(search).toHaveAttribute("placeholder", /Ctrl K/);
   });
@@ -956,9 +967,9 @@ test("HUB-J3 project cards and supervisor rows keep their places while two machi
     card.querySelector(".project-card-name")?.textContent ?? "",
     ...[...card.querySelectorAll<HTMLElement>(".conversation-row")].map((row) => row.dataset.threadKey ?? ""),
   ]));
-  await journey.stage("Cards sort by project name and rows by supervisor name", async () => {
+  await journey.stage("Cards sort by project name and rows by machine, then supervisor name", async () => {
     await expect(conversationRows(page, ["cas-src", "widget"])).toHaveCount(3);
-    expect(await layout()).toEqual([["cas-src", "studio:bright-robin-2", "atlas:zesty-heron-3"], ["widget", "atlas:amber-otter-5"]]);
+    expect(await layout()).toEqual([["cas-src", "atlas:zesty-heron-3", "studio:bright-robin-2"], ["widget", "atlas:amber-otter-5"]]);
   });
   const first = await layout();
   // Tag each rendered row so a re-created or moved node is caught too.

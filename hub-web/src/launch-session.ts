@@ -19,6 +19,7 @@ import { LAUNCH_SCOPE, canEnableSessionLaunch, launchGrantCommand } from "./pair
 import { BROWSER_BLOCKED, BROWSER_UNSUPPORTED, CANT_REACH_RETRYING, NEEDS_PAIRING, UNSTEADY } from "./connection-state";
 import { bindTablist, markSelectedTab } from "./tabs";
 import type { Scope } from "./types";
+import { announce } from "./live-region";
 import { countUsage } from "./usage";
 
 /** The supervisors POST /v1/sessions accepts (hub/server.rs launch_session_blocking). */
@@ -438,8 +439,8 @@ export class LaunchSheet {
     this.query = "";
     (this.$("input[name=launch-workers]") as HTMLInputElement).value = "";
     fieldFeedback(this.$("#launch-workers")).clear();
-    this.selectMachine(chosen?.id);
     if (!dialog.open) dialog.showModal();
+    this.selectMachine(chosen?.id);
     this.focusFirst();
   }
 
@@ -654,7 +655,7 @@ export class LaunchSheet {
     const step = this.step();
     fieldset.hidden = step.kind === "hidden";
     if (step.kind === "hidden") { body.innerHTML = ""; return; }
-    if (step.kind === "loading") { body.innerHTML = `<p class="launch-empty" role="status">Loading accounts…</p>`; return; }
+    if (step.kind === "loading") { body.innerHTML = `<p class="launch-empty">Loading accounts…</p>`; return; }
     if (step.kind === "unavailable") {
       body.innerHTML = `<p class="launch-empty launch-account-note" role="status">${escapeHtml(step.message)}</p><button type="button" class="launch-retry" data-launch-action="retry-accounts">Try again</button>`;
       return;
@@ -865,6 +866,16 @@ export class LaunchSheet {
     } finally { button.disabled = false; }
   }
 
+  /**
+   * What the open project pane says about itself, spoken by the one announcer
+   * (cas-5e11): a result or a failure, once, and only from the pane that is
+   * showing. "Loading…" and a normal list say nothing and clear it, so the
+   * same sentence is heard again the next time it is true.
+   */
+  private say(pane: Mode, text: string, assertive = false): void {
+    if (this.mode === pane) announce(text, { assertive });
+  }
+
   private renderKnown(): void {
     const list = this.dialog?.querySelector<HTMLElement>('[data-launch-list="known"]');
     if (!list) return;
@@ -873,29 +884,34 @@ export class LaunchSheet {
     const machine = this.machine();
     if (machine && canLaunch(machine) && !launchReachable(machine)) {
       // cas-0e14 F30: the banner's words, not a load that can only fail.
-      list.innerHTML = `<p class="launch-empty launch-offline" role="status">${escapeHtml(launchOfflineNotice(machine))}</p>`;
+      list.innerHTML = `<p class="launch-empty launch-offline">${escapeHtml(launchOfflineNotice(machine))}</p>`;
+      this.say("known", launchOfflineNotice(machine));
       search.disabled = true;
       return;
     }
     if (this.catalog.status === "loading" || this.catalog.status === "idle") {
-      list.innerHTML = `<p class="launch-empty" role="status">Loading projects…</p>`;
+      list.innerHTML = `<p class="launch-empty">Loading projects…</p>`;
+      this.say("known", "");
       search.disabled = true;
       return;
     }
     if (this.catalog.status === "failed") {
-      list.innerHTML = `<p class="launch-empty" role="alert">${escapeHtml(this.catalog.message)}</p>`;
+      list.innerHTML = `<p class="launch-empty">${escapeHtml(this.catalog.message)}</p>`;
+      this.say("known", this.catalog.message, true);
       search.disabled = true;
       return;
     }
     search.disabled = false;
     const all = this.catalog.data.projects;
     const shown = filterProjects(all, this.query);
-    if (!all.length) {
-      list.innerHTML = `<p class="launch-empty">No projects on this machine yet.${this.catalog.data.browse_roots.length ? " Browse to find one." : " Run Cassy in a project on the machine once and it appears here."}</p>`;
+    if (all.length && !shown.length) {
+      list.innerHTML = `<p class="launch-empty">No project matches “${escapeHtml(this.query)}”.</p>`;
+      this.say("known", `No project matches “${this.query}”.`);
       return;
     }
-    if (!shown.length) {
-      list.innerHTML = `<p class="launch-empty" role="status">No project matches “${escapeHtml(this.query)}”.</p>`;
+    this.say("known", "");
+    if (!all.length) {
+      list.innerHTML = `<p class="launch-empty">No projects on this machine yet.${this.catalog.data.browse_roots.length ? " Browse to find one." : " Run Cassy in a project on the machine once and it appears here."}</p>`;
       return;
     }
     const selectedId = this.selection?.target.kind === "project" ? this.selection.target.id : undefined;
@@ -910,11 +926,13 @@ export class LaunchSheet {
     const root = roots.find((r) => r.id === this.browseRoot);
     crumbs.innerHTML = crumbsMarkup(roots, root, this.browsePath);
     if (!root) {
+      this.say("browse", "");
       list.innerHTML = roots.map((r) => `<button type="button" class="launch-row launch-folder" data-launch-root="${escapeHtml(r.id)}" data-launch-folder=""><span class="launch-row-name">${escapeHtml(r.name)}</span><small class="launch-row-path">${escapeHtml(r.path)}</small><span class="launch-chevron" aria-hidden="true">›</span></button>`).join("");
       return;
     }
-    if (this.listing.status === "loading" || this.listing.status === "idle") { list.innerHTML = `<p class="launch-empty" role="status">Opening folder…</p>`; return; }
-    if (this.listing.status === "failed") { list.innerHTML = `<p class="launch-empty" role="alert">${escapeHtml(this.listing.message)}</p>`; return; }
+    if (this.listing.status === "loading" || this.listing.status === "idle") { list.innerHTML = `<p class="launch-empty">Opening folder…</p>`; this.say("browse", ""); return; }
+    if (this.listing.status === "failed") { list.innerHTML = `<p class="launch-empty">${escapeHtml(this.listing.message)}</p>`; this.say("browse", this.listing.message, true); return; }
+    this.say("browse", "");
     const { entries, truncated } = this.listing.data;
     const selected = this.selection?.target.kind === "browse" ? this.selection.target.path : undefined;
     const rows = entries.map((entry) => entry.launchable && entry.target

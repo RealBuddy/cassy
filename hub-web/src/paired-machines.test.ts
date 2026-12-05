@@ -170,6 +170,18 @@ describe('fleet permissions on a paired machine (cas-d382)', () => {
     expect(allow).toHaveBeenCalledWith('atlas');
   });
 
+  it('shows a refused hub restart at once and leaves the button ready to press again (cas-b01a)', async () => {
+    const container = document.createElement('div');
+    const restartHub = vi.fn(async (_id: string): Promise<void> => { throw new Error('refused'); });
+    renderPairedMachines(container, [{ ...row([...CONTROL, 'factory-operate', 'factory-manage']), runtime: '4.75.0', installed: '4.76.0' }], async () => undefined, { restartHub });
+    const button = () => container.querySelector<HTMLButtonElement>('[data-hub-restart]')!;
+    button().click();
+    expect([button().dataset.hubRestart, button().disabled]).toEqual(['restarting', true]);
+    await vi.waitFor(() => expect([button().dataset.hubRestart, button().disabled]).toEqual(['failed', false]));
+    expect(container.querySelector('[data-testid="hub-restart-failed"]')).not.toBeNull();
+    expect(restartHub).toHaveBeenCalledWith('atlas');
+  });
+
   it('says Allowed when the pairing holds it, and keeps focus across a status tick', () => {
     const container = document.createElement('div'); document.body.replaceChildren(container);
     renderPairedMachines(container, [row([...CONTROL, 'factory-operate', 'factory-manage'])], async () => undefined);

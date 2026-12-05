@@ -29,7 +29,11 @@ export function imageReference(url: string): string | undefined {
   return `local-${base64Url(value)}`;
 }
 
-/** The placeholder the Markdown renderer emits; nothing loads until a machine resolves it. */
+/**
+ * The placeholder the Markdown renderer emits; nothing loads until a machine resolves it.
+ * Every reply image is created here, and its `.markdown-image` class reserves the
+ * box, so the thread below never moves when the bytes arrive.
+ */
 export function imagePlaceholder(document: Document, alt: string, reference: string, source: string): HTMLElement {
   const button = document.createElement("button");
   button.type = "button"; button.className = "markdown-image"; button.dataset.imageRef = reference; button.dataset.imageSource = source;
