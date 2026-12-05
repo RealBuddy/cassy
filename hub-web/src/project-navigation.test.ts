@@ -104,7 +104,7 @@ describe("project-first navigation", () => {
     const prowl = { machineId: "prowl", host: "prowl · macOS" };
     const lane = (nav: HTMLElement, machine: string) => nav.querySelector<HTMLElement>(`[data-lane-state][data-machine="${machine}"]`)!;
 
-    it("shows a machine's version only when machines differ, its hub lags or a release is out", () => {
+    it("shows a machine's version only when machines differ or its hub lags, never for a release alone", () => {
       const nav = setup(); const list = new ProjectNavigation();
       const shown = (other: string, soundwave: Partial<NavigationMachine> = {}) => {
         list.render(nav, [live("a"), live("b", { ...prowl, installed_version: other })], vi.fn(), undefined, { now: NOW, machines: [
@@ -113,7 +113,7 @@ describe("project-first navigation", () => {
       };
       expect(shown("4.76.0")).toEqual(["false", "false"]);
       expect(shown("4.75.0")).toEqual(["true", "true"]);
-      expect(shown("4.76.0", { latestRelease: "4.77.0" })).toEqual(["true", "false"]);
+      expect(shown("4.76.0", { latestRelease: "4.77.0" })).toEqual(["false", "false"]);
       expect(shown("4.76.0", { runtime: "4.75.0" })).toEqual(["true", "false"]);
       expect(lane(nav, "soundwave").dataset.hubLag).toBe("4.75.0");
     });

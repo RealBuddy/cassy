@@ -1,10 +1,3 @@
-/**
- * cas-b01a: machine facts sit on the machine line. A project card groups its
- * supervisors under the machine they run on. That line carries the machine's
- * update and its progress, a version only when it is out of step, a lagging
- * hub with the button that restarts it, and an outage. Each row keeps one
- * quiet word about its own build.
- */
 import { escapeHtml } from "./cloud-brand";
 import { machineName, type ConversationRow } from "./conversation-list";
 import { cassyLoaded, easternTime, hubRestartMarkup, isNewerRelease, type HubRestartState } from "./machine-version";
@@ -121,7 +114,7 @@ export function machineLane(host: ConversationRow, cardRows: readonly Conversati
   }
   const release = clean(machine?.latestRelease);
   const available = installed && isNewerRelease(installed, release) ? release : undefined;
-  const versionShown = Boolean(installed) && (fleetSkew || hubLag !== undefined || available !== undefined);
+  const versionShown = Boolean(installed) && (fleetSkew || hubLag !== undefined);
   return { ...base, state: "steady", versionShown, hubLag, text: versionShown ? `${installed}${available ? ` · ${available} available` : ""}` : "" };
 }
 
@@ -133,7 +126,7 @@ export function laneMarkup(lane: Lane, restart: LaneRestart): string {
   const chip = `<button type="button" class="project-machine-chip" data-project-machine="${escapeHtml(lane.machineId)}" aria-label="Filter conversations on ${escapeHtml(lane.name)}${status}"><span class="machine-online-dot${lane.online === true ? " online" : lane.online === false ? " offline" : ""}" aria-hidden="true"></span>${escapeHtml(lane.name)}<span class="sr-only">${status}</span></button>`;
   const state = lane.text ? `<span class="lane-state" data-testid="lane-state">${escapeHtml(lane.text)}</span>` : "";
   const action = "denied" in restart ? (restart.denied ? `<span class="lane-note-why">${escapeHtml(restart.denied)}</span>` : "")
-    : `${restart.state === "failed" ? '<span class="lane-note-why">did not restart</span>' : ""}${hubRestartMarkup(restart.state)}`;
+    : hubRestartMarkup(restart.state);
   const note = lane.hubLag ? `<span class="lane-note" data-testid="lane-note">hub still on ${escapeHtml(lane.hubLag)} ${action}</span>` : "";
   return chip + state + note;
 }

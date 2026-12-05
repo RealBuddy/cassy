@@ -86,9 +86,9 @@ export function machineVersionMarkup(runtime: string | undefined, latest?: strin
 /** A press of Restart hub: waiting for the hub to come back, or refused. */
 export type HubRestartState = "idle" | "restarting" | "failed";
 
-/** The one control that restarts a machine's lagging hub on its installed binary (cas-b01a). */
+/** The one control that restarts a machine's lagging hub on its installed binary (cas-b01a); a refused press says so beside it. */
 export function hubRestartMarkup(state: HubRestartState): string {
-  return `<button type="button" class="hub-restart" data-hub-restart="${state}"${state === "restarting" ? " disabled" : ""}>${state === "restarting" ? "Restarting…" : "Restart hub"}</button>`;
+  return `${state === "failed" ? '<span data-testid="hub-restart-failed">did not restart</span> ' : ""}<button type="button" class="hub-restart" data-hub-restart="${state}"${state === "restarting" ? " disabled" : ""}>${state === "restarting" ? "Restarting…" : "Restart hub"}</button>`;
 }
 
 /** Persist attempts as well as successes: offline reloads never hammer GitHub.
