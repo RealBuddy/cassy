@@ -1205,6 +1205,84 @@ async fn recycle_retries_shared_connection_contention_cas_aea9() {
             == Some(SpawnLifecycleState::Registered.as_str())));
 }
 
+/// cas-8a12: recycle requests met steady-tiger-3's pending close, and each
+/// refusal woke the supervisor: 12 wakes in 25 seconds. The request now waits
+/// for the close and recycles once, telling nobody; a close that outlives the
+/// hold is reported once.
+#[tokio::test(flavor = "current_thread")]
+async fn recycle_waits_silently_for_a_pending_close_cas_8a12() {
+    if run_hermetic_recycle_child("recycle_waits_silently_for_a_pending_close_cas_8a12") {
+        return;
+    }
+    let mut env = crate::test_env_guard::TestEnvGuard::temp_home();
+    for stuck in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let cas_dir = crate::store::init_cas_dir(dir.path()).unwrap();
+        env.set("CAS_ROOT", &cas_dir);
+        let mut daemon = daemon(&cas_dir);
+        daemon.app.set_factory_session_name_for_test(SESSION);
+        let name = "closing-worker";
+        register_idle_worker(&cas_dir, name);
+        let agents = open_agent_store(&cas_dir).unwrap();
+        let mut old = agents.get(&format!("agent-{name}")).unwrap();
+        old.factory_session = Some(SESSION.into());
+        agents.update(&old).unwrap();
+        let pane = idle_worker_pane(name, cas_mux::SupervisorCli::Codex);
+        let old_pid = pane.process_group_id().unwrap();
+        daemon.app.adopt_worker_pane_for_test(pane);
+        let spec = cas_mux::WorkerSpec {
+            cli: cas_mux::SupervisorCli::Codex,
+            model: Some("gpt-6.1-sol".into()),
+            ..cas_mux::WorkerSpec::builtin_default()
+        };
+        // The worker's close holds its lock shared until CLOSE_OUTCOME.
+        let close = crate::mcp::tools::service::close_continuation::shutdown_guards(
+            &cas_dir, [old.id.as_str()],
+        ).unwrap();
+        fs2::FileExt::lock_shared(&close[0]).unwrap();
+        let request = open_spawn_queue_store(&cas_dir).unwrap().enqueue_recycle(
+            name, Some(&serde_json::to_string(&spec).unwrap()), Some(SESSION),
+        ).unwrap();
+        ingest_spawn_rows(&mut daemon, 1).await;
+        let supervisor = daemon.app.supervisor_name().to_string();
+        let supervisor_rows = || open_prompt_queue_store(&cas_dir).unwrap().peek_all(100).unwrap()
+            .into_iter().filter(|row| row.target == supervisor).count();
+
+        for _ in 0..3 {
+            daemon.process_pending_spawns().await;
+        }
+        assert!(alive(old_pid), "a pending close keeps its worker");
+        assert_eq!(shutdown_row_state(&cas_dir, request).0.as_deref(),
+            Some(SpawnLifecycleState::Provisioning.as_str()));
+        assert_eq!(supervisor_rows(), 0, "a pending close wakes nobody");
+
+        if stuck {
+            for pending in daemon.pending_spawns.iter_mut() {
+                if let super::super::PendingSpawn::Recycle { hold_until, .. } = pending {
+                    assert!(hold_until.is_some(), "the refusal started a bounded hold");
+                    *hold_until = Some(Instant::now());
+                }
+            }
+            for _ in 0..3 {
+                daemon.process_pending_spawns().await;
+            }
+            assert!(wait_until(Duration::from_secs(15), || shutdown_row_state(&cas_dir, request).0.as_deref()
+                == Some(SpawnLifecycleState::Failed.as_str())));
+            assert!(wait_until(Duration::from_secs(15), || supervisor_rows() == 1));
+            assert!(daemon.pending_spawns.is_empty(), "the failed request is not retried");
+            assert!(alive(old_pid), "the stuck close still keeps its worker");
+            continue;
+        }
+
+        drop(close);
+        daemon.process_pending_spawns().await;
+        assert!(!alive(old_pid), "the pass after the close stops the predecessor");
+        assert_ne!(daemon.app.mux.pane_process_group_id(name), Some(old_pid));
+        assert_eq!(daemon.spawn_verifications.get(name).unwrap().request_id, Some(request));
+        assert_eq!(supervisor_rows(), 0);
+    }
+}
+
 /// cas-033a: a recycle whose recipe routing policy refuses never stops the
 /// worker. The row still ends `failed` and the supervisor still hears why,
 /// even under a spent pass budget.
@@ -1340,6 +1418,7 @@ async fn a_duplicate_recycle_leaves_the_replacement_and_its_task_binding_alone_c
         spec: Some(spec.clone()),
         dead_worker_recovery: false,
         stopped: true,
+        hold_until: None,
     });
     daemon.process_pending_spawns().await;
     assert!(
