@@ -112,6 +112,15 @@ fn ci_resolved(
 }
 
 
+/// cas-066ae: the daemon re-raises a stall alert each window while the stall
+/// holds, so one older than its window is expired: resolved or restated.
+fn restated_stall(prompt: &str, age: chrono::Duration) -> bool {
+    use crate::ui::factory::{SUPERVISOR_STALL_REFIRE_SECS, daemon::runtime::progress_watchdog::QUIET_SECS};
+    [("supervisor_stalled", SUPERVISOR_STALL_REFIRE_SECS), ("progress_stalled", QUIET_SECS)]
+        .into_iter()
+        .any(|(kind, window)| prompt.starts_with(&format!("<worker-attention kind=\"{kind}\"")) && age.num_seconds() > window)
+}
+
 /// The supervisor's one-block state. It never shows the supervisor its own
 /// context fill: it announced the figure instead of acting, and the daemon
 /// clears it at the idle boundary (`supervisor_auto_clear`).
@@ -214,6 +223,7 @@ pub(crate) fn render(
             };
             if acked
                 || resolved
+                || restated_stall(&row.prompt, chrono::Utc::now() - row.created_at)
                 || crate::mcp::tools::core::task::block_hold::answered_blocker_alert(root, &row)
             {
                 continue;
@@ -895,6 +905,21 @@ mod tests {
         assert!(output.system_message.is_none());
         assert!(resumed.text.lines().any(|line| line == "next: none"));
         let db = Connection::open(root.join("cas.db")).unwrap();
+        // cas-066ae: pulse-card's 5-6 h old supervisor_stalled alerts (80886,
+        // 80975) repeated every turn; one lives a single re-fire window.
+        let stalls = [6 * 60, 1].map(|minutes: i64| {
+            let stall = crate::prompt_revalidation::attach_blocker_envelope(
+                &format!("<worker-attention kind=\"supervisor_stalled\" worker=\"supervisor\" notification_id=\"{minutes}\">\nSupervisor actionable-idle for 10m.\n</worker-attention>"),
+                "ready work", None,
+            );
+            let id = queue.enqueue_with_session("lifecycle-wake:worker-attention", "supervisor", &stall, "snapshot-factory").unwrap();
+            db.execute("UPDATE prompt_queue SET created_at=?1 WHERE id=?2",
+                params![(chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339(), id]).unwrap();
+            id
+        });
+        let stalled = render(&root, "snapshot-factory", "snapshot-supervisor").unwrap();
+        assert!(!stalled.text.contains(&format!("msg {},", stalls[0])), "{}", stalled.text);
+        assert!(stalled.text.contains(&format!("msg {},", stalls[1])), "{}", stalled.text);
         crate::supervisor_notices::enqueue(
             &root,
             &crate::supervisor_notices::Recipient {
