@@ -13,6 +13,7 @@ use super::composer_upload::open_beneath;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use cas_store::PublishedArtifact;
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::{Component, Path, PathBuf};
@@ -115,6 +116,32 @@ pub(crate) fn open_local_image(cas_root: &Path, reference: &str) -> anyhow::Resu
         },
         file,
     ))
+}
+
+pub(super) fn read_published_image(
+    cas_root: &Path,
+    record: &PublishedArtifact,
+    relative: &Path,
+) -> Option<Vec<u8>> {
+    if !relative.is_relative() || relative.file_name()? != record.name.as_str() {
+        return None;
+    }
+    let config = crate::config::Config::load(cas_root).ok()?;
+    let base = crate::config::resolved_factory_artifacts_root(config.factory().artifacts_root.as_deref())
+        .canonicalize().ok()?;
+    let roots = crate::artifacts::paths::PublishRoots::new(cas_root, &base, &record.task_id);
+    let task_dir = roots.scoped_task_artifacts_dir()?;
+    let file = open_beneath(&base, &task_dir.strip_prefix(&base).ok()?.join(relative)).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() != record.size_bytes {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(record.size_bytes + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 == record.size_bytes
+        && sniff(&bytes).is_some_and(|(mime, _)| mime == record.mime)
+        && format!("{:x}", Sha256::digest(&bytes)) == record.sha256)
+        .then_some(bytes)
 }
 
 #[cfg(test)]

@@ -208,6 +208,7 @@ fn publish_json(outcome: &PublishOutcome) -> serde_json::Value {
         "qa_portability_error": outcome.disposition.qa_portability_error(),
         "cloud_url": artifact.cloud_url,
         "source": outcome.source.display().to_string(),
+        "commander_preview_warning": outcome.commander_preview_warning(),
     })
 }
 
@@ -230,6 +231,9 @@ fn print_publish(outcome: &PublishOutcome) {
         println!("     {line}");
     }
     println!("     sha256 {}", artifact.sha256);
+    if let Some(warning) = outcome.commander_preview_warning() {
+        println!("     {warning}");
+    }
     match outcome.disposition.storage_disposition() {
         StorageDisposition::UploadFailed { reason } | StorageDisposition::CommittedMetadataUnavailable { reason } => {
             // The failure detail is the actionable part; it is printed in full,
