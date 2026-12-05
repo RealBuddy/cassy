@@ -3250,8 +3250,23 @@ impl CasService {
                         action_origin,
                     )
                 } else {
-                    let attribution = supervisor_answer
-                        .then(|| serde_json::json!({"message_kind": "answer"}));
+                    let answered = match (supervisor_answer, explicit_reply_to, row_session.as_deref()) {
+                        (false, _, _) => None,
+                        (true, Some(linked), _) => Some(linked),
+                        (true, None, Some(session)) => {
+                            let mut names = vec!["supervisor"];
+                            names.extend(agent_from_store.as_ref().map(|agent| agent.name.as_str()));
+                            queue.latest_open_request(session, &resolved_target, &names)
+                                .unwrap_or_else(|error| {
+                                    tracing::warn!(%error, "could not bind supervisor answer to a request; its alarm stays armed");
+                                    None
+                                })
+                        }
+                        (true, None, None) => None,
+                    };
+                    let attribution = answered.map(|request| {
+                        serde_json::json!({"message_kind": "answer", "in_reply_to": request})
+                    });
                     queue.enqueue_attributed_urgent_with_outcome(
                         &row_source,
                         &resolved_target,

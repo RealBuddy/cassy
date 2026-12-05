@@ -458,6 +458,7 @@ fn enqueue(daemon: &FactoryDaemon, source: &str, body: &str, origin: cas_store::
 #[tokio::test(flavor = "current_thread")]
 async fn candidate_completion_reaches_idle_supervisor_without_another_event_cas_2ba4() {
     if !fixture_child("candidate_completion_reaches_idle_supervisor_without_another_event_cas_2ba4") { return; }
+    let _env = crate::test_support::TestEnvGuard::temp_home();
     notice_reaches_idle_supervisor("premerge_candidate_ready", 2733).await;
 }
 
@@ -466,13 +467,59 @@ async fn candidate_completion_reaches_idle_supervisor_without_another_event_cas_
 #[tokio::test(flavor = "current_thread")]
 async fn merge_outcome_reaches_idle_supervisor_without_another_event_cas_5a84() {
     if !fixture_child("merge_outcome_reaches_idle_supervisor_without_another_event_cas_5a84") { return; }
+    let _env = crate::test_support::TestEnvGuard::temp_home();
     notice_reaches_idle_supervisor("merge_outcome", 0).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn named_supervisor_notice_without_a_turn_requests_one_guarded_restart_cas_00c6() {
+    if !fixture_child("named_supervisor_notice_without_a_turn_requests_one_guarded_restart_cas_00c6") { return; }
+    let _env = crate::test_support::TestEnvGuard::temp_home();
+    let (root, mut daemon, id) = notice_reaches_idle_supervisor("premerge_candidate_ready", 0).await;
+    let cas = daemon.app.cas_dir().to_path_buf();
+    let name = daemon.app.supervisor_name().to_string();
+    let watched = daemon.normal_delivery_probes.get(&id).expect("a notice to the supervisor by name is watched").clone();
+    let agents = crate::store::open_agent_store(&cas).unwrap();
+    let mut agent = agents.get("single-sup").unwrap();
+    let native = "019f84af-3121-7950-ba14-b01db2da00c6";
+    let account = root.path().join("account");
+    agent.cc_session_id = Some(native.into());
+    agent.metadata.insert("supervisor_account_dir".into(), account.to_string_lossy().into_owned());
+    agents.update(&agent).unwrap();
+    let transcript = account.join("sessions").join(format!("rollout-{native}.jsonl"));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let idle = format!("{}\n{}\n",
+        serde_json::json!({"type":"session_meta","payload":{"id":native,"cwd":root.path()}}),
+        serde_json::json!({"timestamp":watched.delivered_at_utc - chrono::Duration::minutes(1),"type":"event_msg","payload":{"type":"task_complete","turn_id":"old"}}));
+    let started = serde_json::json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_started","turn_id":"new"}});
+    let restart = crate::factory_daemon_health::supervisor_restart_path(&cas, &daemon.session_name);
+    let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
+    for (body, took_turn) in [(format!("{idle}{started}\n"), true), (idle.clone(), false)] {
+        std::fs::write(&transcript, body).unwrap();
+        daemon.normal_delivery_probes.insert(id, super::NormalDeliveryProbe {
+            nudges: super::queue_and_events::NORMAL_DELIVERY_MAX_NUDGES,
+            next_check_at: Some(Instant::now()),
+            ..watched.clone()
+        });
+        daemon.process_prompt_queue().await.unwrap();
+        assert!(!daemon.normal_delivery_probes.contains_key(&id));
+        assert_eq!(restart.exists(), !took_turn, "only a supervisor with no turn since delivery is restarted");
+    }
+    let request: crate::factory_daemon_health::SupervisorRestartRequest =
+        serde_json::from_slice(&std::fs::read(&restart).unwrap()).unwrap();
+    assert_eq!(request.requester, super::delivery_probe_jobs::SUPERVISOR_RESTART_REQUESTER);
+    assert_eq!(queue.message_delivery_report(id).unwrap().unwrap().wake_attempt, cas_store::WakeAttempt::Failed);
+    assert!(queue.peek_all(20).unwrap().iter().all(|row| !row.prompt.contains("worker_delivery_stalled")));
+    let pid = daemon.app.mux.pane_process_group_id(&name);
+    daemon.app.mux.get(&name).unwrap().deliver_user_input(b"unsent operator draft", cas_mux::UserInputKind::KeyStream).await.unwrap();
+    daemon.take_supervisor_restart_request();
+    assert!(!restart.exists(), "a draft drops the watchdog restart instead of deferring it");
+    assert_eq!(daemon.app.mux.pane_process_group_id(&name), pid);
 }
 
 /// The production notice producer, an idle pane and nothing else: the row is
 /// typed within the test's 5 s bound.
-async fn notice_reaches_idle_supervisor(kind: &str, age_secs: i64) {
-    let _env = crate::test_support::TestEnvGuard::temp_home();
+async fn notice_reaches_idle_supervisor(kind: &str, age_secs: i64) -> (tempfile::TempDir, FactoryDaemon, i64) {
     let (root, mut daemon) = fixture_for(cas_mux::SupervisorCli::Codex).await;
     daemon.teams = None;
     let cas = daemon.app.cas_dir().to_path_buf();
@@ -496,6 +543,7 @@ async fn notice_reaches_idle_supervisor(kind: &str, age_secs: i64) {
     assert!(delivered.is_ok(), "{:?}", queue.message_delivery_report(id).unwrap());
     let transported: bool = conn.query_row("SELECT transport_delivered_at IS NOT NULL FROM prompt_queue WHERE id=?", [id], |row| row.get(0)).unwrap();
     assert!(transported);
+    (root, daemon, id)
 }
 
 /// cas-b51b7 replays abundant-mines row 24969: the daemon's own High

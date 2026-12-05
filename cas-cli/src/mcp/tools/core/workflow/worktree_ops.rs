@@ -756,6 +756,8 @@ pub(crate) fn standing_ci_reads<T>(read: impl FnOnce() -> T) -> T {
         }
     }
     let _restore = Restore(STANDING_CI_READS.with(|standing| standing.replace(true)));
+    // A standing poll is background for the GitHub budget too (cas-bd8f).
+    let _background = crate::gh_budget::background();
     read()
 }
 

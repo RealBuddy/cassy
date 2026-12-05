@@ -26,6 +26,7 @@ from urllib.parse import urlparse
 import zipfile
 
 from ci_download import retry_download
+from ci_rust_inputs import referenced_sources
 
 VERSION = 1
 SAFE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")
@@ -252,7 +253,7 @@ def plan(root, base, zero, history, delivery=False):
             result["base"] = git(root, "merge-base", "--octopus", *parents)
         else:
             result["base"] = git(root, "merge-base", base, "HEAD")
-        output = subprocess.check_output(["git", "diff", "--name-only", "-z", result["base"], "HEAD"], cwd=root)
+        output = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", result["base"], "HEAD"], cwd=root)
         result["paths"] = output.decode().split("\0")[:-1]
         # cas-9b47: a release bumps only `version = "..."` in Cargo.lock and the
         # member manifests. That is no build-policy change, so it neither forces
@@ -261,6 +262,14 @@ def plan(root, base, zero, history, delivery=False):
                                    and version_only(root, result["base"], path)]
         result["paths"] = [path for path in result["paths"] if path not in result["version_bumps"]]
         crates, edges = workspace(root)
+        non_code_roots = (".claude/", ".codex/", ".grok/", "docs/", "changelog.d/")
+        docs = [path for path in result["paths"] if path.startswith(non_code_roots) or path.endswith(".md")]
+        embedded = set()
+        for source in referenced_sources(root, result["head"], docs):
+            owners = {name for name, (member, _) in crates.items() if source.startswith(member + "/")}
+            embedded.update(owners or crates)
+        if embedded:
+            result["embedded_packages"] = sorted(embedded)
         mapping = inventory(root, crates["cas"][1])
         sources = {stem: integration_sources(root, stem) for stem in mapping}
         texts = {stem: "\n".join(files.values()) for stem, files in sources.items()}
@@ -272,7 +281,7 @@ def plan(root, base, zero, history, delivery=False):
         changes = {name: [] for name in crates}
         contract_paths = []
         for path in result["paths"]:
-            if path.startswith((".claude/", ".codex/", ".grok/", "docs/", "changelog.d/")):
+            if path.startswith(non_code_roots):
                 continue
             # Commander e2e specs, helpers and the hub double never compile into
             # Rust; lane-journeys runs them. Only a Rust test naming one is
@@ -294,7 +303,7 @@ def plan(root, base, zero, history, delivery=False):
                     continue
                 return full(result, "unmapped changed path: " + path)
             changes[owners[0]].append(path)
-        affected = closure({name for name, paths in changes.items() if paths}, edges)
+        affected = closure({name for name, paths in changes.items() if paths} | embedded, edges)
         recorded = []
         if history and Path(history).exists():
             data = json.loads(Path(history).read_text())
@@ -307,7 +316,7 @@ def plan(root, base, zero, history, delivery=False):
                 affected.add(failure["package"])
         for name in sorted(affected):
             paths = changes[name]
-            if name != "cas" or not paths or any(not p.startswith("cas-cli/tests/") and not p.startswith("cas-cli/src/") for p in paths):
+            if name in embedded or name != "cas" or not paths or any(not p.startswith("cas-cli/tests/") and not p.startswith("cas-cli/src/") for p in paths):
                 result["commands"].append({"package": name, "args": ["-p", name], "stems": None})
                 continue
             production = [p for p in paths if p.startswith("cas-cli/src/")]
@@ -428,11 +437,12 @@ def lane_split(root, selection):
             build += ["-p", command["package"]] if multiple else args[:args.index("-E")]
             selected.append(f"(package({command['package']}) and ({args[args.index('-E') + 1]}))")
         selected = " or ".join(selected)
-    own = [row["filter"] for row in selection.get("file_contracts", [])]
+    embedded_filters = [f"package({name})" for name in selection.get("embedded_packages", [])]
+    own = [row["filter"] for row in selection.get("file_contracts", [])] + embedded_filters
     # GH #2140: `own` is lane CI's nextest expression. The capped worker admits
     # only positive named filters per package and harness, so each own part
     # also gets that admitted superset, or is named as lane-CI-only.
-    worker, ci_only = {}, []
+    worker, ci_only = {}, list(embedded_filters)
     def prove(package, harness, name):
         worker.setdefault((package, harness), []).append(f"test({name})")
     for row in selection.get("file_contracts", []):
