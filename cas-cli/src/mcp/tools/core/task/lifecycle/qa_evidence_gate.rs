@@ -58,10 +58,6 @@ pub(crate) fn delivered_head(
         .or_else(|| rev("HEAD"))
 }
 
-/// Which evidence a delivery owes: the bundle exactly when
-/// `qa_pass::owes_visual_evidence` says it renders a surface, else the
-/// ledger for any other user-facing reason. `terminal_render` says the diff
-/// touches command output rather than only interactive surfaces.
 pub(crate) fn evidence_tier(reasons: &[String], terminal_render: bool, owes_visual: bool) -> EvidenceTier {
     if owes_visual {
         EvidenceTier::Bundle
@@ -180,8 +176,6 @@ pub(crate) fn task_evidence_dir(cas_root: &Path, task: &Task) -> Result<PathBuf,
     Ok(task_qa_artifacts_dir(cas_root, &paths.base, task))
 }
 
-/// Visual evidence for `head`: a strict sweep cited in LEDGER.md, or
-/// published images bound to that exact tip.
 pub(crate) fn check_batch_visual_evidence(
     cas_root: &Path,
     task: &Task,
@@ -203,8 +197,6 @@ pub(crate) fn check_batch_visual_evidence(
         })
 }
 
-/// A committed image artifact counts for `head` when a task note cites it
-/// beside that tip's SHA and it was published after the tip was committed.
 fn has_tip_bound_images(cas_root: &Path, task: &Task, head: &str, not_before: i64) -> bool {
     fn tokens(text: &str) -> impl Iterator<Item = &str> {
         text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')

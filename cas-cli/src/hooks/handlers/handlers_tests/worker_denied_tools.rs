@@ -255,7 +255,6 @@ fn a_worker_reaches_production_only_through_the_read_only_login() {
         "psql postgresql://app:fixture@localhost/app -c 'delete from t'",
         "printf '%s\\n' 'postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb'",
         "cat <<'EOF'\n-- ep-prod-1.us-east-2.aws.neon.tech\nEOF",
-        // cas-1d65: another program's `NAME=value` argument is data, not an assignment.
         "echo DATABASE_URL=postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb",
         redirected.as_str(),
         "grep -r 'PGHOST=ep-prod-1' docs/",
