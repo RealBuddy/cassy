@@ -101,7 +101,7 @@ export interface ProjectCrown {
 }
 
 export interface SupervisorBuildBadge {
-  state: "current" | "restart_needed" | "unverified";
+  state: "current" | "restart_needed" | "unverified" | "updating";
   version?: string;
 }
 

@@ -75,6 +75,20 @@ it("names the build a supervisor's live MCP loaded and when, in Eastern time (ca
   expect(view.querySelector(".supervisor-version")?.classList.contains("update-available")).toBe(true);
 });
 
+it("calls a supervisor mid-install Updating, not Build unverified, and clears when it settles (cas-bacf)", () => {
+  const base: ConversationRow = { key: "atlas:lead", machineId: "atlas", session: "lead", supervisor: "lead", projectDir: "/projects/cas-src", host: "Atlas", freshness: "now", connection: "Live", attention: 0, selected: false, machine_online: true, mcp_version: "4.74.1", installed_version: "4.75.0", mcp_loaded_at: "2026-12-05T14:03:00Z" };
+  const view = document.createElement("div");
+  const pill = (supervisor_build: ConversationRow["supervisor_build"]) => {
+    view.innerHTML = conversationRowMarkup({ ...base, supervisor_build });
+    return view.querySelector<HTMLElement>("[data-testid=supervisor-version]");
+  };
+  const updating = pill({ state: "updating", version: "4.75.0" });
+  expect(updating?.textContent).toBe("Updating to 4.75.0");
+  expect(updating?.classList.contains("update-available") || updating?.classList.contains("runtime-warning")).toBe(false);
+  expect(pill({ state: "unverified" })?.textContent).toBe("Build unverified");
+  expect(pill({ state: "current", version: "4.75.0" })?.textContent).toBe("4.75.0");
+});
+
 const reply = { notification_id: 42, reply_to: 41, message: 'Actual supervisor reply <safe>', summary: '', device_id: 'device', operator_label: 'Daniel' };
 it('another tab settles adjacent held sends without manufacturing unsent chips', () => {
   const history = new ConversationHistory();

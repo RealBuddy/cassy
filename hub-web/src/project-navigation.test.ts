@@ -98,6 +98,15 @@ describe("project-first navigation", () => {
       ["9.99.0", "9.99.2", undefined, "Cassy 9.99.0 Update available → 9.99.2"],
     ] as const) expect(shown(runtime, latest, installed), `${runtime}/${installed}/${latest}`).toBe(text);
   });
+  it("keeps a project's blocked count calm while its supervisor updates (cas-bacf)", () => {
+    const nav = setup();
+    const status = { train: { open: 3, in_progress: 1, merged: 1, total: 5 }, blocked: 2 };
+    for (const [build, alarm] of [[{ state: "updating", version: "4.75.0" }, false], [{ state: "unverified" }, true]] as const) {
+      new ProjectNavigation().render(nav, [row("lead", { machine_online: true, workerCount: 1, statusLine: status, supervisor_build: build })], vi.fn());
+      expect(nav.querySelector(".project-card-summary")?.textContent).toContain("2 blocked");
+      expect(nav.querySelector(".project-card-blocked") !== null).toBe(alarm);
+    }
+  });
   it("contains supervisors across machines in one project and renders only supplied identity", () => {
     const nav = setup();
     new ProjectNavigation().render(nav, [row("nimble-fox-66", { project: "cassy", harness: "codex", account_email: "operator@example.test", supervisorState: "working", machine_online: true, workerCount: 2, activityAt: 2, statusLine: { train: { open: 3, in_progress: 1, merged: 1, total: 5 }, blocked: 1 } }), row("mighty-eagle-86", { machineId: "prowl", host: "prowl · macOS", projectDir: "/other/cassy", machine_online: false, activityAt: 1 }), row("solo", { projectDir: "/projects/pulse-card", machine_online: true, workerCount: 0 }), row("ended", { projectDir: "/projects/pulse-card", machine_online: false, workerCount: 0, ended: { at: "2026-10-29T10:00:00Z", reason: "prompt_input_exit", workers_stopped: [], orphans: [] } })], vi.fn(), undefined, { machines: [{ id: "soundwave", label: "soundwave · Linux", online: true, runtime: "4.3.0", installed: "4.3.0" }, { id: "prowl", label: "prowl · macOS", online: false, runtime: "4.2.0", installed: "4.3.0" }] });
