@@ -94,7 +94,12 @@ impl MutationResponseReceipt {
                 let request_id = value["request_id"].as_i64();
                 if explicit.is_some() || !implicit_spawn_settled(root, outcome, request_id) {
                     let previous = Self { id, path, ..receipt };
-                    return Ok(Admission::Replay(previous.spawn_answer(outcome, request_id)));
+                    let connector_notice = value["connector_notice"].as_str().unwrap_or_default();
+                    return Ok(Admission::Replay(previous.spawn_answer(
+                        outcome,
+                        request_id,
+                        connector_notice,
+                    )));
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -154,14 +159,16 @@ impl MutationResponseReceipt {
             Err(error) => json!({"handler_error":error.to_string()}),
         };
         if self.kind == Kind::Spawn {
-            let request_id = receipt.spawn_request_id.get();
+            let admission = receipt.spawn.get();
+            let request_id = admission.map(|spawn| spawn.request_id);
+            let connector_notice = admission.map(|spawn| spawn.connector_notice.as_str());
             let outcome = match (request_id, joined) {
                 (Some(_), _) => "COMMITTED",
                 (None, Ok(Err(error))) if matches!(error.code, ErrorCode::INVALID_PARAMS | ErrorCode::INVALID_REQUEST) => "NOT_ADMITTED",
                 (None, _) => "UNKNOWN",
             };
             self.save(json!({"state":"completed", "result":result,
-                "mutation_outcome":outcome, "request_id":request_id}))?;
+                "mutation_outcome":outcome, "request_id":request_id, "connector_notice":connector_notice}))?;
             return Ok("completed");
         }
         let commit = receipt.commit.get();
@@ -179,8 +186,14 @@ impl MutationResponseReceipt {
 
     pub(super) fn answer(&self, receipt: &Receipt) -> CallToolResult {
         if self.kind == Kind::Spawn {
-            let request_id = receipt.spawn_request_id.get().copied();
-            return self.spawn_answer(if request_id.is_some() { "COMMITTED" } else { "IN_PROGRESS" }, request_id);
+            return match receipt.spawn.get() {
+                Some(spawn) => self.spawn_answer(
+                    "COMMITTED",
+                    Some(spawn.request_id),
+                    &spawn.connector_notice,
+                ),
+                None => self.spawn_answer("IN_PROGRESS", None, ""),
+            };
         }
         if self.kind == Kind::Record {
             return self.record_answer(if receipt.commit.get().is_some() { "COMMITTED" } else { "IN_PROGRESS" });
@@ -196,14 +209,19 @@ impl MutationResponseReceipt {
         answer
     }
 
-    fn spawn_answer(&self, outcome: &str, request_id: Option<i64>) -> CallToolResult {
+    fn spawn_answer(
+        &self,
+        outcome: &str,
+        request_id: Option<i64>,
+        connector_notice: &str,
+    ) -> CallToolResult {
         let (state, detail) = match (outcome, request_id) {
             ("COMMITTED", Some(id)) => ("queued", format!("Spawn request {id} was queued. Use worker_status to check launch.")),
             ("IN_PROGRESS", _) => ("preparing", "Spawn admission is not yet confirmed.".to_owned()),
             _ => ("completed", "Spawn admission was not confirmed.".to_owned()),
         };
         let mut answer = CallToolResult::success(vec![ContentBlock::text(format!(
-            "{outcome}: {detail} Read receipt {} for the outcome.", self.path.display()
+            "{outcome}: {detail} Read receipt {} for the outcome.{connector_notice}", self.path.display()
         ))]);
         answer.structured_content = Some(json!({"mutation_outcome":outcome, "state":state,
             "receipt_id":self.id, "receipt_path":self.path, "task_id":self.task, "request_id":request_id}));

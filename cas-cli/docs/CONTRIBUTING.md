@@ -1857,9 +1857,9 @@ those three descriptor fields plus optional native `toolPermissions` (a map of
 tool names to `allow`, `ask` or `blocked`), HTTPS URLs without embedded credentials or
 query strings, and names beginning with `claude.ai` followed by a space.
 Other transports, fields, symlinks and
-files over 64 KiB are invalid. A missing or invalid manifest leaves strict
-CAS-only launch working and emits a one-line notice, also available in
-`CAS_FACTORY_CLAUDE_CONNECTOR_NOTICE`. Configured supervisor-only connectors
+files over 64 KiB are invalid. When a manifest is missing or invalid, the
+`spawn_workers` response names its path and reports that the worker will use
+strict CAS-only MCP. Configured supervisor-only connectors
 and deployment connectors Vercel/Neon are omitted. Claude's managed restrictions
 and connector-disable settings still apply; the manifest cannot override them.
 When the account has organization tool controls, provision their exact native

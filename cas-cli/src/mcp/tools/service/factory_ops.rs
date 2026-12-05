@@ -3631,6 +3631,11 @@ impl CasService {
         let config_dir_notice = (!config_dir_warnings.is_empty())
             .then(|| format!("\nWarning: {}", config_dir_warnings.join("\nWarning: ")))
             .unwrap_or_default();
+        let connector_notices =
+            cas_mux::worker_resources::claude_connector_notices(&self.inner.cas_root, &specs);
+        let connector_notice = (!connector_notices.is_empty())
+            .then(|| format!("\nWarning: {}", connector_notices.join("\n")))
+            .unwrap_or_default();
         // Stamp the resolved lane on every spec after all recipe mutation, so
         // the queue row, launch env, agent metadata and turn spend agree.
         let slot_lanes = spawn_slot_lanes(
@@ -3810,7 +3815,7 @@ impl CasService {
                     format!("Failed to queue spawn request: {e}"),
                 )
             })?;
-        super::mutation_receipt::spawn_queued(request_id);
+        super::mutation_receipt::spawn_queued(request_id, &connector_notice);
 
         // cas-ea9c (GH #1005): prefetch the issues the pre-assigned task
         // cites while the worker boots. The supervisor holds the GitHub
@@ -3925,11 +3930,11 @@ impl CasService {
 
         let msg = if worker_names.is_empty() {
             format!(
-                "Queued spawn request for {count} worker(s) (request ID: {request_id})\nWorker spec: {spec_summary}{account_selection_notice}{account_links_notice}{lane_notice}{default_sources_notice}{spec_warning}{codex_fallback_notice}{config_dir_notice}{isolation_warning}{shared_clone_notice}{delivery_mode_notice}{task_id_note}{brief_delivery_note}{triage_notice}{build_check_notice}{build_guard_notice}{throttle_notice}{liveness_note}{release_notice}{related_context}"
+                "Queued spawn request for {count} worker(s) (request ID: {request_id})\nWorker spec: {spec_summary}{account_selection_notice}{account_links_notice}{lane_notice}{default_sources_notice}{spec_warning}{codex_fallback_notice}{config_dir_notice}{connector_notice}{isolation_warning}{shared_clone_notice}{delivery_mode_notice}{task_id_note}{brief_delivery_note}{triage_notice}{build_check_notice}{build_guard_notice}{throttle_notice}{liveness_note}{release_notice}{related_context}"
             )
         } else {
             format!(
-                "Queued spawn request for worker(s): {} (request ID: {})\nWorker spec: {spec_summary}{account_selection_notice}{account_links_notice}{lane_notice}{default_sources_notice}{spec_warning}{codex_fallback_notice}{config_dir_notice}{isolation_warning}{shared_clone_notice}{delivery_mode_notice}{task_id_note}{brief_delivery_note}{triage_notice}{build_check_notice}{build_guard_notice}{throttle_notice}{liveness_note}{release_notice}{related_context}",
+                "Queued spawn request for worker(s): {} (request ID: {})\nWorker spec: {spec_summary}{account_selection_notice}{account_links_notice}{lane_notice}{default_sources_notice}{spec_warning}{codex_fallback_notice}{config_dir_notice}{connector_notice}{isolation_warning}{shared_clone_notice}{delivery_mode_notice}{task_id_note}{brief_delivery_note}{triage_notice}{build_check_notice}{build_guard_notice}{throttle_notice}{liveness_note}{release_notice}{related_context}",
                 worker_names.join(", "),
                 request_id
             )
@@ -16765,6 +16770,71 @@ mod tests {
         std::fs::write(dir.join(".credentials.json"), "credential").unwrap();
         std::fs::create_dir(dir.join("agents")).unwrap();
         std::fs::create_dir(dir.join("skills")).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_receipt_reports_missing_claude_manifest_once() {
+        use cas_store::SpawnQueueStore;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let bin = env.home().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true}'\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
+            .unwrap();
+        env.set("PATH", path);
+        for key in ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"] {
+            env.remove(key);
+        }
+
+        let profile = env.home().join(".claude-spawn-fixture");
+        std::fs::create_dir(&profile).unwrap();
+        valid_claude_config(&profile);
+        let manifest = profile.join("cassy-worker-connectors.json");
+        let project = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(project.path()).unwrap();
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let mut epic = cas_types::Task::new("cas-connectors-epic".into(), "Connector notice".into());
+        epic.task_type = cas_types::TaskType::Epic;
+        tasks.add(&epic).unwrap();
+        let service = CasService::new(
+            CasCore::with_daemon(root.clone(), None, None),
+            #[cfg(feature = "mcp-proxy")]
+            None,
+        );
+        let request = serde_json::json!({
+            "action": "spawn_workers", "cli": "claude", "count": 2,
+            "config_dir": profile, "request_id": uuid::Uuid::new_v4().to_string(),
+        });
+
+        for _ in 0..2 {
+            let answer = service
+                .factory_with_budget_for_testing(
+                    serde_json::from_value(request.clone()).unwrap(),
+                    Duration::from_secs(30),
+                    Duration::from_secs(30),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                answer.structured_content.as_ref().unwrap()["mutation_outcome"],
+                "COMMITTED"
+            );
+            let text = response_text(answer);
+            assert_eq!(text.matches(manifest.to_str().unwrap()).count(), 1, "{text}");
+        }
+        let queued = crate::store::open_spawn_queue_store(&root)
+            .unwrap()
+            .peek(10)
+            .unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].count, Some(2));
     }
 
 
