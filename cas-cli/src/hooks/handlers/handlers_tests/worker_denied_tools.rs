@@ -184,6 +184,9 @@ const PRODUCTION_REACH: &[&str] = &[
     "psql 'postgresql://app:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
     "dropdb -h ep-prod-1.us-east-2.aws.neon.tech neondb",
     "PGHOST=ep-prod-1.us-east-2.aws.neon.tech psql -c 'delete from t'",
+    "env PGHOST=ep-prod-1.us-east-2.aws.neon.tech psql -c 'delete from t'",
+    "(export PGHOST=ep-prod-1.us-east-2.aws.neon.tech; psql -c 'delete from t')",
+    "sh -c 'DATABASE_URL=postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb psql'",
     "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb?user=app' -c 'select 1'",
     "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@203.0.113.7/neondb?options=endpoint%3Dep-prod-1' -c 'select 1'",
     "psql -h ep-prod-1.us-east-2.aws.neon.tech -U cas_readonly_0a1b2c3d neondb",
@@ -199,7 +202,7 @@ const PRODUCTION_REACH: &[&str] = &[
 /// inert text naming a production host is not the rail.
 #[test]
 fn a_worker_reaches_production_only_through_the_read_only_login() {
-    let (_env, _home) = role_env("worker");
+    let (_env, clone) = role_env("worker");
     let project = tempfile::tempdir().unwrap();
     let cas_root = crate::store::init_cas_dir(project.path()).unwrap();
     let worktree = tempfile::tempdir().unwrap();
@@ -234,6 +237,10 @@ fn a_worker_reaches_production_only_through_the_read_only_login() {
     for command in PRODUCTION_REACH {
         assert!(refused(command, cwd.as_path()), "{command}");
     }
+    let redirected = format!(
+        "printf '%s\\n' 'DATABASE_URL=postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb' >> '{}'",
+        clone.path().join("artifacts/neon.txt").display()
+    );
     for command in [
         "psql 'postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require' -c 'select count(*) from t'",
         "pg_dump --schema-only postgresql://cas_readonly_0a1b2c3d:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb",
@@ -248,6 +255,9 @@ fn a_worker_reaches_production_only_through_the_read_only_login() {
         "psql postgresql://app:fixture@localhost/app -c 'delete from t'",
         "printf '%s\\n' 'postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb'",
         "cat <<'EOF'\n-- ep-prod-1.us-east-2.aws.neon.tech\nEOF",
+        "echo DATABASE_URL=postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb",
+        redirected.as_str(),
+        "grep -r 'PGHOST=ep-prod-1' docs/",
     ] {
         let output = handle_pre_tool_use(&bash(command, &cwd), Some(&cas_root)).unwrap();
         assert!(denial(output).is_none(), "{command}");

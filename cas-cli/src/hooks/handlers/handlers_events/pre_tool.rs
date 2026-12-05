@@ -4739,38 +4739,63 @@ struct HeredocDelimiter {
     literal_body: bool,
 }
 
-/// Find heredoc delimiters on one shell command line without interpreting
-/// quoted `<<` text as shell syntax. The returned order matches the shell's
-/// order for multiple heredocs on the same line.
-fn heredoc_delimiters(line: &str) -> Vec<HeredocDelimiter> {
+#[derive(Default)]
+struct HeredocHeaderScan {
+    quote: Option<char>,
+    in_word: bool,
+    delimiters: Vec<HeredocDelimiter>,
+}
+
+fn heredoc_delimiters(command: &str) -> Vec<HeredocDelimiter> {
+    let mut scan = HeredocHeaderScan::default();
+    let mut offset = 0;
+    for line in command.split_inclusive('\n') {
+        if scan_heredoc_header(line, offset, &mut scan) {
+            scan.in_word = false;
+        }
+        offset += line.len();
+    }
+    scan.delimiters
+}
+
+fn scan_heredoc_header(line: &str, offset: usize, scan: &mut HeredocHeaderScan) -> bool {
     let chars: Vec<char> = line.chars().collect();
-    let mut delimiters = Vec::new();
     let mut index = 0;
 
     while index < chars.len() {
-        match chars[index] {
-            '\\' => index = (index + 2).min(chars.len()),
-            '\'' | '"' => {
-                let quote = chars[index];
-                index += 1;
-                while index < chars.len() && chars[index] != quote {
-                    if chars[index] == '\\' {
-                        index = (index + 2).min(chars.len());
-                    } else {
-                        index += 1;
-                    }
+        let ch = chars[index];
+        match scan.quote {
+            Some('$' | '\'') if ch == '\'' => scan.quote = None,
+            Some('"') if ch == '"' => scan.quote = None,
+            Some('\'') => {},
+            _ if ch == '\\' => {
+                if chars.get(index + 1) == Some(&'\n') {
+                    return false;
                 }
-                if index < chars.len() {
-                    index += 1;
-                }
+                scan.in_word = true;
+                index += 2;
+                continue;
             }
-            '<' if chars.get(index + 1) == Some(&'<') => {
+            Some(_) => {},
+            None if ch == '#' && !scan.in_word => break,
+            None if ch == '$' && chars.get(index + 1) == Some(&'\'') => {
+                scan.quote = Some('$');
+                scan.in_word = true;
+                index += 2;
+                continue;
+            }
+            None if matches!(ch, '\'' | '"') => {
+                scan.quote = Some(ch);
+                scan.in_word = true;
+            }
+            None if ch == '<' && chars.get(index + 1) == Some(&'<') => {
                 // `<<<` is a Bash here-string, not a heredoc declaration.
+                scan.in_word = false;
                 if chars.get(index + 2) == Some(&'<') {
                     index += 3;
                     continue;
                 }
-                let operator_start = index;
+                let operator_start = offset + line.char_indices().nth(index).unwrap().0;
                 index += 2;
                 let strip_leading_tabs = chars.get(index) == Some(&'-');
                 if strip_leading_tabs {
@@ -4819,29 +4844,82 @@ fn heredoc_delimiters(line: &str) -> Vec<HeredocDelimiter> {
                         index += 1;
                     }
                 }
-                if quote.is_none() && (!value.is_empty() || literal_body) {
-                    delimiters.push(HeredocDelimiter { operator_start, value, strip_leading_tabs, literal_body });
+                scan.quote = quote;
+                scan.in_word = !value.is_empty() || literal_body;
+                if quote.is_none() && scan.in_word {
+                    scan.delimiters.push(HeredocDelimiter { operator_start, value, strip_leading_tabs, literal_body });
                 }
+                continue;
             }
-            _ => index += 1,
+            None => scan.in_word = !ch.is_whitespace() && !matches!(ch, ';' | '|' | '&' | '<' | '>' | '(' | ')'),
         }
+        index += 1;
     }
 
-    delimiters
+    scan.quote.is_none()
 }
 
-pub(crate) fn shell_heredoc_headers(line: &str) -> Vec<(String, bool, Option<String>)> {
-    heredoc_delimiters(line)
-        .into_iter()
-        .filter_map(|delimiter| {
-            let (start, _) = line.char_indices().nth(delimiter.operator_start)?;
-            let program = shell_statement_arguments(&line[..start])
-                .last()
-                .and_then(|words| words.iter().find(|word| !word.contains('=')))
-                .map(|word| shell_word_basename(word).to_owned());
-            Some((delimiter.value, delimiter.strip_leading_tabs, program))
-        })
-        .collect()
+pub(crate) struct ShellHeredoc<'a> {
+    header: &'a str,
+    delimiter: HeredocDelimiter,
+    only_on_header: bool,
+    region: std::ops::Range<usize>,
+    pub(crate) text: &'a str,
+    pub(crate) terminated: bool,
+}
+
+impl ShellHeredoc<'_> {
+    pub(crate) fn program(&self) -> Option<String> {
+        shell_statement_arguments(&self.header[..self.delimiter.operator_start])
+            .last()
+            .and_then(|words| words.iter().find(|word| !word.contains('=')))
+            .map(|word| shell_word_basename(word).to_owned())
+    }
+}
+
+pub(crate) fn shell_heredocs(command: &str) -> Vec<ShellHeredoc<'_>> {
+    let mut scan = HeredocHeaderScan::default();
+    let mut bodies = Vec::new();
+    let mut header_start = 0;
+    let mut offset = 0;
+    let mut lines = command.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        let complete = scan_heredoc_header(line, offset - header_start, &mut scan);
+        offset += line.len();
+        if !complete {
+            continue;
+        }
+        let header = &command[header_start..offset];
+        let only_on_header = scan.delimiters.len() == 1;
+        for delimiter in scan.delimiters.drain(..) {
+            let body_start = offset;
+            let terminator = lines.by_ref().find_map(|line| {
+                let start = offset;
+                offset += line.len();
+                let candidate = line.trim_end_matches('\n').trim_end_matches('\r');
+                let candidate = if delimiter.strip_leading_tabs {
+                    candidate.trim_start_matches('\t')
+                } else {
+                    candidate
+                };
+                (candidate == delimiter.value).then_some(start)
+            });
+            bodies.push(ShellHeredoc {
+                header,
+                delimiter,
+                only_on_header,
+                region: body_start..offset,
+                text: &command[body_start..terminator.unwrap_or(offset)],
+                terminated: terminator.is_some(),
+            });
+            if terminator.is_none() {
+                break;
+            }
+        }
+        scan.in_word = false;
+        header_start = offset;
+    }
+    bodies
 }
 
 /// Remove heredoc bodies before shell-token extraction. Heredoc contents are
@@ -4855,38 +4933,27 @@ fn shell_command_without_heredoc_bodies(command: &str) -> String {
 /// Offset-aware consumers mask body bytes instead of deleting them. Delimiter
 /// recognition is identical, including quoted bodies and tab-stripping.
 fn shell_command_projection(command: &str, preserve_offsets: bool) -> String {
-    let mut pending: std::collections::VecDeque<HeredocDelimiter> =
-        std::collections::VecDeque::new();
     let mut shell_command = String::new();
-
-    for line in command.split_inclusive('\n') {
-        if let Some(delimiter) = pending.front() {
-            let candidate = line.trim_end_matches('\n').trim_end_matches('\r');
-            let candidate = if delimiter.strip_leading_tabs {
-                candidate.trim_start_matches('\t')
-            } else {
-                candidate
-            };
-            if candidate == delimiter.value {
-                pending.pop_front();
+    let mut start = 0;
+    for body in shell_heredocs(command) {
+        shell_command.push_str(&command[start..body.region.start]);
+        if preserve_offsets {
+            for byte in command[body.region.clone()].bytes() {
+                shell_command.push(if matches!(byte, b'\n' | b'\r') { byte as char } else { ' ' });
             }
-            if preserve_offsets {
-                for byte in line.bytes() {
-                    shell_command.push(if matches!(byte, b'\n' | b'\r') { byte as char } else { ' ' });
-                }
-            }
-            continue;
         }
-
-        shell_command.push_str(line);
-        pending.extend(heredoc_delimiters(line));
+        start = body.region.end;
     }
-
+    shell_command.push_str(&command[start..]);
     shell_command
 }
 
 pub(super) fn shell_heredoc_bodies(command: &str) -> Vec<String> {
-    shell_heredoc_bodies_with_consumer(command).into_iter().map(|body| body.text).collect()
+    shell_heredocs(command)
+        .into_iter()
+        .filter(|body| body.terminated)
+        .map(|body| body.text.to_owned())
+        .collect()
 }
 
 /// One heredoc body and how its consumer reads it.
@@ -4905,36 +4972,23 @@ pub(super) struct HeredocBody {
 /// heredocs on one line) reads or executes the body in a way not judged here,
 /// so it is never Python source data.
 pub(super) fn shell_heredoc_bodies_with_consumer(command: &str) -> Vec<HeredocBody> {
-    let mut pending: std::collections::VecDeque<(HeredocDelimiter, String, (bool, bool, bool))> =
-        std::collections::VecDeque::new();
-    let mut bodies = Vec::new();
-    for line in command.split_inclusive('\n') {
-        if let Some((delimiter, body, _)) = pending.front_mut() {
-            let candidate = line.trim_end_matches('\n').trim_end_matches('\r');
-            let candidate = if delimiter.strip_leading_tabs {
-                candidate.trim_start_matches('\t')
+    shell_heredocs(command)
+        .into_iter()
+        .filter(|body| body.terminated)
+        .map(|body| {
+            let (python, shell, patch) = if body.only_on_header {
+                heredoc_consumer(body.header)
             } else {
-                candidate
+                (false, false, false)
             };
-            let is_delimiter = candidate == delimiter.value;
-            if is_delimiter {
-                let (delimiter, text, (python, shell, patch)) = pending.pop_front().expect("heredoc body is pending");
-                bodies.push(HeredocBody {
-                    text,
-                    python_source: delimiter.literal_body && python,
-                    shell_commands: shell,
-                    patch_text: delimiter.literal_body && patch,
-                });
-            } else {
-                body.push_str(line);
+            HeredocBody {
+                text: body.text.to_owned(),
+                python_source: body.delimiter.literal_body && python,
+                shell_commands: shell,
+                patch_text: body.delimiter.literal_body && patch,
             }
-            continue;
-        }
-        let delimiters = heredoc_delimiters(line);
-        let consumer = if delimiters.len() == 1 { heredoc_consumer(line) } else { (false, false, false) };
-        pending.extend(delimiters.into_iter().map(|delimiter| (delimiter, String::new(), consumer)));
-    }
-    bodies
+        })
+        .collect()
 }
 
 /// `(python_stdin, shell, patch)` for the command a heredoc on `line` feeds:
@@ -6302,9 +6356,28 @@ pub(crate) fn shell_command_invocations(command: &str) -> Vec<(String, Vec<Strin
     scan.commands
 }
 
-/// Every statement's raw words, assignment prefixes included, that [`shell_invocations`] reads.
-pub(super) fn shell_invocation_statements(command: &str) -> Vec<Vec<String>> {
-    scan_shell_invocations(command).statements
+pub(super) fn shell_invocations_and_assignments(command: &str) -> (Vec<(String, Vec<String>)>, Vec<String>) {
+    let scan = scan_shell_invocations(command);
+    let assignments = scan
+        .statements
+        .into_iter()
+        .flat_map(|words| {
+            let end = match unwrapped_command_index(&words) {
+                Some(index)
+                    if !matches!(
+                        shell_word_basename(&words[index]),
+                        "export" | "declare" | "typeset" | "local" | "readonly"
+                    ) =>
+                {
+                    index
+                }
+                _ => words.len(),
+            };
+            words.into_iter().take(end)
+        })
+        .filter(|word| word.split_once('=').is_some_and(|(name, _)| is_shell_variable_name(name)))
+        .collect();
+    (scan.commands, assignments)
 }
 
 /// What one scan of a shell command line reaches. `commands` are the
@@ -6439,12 +6512,9 @@ pub(super) struct ShellSubstitutions {
 pub(super) fn shell_substitutions(command: &str) -> ShellSubstitutions {
     let mut found = ShellSubstitutions::default();
     let projected = shell_command_without_heredoc_bodies(command);
-    let mut bodies = shell_heredoc_bodies(command).into_iter();
-    for delimiter in projected.lines().flat_map(heredoc_delimiters) {
-        if let Some(body) = bodies.next()
-            && !delimiter.literal_body
-        {
-            collect_heredoc_substitutions(&body, &mut found);
+    for body in shell_heredocs(command) {
+        if body.terminated && !body.delimiter.literal_body {
+            collect_heredoc_substitutions(body.text, &mut found);
         }
     }
     collect_shell_substitutions(&projected, &mut found);
@@ -6860,17 +6930,12 @@ fn operator_policy_command_textual(command: &str) -> bool {
         return false;
     }
     let shell_command = shell_command_without_heredoc_bodies(command);
-    let mut bodies = shell_heredoc_bodies(command).into_iter();
     // An unquoted heredoc expands command substitutions before its reader
     // receives the data. Only complete quoted bodies are provably literal.
     // Use the existing delimiter/body ordering, failing closed if incomplete.
-    let expanding_policy = shell_command
-        .lines()
-        .flat_map(heredoc_delimiters)
-        .any(|delimiter| {
-            let body = bodies.next();
-            body.is_none_or(|body| !delimiter.literal_body && runs_substitution(&[body]))
-        });
+    let expanding_policy = shell_heredocs(command).into_iter().any(|body| {
+        !body.terminated || (!body.delimiter.literal_body && runs_substitution(&[body.text.to_owned()]))
+    });
     let statements = shell_statement_words(command);
     // Keep literal single-quoted text as data. Statement words alone have
     // already lost the distinction between '$()' and executable "$()".

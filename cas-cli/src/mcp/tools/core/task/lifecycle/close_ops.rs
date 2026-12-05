@@ -2527,13 +2527,51 @@ fn epic_close_tip(task: &Task, commit_receipt: Option<&str>, repo: &std::path::P
     resolve_branch_sha(repo, &format!("{reference}^{{commit}}"))
 }
 
+/// Default-branch commits [`epic_ci_candidates`] searches for the landing.
+const EPIC_CI_WINDOW: usize = 50;
+/// Candidate SHAs whose CI one epic close reads, each a bounded API call.
+const EPIC_CI_READS: usize = 4;
+
+/// cas-c46f: the default-branch commits that may prove an epic's CI, as
+/// `[landing, newest, .., landing + 1]`. `landing` is the first-parent commit
+/// of `head` where the last of `deliveries` landed. Containment only grows
+/// along first parents, so a binary search over a bounded window finds it.
+/// Empty when no window commit contains every delivery.
+fn epic_ci_candidates(repo: &std::path::Path, head: &str, deliveries: &[String]) -> Vec<String> {
+    let is_sha = |commit: &String| {
+        matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    if deliveries.is_empty() || !deliveries.iter().all(is_sha) {
+        return Vec::new();
+    }
+    let window = format!("--max-count={EPIC_CI_WINDOW}");
+    let Ok(mut candidates) = git_stdout_lines(repo, &["rev-list", "--first-parent", &window, head])
+    else {
+        return Vec::new();
+    };
+    let landed = candidates.partition_point(|commit| {
+        let exclude = format!("^{commit}");
+        let mut args = vec!["rev-list", "--max-count=1", exclude.as_str()];
+        args.extend(deliveries.iter().map(String::as_str));
+        args.push("--");
+        git_stdout_lines(repo, &args).is_ok_and(|missing| missing.is_empty())
+    });
+    candidates.truncate(landed);
+    if let Some(landing) = candidates.pop() {
+        candidates.insert(0, landing);
+    }
+    candidates
+}
+
 /// One integration proof for every code epic, including non-Rust deliveries.
 /// Enforce CI only for confirmed no-queue GitHub repositories; otherwise keep
-/// the existing containment policy. Without a queue,
-/// read successful CI or an exact-SHA supervisor receipt for the landed tree.
+/// the existing containment policy. Without a queue, read successful CI or a
+/// supervisor receipt on a landed default-branch commit containing the tip,
+/// or every one of `deliveries` when the tip only stands in for them.
 fn epic_build_proof_basis(
     task: &Task,
     tip: Option<&str>,
+    deliveries: &[String],
     repo: &std::path::Path,
 ) -> Result<Option<String>, String> {
     let Some(tip) = tip else {
@@ -2594,14 +2632,26 @@ fn epic_build_proof_basis(
                     "epic tip {tip} is not contained in refreshed {target} at {sha}"
                 ));
             }
+            // cas-c46f: main's tip moves with every factory merge while its
+            // CI still runs, so proof binds to where the deliveries landed.
+            let mut candidates = epic_ci_candidates(repo, &sha, deliveries);
+            if candidates.is_empty() {
+                candidates = epic_ci_candidates(repo, &sha, &[tip.to_string()]);
+            }
+            if candidates.is_empty() {
+                candidates.push(sha.clone());
+            }
+            let landing = candidates[0].clone();
             if let Some(line) = assembly_proof_line(&task.notes)
-                && scoped_proof_receipt_field(&line, "head=").as_deref() == Some(sha.as_str())
+                && let Some(head) = scoped_proof_receipt_field(&line, "head=")
+                && candidates.contains(&head)
             {
                 return Ok(format!(
-                    "its tip {short} is already contained in {target}; the supervisor's {line} proves exact default-branch SHA {sha}"
+                    "its tip {short} is already contained in {target}; the supervisor's {line} proves default-branch SHA {head}, which contains every epic delivery"
                 ));
             }
-            let ci = crate::mcp::tools::core::workflow::epic_tip_ci_proof(&sha, &default, repo)
+            let read = &candidates[..candidates.len().min(EPIC_CI_READS)];
+            let ci = crate::mcp::tools::core::workflow::epic_tip_ci_proof(read, &default, repo)
                 .map_err(|reason| {
                     // GH #2825: name the SHA and receipt the gate would accept,
                     // and where a recorded proof covers a different SHA, say so.
@@ -2609,8 +2659,12 @@ fn epic_build_proof_basis(
                         .and_then(|line| scoped_proof_receipt_field(&line, "head="))
                         .map(|head| format!("; the latest passing ASSEMBLY_PROOF on the epic covers {head}"))
                         .unwrap_or_default();
+                    let later = match read.len() - 1 {
+                        0 => String::new(),
+                        count => format!("; {count} later {target} commit(s) also lack green CI"),
+                    };
                     format!(
-                        "{reason} (exact SHA {sha}; ASSEMBLY_PROOF format: `ASSEMBLY_PROOF: head={sha} result=PASS command=<cmd> log=<path>`{recorded})"
+                        "{reason} (exact SHA {landing}: the earliest {target} commit found that contains every epic delivery{later}; ASSEMBLY_PROOF format: `ASSEMBLY_PROOF: head={landing} result=PASS command=<cmd> log=<path>`{recorded})"
                     )
                 })?;
             Ok(format!(
@@ -2618,7 +2672,7 @@ fn epic_build_proof_basis(
             ))
         })();
         return proof.map(Some).map_err(|reason| format!(
-            "EPIC CI REQUIRED: refusing close of {}: {reason}. A GitHub repository confirmed to have no merge queue needs successful CI on its exact SHA, or an ASSEMBLY_PROOF for that SHA recorded on the epic. Rerun failed infrastructure checks or repair the failure; do not rerun a passing check.", task.id
+            "EPIC CI REQUIRED: refusing close of {}: {reason}. A GitHub repository confirmed to have no merge queue needs successful CI on the exact SHA of a default-branch commit that contains every epic delivery, or an ASSEMBLY_PROOF for that SHA recorded on the epic. Rerun failed infrastructure checks or repair the failure; do not rerun a passing check.", task.id
         ));
     }
     Ok(matching_assembly_proof(&task.notes, repo, Some(tip))
@@ -2629,7 +2683,7 @@ fn epic_build_proof_basis(
 /// the scoped-proof gate, naming the proof an epic is expected to carry.
 fn epic_assembly_proof_instruction(epic_id: &str) -> String {
     format!(
-        "An epic's build proof is its integration proof (CONTRIBUTING): land the epic on the default branch through the merge queue, which proves the exact merged tree, then retry close. An opt-in local assembly also counts: run the full build and suite on the epic tip and record `ASSEMBLY_PROOF: head=<epic tip sha> result=PASS command=<cmd> log=<path>` as a note on {epic_id}. Without a merge queue, a landed epic needs successful CI or an ASSEMBLY_PROOF on the exact default-branch SHA. Epic {epic_id} has no accepted integration proof."
+        "An epic's build proof is its integration proof (CONTRIBUTING): land the epic on the default branch through the merge queue, which proves the exact merged tree, then retry close. An opt-in local assembly also counts: run the full build and suite on the epic tip and record `ASSEMBLY_PROOF: head=<epic tip sha> result=PASS command=<cmd> log=<path>` as a note on {epic_id}. Without a merge queue, a landed epic needs successful CI or an ASSEMBLY_PROOF on the exact SHA of a default-branch commit that contains it. Epic {epic_id} has no accepted integration proof."
     )
 }
 
@@ -7758,6 +7812,9 @@ impl CasCore {
         // proven on the default branch; that branch's tip then stands in for
         // the hand-supplied commit_receipt the delivery-tip gate needs.
         let mut gone_epic_branch_receipt: Option<String> = None;
+        // cas-c46f: when that tip only stands in, the children's anchors are
+        // the deliveries the epic's CI proof must contain.
+        let mut epic_ci_deliveries: Vec<String> = Vec::new();
         let mut published_epic_proof = None;
         let mut ops_only_epic_note = None;
         // For Epics: Check that all worker branches are merged before verification
@@ -7997,6 +8054,12 @@ impl CasCore {
                         resolve_branch_sha(&close_project_root, &format!("{reference}^{{commit}}"))
                     })
                 });
+                if req.commit_receipt.is_none() {
+                    epic_ci_deliveries = subtasks
+                        .iter()
+                        .filter_map(|child| child.deliverables.factory_branch_anchor.clone())
+                        .collect();
+                }
                 close_notes.record(
                     &mut task,
                     &format!(
@@ -8330,7 +8393,12 @@ impl CasCore {
                 &task, &evidence_repo, &resolved_parent_branch, qa_receipt,
             );
             if let Err(message) = self.check_rule_reference_delivery(
-                &task, &evidence_repo, rule_head.as_deref(), req.reason.as_deref().unwrap_or(""),
+                &task,
+                &evidence_repo,
+                rule_head.as_deref(),
+                req.reason.as_deref().unwrap_or(""),
+                &resolved_parent_branch,
+                TaskCommitAttribution { receipt: qa_receipt, window: commit_receipt_window.as_ref() },
             ) {
                 gate_refusals.push(message);
             }
@@ -8382,7 +8450,8 @@ impl CasCore {
                 && task.deliverables.green_merge_commit.is_none()
                 && let Err(message) = ac_checklist::at_park(&self.cas_root, &task)
             {
-                close_notes.record(&mut task, &message);
+                use cas_store::task_note_markers::{GateKind, gate_snapshot_body};
+                close_notes.record(&mut task, &gate_snapshot_body(GateKind::AcChecklist, &message));
                 registry_upkeep_notices.push(message);
             }
             let fast_lane_qa = match &fast_lane_stage {
@@ -10675,7 +10744,7 @@ impl CasCore {
             let epic_assembly_basis = if let Some(proof) = crate::qa_batch::release_close::parent_integration(&self.cas_root, &task.id) {
                 Some(proof)
             } else if task.task_type == TaskType::Epic {
-                match epic_build_proof_basis(&task, delivered_tip.as_deref(), proof_repo) {
+                match epic_build_proof_basis(&task, delivered_tip.as_deref(), &epic_ci_deliveries, proof_repo) {
                     Ok(basis) => basis,
                     Err(message) => return Ok(Self::tool_error(crate::gates::tag("G-71", message))),
                 }
@@ -20506,10 +20575,12 @@ impl<'a> CloseNoteTracker<'a> {
 /// cas-7c35 (GH #2322): a park replaces its earlier evidence-sync summary, so
 /// a superseded summary counts as retained once a newer one is present.
 fn preserves_close_note_history(before: &str, after: &str) -> bool {
-    use cas_store::task_note_markers::{is_evidence_sync_block, note_blocks};
-    let resynced = note_blocks(after).into_iter().any(is_evidence_sync_block);
-    note_blocks(before).iter().all(|block| {
-        (resynced && is_evidence_sync_block(block)) || std::iter::once(0)
+    use cas_store::task_note_markers::{compact_gate_notes, is_evidence_sync_block, is_gate_snapshot, note_blocks};
+    let before = compact_gate_notes(before);
+    let after = compact_gate_notes(after);
+    let resynced = note_blocks(&after).into_iter().any(is_evidence_sync_block);
+    note_blocks(&before).iter().all(|block| {
+        is_gate_snapshot(block) || (resynced && is_evidence_sync_block(block)) || std::iter::once(0)
             .chain(after.match_indices('\n').map(|(offset, _)| offset + 1))
             .any(|start| after[start..].strip_prefix(*block)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n')))
@@ -20573,6 +20644,9 @@ fn update_close_snapshot_preserving_notes(
         match task_store.update_if_current(task, &baseline) {
             Ok(stamp) => {
                 task.updated_at = stamp;
+                if let std::borrow::Cow::Owned(notes) = cas_store::task_note_markers::compact_gate_notes(&task.notes) {
+                    task.notes = notes;
+                }
                 return Ok(stamp);
             }
             Err(error @ cas_store::StoreError::Other(_)) if attempt < 2 => {
@@ -32845,8 +32919,8 @@ esac
     }
 
 
-    // Real close-handler controls: the epic tip is an ancestor of main, so
-    // CI must belong to origin/main itself, never the old epic tip.
+    // Real close-handler controls: the epic delivery landed as main's tip, so
+    // CI must belong to it, never an older main commit without the delivery.
     #[cfg(unix)]
     async fn landed_epic_ci_close_cas_7e91e(
         queue: &str,
@@ -32866,8 +32940,8 @@ esac
 
     /// [`landed_epic_ci_close_cas_7e91e`] with the shell that answers the
     /// required-checks read and an optional `ASSEMBLY_PROOF` note (`Some(true)`
-    /// covers the exact main SHA, `Some(false)` an older one). Also returns
-    /// the exact main SHA the gate reads.
+    /// covers the exact main SHA, `Some(false)` an older one without the
+    /// delivery). Also returns the exact main SHA the gate reads.
     #[cfg(unix)]
     async fn landed_epic_close_gh2825(
         queue: &str,
@@ -32900,11 +32974,11 @@ esac
             "#!/bin/sh\ncat >/dev/null\n",
             |p| {
                 let old = rev_parse_local(p, "main");
-                git(p, &["branch", "epic/landed", "main"]);
                 std::fs::write(p.join("delivery.js"), "export const delivered = true;\n").unwrap();
                 git(p, &["add", "delivery.js"]);
                 git(p, &["commit", "-q", "-m", "main integration"]);
                 git(p, &["push", "-q", "origin", "main"]);
+                git(p, &["branch", "epic/landed", "main"]);
                 main_sha = rev_parse_local(p, "main");
                 let notes = proof.map_or_else(String::new, |current| {
                     let head = if current { &main_sha } else { &old };
@@ -33193,11 +33267,11 @@ esac
             for current in [false, true] {
                 let run = run_epic_close_fixture_cas_7e91e(0, "#!/bin/sh\ncat >/dev/null\n", |p| {
                 let old = rev_parse_local(p, "main");
-                git(p, &["branch", "epic/landed", "main"]);
                 std::fs::write(p.join("delivery.js"), "export const integrated = true;\n").unwrap();
                 git(p, &["add", "delivery.js"]);
                 git(p, &["commit", "-q", "-m", "main integration"]);
                 git(p, &["push", "-q", "origin", "main"]);
+                git(p, &["branch", "epic/landed", "main"]);
                 let head = if current { rev_parse_local(p, "main") } else { old };
                 ("epic/landed".into(), format!("ASSEMBLY_PROOF: head={head} result=PASS command=integrated-suite log=assembly.log"))
             }, Some((&gh, false)), false).await;

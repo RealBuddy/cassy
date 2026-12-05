@@ -56,7 +56,10 @@ fn dispatchable_ready_count(data: &DirectorData, gated_task_ids: &HashSet<String
     data.ready_tasks
         .iter()
         .filter(|t| {
-            t.status == TaskStatus::Open && t.assignee.is_none() && !gated_task_ids.contains(&t.id)
+            t.status == TaskStatus::Open
+                && t.assignee.is_none()
+                && !gated_task_ids.contains(&t.id)
+                && !data.start_gated_task_ids.contains(&t.id)
         })
         .count()
 }
@@ -5577,6 +5580,16 @@ mod tests {
              no-dispatchable-work message, not 'ready tasks exist': {}",
             prompt.text
         );
+
+        let mut refused = make_data(1);
+        refused.start_gated_task_ids.insert("task-0".to_string());
+        let at = chrono::Utc::now();
+        let text = |data: &DirectorData, gated: &HashSet<String>| {
+            generate_prompt_at(&event, data, data, "supervisor", &config, codex(), codex(), gated, None, at)
+                .unwrap()
+                .text
+        };
+        assert_eq!(text(&refused, &HashSet::new()), text(&data, &gated));
     }
 
     #[test]

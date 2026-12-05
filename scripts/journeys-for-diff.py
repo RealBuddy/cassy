@@ -28,6 +28,7 @@ The catalog contract is described in docs/qa/journey-evaluation.md.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import re
@@ -162,6 +163,7 @@ class SourceTree:
     def __init__(self, root: Path, revision: str | None = None):
         self.root, self.revision = root, revision
         self.cache: dict[str, str] = {}
+        self.imports: dict[str, set[str]] = {}
         if revision:
             result = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "--name-only", revision], capture_output=True, text=True, check=True)
             self.paths = set(result.stdout.splitlines())
@@ -273,11 +275,15 @@ def mask_comments(text: str, strings: bool = False) -> str:
 
 
 def imported_modules(tree: SourceTree, path: str) -> set[str]:
-    if not path.endswith((".ts", ".tsx", ".js", ".mjs")):
-        return set()
-    text = mask_comments(tree.read(path))
-    requests = IMPORT_RE.findall(text) + re.findall(r"\bimport\s*\(\s*[\"'](\.[^\"']+)[\"']\s*\)", text)
-    return {found for request in requests if (found := tree.resolve(path, request)) and not found.startswith("hub-web/dist/")}
+    # Every journey's closure walks the same modules: parse each one once.
+    if path not in tree.imports:
+        found: set[str] = set()
+        if path.endswith((".ts", ".tsx", ".js", ".mjs")):
+            text = mask_comments(tree.read(path))
+            requests = IMPORT_RE.findall(text) + re.findall(r"\bimport\s*\(\s*[\"'](\.[^\"']+)[\"']\s*\)", text)
+            found = {module for request in requests if (module := tree.resolve(path, request)) and not module.startswith("hub-web/dist/")}
+        tree.imports[path] = found
+    return tree.imports[path]
 
 
 def closure(tree: SourceTree, roots: set[str]) -> set[str]:
@@ -729,10 +735,14 @@ class Impact:
         return ids, "composition-identifiers:hub-web/src/main.ts"
 
 
-def select(paths: list[str], surfaces: dict[str, list[str]], journeys: list[dict], impact: Impact | None = None) -> list[dict]:
-    if impact is None:
+def select(paths: list[str], surfaces: dict[str, list[str]], journeys: list[dict], graph=None) -> list[dict]:
+    # Only hub-web inputs read the import graph; any other delivery never builds it.
+    @functools.cache
+    def impact() -> Impact:
+        if graph:
+            return graph()
         root = repo_root()
-        impact = Impact(root, journeys, None, SourceTree(root))
+        return Impact(root, journeys, None, SourceTree(root))
     chosen: dict[str, dict] = {}
     def add(ids: set[str], reason: str):
         for journey in journeys:
@@ -746,27 +756,27 @@ def select(paths: list[str], surfaces: dict[str, list[str]], journeys: list[dict
         if path.startswith("hub-web/dist/") or path.endswith((".test.ts", ".spec.ts")) and path.startswith("hub-web/src/"):
             continue
         if path in ("hub-web/package.json", "hub-web/package-lock.json"):
-            if impact.package(path):
+            if impact().package(path):
                 add(hub_ids, f"surface-wide:runtime-or-build-package:{path}")
             continue
         if path == "hub-web/src/styles.css":
-            ids, reason = impact.css(path)
+            ids, reason = impact().css(path)
             add(hub_ids if reason.startswith("surface-wide:") else ids, reason)
             continue
         if path == "hub-web/src/main.ts":
-            ids, reason = impact.composition(path)
+            ids, reason = impact().composition(path)
             add(hub_ids if reason.startswith("surface-wide:") else ids, reason)
             continue
         if path.startswith("hub-web/e2e/") and path.endswith((".ts", ".js", ".mjs")) and not path.endswith(".journey.ts"):
-            ids, reason = impact.fixture(path)
+            ids, reason = impact().fixture(path)
             add(hub_ids if reason.startswith("surface-wide:") else ids, reason)
             continue
         if path.startswith("hub-web/src/") and path.endswith((".ts", ".tsx", ".js", ".mjs")) or path.startswith("hub-web/e2e/"):
-            imported_users = impact.users(path)
+            imported_users = impact().users(path)
             if not imported_users:
                 add(hub_ids, f"surface-wide:unmapped-source:{path}")
                 continue
-            users = impact.source_users(path) if path.startswith("hub-web/src/") else imported_users
+            users = impact().source_users(path) if path.startswith("hub-web/src/") else imported_users
             for journey in journeys:
                 if journey["id"] in users:
                     direct = next((p for p in globs(journey["fields"].get("Touches", "")) if fnmatch.fnmatchcase(path, p)), None)
@@ -832,13 +842,13 @@ def main(argv: list[str]) -> int:
             comparison_base = subprocess.run(["git", "-C", str(root), "merge-base", base, revision], capture_output=True, text=True, check=True).stdout.strip()
         before = SourceTree(root, comparison_base)
     try:
-        selected_impact = Impact(root, journeys, before, tree) if argv[0] != "--all" else None
+        graph = lambda: Impact(root, journeys, before, tree)
         if argv[0] == "--all":
             selected = [row(j, "all") for j in journeys]
         elif argv[0] == "--paths":
-            selected = select(argv[1:], surfaces, journeys, selected_impact)
+            selected = select(argv[1:], surfaces, journeys, graph)
         else:
-            selected = select(changed_paths(root, base, revision), surfaces, journeys, selected_impact)
+            selected = select(changed_paths(root, base, revision), surfaces, journeys, graph)
     except ValueError as error:
         # An uncertain lexical/brace boundary cannot justify a narrow or empty
         # selection. Git/catalog failures still refuse outside this boundary.

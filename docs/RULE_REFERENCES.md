@@ -12,6 +12,8 @@ Paths are repository-relative. An anchor is the exact trimmed source line and mu
 
 Close checks that every cited stakeholder rule has a declaration and that every declared site names a stored rule and a valid anchor and scope. If close runs again without a new declaration, it reads the parked close reason. Routine progress notes and superseded spawn briefs do not add citations.
 
+A task with `execution_note=no-code`, portable external proof and no task-attributed file changes can declare `Rule-driven sites: []` for its stakeholder rule citations.
+
 The gate cannot infer why arbitrary code was written. Review checks the diff for omitted causal sites and whether the code correctly implements its rule.
 
 ## Find legacy source markers

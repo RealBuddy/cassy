@@ -131,8 +131,8 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     let pinned = format!("gh pr merge 7 --squash --match-head-commit {source}");
     configure("[qa]\napi_paths=['src/index.html']\n");
     admit().unwrap();
-    // cas-ab22: a delivery outside qa.user_facing_paths, or under a `!` exclusion, is not rendered work.
-    configure("[qa]\nuser_facing_paths=['web/**']\n");
+    // cas-ab22: a delivery under a `!` exclusion is not rendered work.
+    configure("[qa]\nuser_facing_paths=['web/**', '!src/**']\n");
     admit().unwrap();
     configure("[qa]\nuser_facing_paths=['**/*.html', '!src/**']\n");
     admit().unwrap();
@@ -150,6 +150,8 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     };
     refused();
     configure("[qa]\nuser_facing_paths=['src/**']\n");
+    refused();
+    configure("[qa]\nuser_facing_paths=['web/**']\n");
     refused();
     configure("");
     for role in ["supervisor", "worker"] {

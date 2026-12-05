@@ -435,6 +435,8 @@ pub fn run_pass(
     repo: &str,
     force: bool,
 ) -> Result<FetchOutcome, GhError> {
+    // A limit this sync trips must not hold admission, release or bug filing (cas-bd8f).
+    let _background = crate::gh_budget::background();
     let store = SqliteHistoryStore::open(cas_root)
         .map_err(|e| GhError::MalformedResponse(format!("opening history store: {e}")))?;
     let repository = super::repository_id(repo_root);

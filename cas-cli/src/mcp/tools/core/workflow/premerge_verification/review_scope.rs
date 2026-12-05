@@ -99,7 +99,7 @@ pub(super) fn inputs(core: &CasCore, task: &Task, parent: Option<&Task>, dispatc
     };
     Ok(serde_json::json!({
         "mode":"delta", "prior_reviewed_sha":previous.head, "head":current.head,
-        "prior_blocking_findings":prior.issues.iter().filter(|issue| issue.is_blocking()).collect::<Vec<_>>(),
+        "prior_blocking_findings":prior.issues.iter().filter(|issue| prior.is_blocking_issue(issue)).collect::<Vec<_>>(),
         "prior_verdict":prior.summary, "diff":diff, "consumer_candidates":consumers,
         "consumer_symbols":symbols,
     }))

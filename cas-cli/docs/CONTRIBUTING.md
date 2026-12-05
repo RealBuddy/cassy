@@ -1857,9 +1857,9 @@ those three descriptor fields plus optional native `toolPermissions` (a map of
 tool names to `allow`, `ask` or `blocked`), HTTPS URLs without embedded credentials or
 query strings, and names beginning with `claude.ai` followed by a space.
 Other transports, fields, symlinks and
-files over 64 KiB are invalid. A missing or invalid manifest leaves strict
-CAS-only launch working and emits a one-line notice, also available in
-`CAS_FACTORY_CLAUDE_CONNECTOR_NOTICE`. Configured supervisor-only connectors
+files over 64 KiB are invalid. When a manifest is missing or invalid, the
+`spawn_workers` response names its path and reports that the worker will use
+strict CAS-only MCP. Configured supervisor-only connectors
 and deployment connectors Vercel/Neon are omitted. Claude's managed restrictions
 and connector-disable settings still apply; the manifest cannot override them.
 When the account has organization tool controls, provision their exact native
@@ -4588,9 +4588,10 @@ Platform support: macOS: compile-checked and launch-tested; suite runs on Linux.
    top of the section (cas-f2be).
 2. Run `scripts/release.sh --next-version`. It prints the next version (one
    minor step above `main`) and the release-notes draft path
-   `docs/release-notes/<date>-v<x.y.z>-slack.md`. Write the Slack draft there
-   (`docs/release-notes/RUBRIC.md`), or anywhere and pass `--notes <file>`;
-   `{{VERSION}}` in it becomes the version.
+   `docs/release-notes/<date>-v<x.y.z>-slack.md`. Write the Slack draft using
+   `docs/release-notes/RUBRIC.md`. When cutting from `main`, pass `--notes <file>`.
+   On a release branch, the printed path also works without `--notes`.
+   The script replaces `{{VERSION}}` in the draft with the release version.
 3. Run `scripts/release.sh` (in the background with a log: it watches the PR
    until it merges). A prepared branch keeps the `main` commit it was cut from
    and merges a newer `main` only on a conflict or with `--merge-main`. It bumps the
@@ -5020,6 +5021,17 @@ valid. Exact CLI flag values passed in literal `try_parse_from` / `parse_from`
 argument arrays can be asserted on their immutable parsed fields, including
 let-else command routing. Unrelated fields, generated values and substring or
 inequality prose checks retain the ordinary rejection rules.
+
+In JavaScript and TypeScript tests, `data-*` projections such as
+`el.dataset.retrievalState` are machine state. A string asserted back with
+`expect(..)[.not].toBe|toEqual|toStrictEqual|toContain("..")` is caller payload
+when an earlier top-level statement of the same `it`/`test` callback passed that
+exact literal as an object property in `controller.method(..)`, whose result is
+discarded, and `controller` is that callback's only declaration, `const
+controller = new Class(..)`. Queries, imports, aliases, factories, wrapped or
+nested calls and sibling tests grant nothing, and `.toThrow` stays refused; for
+any other shape assert the same `const` you passed in. The lint cannot see data
+flow, so it only refuses a literal the test never supplied.
 
 For recorded Python CLI calls, compare argument vectors rather than command
 sentences. The lint recognizes literal string lists compared directly with

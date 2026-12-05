@@ -2,7 +2,9 @@
 //! server has answered `tools/list`, so the wake arrives while the tool
 //! catalog holds no `task` or `coordination` (GH #2128). The server records
 //! the moment it first lists its tools; the daemon holds the worker's wake
-//! until that record names a live server. No timer stands in for it.
+//! until that record names a live server. A launch whose client lists nothing
+//! within `LISTING_DEADLINE` is released, so it cannot hold its wakes forever
+//! (GH #2564).
 //!
 //! Only a launch the daemon started is held: it writes an awaiting record
 //! before the harness starts. A worker with no record (one whose server listed
@@ -11,12 +13,15 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
 const DIR: &str = "factory-tools-ready";
 const MAX_FRONTS: usize = 32;
+
+pub(crate) const LISTING_DEADLINE: Duration = Duration::from_secs(300);
 
 /// Request ids the stable front uses for its own catalog probe, which runs before
 /// it answers the client's `initialize`. The client holds no tools at that point.
@@ -184,11 +189,22 @@ pub(crate) fn await_listing(cas_root: &Path, session: &str, worker: &str) {
 
 const AWAITING: &str = "awaiting";
 
+fn listing_overdue(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else { return false };
+    let age = file.metadata().and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok());
+    let mut value = String::new();
+    file.take(32).read_to_string(&mut value).is_ok_and(|_| value == AWAITING)
+        && age.is_some_and(|age| age >= LISTING_DEADLINE)
+}
+
 /// Whether the worker's current MCP server has listed its tools. An awaiting
 /// record, or one left by a server that has since exited, does not count; no
 /// record at all is a worker this daemon did not launch, whose tools are listed.
 pub(crate) fn tools_listed(cas_root: &Path, session: &str, worker: &str, pid_alive: impl Fn(u32) -> bool) -> bool {
     let Some(path) = marker(cas_root, session, worker) else { return true };
+    if listing_overdue(&path) {
+        return true;
+    }
     match Launch::read(&path) {
         Ok(Some(launch)) => return launch.fronts.iter().any(|front| front.is_live(&pid_alive)),
         Ok(None) => {},
@@ -230,4 +246,39 @@ pub(crate) fn note_listed_by_backend_for_test(cas_root: &Path, request_id: &str,
 #[cfg(test)]
 pub(crate) fn path_for_test(cas_root: &Path, session: &str, worker: &str) -> PathBuf {
     marker(cas_root, session, worker).expect("fixture names are valid")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn age_marker(root: &Path) {
+        let path = path_for_test(root, "session", "worker");
+        let at = std::time::SystemTime::now() - LISTING_DEADLINE - Duration::from_secs(1);
+        OpenOptions::new().write(true).open(path).unwrap().set_modified(at).unwrap();
+    }
+
+    /// GH #2564: a client that never lists tools stops holding its worker's wakes
+    /// after the deadline; one that listed and then lost every front stays held.
+    #[test]
+    fn a_launch_that_never_lists_is_released_after_the_deadline_gh_2564() {
+        let root = tempfile::tempdir().unwrap();
+        let ready = |alive: bool| tools_listed(root.path(), "session", "worker", move |_| alive);
+
+        await_listing(root.path(), "session", "worker");
+        assert!(!ready(false), "a fresh awaiting launch is held");
+        age_marker(root.path());
+        assert!(ready(false), "an awaiting launch past the deadline is released");
+
+        await_launch_listing(root.path(), "session", "worker", "launch").unwrap();
+        assert!(!ready(false), "a fresh stamped launch is held");
+        age_marker(root.path());
+        assert!(ready(false), "a stamped launch past the deadline is released");
+
+        await_launch_listing(root.path(), "session", "worker", "launch").unwrap();
+        record_listing(root.path(), "session", "worker", Some("launch"), std::process::id()).unwrap();
+        assert!(ready(true));
+        age_marker(root.path());
+        assert!(!ready(false), "a listed launch whose fronts are all gone is not released by age");
+    }
 }

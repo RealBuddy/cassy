@@ -951,6 +951,114 @@ pub const BUILTIN_SKILLS: &[BuiltinFile] = &[
         path: "skills/cas-frontend-engineering/references/playwright-acceptance.md",
         content: include_str!("builtins/skills/cas-frontend-engineering/references/playwright-acceptance.md"),
     },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/LICENSE",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/LICENSE"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/NOTICE.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/NOTICE.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/accessibility.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/accessibility.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/accessible-error-announcement.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/accessible-error-announcement.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/animate-to-from-top-layer.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/animate-to-from-top-layer.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/dark-mode.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/dark-mode.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/declarative-dialog-popover-control.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/declarative-dialog-popover-control.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/dialog.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/dialog.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/forms.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/forms.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/index.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/index.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/light-dismiss-a-dialog.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/light-dismiss-a-dialog.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/menu.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/menu.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/optimize-image-priority.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/optimize-image-priority.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/prevent-page-scroll-under-modal-dialog.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/prevent-page-scroll-under-modal-dialog.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/required-field-feedback.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/required-field-feedback.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/sanitize-untrusted-html.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/sanitize-untrusted-html.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/tabs.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/tabs.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/validate-input-after-interaction.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/validate-input-after-interaction.md"
+        ),
+    },
     // fallow skill: vendored from https://github.com/fallow-rs/fallow-skills
     // (MIT, Bart Waardenburg). Codebase intelligence for JS/TS — dead code,
     // duplication, complexity, boundaries, feature flags. SKILL.md +
@@ -1744,6 +1852,114 @@ pub const CODEX_BUILTIN_SKILLS: &[BuiltinFile] = &[
     BuiltinFile {
         path: "skills/cas-frontend-engineering/references/playwright-acceptance.md",
         content: include_str!("builtins/skills/cas-frontend-engineering/references/playwright-acceptance.md"),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/LICENSE",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/LICENSE"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/NOTICE.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/NOTICE.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/accessibility.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/accessibility.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/accessible-error-announcement.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/accessible-error-announcement.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/animate-to-from-top-layer.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/animate-to-from-top-layer.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/dark-mode.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/dark-mode.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/declarative-dialog-popover-control.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/declarative-dialog-popover-control.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/dialog.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/dialog.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/forms.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/forms.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/index.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/index.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/light-dismiss-a-dialog.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/light-dismiss-a-dialog.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/menu.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/menu.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/optimize-image-priority.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/optimize-image-priority.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/prevent-page-scroll-under-modal-dialog.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/prevent-page-scroll-under-modal-dialog.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/required-field-feedback.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/required-field-feedback.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/sanitize-untrusted-html.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/sanitize-untrusted-html.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/tabs.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/tabs.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/validate-input-after-interaction.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/validate-input-after-interaction.md"
+        ),
     },
     // fallow skill — codex mirror. See the claude-side entry above for the
     // upstream attribution (fallow-rs/fallow-skills, MIT).
@@ -2548,6 +2764,114 @@ pub const GROK_BUILTIN_SKILLS: &[BuiltinFile] = &[
     BuiltinFile {
         path: "skills/cas-frontend-engineering/references/playwright-acceptance.md",
         content: include_str!("builtins/skills/cas-frontend-engineering/references/playwright-acceptance.md"),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/LICENSE",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/LICENSE"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/NOTICE.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/NOTICE.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/accessibility.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/accessibility.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/accessible-error-announcement.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/accessible-error-announcement.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/animate-to-from-top-layer.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/animate-to-from-top-layer.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/dark-mode.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/dark-mode.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/declarative-dialog-popover-control.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/declarative-dialog-popover-control.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/dialog.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/dialog.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/forms.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/forms.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/index.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/index.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/light-dismiss-a-dialog.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/light-dismiss-a-dialog.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/menu.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/menu.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/optimize-image-priority.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/optimize-image-priority.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/prevent-page-scroll-under-modal-dialog.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/prevent-page-scroll-under-modal-dialog.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/required-field-feedback.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/required-field-feedback.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/sanitize-untrusted-html.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/sanitize-untrusted-html.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/tabs.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/tabs.md"
+        ),
+    },
+    BuiltinFile {
+        path: "skills/cas-frontend-engineering/references/web-platform/validate-input-after-interaction.md",
+        content: include_str!(
+            "builtins/skills/cas-frontend-engineering/references/web-platform/validate-input-after-interaction.md"
+        ),
     },
     BuiltinFile {
         path: "skills/cas-codex-exec/SKILL.md",

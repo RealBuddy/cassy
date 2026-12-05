@@ -1,14 +1,17 @@
 //! Supervisor-owned completion edges for parked deliveries. The existing
 //! reminder observers own probing/firing; this module only persists watches.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use cas_store::{ReminderStatus, ReminderTriggerType};
-use cas_types::{Agent, Task, TaskStatus};
+use cas_store::{ReminderStatus, ReminderTriggerType, TaskStore};
+use cas_types::{Agent, Task, TaskStatus, WorkTarget};
 use fs2::FileExt;
 use serde_json::{Value, json};
 
-use crate::mcp::tools::core::task::lifecycle::{close_ops, supervisor_push};
+use crate::mcp::tools::core::task::{
+    lifecycle::{close_ops, supervisor_push},
+    repo_context,
+};
 use crate::ui::factory::daemon::runtime::ci_watch;
 
 pub(crate) const MISSING_WAKE: &str = "DELIVERY_WAKE_MISSING";
@@ -95,7 +98,9 @@ pub(crate) fn plan_task(root: &Path, task: &Task, actor: &str) -> Result<Option<
     let Some(supervisor) = owner(root, task, actor)? else { return Ok(None) };
     let sha = task.deliverables.factory_branch_anchor.as_deref()
         .filter(|sha| full_sha(sha)).context("parked delivery has no full commit SHA")?;
-    let target = delivery_target(root, task)?;
+    let tasks = crate::store::open_task_store_local(root)?;
+    let (target, _) = delivery_target(root, tasks.as_ref(), task)?;
+    let target = ci_watch::normalize_external_target_branch(&target).to_string();
     // cas-be96: a CI watch on a commit already in its target, or for a
     // workflow the repository does not define, polls GitHub forever. The
     // containment watch still reports the landing.
@@ -104,22 +109,31 @@ pub(crate) fn plan_task(root: &Path, task: &Task, actor: &str) -> Result<Option<
     Ok(Some(ArmPlan { supervisor, task: task.id.clone(), sha: sha.to_string(), target, ci }))
 }
 
-/// The branch a parked delivery closes against, as close resolves it.
-fn delivery_target(root: &Path, task: &Task) -> Result<String> {
-    let tasks = crate::store::open_task_store_local(root)?;
+fn delivery_target(root: &Path, tasks: &dyn TaskStore, task: &Task) -> Result<(String, Option<WorkTarget>)> {
     let epic = tasks.get_parent_epic(&task.id)?;
-    let target = if let Some(target) = close_ops::effective_close_work_target(task, epic.as_ref()) {
-        target.target_branch
-    } else {
-        let worktree_parent = task.worktree_id.as_deref().and_then(|id|
-            crate::store::open_worktree_store(root).ok()?.get(id).ok().map(|worktree| worktree.parent_branch));
-        close_ops::resolve_close_parent_branch(
-            worktree_parent, epic.as_ref().and_then(|parent| parent.branch.clone()),
-            epic.as_ref().and_then(|parent| parent.deliverables.work_target.as_ref().map(|target| target.target_branch.clone())),
-            root.parent().unwrap_or(root),
-        ).map_err(anyhow::Error::msg)?
+    if let Some(target) = close_ops::effective_close_work_target(task, epic.as_ref()) {
+        return Ok((target.target_branch.clone(), Some(target)));
+    }
+    let worktree_parent = task.worktree_id.as_deref().and_then(|id|
+        crate::store::open_worktree_store(root).ok()?.get(id).ok().map(|worktree| worktree.parent_branch));
+    let target = close_ops::resolve_close_parent_branch(
+        worktree_parent, epic.as_ref().and_then(|parent| parent.branch.clone()),
+        epic.as_ref().and_then(|parent| parent.deliverables.work_target.as_ref().map(|target| target.target_branch.clone())),
+        root.parent().unwrap_or(root),
+    ).map_err(anyhow::Error::msg)?;
+    Ok((target, None))
+}
+
+fn delivery_context(root: &Path, tasks: &dyn TaskStore, task: &Task) -> Result<(PathBuf, String)> {
+    let (target, declared) = delivery_target(root, tasks, task)?;
+    let (project, target) = match declared {
+        Some(declared) => {
+            let context = repo_context::resolve_repo_context(root, &declared).map_err(anyhow::Error::msg)?;
+            (context.repo_root, context.target_branch)
+        }
+        None => (root.parent().unwrap_or(root).to_path_buf(), target),
     };
-    Ok(ci_watch::normalize_external_target_branch(&target).to_string())
+    Ok((project, ci_watch::normalize_external_target_branch(&target).to_string()))
 }
 
 pub(crate) fn arm_plan(root: &Path, plan: &ArmPlan) -> Result<()> {
@@ -163,7 +177,7 @@ pub(crate) fn start_only_tip<'a>(root: &Path, task: &'a Task) -> Option<(&'a str
     let branch = start.branch.as_str();
     if !full_sha(&start.base_sha)
         || !crate::mcp::tools::core::workflow::task_delivery_branch_matches(branch, &start.assignee, &task.id)
-        || !crate::mcp::tools::core::task::repo_context::repo_answers_to(project, &start.work_target.repo_selector)
+        || !repo_context::repo_answers_to(project, &start.work_target.repo_selector)
     {
         return None;
     }
@@ -177,9 +191,7 @@ pub(crate) fn start_only_tip<'a>(root: &Path, task: &'a Task) -> Option<(&'a str
         )).then_some((branch, sha))
 }
 
-pub(crate) fn ready_delivery_contained(root: &Path, tasks: &dyn cas_store::TaskStore, task: &Task) -> bool {
-    use crate::mcp::tools::core::task::repo_context;
-
+pub(crate) fn ready_delivery_contained(root: &Path, tasks: &dyn TaskStore, task: &Task) -> bool {
     let delivery = &task.deliverables;
     // A park at the branch's own start base holds no work: that commit belongs
     // to earlier landings, so its containment says nothing about this task.
@@ -194,18 +206,11 @@ pub(crate) fn ready_delivery_contained(root: &Path, tasks: &dyn cas_store::TaskS
     ].into_iter().flatten().filter(|sha| full_sha(sha)).collect();
     if commits.is_empty() { return false }
 
-    let Ok(epic) = tasks.get_parent_epic(&task.id) else { return false };
-    let target = close_ops::effective_close_work_target(task, epic.as_ref());
-    let (repo, target) = if let Some(target) = target {
-        let Ok(context) = repo_context::resolve_repo_context(root, &target) else { return false };
-        (context.repo_root, Some(context.target_branch))
-    } else {
-        (root.parent().unwrap_or(root).to_path_buf(), delivery_target(root, task).ok())
-    };
+    let Ok((repo, target)) = delivery_context(root, tasks, task) else { return false };
     let integration = crate::config::Config::configured_epic_base_branch(&repo);
     let trunk = repo_context::resolve_default_branch(&repo).ok();
     let mut seen = std::collections::HashSet::new();
-    [target.as_deref(), integration.as_deref(), trunk.as_deref()]
+    [Some(target.as_str()), integration.as_deref(), trunk.as_deref()]
         .into_iter().flatten().map(ci_watch::normalize_external_target_branch)
         .filter(|branch| seen.insert(*branch))
         .any(|branch| commits.iter().any(|sha| contained(&repo, sha, branch)))
@@ -241,26 +246,38 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
         .into_iter().find_map(|id| agents.get(&id).ok().filter(|agent| agent.role == cas_types::AgentRole::Supervisor))
     else { return Ok(()) };
     let project_id = crate::cloud::resolve_canonical_id(root);
-    let project = root.parent().unwrap_or(root);
     let active = |id: &str| cas_store::get_latest_verification_dispatch(root, id).ok().flatten().is_some_and(|dispatch|
         matches!(dispatch.state, VerificationDispatchState::Pending | VerificationDispatchState::Claimed)
             && dispatch.deadline_at > chrono::Utc::now());
-    let parked = crate::store::open_task_store_local(root)?.list(Some(TaskStatus::AwaitingMerge))?;
+    let tasks = crate::store::open_task_store_local(root)?;
+    let parked = tasks.list(Some(TaskStatus::AwaitingMerge))?;
     let mut in_flight = parked.iter().filter(|task| active(&task.id)).count();
     let verifications = crate::store::open_verification_store(root)?;
     let mut core = None;
     let mut stranded = Vec::new();
-    for task in parked {
-        let Some(anchor) = task.deliverables.factory_branch_anchor.as_deref().filter(|sha| full_sha(sha)) else { continue };
+    for task in parked.into_iter().chain(tasks.list(Some(TaskStatus::Open))?) {
         if task.task_type == cas_types::TaskType::Epic || task.deliverables.merge_conflicted
-            || task.deliverables.green_merge_commit.is_some() || active(&task.id)
+            || task.deliverables.green_merge_commit.is_some()
+        {
+            continue;
+        }
+        let start_only = if task.status == TaskStatus::Open {
+            let Some(tip) = start_only_tip(root, &task) else { continue };
+            Some(tip)
+        } else { None };
+        let Some(anchor) = start_only.as_ref().map(|(_, tip)| tip.as_str())
+            .or_else(|| task.deliverables.factory_branch_anchor.as_deref().filter(|sha| full_sha(sha)))
+        else { continue };
+        if active(&task.id)
             || !crate::mcp::tools::core::task::task_owned_by_project(&task, root, project_id.as_deref())
         {
             continue;
         }
-        let Ok(target) = delivery_target(root, &task) else { continue };
-        let Some(landed) = contained_tip(project, anchor, &target) else {
-            if let Some((trunk, why)) = retired_target(root, project, &task, &target) {
+        let Ok((project, target)) = delivery_context(root, tasks.as_ref(), &task) else { continue };
+        let Some(landed) = contained_tip(&project, anchor, &target) else {
+            if task.status == TaskStatus::AwaitingMerge
+                && let Some((trunk, why)) = retired_target(root, &project, &task, &target)
+            {
                 stranded.push((task.id.clone(), anchor.to_string(), target, trunk, why));
             }
             continue
@@ -275,6 +292,13 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
             Some(core) => core,
             None => core.insert(reconcile_core(root, &supervisor)?),
         };
+        if let Some((branch, tip)) = start_only.as_ref() {
+            let writer = crate::store::open_task_store(root)?;
+            if let Err(error) = core.park_observed_delivery(writer.as_ref(), &task, &landed, branch, tip) {
+                tracing::debug!(task_id = %task.id, %error, "contained delivery park deferred");
+                continue;
+            }
+        }
         let outcome = close_ops::as_contained_reconcile_close(core.close_after_published_merge(
             &task.id, &landed, cas_types::MergeCiAdmission::Advisory, None,
         )).await;

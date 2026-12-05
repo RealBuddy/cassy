@@ -259,7 +259,7 @@ pub(crate) fn ci_completed_runs(
     transport: &impl CiTransport,
     condition: &CiCompleted,
 ) -> Result<Option<Vec<CiRun>>, CiWatchError> {
-    let runs: Vec<CiRun> = transport
+    let mut runs: Vec<CiRun> = transport
         .runs_for_sha(&condition.sha)?
         .into_iter()
         .filter(|run| match &condition.workflow {
@@ -281,17 +281,20 @@ pub(crate) fn ci_completed_runs(
     // Runs without a suite id keep run status.
     let suites: Option<Vec<u64>> = runs.iter().map(|run| run.check_suite_id).collect();
     if let (Some(suites), Some(checks)) = (suites, transport.check_runs_for_sha(&condition.sha)?) {
+        let suite_of = |check: &serde_json::Value| check.pointer("/check_suite/id").and_then(serde_json::Value::as_u64);
         let ours: Vec<serde_json::Value> = checks
             .into_iter()
-            .filter(|check| {
-                check
-                    .pointer("/check_suite/id")
-                    .and_then(serde_json::Value::as_u64)
-                    .is_some_and(|suite| suites.contains(&suite))
-            })
+            .filter(|check| suite_of(check).is_some_and(|suite| suites.contains(&suite)))
             .collect();
         if crate::mcp::tools::core::workflow::check_runs_still_running(&ours) {
             return Ok(None);
+        }
+        for run in runs.iter_mut().filter(|run| run.conclusion.as_deref() == Some("cancelled")) {
+            let own: Vec<serde_json::Value> =
+                ours.iter().filter(|check| suite_of(*check) == run.check_suite_id).cloned().collect();
+            if crate::mcp::tools::core::workflow::check_suite_passed(&own) {
+                run.conclusion = Some("success".to_string());
+            }
         }
     }
     Ok(Some(runs))
@@ -1845,6 +1848,8 @@ pub(crate) fn read_github(
     previously_held: &BTreeSet<u64>,
     lookups: &super::merge_queue_ejection::FailedRunLookups,
 ) -> Result<GithubPoll, CiWatchError> {
+    // A limit this poll trips must not hold admission, release or bug filing (cas-bd8f).
+    let _background = crate::gh_budget::background();
     let deliveries = super::merge_queue_ejection::awaiting_merge_deliveries(cas_dir);
     let supervisor_prs = super::merge_queue_ejection::supervisor_prs(cas_dir);
     let transport = GhCiTransport::from_project(project)?;
@@ -2543,7 +2548,7 @@ mod tests {
                     task: task.id.clone(), worktree: "worker".into(), branch: "factory/worker".into(),
                     sha: FIXTURE_SHA.into(), ci_sha: FIXTURE_SHA.into(), target: "main".into(),
                     repo: project.clone(), supervisor: owner.id.clone(), session: "rerun-session".into(),
-                    force: false, allow_trunk: false, cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new(), fast_lane: false,
+                    force: false, allow_trunk: false, cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new(), fast_lane: false, gate_hold: None, unparked: None,
                 }).unwrap();
             }
             for _ in 0..2 {
@@ -2765,7 +2770,32 @@ mod tests {
         };
         // A queued job of an unselected suite never holds the wake.
         let other_suite = check(90, "watchdog", 999, "queued", None);
-        let rows: [(&str, &str, Vec<serde_json::Value>, Option<&str>); 4] = [
+        let incident = |second_cancel: Option<&str>| -> Vec<serde_json::Value> {
+            let fixture: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../../tests/fixtures/ci_displaced_job/run-47460159236-check-runs.json"
+            )).unwrap();
+            let mut checks = fixture["check_runs"].as_array().unwrap().clone();
+            for check in &mut checks {
+                check["check_suite"]["id"] = 7.into();
+                if check["name"].as_str() == second_cancel {
+                    check["conclusion"] = "cancelled".into();
+                }
+            }
+            checks
+        };
+        let rows: [(&str, &str, Vec<serde_json::Value>, Option<&str>); 6] = [
+            (
+                "a run cancelled only by a displaced job wakes as success (cas-7dd2d)",
+                "cancelled",
+                incident(None),
+                Some("success"),
+            ),
+            (
+                "a second cancelled job keeps the run cancelled (cas-7dd2d)",
+                "cancelled",
+                incident(Some("Full lane / Scoped Validation (fast)")),
+                Some("cancelled"),
+            ),
             (
                 "a completed run with an in_progress job still waits (cas-e845)",
                 "success",

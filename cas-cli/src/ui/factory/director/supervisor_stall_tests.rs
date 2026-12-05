@@ -936,7 +936,7 @@ fn pending_ci_or_merge_reminder_quiets_the_stall_for_its_delivery_cas_03ff() {
 /// cas-47d4: a supervisor sat silent for 11.5 hours with no workers and ready
 /// work under two long reminders of its own, and nothing woke it.
 #[test]
-fn idle_factory_with_ready_work_wakes_under_the_supervisors_own_reminder_cas_47d4() {
+fn idle_factory_with_ready_work_wakes_on_the_stall_cadence_cas_47d4() {
     let now = Utc.with_ymd_and_hms(2026, 12, 4, 7, 0, 0).unwrap();
     let idle_state = |snapshot: &DirectorData, focus| {
         supervisor_actionable_state(snapshot, focus, "supervisor", &HashSet::new(), |_| None)
@@ -966,21 +966,24 @@ fn idle_factory_with_ready_work_wakes_under_the_supervisors_own_reminder_cas_47d
     unstartable.start_gated_task_ids.insert("cas-gated".into());
     assert_eq!(idle_state(&unstartable, None), None);
 
-    // The covering reminder that silences every other state does not silence
-    // this one, and it repeats on the stall cadence until the state clears.
+    // It repeats on the stall cadence until the state clears. cas-bff7: a
+    // supervisor reminder due within the interval quiets it, as it quiets
+    // every other state.
     let silent_since = Some(now - Duration::seconds(3600));
-    let mut tracker = SupervisorStallTracker::default();
-    let mut woke = |seconds: i64| {
-        tracker
-            .observe(
-                Some(SupervisorActionableState::IdleFactoryReadyWork),
-                silent_since,
-                true,
-                now + Duration::seconds(seconds),
-                600,
-            )
-            .wake
-            .is_some()
-    };
-    assert_eq!([0, 600, 1199, 1200].map(&mut woke), [false, true, false, true]);
+    for (reminder_due, expected) in [(false, [false, true, false, true]), (true, [false; 4])] {
+        let mut tracker = SupervisorStallTracker::default();
+        let mut woke = |seconds: i64| {
+            tracker
+                .observe(
+                    Some(SupervisorActionableState::IdleFactoryReadyWork),
+                    silent_since,
+                    reminder_due,
+                    now + Duration::seconds(seconds),
+                    600,
+                )
+                .wake
+                .is_some()
+        };
+        assert_eq!([0, 600, 1199, 1200].map(&mut woke), expected, "reminder due: {reminder_due}");
+    }
 }

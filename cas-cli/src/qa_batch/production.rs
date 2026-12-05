@@ -2,8 +2,7 @@ use super::{ancestor, commit};
 use crate::config::Config;
 use crate::git_evidence::git_text;
 use crate::mcp::tools::core::task::lifecycle::close_ops::{resolve_task_commit_receipt_window, task_attribution, task_commit_identity};
-use crate::mcp::tools::core::task::{lifecycle::qa_evidence_gate::evidence_tier, repo_context};
-use crate::qa_evidence::EvidenceTier;
+use crate::mcp::tools::core::task::repo_context;
 use crate::qa_ledger::{Report, Verdict, evidence_cell_path};
 use crate::store::open_task_store;
 use cas_store::ProductionCandidate;
@@ -30,15 +29,11 @@ pub(super) fn rendered_journeys(
         Some(paths) => paths,
         None => crate::qa_evidence::content_paths(repo, &format!("{anchor}^1"), anchor)?,
     };
-    // Rendered scope is the project's own `qa.user_facing_paths` (a trailing `!glob` drops a
-    // generated bundle dir); backend and tooling paths outside it need no browser receipt.
-    let rendered_paths = crate::qa_pass::rendered_surface_paths(&qa, &paths);
-    if rendered_paths.is_empty() {
+    if !crate::qa_pass::owes_visual_evidence(task, &qa, &paths) {
         return Ok(None);
     }
-    let journeys = crate::qa_evidence::journeys::journeys_for_paths_at(repo, assembled, &rendered_paths)?;
-    let reasons = crate::qa_pass::user_facing_reasons(task, &qa, Some(&paths), &journeys).reasons;
-    Ok((evidence_tier(&reasons, false) == EvidenceTier::Bundle).then_some(journeys))
+    let rendered_paths = crate::qa_pass::rendered_surface_paths(&qa, &paths);
+    crate::qa_evidence::journeys::journeys_for_paths_at(repo, assembled, &rendered_paths).map(Some)
 }
 
 pub(super) fn recording_candidate(

@@ -3250,8 +3250,23 @@ impl CasService {
                         action_origin,
                     )
                 } else {
-                    let attribution = supervisor_answer
-                        .then(|| serde_json::json!({"message_kind": "answer"}));
+                    let answered = match (supervisor_answer, explicit_reply_to, row_session.as_deref()) {
+                        (false, _, _) => None,
+                        (true, Some(linked), _) => Some(linked),
+                        (true, None, Some(session)) => {
+                            let mut names = vec!["supervisor"];
+                            names.extend(agent_from_store.as_ref().map(|agent| agent.name.as_str()));
+                            queue.latest_open_request(session, &resolved_target, &names)
+                                .unwrap_or_else(|error| {
+                                    tracing::warn!(%error, "could not bind supervisor answer to a request; its alarm stays armed");
+                                    None
+                                })
+                        }
+                        (true, None, None) => None,
+                    };
+                    let attribution = answered.map(|request| {
+                        serde_json::json!({"message_kind": "answer", "in_reply_to": request})
+                    });
                     queue.enqueue_attributed_urgent_with_outcome(
                         &row_source,
                         &resolved_target,
@@ -4523,8 +4538,6 @@ impl CasService {
             }
         };
 
-        // cas-2c5f: stage-based report is additive; legacy status string is
-        // preserved on the first line for older clients/scripts.
         let report = queue
             .message_delivery_report(notification_id)
             .map_err(|error| {
@@ -4672,8 +4685,13 @@ impl CasService {
                 } else { r.target.clone() };
                 let wake_cost_line = crate::supervisor_message_wakes::report(&self.inner.cas_root, &wake_target)
                     .unwrap_or_else(|error| format!("directed_message_wake_cost: unavailable ({error})\n"));
+                let headline_status = if r.stage == cas_store::DeliveryStage::Suppressed {
+                    r.stage.to_string()
+                } else {
+                    r.legacy_status.to_string()
+                };
                 Ok(Self::success(format!(
-                    "Message {notification_id} status: {}\n\
+                    "Message {notification_id} status: {headline_status}\n\
                      {verdict_line}\
                      {wake_cost_line}\
                      stage: {}  pending_reason: {}  wake: {}  wake_attempt: {}  wake_gate_declines: {}  \
@@ -4684,7 +4702,6 @@ impl CasService {
                      {pending_deadline_line}\
                      {undelivered_line}\
                      {json}",
-                    r.legacy_status,
                     r.stage,
                     reason,
                     r.wake,

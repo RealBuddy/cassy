@@ -545,7 +545,7 @@ esac
 
 #[cfg(unix)]
 #[test]
-fn cli_release_report_counts_exact_release_links_after_publication() {
+fn cli_release_report_counts_version_comments_in_the_publication_window() {
     let project = TempDir::new().unwrap();
     fs::write(
         project.path().join("CHANGELOG.md"),
@@ -559,19 +559,36 @@ fn cli_release_report_counts_exact_release_links_after_publication() {
         .success();
 
     let release_url = "https://github.com/example/project/releases/tag/v4.53.0";
-    let issue = |number: u64, closed_at: &str, tag_link: &str| {
+    let issue = |number: u64, closed_at: &str, commented_at: &str, comment: &str| {
         serde_json::json!({
             "number": number, "title": "Issue", "state": "CLOSED", "closedAt": closed_at,
-            "comments": [{"body": format!("Fixed in [this release]({tag_link}).")}],
+            "comments": [{"body": comment, "createdAt": commented_at}],
         })
     };
-    let in_window = issue(2355, "2026-11-24T07:15:00Z", release_url);
-    let close_out = issue(2380, "2026-11-24T07:22:20Z", release_url);
-    let tagged = serde_json::json!([
+    let in_window = issue(
+        2355, "2026-11-24T07:15:00Z", "2026-11-24T07:14:59Z",
+        &format!("Fixed in v4.53.0 ([release]({release_url}))."),
+    );
+    let linked_late = issue(
+        2380, "2026-11-24T07:30:00Z", "2026-11-24T07:29:59Z", release_url,
+    );
+    let wrong_release = issue(
+        2381, "2026-11-24T07:22:30Z", "2026-11-24T07:22:29Z",
+        &format!("Fixed in v4.53.01 ([release]({release_url}1))."),
+    );
+    let linked = serde_json::json!([
         in_window,
-        close_out,
-        issue(2381, "2026-11-24T07:22:30Z", &format!("{release_url}1")),
-        issue(2340, "2026-11-24T07:12:59Z", release_url),
+        linked_late,
+        wrong_release,
+        issue(2340, "2026-11-24T07:12:59Z", "2026-11-24T07:12:58Z", release_url),
+    ]);
+    let recent = serde_json::json!([
+        in_window,
+        wrong_release,
+        issue(2382, "2026-11-24T07:22:31Z", "2026-11-24T07:22:30Z",
+            "Fixed in v4.53.0 (published at 2:13 AM ET). Update with `cas update`."),
+        issue(2383, "2026-11-24T07:28:13Z", "2026-11-24T07:28:12Z", "Fixed in v4.53.0."),
+        issue(2384, "2026-11-24T07:22:31Z", "2026-11-23T07:22:30Z", "Will this be in v4.53.0?"),
     ]);
     let fake_gh = project.path().join("fake-gh-tagged-closures");
     cas::test_paths::warm_stub(
@@ -585,10 +602,11 @@ case "$1 $2 $5 $6" in
   "pr list --state merged")
     printf '%s' '[{{"number":2408,"title":"Release v4.53.0","body":"Closes #2355","createdAt":"2026-11-24T06:54:20Z","mergedAt":"2026-11-24T07:03:40Z"}}]'
     ;;
-  "issue list --state all") printf '%s' '[{in_window},{close_out}]' ;;
+  "issue list --state all") printf '%s' '[{in_window},{linked_late}]' ;;
   "issue list --state closed")
     case "$7 $8" in
-      '--search "{release_url}" in:comments closed:>=2026-11-24') printf '%s' '{tagged}' ;;
+      '--search "{release_url}" in:comments closed:>=2026-11-24') printf '%s' '{linked}' ;;
+      '--search closed:2026-11-24T07:13:12Z..2026-11-24T07:28:12Z') printf '%s' '{recent}' ;;
       *) exit 1 ;;
     esac
     ;;
@@ -607,7 +625,7 @@ esac
         .stdout
         .clone();
     let result: Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(result["issue_count"], 2, "{result}");
+    assert_eq!(result["issue_count"], 3, "{result}");
     let source = fs::read_to_string(project.path().join("docs/release-reports/v4.53.0.md")).unwrap();
     let ledger = source
         .lines()
@@ -622,7 +640,8 @@ esac
         ledger,
         [
             ("2355", "24 November 2026 · 2:15 AM ET"),
-            ("2380", "24 November 2026 · 2:22 AM ET"),
+            ("2380", "24 November 2026 · 2:30 AM ET"),
+            ("2382", "24 November 2026 · 2:22 AM ET"),
         ]
     );
 }

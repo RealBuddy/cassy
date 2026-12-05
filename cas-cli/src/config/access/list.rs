@@ -307,6 +307,10 @@ impl Config {
                 factory.stall_after_secs.to_string(),
             ),
             (
+                "factory.active_check_secs".to_string(),
+                factory.active_check_secs.to_string(),
+            ),
+            (
                 "factory.delivery_stalled_priority_secs".to_string(),
                 factory.delivery_stalled_priority_secs.to_string(),
             ),

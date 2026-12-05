@@ -3651,10 +3651,11 @@ pub(super) fn normal_delivery_watchdog_nudge_record(
 
 /// cas-ac97: the wake record written when the watchdog gives up and flags
 /// the supervisor.
-pub(super) fn normal_delivery_watchdog_flag_detail(evidence: NormalDeliveryTurnEvidence) -> String {
+pub(super) fn normal_delivery_watchdog_flag_detail(evidence: NormalDeliveryTurnEvidence, supervisor: bool) -> String {
     format!(
-        "delivery watchdog: no turn started after delivery or after the watchdog nudge ({}); supervisor flagged. The PTY write landed, but the recipient never took the turn",
-        normal_delivery_evidence_phrase(evidence)
+        "delivery watchdog: no turn started after delivery or after the watchdog nudge ({}); {}. The PTY write landed, but the recipient never took the turn",
+        normal_delivery_evidence_phrase(evidence),
+        if supervisor { "supervisor restart requested" } else { "supervisor flagged" },
     )
 }
 
@@ -4543,8 +4544,11 @@ impl FactoryDaemon {
                         } else {
                             let cas_dir = self.app.cas_dir().to_path_buf();
                             let session = self.session_name.clone();
+                            let supervisor = !normal_delivery_probe_targets_worker(
+                                &fresh.probe.pane, &fresh.probe.target, self.app.supervisor_name(),
+                            );
                             self.relay_jobs.submit_write(&mut self.queue_jobs, &format!("normal-flag:{row_id}"), Some(basis), move || {
-                                let done = super::delivery_probe_jobs::write_normal_flag(&cas_dir, &session, row_id, &fresh.probe, evidence, &fresh.live);
+                                let done = super::delivery_probe_jobs::write_normal_flag(&cas_dir, &session, row_id, &fresh.probe, evidence, supervisor, &fresh.live);
                                 RelayOutput::NormalFlagWritten { row_id, probe: fresh.probe, done }
                             });
                         }
@@ -5479,6 +5483,8 @@ impl FactoryDaemon {
                 .into_iter()
                 .map(|(id, probe)| {
                     let live = self.queue_jobs.normal_probe_jobs.track(id, &probe);
+                    let supervisor_cli = (probe.pane == self.app.supervisor_name())
+                        .then(|| self.app.harness_for(&probe.pane));
                     let agent_id = self
                         .app
                         .director_data()
@@ -5487,7 +5493,7 @@ impl FactoryDaemon {
                         .filter(|agent| agent.name == probe.pane)
                         .max_by_key(|agent| agent.registered_at)
                         .map(|agent| agent.id.clone());
-                    (id, probe, agent_id, live)
+                    (id, probe, agent_id, supervisor_cli, live)
                 })
                 .collect();
             let cas_dir = self.app.cas_dir().to_path_buf();
@@ -5497,9 +5503,9 @@ impl FactoryDaemon {
                     RelayOutput::NormalProbeRead(
                         requests
                             .into_iter()
-                            .map(|(row_id, probe, agent_id, live)| {
+                            .map(|(row_id, probe, agent_id, supervisor_cli, live)| {
                                 super::delivery_probe_jobs::read_normal_probe(
-                                    &cas_dir, &session, row_id, probe, agent_id, live,
+                                    &cas_dir, &session, row_id, probe, agent_id, supervisor_cli, live,
                                 )
                             })
                             .collect(),
@@ -5548,7 +5554,6 @@ impl FactoryDaemon {
         }
         for (row_id, probe, evidence, action, live) in actions {
             let pane = probe.pane.clone();
-            let target = probe.target.clone();
             match action {
                 NormalDeliveryProbeAction::Observed => {
                     self.normal_delivery_probes.remove(&row_id);
@@ -5597,23 +5602,13 @@ impl FactoryDaemon {
                     );
                 }
                 NormalDeliveryProbeAction::FlagSupervisor => {
-                    // A supervisor pane is not a worker-health incident. The
-                    // probe was created via an alias, so guard both the pane
-                    // and addressed target before emitting worker wording.
-                    if !normal_delivery_probe_targets_worker(
-                        &pane,
-                        &target,
-                        self.app.supervisor_name(),
-                    ) {
-                        self.normal_delivery_probes.remove(&row_id);
-                        self.queue_jobs.normal_probe_jobs.forget_row(row_id);
-                        continue;
-                    }
+                    let supervisor_cli = (pane == self.app.supervisor_name())
+                        .then(|| self.app.harness_for(&pane));
                     let cas_dir = self.app.cas_dir().to_path_buf();
                     let session = self.session_name.clone();
                     self.relay_jobs.submit_blocking_write(
                         &mut self.queue_jobs, &format!("normal-flag-validate:{row_id}"), move || {
-                            let fresh = super::delivery_probe_jobs::read_normal_probe(&cas_dir, &session, row_id, probe, None, live);
+                            let fresh = super::delivery_probe_jobs::read_normal_probe(&cas_dir, &session, row_id, probe, None, supervisor_cli, live);
                             RelayOutput::NormalFlagValidated { fresh, evidence }
                         },
                     );
@@ -9020,7 +9015,7 @@ impl FactoryDaemon {
             // proves transport.  Preserve its output baseline after
             // retiring prior row state so this fresh watchdog probe is not
             // immediately forgotten.
-            if claude_startup || (!queued.urgent && queued.target != self.app.supervisor_name()) {
+            if claude_startup || !queued.urgent {
                 let normal_delivery_pane = if queued.target == "supervisor" {
                     self.app.supervisor_name().to_string()
                 } else {
@@ -10901,7 +10896,10 @@ impl FactoryDaemon {
                         &queued.target,
                         super::prompt_queue_jobs::QueueStamp::PendingReason {
                             reason: cas_store::PendingReason::GatedNotReady,
-                            detail: Some("the worker's Cassy tools are not listed yet; if this persists, check the worker's MCP configuration with `cas factory doctor`".into()),
+                            detail: Some(format!(
+                                "the worker's Cassy tools are not listed yet; a launch that never lists is released {} minutes after it started, while a worker that listed and then lost its MCP connection stays held until MCP recovers. Check the worker's MCP configuration with `cas factory doctor`",
+                                crate::factory_tools_ready::LISTING_DEADLINE.as_secs() / 60,
+                            )),
                         },
                     );
                     continue;
@@ -21825,7 +21823,7 @@ mod urgent_wake_probe_tests {
         );
         assert_eq!(attempt, cas_store::WakeAttempt::Failed);
 
-        let flag = normal_delivery_watchdog_flag_detail(NormalDeliveryTurnEvidence::NoTurn);
+        let flag = normal_delivery_watchdog_flag_detail(NormalDeliveryTurnEvidence::NoTurn, false);
     }
 
     #[test]
