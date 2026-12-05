@@ -28712,29 +28712,40 @@ mod merge_state_gate_tests {
         let rules = crate::store::open_rule_store(&root.join(".cas")).unwrap();
         rules.init().unwrap();
         rules.add(&Rule::new("rule-176".into(), "Release flow: one cycle".into())).unwrap();
-        let mut rule = Rule::new("rule-177".into(), "Only the SMS send path".into());
-        rule.stakeholder = Some(cas_types::StakeholderAttribution {
-            approval: None,
-            name: "Ben".into(), quote: "Only the SMS send path".into(), scope: "Only the SMS send path".into(),
-        });
-        rules.add(&rule).unwrap();
+        for (id, scope, paths) in [
+            ("rule-177", "Only the SMS send path", ""),
+            ("rule-178", "Open the PR to develop", ""),
+            ("rule-179", "Only the SMS send path", "**/*.rs"),
+        ] {
+            let mut rule = Rule::new(id.into(), scope.into());
+            rule.paths = paths.into();
+            rule.stakeholder = Some(cas_types::StakeholderAttribution {
+                approval: None,
+                name: "Ben".into(), quote: scope.into(), scope: scope.into(),
+            });
+            rules.add(&rule).unwrap();
+        }
         std::fs::write(root.join("delivery_test.rs"), "fn test_send() {}\n").unwrap();
         git(root, &["add", "delivery_test.rs"]);
         git(root, &["commit", "-q", "-m", "fix(cas-anchor): rule-driven sites"]);
         git(root, &["push", "-q", "origin", &fixture.branch]);
         let bulleted = concat!(
-            "- Rule-driven sites: [",
+            "Apply rule-177.\n- Rule-driven sites: [",
             "{\"rule_id\":\"rule-177\",\"path\":\"delivery_test.rs\",\"anchor\":\"fn stale_test() {}\",\"scope\":\"Only the SMS send path\"}]"
         );
         // A refused close stays open, so the parking process-rule case runs last.
-        for (description, brief) in [("Apply rule-177.", bulleted), ("Repair the queue (one cycle, rule-176).", "")] {
+        for (description, brief, refused) in [
+            ("Apply rule-177.", bulleted, true),
+            ("Repair the queue.", "Apply rule-179 to the SMS send path.", true),
+            ("Repair the queue (one cycle, rule-176).", "Open the PR to develop (rule-178).", false),
+        ] {
             let mut task = fixture.store.get(&fixture.task_id).unwrap();
             task.description = description.into();
-            task.notes = format!("[2026-11-03 12:00] 📌 SPAWN BRIEF {description}\n{brief}");
+            task.notes = format!("[2026-11-03 12:00] 📌 SPAWN BRIEF {brief}");
             fixture.store.update(&task).unwrap();
             let (_, text) = close_text(&fixture).await;
-            assert_eq!(crate::gates::codes_in(&text).contains(&"G-48"), !brief.is_empty(), "{text}");
-            let expected = if brief.is_empty() { TaskStatus::AwaitingMerge } else { TaskStatus::InProgress };
+            assert_eq!(crate::gates::codes_in(&text).contains(&"G-48"), refused, "{text}");
+            let expected = if refused { TaskStatus::InProgress } else { TaskStatus::AwaitingMerge };
             assert_eq!(fixture.store.get(&fixture.task_id).unwrap().status, expected, "{text}");
         }
     }

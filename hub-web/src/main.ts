@@ -101,6 +101,7 @@ import { operatorOrigin } from "./inbox/wire";
 import { bindRichInspectionUsage, countAttentionDelivery, countUsage, usage, type UsageAction } from "./usage";
 import { WorkPicture } from "./work-picture";
 import { livePhase } from "./live-phase";
+import { bindTablist, markSelectedTab } from "./tabs";
 import { renderWorkerTimeline, workerTimelineDialog, workerTimelineButton } from "./worker-timeline";
 import type { ArtifactRef, AttentionItem, ConversationHistoryPage, HubSession, LeaseState, OperatorReply, ProjectCrown, Scope, SessionCardSummary, SessionState, StoredMachine } from "./types";
 
@@ -5812,14 +5813,9 @@ function syncTeamView(status?: Record<string, unknown>, stale?: string): void {
     (wantTeam ? team : conversation).focus();
     scheduleConversationLayout();
   };
-  for (const [button, selected] of [[conversation, !opened], [team, opened]] as const) {
-    button.setAttribute("aria-selected", String(selected)); button.tabIndex = selected ? 0 : -1;
-    button.onclick = () => { if (button === team) teamLoadFailed = false; select(button === team); };
-    button.onkeydown = event => {
-      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-      event.preventDefault(); select(event.key === "End" || (event.key !== "Home" && button === conversation));
-    };
-  }
+  const tablist = conversation.closest<HTMLElement>('[role="tablist"]')!;
+  markSelectedTab(tablist, opened ? team : conversation);
+  bindTablist(tablist, "automatic", tab => { if (tab === team) teamLoadFailed = false; select(tab === team); });
   document.querySelector(".conversation-main")?.classList.toggle("team-open", opened);
   if (!opened) return;
   if (!teamModule) {

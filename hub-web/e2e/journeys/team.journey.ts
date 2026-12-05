@@ -147,6 +147,14 @@ for (const [width, colorScheme] of [[1280, "light"], [390, "dark"]] as const) {
         await expect(composerSlot(page)).toBeVisible();
         await expect(page.getByRole("textbox", { name: "Your message" })).toHaveValue("Keep my draft while checking the team");
       });
+      await journey.stage("A Needs you request returns focus to the Conversation tab", async () => {
+        hub.supervisorSays(PELICAN, "The release gate is red; waiting on your call.", { kind: "blocker" });
+        await hub.emitMachineEvent("atlas", "fleet_changed", PELICAN);
+        await page.getByRole("tab", { name: "Team", exact: true }).click();
+        await teamPanel(page).getByRole("region", { name: "Needs you", exact: true }).getByRole("button").click();
+        await expect(teamPanel(page)).toBeHidden();
+        await expect(page.getByRole("tab", { name: "Conversation", exact: true })).toBeFocused();
+      });
     });
   });
 }
