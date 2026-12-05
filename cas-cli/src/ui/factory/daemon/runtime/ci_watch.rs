@@ -1845,7 +1845,6 @@ pub(crate) fn read_github(
     previously_held: &BTreeSet<u64>,
     lookups: &super::merge_queue_ejection::FailedRunLookups,
 ) -> Result<GithubPoll, CiWatchError> {
-    // A limit this poll trips must not hold admission, release or bug filing (cas-bd8f).
     let _background = crate::gh_budget::background();
     let deliveries = super::merge_queue_ejection::awaiting_merge_deliveries(cas_dir);
     let supervisor_prs = super::merge_queue_ejection::supervisor_prs(cas_dir);

@@ -88,7 +88,7 @@ pub(crate) fn run_command_at(
     caller: &'static std::panic::Location<'static>,
 ) -> Result<Output, BoundedCommandError> {
     let gh = crate::gh_budget::GhCall::start(command, caller);
-    if let Some(output) = gh.as_ref().and_then(crate::gh_budget::GhCall::backoff_output) {
+    if let Some(output) = gh.as_ref().and_then(crate::gh_budget::GhCall::refused_output) {
         return Ok(output);
     }
     let result = run_bounded(command, deadline, per_command_cap, stdin, cancelled);
