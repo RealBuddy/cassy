@@ -42,6 +42,7 @@ pub mod config;
 pub mod consolidation;
 pub mod coordination;
 pub mod daemon;
+pub mod delivery_identity;
 pub mod duplicate_check;
 pub(crate) mod rule_refs;
 pub mod error;
