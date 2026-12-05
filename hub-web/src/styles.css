@@ -2928,7 +2928,7 @@ button.chip:disabled { cursor: default; }
 .launch-error-detail summary::before { content: "▸"; font-size: 0.9em; }
 .launch-error-detail[open] summary::before { content: "▾"; }
 .launch-error-detail pre { margin: var(--space-2) 0 0; padding: var(--space-3); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-hi); background: var(--panel); border-radius: var(--radius-control); font-size: var(--fs-xs); }
-:root .launch-sheet .dialog-actions { background: var(--bg-raised); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root .launch-sheet .dialog-actions { background: var(--bg-raised); }
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
   .launch-sheet { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; padding: calc(var(--space-4) + env(safe-area-inset-top)) calc(var(--space-4) + env(safe-area-inset-right)) max(var(--space-4), env(safe-area-inset-bottom)) calc(var(--space-4) + env(safe-area-inset-left)); border-radius: 0; }
   .launch-row { min-height: 52px; }

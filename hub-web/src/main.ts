@@ -2599,11 +2599,11 @@ function selectedPane(): { key: string; machineId: string; session: string; pane
 
 /** The header's Interrupt and Raw output follow what they can do now, without a shell rebuild. */
 /**
- * cas-d043 H15: the pair dialog's action bar frosts only while fields scroll
- * on beneath it; with nothing under it, it is the sheet itself (styles.css).
+ * cas-d043 H15: the pair dialog's action bar is ruled off only while fields
+ * scroll on beneath it; with nothing under it, it is the sheet itself (styles.css).
  */
 const pairBarBound = new WeakSet<HTMLElement>();
-function bindPairBarFrost(dialog: HTMLDialogElement): void {
+function bindPairBarRule(dialog: HTMLDialogElement): void {
   const scroller = dialog.querySelector<HTMLElement>(":scope > .pair-flow, :scope > #pair-form");
   const bar = scroller?.querySelector<HTMLElement>(":scope > .dialog-actions");
   if (!scroller || !bar || pairBarBound.has(scroller)) return;
@@ -6406,7 +6406,7 @@ function bindEvents(): void {
   const pairClose = document.querySelector<HTMLButtonElement>("#pair-close");
   const pairCreate = document.querySelector<HTMLButtonElement>("#pair-create");
   const pairDialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
-  if (pairDialog) bindPairBarFrost(pairDialog);
+  if (pairDialog) bindPairBarRule(pairDialog);
   if (pairDialog) bindPairingDialogCancel(
     pairDialog,
     () => ({

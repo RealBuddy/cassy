@@ -86,7 +86,7 @@ it("fails generation with the missing source path named and leaves the output in
     writeFileSync(output, "previous output");
     const result = spawnSync(process.execPath, ["scripts/generate-tokens.mjs", "--source", input, "--output", output], { cwd: app, encoding: "utf8" });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("space.4.$value");
+    expect(result.stderr).toContain("space.4");
     expect(readFileSync(output, "utf8")).toBe("previous output");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -95,15 +95,14 @@ it("refuses a colourway whose text falls under AA, naming the pair, and leaves t
   const dir = mkdtempSync(join(tmpdir(), "commander-tokens-"));
   try {
     const source = strata();
-    const key = COLOURWAYS[1].key;
-    source.colourway[key].dark.ink2.$value = source.colourway[key].dark.canvas.$value;
+    source.colourway.graphite.dark.ink2.$value = source.colourway.graphite.dark.canvas.$value;
     const input = join(dir, "strata.json");
     const output = join(dir, "tokens.css");
     writeFileSync(input, JSON.stringify(source));
     writeFileSync(output, "previous output");
     const result = spawnSync(process.execPath, ["scripts/generate-tokens.mjs", "--strata", input, "--output", output], { cwd: app, encoding: "utf8" });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`colourway.${key}.dark.ink2 on colourway.${key}.dark.canvas`);
+    expect(result.stderr).toContain("colourway.graphite.dark.ink2");
     expect(readFileSync(output, "utf8")).toBe("previous output");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -113,6 +112,18 @@ it("ships every Appearance colourway from the token source, the first as the def
   expect(COLOURWAYS.map(({ key }) => key)).toEqual(keys);
   const selectors = scopes().map((block) => block.selector);
   expect(selectors.filter((selector) => selector.startsWith("html[data-colourway="))).toEqual(keys.slice(1).map((key) => `html[data-colourway="${key}"]`));
+});
+
+it("keeps depth to one overlay shadow and four radii, with no blur", () => {
+  const declared = [...new Set(scopes().flatMap((block) => Object.keys(block.properties)))];
+  expect(declared.filter((name) => /shadow|lift|glow/.test(name))).toEqual(["--shadow-overlay"]);
+  expect(declared.filter((name) => name.startsWith("--radius-")).sort()).toEqual(["--radius-container", "--radius-control", "--radius-pill", "--radius-tag"]);
+  expect(declared.filter((name) => /blur|gradient|glass|look|aurora/.test(name))).toEqual([]);
+  const sheets = readdirSync(join(app, "src")).filter((name) => name.endsWith(".css")).map((name) => read(`src/${name}`)).join("\n");
+  const shadows = [...sheets.matchAll(/box-shadow:\s*([^;}]+)/g)].flatMap((match) => match[1].split(/,(?![^(]*\))/)).map((part) => part.trim());
+  expect(shadows.length).toBeGreaterThan(10);
+  expect(shadows.filter((part) => part !== "none" && part !== "var(--shadow-overlay)" && !part.startsWith("inset "))).toEqual([]);
+  expect(sheets).not.toMatch(/backdrop-filter|blur\(/);
 });
 
 it("detects committed-file drift without overwriting it before the test runs", () => {

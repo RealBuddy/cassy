@@ -72,7 +72,7 @@ try {
     ["ink", [...FIELDS, "select"], TEXT], ["ink2", [...FIELDS, "select"], TEXT], ["link", [...FIELDS, "select"], TEXT],
     ["needs-ink", [...FIELDS, "select"], TEXT], ["ok", [...FIELDS, "select"], TEXT], ["danger", [...FIELDS, "select"], TEXT],
     ["on-action", ["action"], TEXT], ["on-you", ["you"], TEXT], ["on-needs", ["needs"], TEXT],
-    ["edge", ["canvas", "surface", "sunken"], MARK], ["action", ["canvas", "surface", "select"], MARK],
+    ["edge", FIELDS, MARK], ["action", [...FIELDS, "select"], MARK],
     ["needs-mark", ["canvas", "mark", "surface"], MARK], ["off", ["canvas", "mark", "surface"], MARK], ["idle", FIELDS, MARK],
   ];
   const failures = [];
