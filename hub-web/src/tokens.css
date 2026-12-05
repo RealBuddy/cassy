@@ -692,6 +692,13 @@ html[data-scheme="dark"] {
   --crit-edge: var(--dark-danger);
 }
 
+/* A phone's list is the whole screen: the rail column loses the inset it stands in from the window edge. */
+@media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
+  :root, html:root[data-scheme] {
+    --conversation-rail-width: 374px;
+  }
+}
+
 /* Machine accents (hub-web/src/machine-accent.ts): append a set, never reorder. */
 /* 0: indigo */
 .machine-accent-0 {

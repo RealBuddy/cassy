@@ -230,6 +230,8 @@ try {
     + "\n@media (prefers-color-scheme: dark) {\n" + indent(block(":root", dark)) + "\n}\n\n"
     + block('html[data-scheme="light"]', light, "light") + "\n"
     + block('html[data-scheme="dark"]', dark, "dark") + "\n"
+    + "/* A phone's list is the whole screen: the rail column loses the inset it stands in from the window edge. */\n"
+    + "@media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {\n" + indent(plain(":root, html:root[data-scheme]", { "--conversation-rail-width": "374px" })) + "\n}\n\n"
     + "/* Machine accents (hub-web/src/machine-accent.ts): append a set, never reorder. */\n"
     + accentBlocks + "\n"
     + "/* Dark wells: the dark roles of the colourway in use, in either scheme. */\n"

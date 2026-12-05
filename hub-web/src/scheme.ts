@@ -4,6 +4,31 @@ const STORAGE_KEY = "commander.scheme";
 let preference: SchemePreference = "system";
 let media: MediaQueryList | undefined;
 
+/** Strata colourways, in the order of hub-web/design-tokens.json: the first is the default (tokens.css `html`). */
+export const COLOURWAYS = [
+  { key: "petrol", name: "Petrol", hint: "Sandstone with teal" },
+  { key: "graphite", name: "Graphite", hint: "Grey with violet" },
+  { key: "slate", name: "Slate", hint: "Slate with cobalt" },
+  { key: "midnight", name: "Midnight", hint: "Blue-black with orchid" },
+  { key: "moss", name: "Moss", hint: "Sage with pine" },
+] as const;
+export type Colourway = typeof COLOURWAYS[number]["key"];
+const COLOURWAY_KEY = "commander.colourway";
+let colourway: Colourway = COLOURWAYS[0].key;
+const isColourway = (value: unknown): value is Colourway => COLOURWAYS.some(({ key }) => key === value);
+
+/** Name the colourway on <html> and give the browser chrome its canvas in each scheme. */
+function renderColourway(): void {
+  const root = document.documentElement;
+  if (colourway === COLOURWAYS[0].key) delete root.dataset.colourway;
+  else root.dataset.colourway = colourway;
+  const style = getComputedStyle(root);
+  for (const scheme of ["light", "dark"]) {
+    const canvas = style.getPropertyValue(`--${scheme}-canvas`).trim();
+    if (canvas) document.querySelector(`meta[name="theme-color"][media="(prefers-color-scheme: ${scheme})"]`)?.setAttribute("content", canvas);
+  }
+}
+
 /**
  * cas-97d58 F20: a scheme switch is atomic. Colour transitions (row hovers,
  * cards, pills) would otherwise animate every surface through mixed light and
@@ -50,9 +75,12 @@ export function applyScheme(): Scheme {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
     preference = stored === "light" || stored === "dark" ? stored : "system";
+    const storedColourway = localStorage.getItem(COLOURWAY_KEY);
+    colourway = isColourway(storedColourway) ? storedColourway : COLOURWAYS[0].key;
   } catch {
     preference = "system";
   }
+  renderColourway();
   media?.removeEventListener?.("change", renderScheme);
   media = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : undefined;
   media?.addEventListener("change", renderScheme);
@@ -64,6 +92,14 @@ export function setScheme(next: SchemePreference): Scheme {
   preference = next;
   try { localStorage.setItem(STORAGE_KEY, next); } catch { /* Preference lasts for this page. */ }
   return renderScheme();
+}
+
+/** Persist a colourway choice; the scheme (light, dark or system) is unchanged. */
+export function setColourway(next: Colourway): void {
+  colourway = next;
+  try { localStorage.setItem(COLOURWAY_KEY, next); } catch { /* Preference lasts for this page. */ }
+  renderColourway();
+  renderScheme();
 }
 
 /** The stored Appearance choice (not the resolved scheme): "system" stays "system". */
@@ -88,5 +124,14 @@ export function markAppearanceCommands(root: ParentNode, current: SchemePreferen
     if (check) check.hidden = !active;
     const hint = row.querySelector<HTMLElement>("small");
     if (hint) hint.textContent = active ? (scheme === "system" ? "Current · follows this device" : "Current") : APPEARANCE_HINT[scheme];
+  }
+  for (const row of root.querySelectorAll<HTMLElement>("[data-palette-colourway]")) {
+    const active = row.dataset.paletteColourway === colourway;
+    row.toggleAttribute("aria-current", active);
+    if (active) row.setAttribute("aria-current", "true");
+    const check = row.querySelector<HTMLElement>(".palette-check");
+    if (check) check.hidden = !active;
+    const hint = row.querySelector<HTMLElement>("small");
+    if (hint) hint.textContent = active ? "Current" : COLOURWAYS.find(({ key }) => key === row.dataset.paletteColourway)?.hint ?? "";
   }
 }

@@ -1,10 +1,13 @@
 (() => {
-  let scheme;
+  let scheme, colourway;
   try {
     scheme = localStorage.getItem("commander.scheme");
+    colourway = localStorage.getItem("commander.colourway");
   } catch {
     return;
   }
+  // An unknown name matches no html[data-colourway] block, so the default shows.
+  if (colourway) document.documentElement.dataset.colourway = colourway;
   if (scheme !== "light" && scheme !== "dark") return;
 
   document.documentElement.dataset.scheme = scheme;
