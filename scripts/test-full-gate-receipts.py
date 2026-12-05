@@ -156,8 +156,10 @@ class FullGateReceipts(unittest.TestCase):
         for directory in ('hub-web', 'slack-bridge'):
             (self.repo/directory).mkdir()
             (self.repo/directory/'input').write_text('initial')
+        (self.repo/'cas-cli').mkdir()
+        (self.repo/'cas-cli/Cargo.toml').write_text('[package]\nversion = "1.0.0"\n')
         (self.repo/'package-lock.json').write_text('shared input')
-        self.git('add', 'hub-web', 'slack-bridge', 'package-lock.json')
+        self.git('add', 'hub-web', 'slack-bridge', 'cas-cli/Cargo.toml', 'package-lock.json')
         self.git('commit', '-qm', 'first PR tip')
         event_path = self.root/'pr.json'
         repo = {'full_name': 'fixture/repo'}
@@ -188,8 +190,8 @@ class FullGateReceipts(unittest.TestCase):
         forge = self.root/'forge.json'
         forge.write_text(json.dumps(proof))
 
-        def corrected_tip(path):
-            (self.repo/path).write_text('corrected')
+        def corrected_tip(path, content='corrected'):
+            (self.repo/path).write_text(content)
             self.git('add', path)
             self.git('commit', '-qm', 'correct input')
             event['pull_request']['head']['sha'] = self.git('rev-parse', 'HEAD')
@@ -220,8 +222,13 @@ class FullGateReceipts(unittest.TestCase):
         self.assertEqual(receipt('restore', web)['reused'], 'false')
         proof['job_jobs'][0] = web_job
         forge.write_text(json.dumps(proof))
-        corrected_tip('package-lock.json')
-        self.assertEqual(receipt('restore', web)['reused'], 'false')
+        bridge_fix = self.git('rev-parse', 'HEAD')
+        for path, content in (('cas-cli/Cargo.toml', '[package]\nversion = "1.0.1"\n'),
+                              ('package-lock.json', 'corrected')):
+            with self.subTest(path=path):
+                self.git('switch', '--detach', bridge_fix)
+                corrected_tip(path, content)
+                self.assertEqual(receipt('restore', web)['reused'], 'false')
 
     def test_full_set_requires_each_producer_and_current_tree(self):
         jobs={name:{'result':'success'} for name in (

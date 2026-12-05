@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Execute the real web gate row and workflow classifier on isolated Git trees."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -350,6 +351,10 @@ if os.environ.get('EXTRA_OUTPUT') == 'true':
         # separate version check and the job key's parsed-version binding.
         missing = sorted(path for path in found if path != 'cas-cli/Cargo.toml' and not WEB.covered(path))
         self.assertEqual(missing, [], 'add these hub-web inputs to scripts/classify-web-inputs.py WEB_INPUTS')
+        receipt_inputs = {Path(path) for path in json.loads(workflow['jobs']['scoped-pr-web']['env']['PR_INPUTS'])}
+        missing_from_receipt = sorted(path for path in found
+                                      if receipt_inputs.isdisjoint((Path(path), *Path(path).parents)))
+        self.assertEqual(missing_from_receipt, [])
 
     def test_pr_1191_merge_queue_entry_skips_web_tests(self):
         # Real history: PR #1191 touched scripts/test-jev-triage.py and no web input.
