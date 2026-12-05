@@ -1066,10 +1066,12 @@ impl VerificationIssue {
     pub fn is_blocking(&self) -> bool {
         self.severity == IssueSeverity::Blocking
     }
+}
 
-    pub fn blocks_today(&self) -> bool {
-        self.is_blocking() && self.triage.reach != FindingReach::Theoretical
-    }
+pub fn review_issue_blocks_today(issue: &VerificationIssue) -> bool {
+    issue.is_blocking()
+        && issue.impact != Some(ReviewImpact::Improvement)
+        && issue.triage.reach != FindingReach::Theoretical
 }
 
 /// A task verification result
@@ -1270,7 +1272,7 @@ impl Verification {
 
     pub fn is_blocking_issue(&self, issue: &VerificationIssue) -> bool {
         if self.is_approved() {
-            issue.blocks_today()
+            review_issue_blocks_today(issue)
         } else {
             issue.is_blocking()
         }

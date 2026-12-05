@@ -144,12 +144,13 @@ async fn verification_add_and_reads_preserve_all_statuses_issues_and_metadata() 
         .set_agent_id_for_testing(supervisor_id.to_string());
     // A reproduced secondary-reach blocker rejects even a legacy payload without
     // `impact`; the warning-only payload is the clean approved round trip.
-    for (index, (input_status, status, expected_status, first_severity)) in [
-        ("approved", VerificationStatus::Rejected, "rejected", "blocking"),
-        ("approved", VerificationStatus::Approved, "approved", "warning"),
-        ("rejected", VerificationStatus::Rejected, "rejected", "blocking"),
-        ("error", VerificationStatus::Error, "error", "blocking"),
-        ("skipped", VerificationStatus::Skipped, "skipped", "blocking"),
+    for (index, (input_status, status, expected_status, first_severity, reproduced)) in [
+        ("approved", VerificationStatus::Rejected, "rejected", "blocking", true),
+        ("approved", VerificationStatus::Approved, "approved", "warning", true),
+        ("rejected", VerificationStatus::Rejected, "rejected", "blocking", true),
+        ("error", VerificationStatus::Error, "error", "blocking", true),
+        ("skipped", VerificationStatus::Skipped, "skipped", "blocking", true),
+        ("rejected", VerificationStatus::Approved, "approved", "blocking", false),
     ]
     .into_iter()
     .enumerate()
@@ -176,13 +177,18 @@ async fn verification_add_and_reads_preserve_all_statuses_issues_and_metadata() 
             false,
         )
         .unwrap();
+        let mut finding = json!({"file": "src/main.rs", "line": 42, "severity": first_severity,
+            "category": "missing_edge_case", "problem": "TODO comment found"});
+        if reproduced {
+            finding["triage"] = json!({"reach": "secondary", "repro": "grep TODO src/main.rs"});
+        }
         let added = text(fixture.verification(json!({
             "action": "add", "task_id": task_id, "status": input_status,
             "summary": "Thorough review", "confidence": 0.95,
             "duration_ms": 1500, "files": "src/main.rs,src/lib.rs",
             "issues": json!([
-                {"file": "src/main.rs", "line": 42, "severity": first_severity, "category": "todo_comment", "problem": "TODO comment found", "triage": {"reach": "secondary", "repro": "grep TODO src/main.rs"}},
-                {"file": "src/lib.rs", "severity": "warning", "category": "magic_number", "problem": "Magic number detected"}
+                finding,
+                {"file": "src/lib.rs", "severity": "warning", "category": "correctness", "problem": "Magic number detected"}
             ]).to_string(),
             "dispatch_id": dispatch.id,
         })).await.unwrap());
@@ -203,6 +209,28 @@ async fn verification_add_and_reads_preserve_all_statuses_issues_and_metadata() 
             persisted.issues.iter().filter(|issue| issue.is_blocking()).count(),
             usize::from(first_severity == "blocking")
         );
+        assert_eq!(
+            persisted.blocking_count(),
+            usize::from(reproduced && first_severity == "blocking")
+        );
+        if !reproduced {
+            let followup_prefix = format!("{task_id}-");
+            let followups: Vec<_> = open_task_store_local(&fixture.root)
+                .unwrap()
+                .list(None)
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.id.starts_with(&followup_prefix))
+                .collect();
+            assert_eq!(followups.len(), 1);
+            let saved: Vec<Value> = followups[0]
+                .description
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0]["line"].as_u64(), Some(42));
+        }
         assert_eq!(persisted.files_reviewed, ["src/main.rs", "src/lib.rs"]);
         let shown = text(
             fixture
