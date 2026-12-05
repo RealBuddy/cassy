@@ -15,6 +15,13 @@ pub(crate) struct Snapshot {
     pub hash: String,
 }
 
+impl Snapshot {
+    fn stamped_text(self) -> String {
+        let clock = crate::mcp::tools::service::agent_search_system::message::operator_clock_at(chrono::Utc::now());
+        self.text.replacen("<cas-state>\n", &format!("<cas-state>\n[{clock}]\n"), 1)
+    }
+}
+
 fn short(text: &str, cap: usize) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -369,7 +376,7 @@ fn unavailable(error: anyhow::Error) -> String {
 
 /// cas-7aca: the snapshot text a pane wake carries, or why it is unavailable.
 pub(crate) fn for_pane(root: &Path, session: &str, recipient: &str) -> String {
-    render(root, session, recipient).map_or_else(unavailable, |snapshot| snapshot.text)
+    render(root, session, recipient).map_or_else(unavailable, Snapshot::stamped_text)
 }
 
 pub(crate) fn reset(root: &Path, input: &HookInput) -> Option<String> {
@@ -431,7 +438,7 @@ fn surface_result(root: &Path, input: &HookInput) -> anyhow::Result<Option<Strin
         .context("receipt_write")?;
     file.set_len(receipt.len() as u64)
         .context("receipt_truncate")?;
-    Ok(Some(snapshot.text))
+    Ok(Some(snapshot.stamped_text()))
 }
 
 fn blocker(row: &cas_store::QueuedPrompt) -> bool {
@@ -568,6 +575,15 @@ mod tests {
         &text[start..text[start..].find("</cas-state>").unwrap() + start + "</cas-state>".len()]
     }
 
+    fn snapshot_fields(text: &str) -> &str {
+        let mut lines = snapshot_part(text).splitn(3, '\n');
+        let _ = lines.next();
+        let stamp = lines.next().unwrap().trim_matches(['[', ']']);
+        let (time, _) = stamp.rsplit_once(' ').unwrap();
+        assert!(chrono::NaiveTime::parse_from_str(time, "%I:%M %p").is_ok());
+        lines.next().unwrap()
+    }
+
     #[test]
     fn claude_snapshot_is_bounded_shared_and_reset_after_start_compaction_clear() {
         let temp = tempfile::tempdir().unwrap();
@@ -665,7 +681,7 @@ mod tests {
             ["1", "0", "0", "0"]
         );
         assert_eq!(
-            snapshot.lines().filter(|line| line.contains(':')).count(),
+            snapshot_fields(snapshot).lines().filter(|line| line.contains(':')).count(),
             6
         );
         let again = surface_factory_inbox(Some(&root), &prompt);
@@ -695,12 +711,12 @@ mod tests {
             .unwrap();
             crate::hooks::handle_session_start(&start, Some(&root)).unwrap();
             let fallback = crate::hooks::turn_context::fallback_context(&root, &tool).unwrap();
-            assert_eq!(snapshot_part(&fallback), snapshot);
+            assert_eq!(snapshot_fields(&fallback), snapshot_fields(snapshot));
             assert!(surface(&root, &tool).is_none());
         }
         let compact = input("PreCompact");
         crate::hooks::handle_pre_compact(&compact, Some(&root)).unwrap();
-        assert_eq!(surface(&root, &tool).unwrap(), snapshot);
+        assert_eq!(snapshot_fields(&surface(&root, &tool).unwrap()), snapshot_fields(snapshot));
         let child: HookInput = serde_json::from_value(serde_json::json!({
             "session_id":"snapshot-session", "agent_role":"supervisor", "agent_id":"child-hex"
         }))

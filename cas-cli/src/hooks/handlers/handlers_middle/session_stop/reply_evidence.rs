@@ -11,8 +11,13 @@ const TAIL_BYTES: u64 = 1024 * 1024;
 
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?i)(?:\b|T)(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:z|\s*(?:[ap]\.?m\.?|[ecmp][ds]t|et|utc))?|(?:0?[1-9]|1[0-2])\s*[ap]\.?m\.?)\b"
+    r"(?i)(?:\b|T)(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:z|\s*[ap]\.?m\.?)?|(?:0?[1-9]|1[0-2])\s*[ap]\.?m\.?)(?:\s*(?:[ecmp][ds]?t|utc|gmt|[+-]\d\d:[0-5]\d))?\b"
 ).unwrap()
+});
+static INCOMING_CLOCK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[cas #\d+ [^\]\r\n]+\][ \t]+(\[[^\]\r\n]+\])").unwrap());
+static STAMP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\[((?:0?[1-9]|1[0-2]):[0-5]\d [AP]M (?:[A-Z]{2,5}|[+-]\d\d:[0-5]\d))\]$").unwrap()
 });
 static DURATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -46,7 +51,8 @@ static FAILED_COMMAND: LazyLock<Regex> =
 
 #[derive(Default)]
 struct Receipts {
-    clock: bool,
+    clock_read: bool,
+    stamped_clocks: HashSet<String>,
     eta: bool,
     runs: HashSet<u64>,
 }
@@ -58,7 +64,7 @@ enum Missing {
     CiRun,
 }
 
-// gate[N-108 notice]: Operator reply lacks timing evidence
+// gate[N-117 notice]: Operator reply lacks timing evidence
 pub(super) fn notice(input: &HookInput) -> Option<String> {
     if !crate::harness_policy::is_supervisor(input) || input.stop_hook_is_reentrant() {
         return None;
@@ -78,7 +84,7 @@ pub(super) fn notice(input: &HookInput) -> Option<String> {
         Missing::Eta => "Read the active run or walk estimate and use its observed start and measured finish. If either is missing, say the ETA is unknown.",
         Missing::CiRun => "Inspect the run's jobs with `system action=estimate query=run:<id>` and cite the matching run ID or link beside the CI claim.",
     }).collect();
-    (!gaps.is_empty()).then(|| crate::gates::tag("N-108", gaps.join(" ")))
+    (!gaps.is_empty()).then(|| crate::gates::tag("N-117", gaps.join(" ")))
 }
 
 fn missing(reply: &str, evidence: &Receipts) -> Vec<Missing> {
@@ -105,8 +111,10 @@ fn missing(reply: &str, evidence: &Receipts) -> Vec<Missing> {
             && run_ids.all(|id| evidence.runs.contains(&id));
         if has_eta {
             eta |= !evidence.eta;
-        } else if has_clock {
-            clock |= !evidence.clock && !run_verified;
+        } else if has_clock && !evidence.clock_read && !run_verified {
+            clock |= CLOCK
+                .find_iter(line)
+                .any(|time| !evidence.stamped_clocks.contains(&clock_key(time.as_str())));
         }
         if ci && (COST.is_match(line) || (has_duration && !has_eta)) {
             ci_run |= !run_verified;
@@ -120,6 +128,72 @@ fn missing(reply: &str, evidence: &Receipts) -> Vec<Missing> {
     .into_iter()
     .filter_map(|(set, gap)| set.then_some(gap))
     .collect()
+}
+
+fn clock_key(time: &str) -> String {
+    time.trim_start_matches('0')
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '.')
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+fn record_stamp(evidence: &mut Receipts, stamp: &str) {
+    if let Some(stamp) = STAMP.captures(stamp.trim()) {
+        let time = &stamp[1];
+        if let Some(eastern_time) = time.strip_suffix(" ET") {
+            evidence.stamped_clocks.insert(clock_key(eastern_time));
+        }
+        evidence.stamped_clocks.insert(clock_key(time));
+    }
+}
+
+fn record_injected_context(evidence: &mut Receipts, text: &str) {
+    let mut lines = text.lines().map(str::trim);
+    let mut inbox = false;
+    while let Some(line) = lines.next() {
+        match line {
+            "[incoming messages]" => inbox = true,
+            "<cas-state>" => {
+                if let Some(stamp) = lines.next() {
+                    record_stamp(evidence, stamp);
+                }
+            }
+            _ if inbox => {
+                if let Some(stamp) = INCOMING_CLOCK.captures(line) {
+                    record_stamp(evidence, &stamp[1]);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn record_injected_prompt(evidence: &mut Receipts, prompt: &str) {
+    let prompt = prompt.trim();
+    let body = prompt
+        .strip_prefix("Message from ")
+        .and_then(|rest| rest.split_once(": "))
+        .map_or(prompt, |(_, body)| body.trim_start());
+    let body = if body.starts_with("<teammate-message ") {
+        body.split_once('\n')
+            .map_or(body, |(_, body)| body.trim_start())
+    } else {
+        body
+    };
+    if let Some(stamp) = INCOMING_CLOCK.captures(body) {
+        record_stamp(evidence, &stamp[1]);
+    } else if let Some(first_line) = body.lines().next() {
+        if first_line.starts_with("CAS wake:") {
+            if let Some((_, stamp)) = first_line.rsplit_once(" [") {
+                record_stamp(evidence, &format!("[{stamp}"));
+            }
+        } else if crate::hooks::handlers::handlers_middle::factory_inbox::wake_line_id(first_line)
+            .is_some()
+        {
+            record_injected_context(evidence, body);
+        }
+    }
 }
 
 fn transcript_tail(path: &Path) -> Option<String> {
@@ -142,6 +216,7 @@ enum ReadKind {
     Estimate,
     Run(u64),
     Date,
+    Context,
 }
 
 fn read_kind(name: &str, input: &Value) -> Option<ReadKind> {
@@ -171,7 +246,10 @@ fn read_kind(name: &str, input: &Value) -> Option<ReadKind> {
             return Some(ReadKind::Date);
         }
     }
-    None
+    ["mcp__cas__", "mcp__cs__", "cas__", "cas_"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+        .then_some(ReadKind::Context)
 }
 
 fn result_json(value: &Value) -> Option<Value> {
@@ -200,11 +278,34 @@ fn result_text(value: &Value) -> Option<&str> {
     value.as_str().or_else(|| value["text"].as_str())
 }
 
+fn record_context_value(evidence: &mut Receipts, value: &Value) {
+    if let Some(text) = value.as_str() {
+        if let Ok(parsed @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str(text) {
+            record_context_value(evidence, &parsed);
+        } else {
+            record_injected_context(evidence, text);
+        }
+    } else if let Some(blocks) = value.as_array() {
+        for block in blocks {
+            record_context_value(evidence, block);
+        }
+    } else if value["isError"] != true
+        && value["is_error"] != true
+        && let Some(content) = value.get("content").or_else(|| value.get("text"))
+    {
+        record_context_value(evidence, content);
+    }
+}
+
 fn record(evidence: &mut Receipts, kind: ReadKind, output: &Value) {
     if matches!(kind, ReadKind::Date) {
-        evidence.clock |= result_text(output).is_some_and(|text| {
+        evidence.clock_read |= result_text(output).is_some_and(|text| {
             !FAILED_COMMAND.is_match(text) && CLOCK.is_match(text.lines().last().unwrap_or(""))
         });
+        return;
+    }
+    record_context_value(evidence, output);
+    if matches!(kind, ReadKind::Context) {
         return;
     }
     let Some(output) = result_json(output) else {
@@ -212,7 +313,7 @@ fn record(evidence: &mut Receipts, kind: ReadKind, output: &Value) {
     };
     let time = |item: &Value| DateTime::parse_from_rfc3339(item.as_str()?).ok();
     match kind {
-        ReadKind::Clock => evidence.clock |= time(&output["observed_at"]).is_some(),
+        ReadKind::Clock => evidence.clock_read |= time(&output["observed_at"]).is_some(),
         ReadKind::Estimate => {
             let active = &output["active"];
             evidence.eta |= time(&active["typical_finish_at"])
@@ -279,8 +380,42 @@ fn receipts(tail: &str) -> Receipts {
         if !found_turn {
             continue;
         }
+        let attachment = &row["attachment"];
+        if claude_prompt || queued_prompt {
+            let content = if queued_prompt {
+                &attachment["prompt"]
+            } else {
+                &row["message"]["content"]
+            };
+            if let Some(prompt) = content.as_str() {
+                record_injected_prompt(&mut evidence, prompt);
+            } else {
+                for prompt in blocks.iter().filter_map(|block| block["text"].as_str()) {
+                    record_injected_prompt(&mut evidence, prompt);
+                }
+            }
+        }
+        if kind == "attachment"
+            && attachment["type"] == "hook_additional_context"
+            && matches!(
+                attachment["hookEvent"].as_str(),
+                Some("UserPromptSubmit" | "PreToolUse" | "PostToolUse")
+            )
+        {
+            record_context_value(&mut evidence, &attachment["content"]);
+        }
         if kind == "response_item" {
             match payload["type"].as_str() {
+                Some("message") if payload["role"] == "user" => {
+                    for prompt in payload["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|block| block["text"].as_str())
+                    {
+                        record_injected_prompt(&mut evidence, prompt);
+                    }
+                }
                 Some("function_call") => {
                     if let (Some(id), Some(name), Some(args)) = (
                         payload["call_id"].as_str(),
@@ -330,6 +465,60 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn stop_accepts_only_current_injected_clock_stamps() {
+        let temp = tempfile::tempdir().unwrap();
+        let transcript = temp.path().join("reply.jsonl");
+        let mut input: HookInput = serde_json::from_value(json!({
+            "session_id": "stamp-test", "hook_event_name": "Stop", "agent_role": "supervisor",
+            "transcript_path": transcript,
+        }))
+        .unwrap();
+        let codex_start = json!({"type":"event_msg", "payload":{"type":"task_started"}});
+        let incoming = "[cas #42 supervisor-authored 0s first] [12:45 AM ET]";
+        let snapshot = "<cas-state>\n[12:45 AM ET]\nworkers: 1 executing\n</cas-state>";
+        let codex_prompt = |text: &str| json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}});
+        let claude_prompt = json!({"type":"user","message":{"content":"Give me the status"}});
+        let claude_context = |text: &str| json!({"type":"attachment","attachment":{"type":"hook_additional_context","hookEvent":"UserPromptSubmit","content":[text]}});
+        for rows in [
+            [
+                codex_start.clone(),
+                codex_prompt(&format!(
+                    "Message from supervisor: {incoming}\nUpdate the status."
+                )),
+            ],
+            [
+                codex_start.clone(),
+                codex_prompt(&format!(
+                    "wake: status from worker (msg 42) · state below\n{snapshot}"
+                )),
+            ],
+            [
+                claude_prompt.clone(),
+                claude_context(&format!(
+                    "[incoming messages]\n--- from supervisor (message 42) ---\n{incoming}\nUpdate the status."
+                )),
+            ],
+            [claude_prompt, claude_context(snapshot)],
+        ] {
+            std::fs::write(&transcript, format!("{}\n{}\n", rows[0], rows[1])).unwrap();
+            input.message = Some("The update was shown at [12:45 AM ET].".into());
+            assert!(notice(&input).is_none());
+            input.message = Some("The update was shown at 12:46 AM ET.".into());
+            assert!(notice(&input).is_some());
+            input.message = Some("I saw it at 12:45 AM ET and replied at 12:46 AM ET.".into());
+            assert!(notice(&input).is_some());
+
+            std::fs::write(
+                &transcript,
+                format!("{}\n{}\n{}\n", rows[0], rows[1], rows[0]),
+            )
+            .unwrap();
+            input.message = Some("The update was shown at 12:45 AM ET.".into());
+            assert!(notice(&input).is_some());
+        }
+    }
+
+    #[test]
     fn stop_advises_on_claims_without_current_matching_receipts() {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let project = tempfile::tempdir().unwrap();
@@ -344,7 +533,7 @@ mod tests {
         .unwrap();
         let output = super::super::handle_stop(&input, Some(&root)).unwrap();
         assert!(output.decision.is_none());
-        assert!(output.system_message.unwrap().contains("[N-108]"));
+        assert!(output.system_message.unwrap().contains("[N-117]"));
 
         let expected = [Missing::Clock, Missing::Eta, Missing::CiRun];
         assert_eq!(missing(reply, &Receipts::default()), expected);

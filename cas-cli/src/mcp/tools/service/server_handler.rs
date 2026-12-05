@@ -3463,7 +3463,7 @@ mod tests {
         .unwrap();
         assert!(block.contains(&format!("(msg {first})")));
         assert!(!block.contains(&first_body));
-        let snapshot = block[block.find("<cas-state>").unwrap()..].trim().to_string();
+        let snapshot_fields = block[block.find("<cas-state>").unwrap()..].trim().splitn(3, '\n').nth(2).unwrap();
         assert!(!block.contains(&second_body), "overflow must remain unread");
         assert!(block.contains(&second.to_string()));
         // pin: overflow is actionable by id and original summary, not an anonymous count.
@@ -3495,7 +3495,7 @@ mod tests {
         assert_eq!(output.content.len(), 2);
         assert!(result_text(&output).contains(&format!("(msg {second})")));
         assert!(!result_text(&output).contains(&second_body));
-        assert!(output.content.iter().filter_map(|block| block.as_text()).any(|text| text.text.contains(&snapshot)));
+        assert!(output.content.iter().filter_map(|block| block.as_text()).any(|text| text.text.contains(snapshot_fields)));
         assert_eq!(
             queue
                 .recipient_receipt(second, "parent-supervisor")
