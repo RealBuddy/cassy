@@ -1378,8 +1378,8 @@ fn walk_receipts(
             }
             if !known { break 'judge Some("ANCHOR_MISMATCH"); }
             let landed = if integration_state(repo, &receipt.staging_sha, target) != Some(true) {
-                production::integrated_candidate(repo, target, &receipt)
-                    .or_else(|| production::integrated_candidate(repo, &format!("origin/{target}"), &receipt))
+                production::integrated_candidate(root, repo, target, &receipt)
+                    .or_else(|| production::integrated_candidate(root, repo, &format!("origin/{target}"), &receipt))
             } else {
                 None
             };
