@@ -187,7 +187,8 @@ check 'grep -q "^CPUWeight=1000$" "$unit.d/90-cassy-host-isolation.conf" && grep
 check 'grep -q "^CPUWeight=40$" "$units/agent.slice.d/90-cassy-host-isolation.conf" && grep -q "^CPUWeight=25$" "$units/agent-builds.slice.d/90-cassy-host-isolation.conf"' 'the slice drop-ins carry the weights'
 check '[[ -f "$unit.d/60-interactive-reserve.conf" ]]' 'an existing drop-in is left alone'
 check 'ls "$XDG_STATE_HOME/cassy/hub-pin-backup/"cas-hub.service.* >/dev/null' 'the previous unit is kept'
-check '[[ -x "$HOME/.local/libexec/cassy/hub-pin.sh" ]]' 'the helper is installed for hotfixes without a checkout'
+installed_pin="$HOME/.local/libexec/cassy/hub-pin.sh"
+check '[[ -x "$installed_pin" ]]' 'the helper is installed for hotfixes without a checkout'
 check 'grep -q "daemon-reload" "$FAKE_LOG" && ! grep -q "hub restart" "$FAKE_LOG"' 'install reloads systemd and leaves the hub running'
 
 before="$(snapshot)"
@@ -226,7 +227,10 @@ check '[[ "$(readlink "$current")" == "$install_cli" ]]' 'a refused activation l
 
 # --- stage, activate, rollback ----------------------------------------------
 : >"$FAKE_LOG"
-stage --run-id 7 --sha "$sha_a" >/dev/null
+check '[[ ! -e "${installed_pin%/*}/cas-mktemp.sh" ]] &&
+    (cd "$tmp/fixtures" && FAKE_HEAD="$sha_a" FAKE_ARCHIVE="$tmp/fixtures/release.tar.gz" \
+        "$installed_pin" stage --run-id 7 --sha "$sha_a" >/dev/null)' \
+    'the installed command stages a release without a sibling helper'
 slot_a="$HOME/.local/lib/cassy/hub/versions/$sha_a"
 check '[[ -x "$slot_a/cas" && ! -w "$slot_a/cas" ]]' 'a staged slot is immutable'
 check '[[ "$(readlink "$current")" == "$install_cli" ]] && ! grep -q "hub restart" "$FAKE_LOG"' 'stage is inert'

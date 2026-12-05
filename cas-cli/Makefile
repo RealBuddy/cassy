@@ -279,6 +279,7 @@ test-ci-tiers:
 	cd .. && ./scripts/test-verify-hub-dist.sh
 	cd .. && python3 scripts/test-deploy-hub-release.py
 	cd .. && ./scripts/test-install-on-publish.sh
+	cd .. && ./scripts/test-hub-pin.sh
 	cd .. && ./scripts/test-release-published-receipt.sh
 	cd .. && python3 scripts/test-release-completion.py
 	cd .. && ./scripts/test-release-latency-receipt.sh

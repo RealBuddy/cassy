@@ -13,7 +13,6 @@
 #   - nothing is sent anywhere. Verification is `cas integrate violet`.
 
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
 
 CREDENTIALS_FILE="${CAS_CREDENTIALS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/cas/credentials.env}"
 BYPASS_VAR="VIOLET_VERCEL_BYPASS"
@@ -27,7 +26,7 @@ die() {
 # named variable rather than an argument so it never reaches the process table.
 upsert_export() {
     local name="$1" value_var="$2" tmp
-    tmp="$(cas_mktemp "${CREDENTIALS_FILE}.XXXXXX")"
+    tmp="$(mktemp "${CREDENTIALS_FILE}.XXXXXX")"
     chmod 600 "$tmp"
     if [[ -f "$CREDENTIALS_FILE" ]]; then
         grep -v -E "^[[:space:]]*export[[:space:]]+${name}=" "$CREDENTIALS_FILE" >"$tmp" || true

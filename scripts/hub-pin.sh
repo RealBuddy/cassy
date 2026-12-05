@@ -304,8 +304,7 @@ cmd_stage() {
     mkdir -p "$versions"
     chmod 0700 "$lib_dir" "$versions"
     local work
-    source "$(dirname "${BASH_SOURCE[0]}")/cas-mktemp.sh"
-    work="$(cas_mktemp -d "$lib_dir/.stage.XXXXXX")"
+    work="$(mktemp -d "$lib_dir/.stage.XXXXXX")"
     # shellcheck disable=SC2064 # Expand now: this path is local to the function.
     trap "rm -rf '$work'" EXIT
     "$gh_bin" run download "$run_id" --repo "$repo" --name "$artifact" --dir "$work/download" \
