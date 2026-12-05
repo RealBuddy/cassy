@@ -133,9 +133,8 @@ fn registered_cassy_server(root: &std::path::Path, session: &str, supervisor: &s
     matching.next().is_none().then_some(server)
 }
 
-/// A front newer than its backend is named beside the backend's version (GH #2394).
 fn front_note(server: &crate::factory_binary_skew::ServerVersion) -> String {
-    server.front_ahead().map_or_else(String::new, |front| format!(" (front {front})"))
+    server.front_skew().map_or_else(String::new, |front| format!(" (front {front})"))
 }
 
 /// The durable on-screen result: what this live MCP process loaded, and when.
