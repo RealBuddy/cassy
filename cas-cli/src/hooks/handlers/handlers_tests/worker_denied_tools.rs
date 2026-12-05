@@ -253,7 +253,7 @@ fn a_worker_reaches_production_only_through_the_read_only_login() {
         "cat <<'EOF'\n-- ep-prod-1.us-east-2.aws.neon.tech\nEOF",
         // cas-1d65: another program's `NAME=value` argument is data, not an assignment.
         "echo DATABASE_URL=postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb",
-        "printf '%s\\n' 'DATABASE_URL=postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb' >> .env.example",
+        "printf '%s\\n' 'DATABASE_URL=postgresql://app:fixture@ep-prod-1.us-east-2.aws.neon.tech/neondb' >> fixtures/neon.txt",
         "grep -r 'PGHOST=ep-prod-1' docs/",
     ] {
         let output = handle_pre_tool_use(&bash(command, &cwd), Some(&cas_root)).unwrap();
