@@ -1857,9 +1857,9 @@ those three descriptor fields plus optional native `toolPermissions` (a map of
 tool names to `allow`, `ask` or `blocked`), HTTPS URLs without embedded credentials or
 query strings, and names beginning with `claude.ai` followed by a space.
 Other transports, fields, symlinks and
-files over 64 KiB are invalid. A missing or invalid manifest leaves strict
-CAS-only launch working and emits a one-line notice, also available in
-`CAS_FACTORY_CLAUDE_CONNECTOR_NOTICE`. Configured supervisor-only connectors
+files over 64 KiB are invalid. When a manifest is missing or invalid, the
+`spawn_workers` response names its path and reports that the worker will use
+strict CAS-only MCP. Configured supervisor-only connectors
 and deployment connectors Vercel/Neon are omitted. Claude's managed restrictions
 and connector-disable settings still apply; the manifest cannot override them.
 When the account has organization tool controls, provision their exact native
@@ -3183,9 +3183,8 @@ it through the existing receipt contract; the recording action runs no Cargo
 command and changes no worker admission guard.
 
 Build admission reads Linux CPU PSI `some avg10`, memory PSI `some avg10`
-and `some avg60`, and `MemAvailable` from `/proc/meminfo`. When only the
-short memory average exceeds the limit, the guard reads PSI once more after
-2.1 seconds. If the follow-up reading is unavailable, it keeps the first.
+and `some avg60`, and `MemAvailable` from `/proc/meminfo`. The memory PSI
+limit uses `some avg60` when available and falls back to `some avg10`.
 Valid CPU PSI replaces the raw load check, so unrelated I/O-heavy work does not
 block an otherwise healthy host. When neither CPU PSI nor a native CPU utilisation sample is available, admission
 falls back to one-minute load divided by CPU count. Missing memory probes remain
@@ -3277,7 +3276,7 @@ candidate directories use the release-scratch GC naming and ownership protocol.
 | --- | --- | --- |
 | `factory.build_guard.max_load_ratio` | `1.0` | Positive finite load/CPU ceiling if both CPU PSI and native CPU sampling are unavailable |
 | `factory.build_guard.max_cpu_pressure_percent` | `90.0` | Maximum Linux CPU PSI `some avg10` or macOS measured CPU utilisation, 0–100% |
-| `factory.build_guard.max_memory_pressure_percent` | `10.0` | Maximum memory `some avg10`, 0–100% |
+| `factory.build_guard.max_memory_pressure_percent` | `10.0` | Maximum memory `some avg60` with an `avg10` fallback, 0–100% |
 | `factory.build_guard.min_available_memory_gib` | `2` | Minimum available GiB; 0 disables this floor |
 
 For example, `cas config set factory.build_guard.max_load_ratio 1.5` changes the
@@ -4589,9 +4588,10 @@ Platform support: macOS: compile-checked and launch-tested; suite runs on Linux.
    top of the section (cas-f2be).
 2. Run `scripts/release.sh --next-version`. It prints the next version (one
    minor step above `main`) and the release-notes draft path
-   `docs/release-notes/<date>-v<x.y.z>-slack.md`. Write the Slack draft there
-   (`docs/release-notes/RUBRIC.md`), or anywhere and pass `--notes <file>`;
-   `{{VERSION}}` in it becomes the version.
+   `docs/release-notes/<date>-v<x.y.z>-slack.md`. Write the Slack draft using
+   `docs/release-notes/RUBRIC.md`. When cutting from `main`, pass `--notes <file>`.
+   On a release branch, the printed path also works without `--notes`.
+   The script replaces `{{VERSION}}` in the draft with the release version.
 3. Run `scripts/release.sh` (in the background with a log: it watches the PR
    until it merges). A prepared branch keeps the `main` commit it was cut from
    and merges a newer `main` only on a conflict or with `--merge-main`. It bumps the

@@ -439,7 +439,7 @@ pub(super) fn register_coordination_lease_telemetry_and_missing(registry: &mut C
         key: "factory.build_guard.max_memory_pressure_percent",
         section: "factory",
         name: "Maximum Memory Pressure (%)",
-        description: "Maximum Linux memory PSI stall percentage (0..100), using some avg60 and a confirmed avg10 spike. Rechecked even for an admitted proof continuation.",
+        description: "Maximum Linux memory PSI stall percentage (0..100), using some avg60 with an avg10 fallback. Rechecked even for an admitted proof continuation.",
         value_type: ConfigType::Float,
         default: "10.0",
         constraint: Constraint::None,
