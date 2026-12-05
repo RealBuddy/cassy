@@ -5,7 +5,7 @@ use crate::mcp::tools::core::task::lifecycle::close_ops::{resolve_task_commit_re
 use crate::mcp::tools::core::task::repo_context;
 use crate::qa_ledger::{Report, Verdict, evidence_cell_path};
 use crate::store::open_task_store;
-use cas_store::ProductionCandidate;
+use cas_store::{ProductionCandidate, ProductionCarry};
 use cas_types::Task;
 use std::path::Path;
 
@@ -38,7 +38,7 @@ pub(super) fn rendered_journeys(
 
 pub(super) fn recording_candidate(
     root: &Path, repo: &Path, task: &Task, anchor: &str, head: &str,
-) -> Result<Option<(ProductionCandidate, Vec<String>)>, String> {
+) -> Result<Option<(ProductionCandidate, Vec<String>, Option<ProductionCarry>)>, String> {
     let Some(branch) = branch(root, repo) else { return Ok(None) };
     if !cas_store::has_qa_batch_deferral(root, &task.id).map_err(|error| error.to_string())?
         || super::integration_state(repo, anchor, &branch) == Some(true)
@@ -50,18 +50,26 @@ pub(super) fn recording_candidate(
         .or_else(|| commit(repo, &format!("refs/heads/{branch}")))
         .ok_or_else(unresolved)?;
     let Some(journeys) = rendered_journeys(root, repo, task, anchor, &branch, head)? else { return Ok(None) };
-    if ancestor(repo, &base, head) != Some(true) {
-        return Err(unresolved());
-    }
     let parents = git_text(repo, &["show", "-s", "--format=%P", head]).ok_or_else(unresolved)?;
     let parents: Vec<_> = parents.split_ascii_whitespace().collect();
-    let source = match parents.as_slice() {
-        [first, second] if *first == base && git_text(repo, &["show", "-s", "--format=%s", head])
-            .is_some_and(|subject| subject.starts_with(crate::mcp::tools::core::workflow::premerge_verification::CANDIDATE_COMMIT_PREFIX)) => *second,
-        _ => head,
+    let prepared = git_text(repo, &["show", "-s", "--format=%s", head])
+        .is_some_and(|subject| subject.starts_with(crate::mcp::tools::core::workflow::premerge_verification::CANDIDATE_COMMIT_PREFIX));
+    let (walked, source) = match parents.as_slice() {
+        [first, second] if prepared && *first == base => (*first, *second),
+        _ if ancestor(repo, &base, head) == Some(true) => (base.as_str(), head),
+        // Production moved after this candidate was prepared: its first parent is the base it walked.
+        [first, second] if prepared && ancestor(repo, first, &base) == Some(true) => (*first, *second),
+        _ => return Err(unresolved()),
+    };
+    let carry = if walked == base { None } else {
+        let (changed_paths, drifted) = rendered_drift(root, repo, walked, &base).map_err(|_| unresolved())?;
+        if !drifted.is_empty() {
+            return Err(format!("{} walked_base_sha={walked} drifted_paths={}", unresolved(), drifted.join(",")));
+        }
+        Some(ProductionCarry { base_sha: base.clone(), changed_paths })
     };
     let tree = git_text(repo, &["rev-parse", &format!("{head}^{{tree}}")]).ok_or_else(unresolved)?;
-    Ok(Some((ProductionCandidate { base_sha: base, source_sha: source.into(), tree }, journeys)))
+    Ok(Some((ProductionCandidate { base_sha: walked.into(), source_sha: source.into(), tree }, journeys, carry)))
 }
 
 pub(super) fn validate_recording_ledger(
@@ -134,15 +142,15 @@ pub(crate) fn admit(
     admit_scoped(root, repo, candidate, candidate_sha, waiver_task, &scope)
 }
 
-/// Rendered paths that differ between the base a receipt walked and `current`: a walk of the
-/// same source stands only while this is empty. `rendered_surface_paths` is the same
-/// classification that decides a delivery owes a browser walk.
-fn rendered_drift(root: &Path, repo: &Path, walked: &str, current: &str) -> Result<Vec<String>, String> {
+/// How many paths differ between the base a receipt walked and `current`, and the rendered ones
+/// among them: a walk of the same source stands only while none is rendered.
+/// `rendered_surface_paths` is the same classification that decides a delivery owes a browser walk.
+fn rendered_drift(root: &Path, repo: &Path, walked: &str, current: &str) -> Result<(usize, Vec<String>), String> {
     let qa = Config::load(root).map_err(|error| error.to_string())?.qa();
     let diff = git_text(repo, &["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", walked, current, "--"])
         .ok_or_else(|| format!("cannot diff {walked} against {current}"))?;
     let paths: Vec<String> = diff.lines().map(str::to_owned).collect();
-    Ok(crate::qa_pass::rendered_surface_paths(&qa, &paths))
+    Ok((paths.len(), crate::qa_pass::rendered_surface_paths(&qa, &paths)))
 }
 
 // gate-audit[has_production_waiver]: selector Revalidates the G-94 waiver already issued and logged for this exact source, base and tree; does not issue a new waiver.
@@ -171,8 +179,8 @@ pub(crate) fn admit_scoped(
         // Main moved after the walk: the same source stays walked while no rendered path changed.
         if walked.source_sha == candidate.source_sha && walked.base_sha != candidate.base_sha {
             let paths = match rendered_drift(root, repo, &walked.base_sha, &candidate.base_sha) {
-                Ok(paths) if paths.is_empty() => return Ok(()),
-                Ok(paths) => format!("drifted_paths={}", paths.join(",")),
+                Ok((_, paths)) if paths.is_empty() => return Ok(()),
+                Ok((_, paths)) => format!("drifted_paths={}", paths.join(",")),
                 Err(_) => "drift_unresolved=true".into(),
             };
             drift.get_or_insert(format!(" walked_base_sha={} {paths}", walked.base_sha));
@@ -297,7 +305,7 @@ fn exact_landing(candidate: &ProductionCandidate, history: &str) -> Option<Strin
 /// The walked source landed as a clean merge onto a base that moved without drifting a rendered path.
 fn drifted_landing(root: &Path, repo: &Path, candidate: &ProductionCandidate, history: &str) -> Option<String> {
     history.lines().find_map(|line| clean_landing(repo, line, &candidate.source_sha, |base|
-        rendered_drift(root, repo, &candidate.base_sha, base).is_ok_and(|paths| paths.is_empty())))
+        rendered_drift(root, repo, &candidate.base_sha, base).is_ok_and(|(_, paths)| paths.is_empty())))
 }
 
 /// `line` (`%H %T %P`) merged `source` as its second parent onto a base `accepts`, and its tree is
