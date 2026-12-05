@@ -227,8 +227,6 @@ impl FactoryDaemon {
                 || self.app.mux.pane_inject_busy(name)
                 || command_turn_idle(self.app.cas_dir(), &self.session_name, name, self.app.harness_for(name)) != Some(true))
         {
-            // cas-00c6: the delivery watchdog's restart is one-shot. A draft
-            // or a turn means the supervisor is in use, so it is dropped.
             if watchdog {
                 tracing::info!("delivery watchdog supervisor restart dropped: the supervisor is busy or holds a draft");
             } else if let Err(error) = crate::factory_daemon_health::request_supervisor_restart(self.app.cas_dir(), &self.session_name, &request.requester) {

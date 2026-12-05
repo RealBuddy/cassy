@@ -6124,7 +6124,6 @@ fn recipient_action_satisfies_alarm_on_conn(conn: &Connection, prompt_id: i64) -
                            AND outbound.target = q.source
                            AND json_extract(CASE WHEN json_valid(outbound.attribution_json)
                                THEN outbound.attribution_json ELSE '{{}}' END, '$.message_kind') = 'answer'
-                           -- An answer retires only the request it answers.
                            AND json_extract(CASE WHEN json_valid(outbound.attribution_json)
                                THEN outbound.attribution_json ELSE '{{}}' END, '$.in_reply_to') = q.id
                            AND julianday(outbound.created_at) > julianday(q.transport_delivered_at))))))",

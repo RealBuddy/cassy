@@ -471,9 +471,6 @@ async fn merge_outcome_reaches_idle_supervisor_without_another_event_cas_5a84() 
     notice_reaches_idle_supervisor("merge_outcome", 0).await;
 }
 
-/// cas-00c6 (cas-b51b7 AC1): a notice addressed to the supervisor by name is
-/// watched. A transcript turn retires the watch; a supervisor that never takes
-/// the turn gets one restart request, which an operator draft cancels.
 #[tokio::test(flavor = "current_thread")]
 async fn named_supervisor_notice_without_a_turn_requests_one_guarded_restart_cas_00c6() {
     if !fixture_child("named_supervisor_notice_without_a_turn_requests_one_guarded_restart_cas_00c6") { return; }

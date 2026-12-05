@@ -1164,9 +1164,6 @@ async fn gh_2568_supervisor_scope_answer_retires_unconfirmed_request_alarm() {
     }
 }
 
-/// A supervisor answer retires only the request it answers: the linked row,
-/// else the worker's newest request still open. Before, any answer cleared
-/// every pending request from that worker.
 #[tokio::test]
 async fn supervisor_answer_retires_only_the_request_it_answers() {
     let _env = env();

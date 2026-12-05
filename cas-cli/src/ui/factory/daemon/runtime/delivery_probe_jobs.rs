@@ -123,8 +123,6 @@ pub(crate) fn read_normal_probe(
     let mut evidence = NormalDeliveryTurnEvidence::Unavailable {
         pane_output_grew: false,
     };
-    // cas-00c6: a supervisor's turns are in its own transcript; without it
-    // the pane's echo of the payload would read as a started turn.
     let supervisor_cli = match probe.startup_pane {
         Some(_) => Some(cas_mux::SupervisorCli::Claude),
         None => supervisor_cli.filter(|cli| {
@@ -170,7 +168,6 @@ pub(crate) fn read_normal_probe(
         live,
     }
 }
-/// Restart requester for a supervisor that never took a delivered turn.
 pub(crate) const SUPERVISOR_RESTART_REQUESTER: &str = "delivery-watchdog";
 
 // gate[W-28 watchdog]: Worker delivery stalled after bounded retry (worker_delivery_stalled)
@@ -201,8 +198,6 @@ pub(crate) fn write_normal_flag(
         tracing::warn!(row_id, %error, "failed to record delivery watchdog flag");
     }
     if supervisor {
-        // cas-00c6: nobody above the supervisor can be flagged. The daemon
-        // replaces its pane only if it is still idle with an empty composer.
         return match crate::factory_daemon_health::request_supervisor_restart(
             cas_dir, session, SUPERVISOR_RESTART_REQUESTER,
         ) {

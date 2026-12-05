@@ -5605,9 +5605,6 @@ impl FactoryDaemon {
                     );
                 }
                 NormalDeliveryProbeAction::FlagSupervisor => {
-                    // A supervisor pane is not a worker-health incident:
-                    // guard both the pane and the addressed alias. cas-00c6:
-                    // its fresh evidence comes from its own transcript.
                     let supervisor_cli = (!normal_delivery_probe_targets_worker(
                         &pane,
                         &target,
@@ -9024,8 +9021,7 @@ impl FactoryDaemon {
             // cas-6e76 (GH #224): a successful normal PTY write only
             // proves transport.  Preserve its output baseline after
             // retiring prior row state so this fresh watchdog probe is not
-            // immediately forgotten. cas-00c6: a row addressed to the
-            // supervisor by name is watched like one sent to its alias.
+            // immediately forgotten.
             if claude_startup || !queued.urgent {
                 let normal_delivery_pane = if queued.target == "supervisor" {
                     self.app.supervisor_name().to_string()

@@ -3250,8 +3250,6 @@ impl CasService {
                         action_origin,
                     )
                 } else {
-                    // An answer retires only the request it answers: the
-                    // linked row, else the worker's newest open request.
                     let answered = match (supervisor_answer, explicit_reply_to, row_session.as_deref()) {
                         (false, _, _) => None,
                         (true, Some(linked), _) => Some(linked),
