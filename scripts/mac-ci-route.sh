@@ -25,7 +25,7 @@ esac
 # macOS release at Interactive priority (release.yml on a main push,
 # release-prebuild.yml on a queue entry) while these Background-priority slots
 # would run the journeys. Both release merges of 2026-12-04 lost four journeys
-# each to the stall at the compile's link and package step. VERSION_BASE_SHA is
+# each to a stall in the compile's last 30 seconds. VERSION_BASE_SHA is
 # the commit this one lands on; an unreadable version also routes hosted.
 version_at() { git show "$1:cas-cli/Cargo.toml" 2> /dev/null | sed -n 's/^version = "\([^"]*\)"/\1/p' | head -n 1; }
 if [[ -n "${VERSION_BASE_SHA:-}" && "$(version_at "$VERSION_BASE_SHA")" != "$(version_at HEAD)" ]]; then
