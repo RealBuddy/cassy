@@ -515,6 +515,10 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     await page.getByRole("textbox", { name: "Your message" }).fill("Half a thought");
     await openPaletteFromKeyboard();
     await filter.fill(PELICAN);
+    await filter.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await expect(filter).toBeFocused();
+    await filter.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+    await expect(filter).toBeFocused();
     await filter.press("Enter");
     // Enter in the filter picks the leading "Jump to" row; the palette must
     // close with it rather than keep the modal up over the opened session.

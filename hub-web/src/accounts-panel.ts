@@ -2,6 +2,7 @@ import { AccountUsageChecks, type CheckAccountUsage } from "./account-usage-chec
 import { exclusionText, fillMeters, meterMarkup, NOT_ON_HUB, pickReason, readAge, readings, unreachableLine, type PickReason, type WindowReading } from "./account-meters";
 import "./accounts-panel.css";
 import { escapeHtml } from "./cloud-brand";
+import { bindForm, fieldFeedback, isComposingKey } from "./form-submit";
 import { accountLoginCommand } from "./launch-session";
 import { menuButton, menuButtonAttributes, menuList, watchMenu } from "./menu";
 import { accountTime, type AccountChange, type AccountOperation, type AccountRow, type AccountsCatalog, type GatewayInventory, type HubAccount } from "./accounts-model";
@@ -142,11 +143,13 @@ export class AccountsSheet {
         void this.host.copy(accountLoginCommand(account.provider, account.name)).then(() => this.notice("Login command copied. Run it on the named machine."), () => this.notice("Could not copy. Select the displayed command to copy it."));
       }
     });
-    this.form.addEventListener("submit", event => { event.preventDefault(); void this.submit(); });
-    this.form.addEventListener("input", () => this.syncConfirm());
+    this.input().required = true;
+    this.input().autocapitalize = "none";
+    fieldFeedback(this.input());
+    bindForm(this.form, () => { void this.submit(); });
     // Escape cancels the confirmation, not the whole sheet.
     this.form.addEventListener("keydown", event => {
-      if (event.key !== "Escape" || !this.edit || this.pending) return;
+      if (event.key !== "Escape" || isComposingKey(event) || !this.edit || this.pending) return;
       event.preventDefault(); event.stopPropagation();
       this.clearEditor(); this.focusRow();
     });
@@ -160,20 +163,11 @@ export class AccountsSheet {
     this.edit = undefined;
     const form = this.editor(); form.hidden = true;
     this.input().value = "";
+    fieldFeedback(this.input()).clear();
     form.querySelector("h3")!.textContent = "";
     form.querySelector(".accounts-explanation")!.textContent = "";
     form.querySelector(".accounts-field span")!.textContent = "";
     this.placeEditor();
-  }
-  /** The typed confirmation a removal or disable needs; rename needs any new alias. */
-  private confirmationMatches(): boolean {
-    const value = this.input().value;
-    if (!this.edit) return false;
-    if ("cleanup" in this.edit) return value === CLEANUP_WORD;
-    return this.edit.operation === "rename" ? Boolean(value.trim()) : value === this.edit.account.key;
-  }
-  private syncConfirm(): void {
-    this.form.querySelector<HTMLButtonElement>("[data-accounts-confirm]")!.disabled = this.pending || !this.confirmationMatches();
   }
   /** Keep the editor inside the card, or right under the cleanup banner, it acts on, across redraws. */
   private placeEditor(): void {
@@ -327,7 +321,8 @@ export class AccountsSheet {
     };
     const reasons = [...new Set([account.capabilities.remove, account.capabilities.rename].filter(Boolean))].join(" · ");
     const label = `More actions for ${escapeHtml(account.display_name)}`;
-    const actions = grok ? "" : `<div class="accounts-actions" role="group" aria-label="Actions for ${escapeHtml(account.display_name)}">${this.usageChecks.markup(machine.id, account.key)}<div class="accounts-more" data-testid="account-actions"><button type="button" class="accounts-more-toggle" ${menuButtonAttributes} aria-label="${label}" title="More actions">⋯</button><div class="accounts-menu-popup" hidden><div class="accounts-menu" aria-label="${label}">${this.usageChecks.markup(machine.id, account.key, "menu")}${operations.map(button).join("")}</div>${reasons ? `<p class="accounts-quiet" data-testid="accounts-readonly">${escapeHtml(reasons)}</p>` : ""}</div></div></div>`;
+    const menuTriggerId = `accounts-more:${encodeURIComponent(machine.id)}:${encodeURIComponent(account.key)}`;
+    const actions = grok ? "" : `<div class="accounts-actions" role="group" aria-label="Actions for ${escapeHtml(account.display_name)}">${this.usageChecks.markup(machine.id, account.key)}<div class="accounts-more" data-testid="account-actions"><button type="button" id="${menuTriggerId}" class="accounts-more-toggle" ${menuButtonAttributes} aria-label="${label}" title="More actions">⋯</button><div class="accounts-menu-popup" hidden><div class="accounts-menu" aria-labelledby="${menuTriggerId}">${this.usageChecks.markup(machine.id, account.key, "menu")}${operations.map(button).join("")}</div>${reasons ? `<p class="accounts-quiet" data-testid="accounts-readonly">${escapeHtml(reasons)}</p>` : ""}</div></div></div>`;
     const loggedIn = account.login_state === "logged_in";
     const cells = grok ? `<div class="accounts-cell accounts-span"><p class="accounts-quiet" data-testid="accounts-readonly">Grok uses one account and doesn't report usage.</p></div>`
       : !loggedIn && !checked ? `<div class="accounts-cell accounts-span"><p class="accounts-quiet">Not read · ${account.login_state === "stale_login" ? "stale login" : "logged out"}</p><div class="accounts-login"><code>${escapeHtml(accountLoginCommand(account.provider, account.name))}</code><button type="button" ${attrs} data-login aria-label="Copy login command for ${escapeHtml(account.display_name)}">Copy</button></div></div>`
@@ -351,7 +346,7 @@ export class AccountsSheet {
     form.querySelector(".accounts-field span")!.textContent = rename ? "New account alias" : `Type ${account.key} to ${CONFIRM_VERB[operation] ?? "confirm"} it`;
     const input = this.input();
     input.value = rename ? account.name : "";
-    this.placeEditor(); this.syncConfirm();
+    this.placeEditor(); fieldFeedback(input).clear();
     input.focus(); input.select();
   }
 
@@ -366,13 +361,18 @@ export class AccountsSheet {
     form.querySelector(".accounts-explanation")!.textContent = `Permanently remove ${cleanup.map(row => row.display_name).join(", ")}. The accounts they duplicate stay; shared base items stay intact.`;
     form.querySelector(".accounts-field span")!.textContent = `Type ${CLEANUP_WORD} to remove them`;
     this.input().value = "";
-    this.placeEditor(); this.syncConfirm();
+    this.placeEditor(); fieldFeedback(this.input()).clear();
     this.input().focus();
   }
 
   private async submit(): Promise<void> {
-    if (!this.edit || this.pending || !this.confirmationMatches()) return;
+    if (!this.edit || this.pending) return;
     const input = this.input();
+    const expected = "cleanup" in this.edit ? CLEANUP_WORD : this.edit.operation === "rename" ? undefined : this.edit.account.key;
+    if (expected === undefined ? !input.value.trim() : input.value !== expected) {
+      fieldFeedback(input).show(expected === undefined ? "Enter a new account alias." : `Type ${expected} exactly.`);
+      return;
+    }
     if ("cleanup" in this.edit) {
       await this.mutate(this.edit.machine, this.edit.cleanup.map(row => ({ operation: "remove" as const, account: row.key, confirmation: row.key })));
       return;

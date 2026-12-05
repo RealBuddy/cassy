@@ -98,9 +98,11 @@ for (const width of [390, 1280]) {
           await browserName.fill("   ");
           await dialog.getByRole("button", { name: "Pair", exact: true }).click();
           await expect(browserName).toBeFocused();
-          expect(await browserName.evaluate(el => (el as HTMLInputElement).validity.valid)).toBe(false);
+          await expect(browserName).toHaveAttribute("aria-invalid", "true");
+          await expect(browserName).toHaveAccessibleDescription(/\S/);
           expect(hub.exchanges).toHaveLength(0);
           await browserName.fill("  Work laptop  ");
+          await expect(browserName).toHaveAttribute("aria-invalid", "false");
           await dialog.getByRole("button", { name: "Pair", exact: true }).click();
           await expect(dialog).toBeHidden();
           expect([...hub.installations.values()][0]!.device_label).toBe("Work laptop");

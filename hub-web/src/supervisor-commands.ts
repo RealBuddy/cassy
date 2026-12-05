@@ -1,3 +1,4 @@
+import { isComposingKey } from "./form-submit";
 import { menuList, watchMenu } from "./menu";
 
 /** Fixed semantic controls; the hub and daemon independently enforce this list. */
@@ -83,7 +84,7 @@ export class SlashCommands {
     }, { signal: this.events.signal });
     window.addEventListener("resize", () => this.positionDropdown(), { signal: this.events.signal });
     input.addEventListener("keydown", event => {
-      if (event.isComposing) return;
+      if (isComposingKey(event)) return;
       if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && this.submit()) {
         event.preventDefault();
       }

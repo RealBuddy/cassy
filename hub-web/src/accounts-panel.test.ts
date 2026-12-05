@@ -55,10 +55,9 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
     const input = document.querySelector<HTMLInputElement>(".accounts-editor input")!;
     const confirm = document.querySelector<HTMLButtonElement>("[data-accounts-confirm]")!;
     if (operation === "remove") {
-      // cas-b2e9: the confirmation sits in the acting card, and Confirm waits for the exact text.
       expect(input.closest(".accounts-row")!.querySelector(`[data-account="${row.key}"]`)).not.toBeNull();
-      expect(input.required).toBe(false);
-      expect(confirm.disabled).toBe(true);
+      expect(input.required).toBe(true);
+      expect(confirm.disabled).toBe(false);
       input.value = "cancelled confirmation";
       click("[data-accounts-cancel]");
       expect(input.value).toBe("");
@@ -74,9 +73,10 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
       click('[data-operation="remove"]');
     }
     if (operation !== "rename") {
-      input.value = "other";
-      document.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      input.value = row.key.toUpperCase();
+      confirm.click();
       expect(host.change).not.toHaveBeenCalled();
+      expect(input.getAttribute("aria-invalid")).toBe("true");
     }
     input.value = operation === "rename" ? "renamed" : row.key;
     input.dispatchEvent(new Event("input", { bubbles: true }));

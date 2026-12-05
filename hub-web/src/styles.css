@@ -1295,7 +1295,7 @@ dialog::backdrop { background: var(--overlay-backdrop); }
    that belongs to real controls. */
 .pair-flow[tabindex="-1"]:focus-visible { outline: none; }
 
-dialog form,
+dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer),
 .pair-flow {
   display: grid;
   container-type: inline-size;
@@ -1585,7 +1585,7 @@ button.secondary {
 
 /* Every grid child in the dialog may shrink; a nowrap child otherwise sets
    the form's minimum width and scrolls the whole dialog sideways. */
-dialog form > *,
+dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
 .pair-flow > * { min-width: 0; }
 
 .pair-summary { color: var(--text-hi); font-family: var(--font-ui); }
@@ -2851,11 +2851,15 @@ button.chip:disabled { cursor: default; }
 .launch-account-tag { color: var(--text-mid); font-size: var(--fs-xs); font-weight: var(--weight-regular); }
 .launch-cli-default { flex-basis: 100%; padding-inline-start: calc(16px + var(--space-2)); }
 .launch-cli-default[hidden] { display: none; }
+.launch-workers { display: grid; gap: var(--space-1); }
+.launch-workers input:focus { scroll-margin-bottom: 3em; }
 .launch-workers input { width: 100%; max-width: 12rem; box-sizing: border-box; }
 .launch-optional { color: var(--text-mid); }
 .launch-workers input { min-height: var(--button-height); }
-.launch-invalid { color: var(--state-crit); font-size: var(--fs-meta); }
-.launch-invalid[hidden] { display: none; }
+.form-field-error { display: block; min-width: 0; color: var(--state-crit); font-size: var(--fs-meta); overflow-wrap: anywhere; }
+.form-field-error:empty { position: absolute; }
+.launch-workers .form-field-error, .conversation-composer .form-field-error { grid-column: 1 / -1; }
+.obj.t-a.secret .form-field-error { flex-basis: 100%; }
 /* Account (cas-9666): every account for the chosen CLI. Names are usually
    email addresses; they wrap anywhere rather than widen the sheet. */
 .launch-account[hidden] { display: none; }
@@ -2925,8 +2929,8 @@ button.chip:disabled { cursor: default; }
   .launch-view[data-launch-view="form"] {
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
     /* The filler row soaks up a tall account list, so the left column keeps one section gap. */
-    grid-template-areas: "plan plan" "project cli" "project account" "workers account" "route account" ". account" "invalid invalid" "actions actions";
-    grid-template-rows: auto auto auto auto auto 1fr auto auto;
+    grid-template-areas: "plan plan" "project cli" "project account" "workers account" "route account" ". account" "actions actions";
+    grid-template-rows: auto auto auto auto auto 1fr auto;
     column-gap: var(--space-6); row-gap: var(--space-4); align-items: start;
   }
   .launch-view[data-launch-view="form"] > .launch-plan { grid-area: plan; }
@@ -2936,7 +2940,6 @@ button.chip:disabled { cursor: default; }
   .launch-options > .launch-account { grid-area: account; }
   .launch-options > .launch-workers { grid-area: workers; }
   .launch-options > .launch-route { grid-area: route; }
-  .launch-view[data-launch-view="form"] > .launch-invalid { grid-area: invalid; }
   .launch-view[data-launch-view="form"] > .launch-actions { grid-area: actions; }
 }
 @media (min-width: 62rem) and (min-height: 30.01rem) {

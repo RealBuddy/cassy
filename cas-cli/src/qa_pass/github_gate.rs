@@ -647,7 +647,7 @@ fn production_candidate_refusal(cas_root: &Path, cwd: &Path, merge: &GithubMerge
         Err(error) => return Some(production_refusal(&error)),
     };
     if let Err(error) =
-        crate::qa_batch::production::admit_scoped(cas_root, &candidate, None, None, &scope)
+        crate::qa_batch::production::admit_scoped(cas_root, cwd, &candidate, None, None, &scope)
     {
         return Some(production_refusal(&error));
     }

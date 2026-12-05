@@ -80,6 +80,7 @@ import { runFleetOperation } from "./fleet-ops-request";
 import { detectSpeechInput, focusAfterDictation, SpeechDictationController, type SpeechInputCapability, type SpeechInputState } from "./speech-input";
 import { clearStoredSelection, forgetMachine, loadStoredSelection, pairedSessionToOpen, restorableSession, saveStoredSelection, selectionAfterPairing, selectSelection, type SelectionState, type SelectionStorage, type SessionSelection } from "./session-selection";
 import { planSupervisorSend, sendBlockTone, sendsOnEnter, supervisorMessage, supervisorTarget } from "./supervisor-message";
+import { bindForm, fieldFeedback } from "./form-submit";
 import { readablePanes } from "./worker-visibility";
 import { dormantCommandLabel, dormantRevealed, dormantRoute, saveDormantRevealed } from "./dormant-visibility";
 import { setMachineAccentFleet, storageAccentStore } from "./machine-accent";
@@ -1648,11 +1649,7 @@ async function pairMachine(form: HTMLFormElement): Promise<StoredMachine | false
   const invitation = pendingPairing?.kind === "invitation" ? pendingPairing : null;
   if (!invitation) throw new Error("Create a pairing request or open a one-time pairing link first.");
   const browserName = form.querySelector<HTMLInputElement>('input[name="device"]');
-  if (browserName) {
-    browserName.value = browserName.value.trim();
-    browserName.setCustomValidity(browserName.value ? "" : "Enter a name for this browser.");
-    if (!browserName.reportValidity()) return false;
-  }
+  if (browserName) browserName.value = browserName.value.trim();
   const values = new FormData(form);
   pairingDraft = updatePairingDraft(pairingDraft, values.entries(), !invitation.hubUrl);
   const operation = pairingOperations.begin();
@@ -3490,6 +3487,7 @@ function createSpeechController(capability: SpeechInputCapability): SpeechDictat
       const composer = document.querySelector<HTMLTextAreaElement>("#message-text");
       if (!composer) return;
       composer.value = value;
+      fieldFeedback(composer).clear();
       composer.setSelectionRange(messageDraftSelection, messageDraftSelection);
       speechWroteThisRun = true;
       draftDictated = true;
@@ -3530,6 +3528,9 @@ function bindSpeechComposer(): void {
   const keyboard = document.querySelector<HTMLButtonElement>("#message-keyboard");
   const mic = document.querySelector<HTMLButtonElement>("#message-mic");
   if (!composer || !keyboard || !mic) return;
+  const form = composer.form!;
+  fieldFeedback(composer, form.querySelector(".composer-actions")!);
+  bindForm(form, () => { void submitSupervisorMessage(); });
   const uploadThread = composer.dataset.threadKey;
   if (uploadThread) {
     const root = composer.closest<HTMLElement>(".message")!;
@@ -3570,7 +3571,7 @@ function bindSpeechComposer(): void {
   composer.onkeydown = (event) => {
     if (event.defaultPrevented || !sendsOnEnter(event)) return;
     event.preventDefault();
-    void submitSupervisorMessage();
+    form.requestSubmit();
   };
   keyboard.onclick = () => composer.focus();
   // The keyboard is about to cover the bottom of the thread: pin the tail so
@@ -4385,7 +4386,7 @@ function supervisorPhrase(machineId: string, session: string): string {
   return project ? `the ${project} supervisor` : "the supervisor";
 }
 
-async function deliverSupervisorMessage(machine: StoredMachine, session: string, supervisor: string, text: string, destination: { birth?: string; attach?: AttachSnapshot }, release: () => void, replyTo?: number, retryOf?: string, editOf?: string): Promise<boolean> {
+async function deliverSupervisorMessage(machine: StoredMachine, session: string, supervisor: string, text: string, destination: { birth?: string; attach?: AttachSnapshot }, release: () => void, replyTo?: number, retryOf?: string, editOf?: string, reportTextError?: (message: string) => void): Promise<boolean> {
   await restoredMachines.get(machine.id);
   if (!sessionIsUp(machine.id, session) && !machineWillReconnect(machine.id)) {
     showComposerStatus(connectionStates.get(machine.id)?.authFailure ? `${pairingRefusal(machine.label)} Your message is kept; re-pair, then send it.` : outageRefusal(machine.label), "error", true);
@@ -4424,8 +4425,10 @@ async function deliverSupervisorMessage(machine: StoredMachine, session: string,
     return false;
   }
   if (result !== "kept") {
-    showComposerStatus(retryOf ? "This message's delivery state could not be confirmed for a retry. Wait for its receipt before retrying."
-      : journalRefusal(result, machine), "error");
+    const message = retryOf ? "This message's delivery state could not be confirmed for a retry. Wait for its receipt before retrying."
+      : journalRefusal(result, machine);
+    if (result === "too-long" && reportTextError) reportTextError(message);
+    else showComposerStatus(message, "error");
     return false;
   }
   if (conversationPersistenceBlocked.has(machine.id)) return false;
@@ -4502,6 +4505,13 @@ async function submitSupervisorMessage(quick?: { text: string; replyTo?: number;
   }
   let text = quick?.text ?? composer.value.trim();
   const originalText = composer.value;
+  const reportTextError = quick ? undefined : (message: string) => {
+    if (!composer.isConnected || composer.value !== originalText) return;
+    clearComposerStatus();
+    messageDelivery = undefined;
+    document.querySelector<HTMLElement>("#message-delivery")?.setAttribute("hidden", "");
+    fieldFeedback(composer).show(message);
+  };
   const uploads = !quick && selectedThread ? composerUploads?.draftFor(selectedThread) : undefined;
   const hasAttachments = !!uploads?.hasFiles();
   const replyTo = quick ? quick.replyTo : (selectedThread ? conversationHistory(selectedThread).pinnedAsk()?.notification_id : undefined);
@@ -4511,10 +4521,14 @@ async function submitSupervisorMessage(quick?: { text: string; replyTo?: number;
   if (!text && hasAttachments) text = "Attached files";
   const plan = planSupervisorSend(supervisorSendContext(text));
   if (plan.kind === "blocked") {
-    showComposerStatus(plan.reason, sendBlockTone(plan.block));
-    composer.focus();
+    if (plan.block === "empty" && reportTextError) reportTextError(plan.reason);
+    else {
+      showComposerStatus(plan.reason, sendBlockTone(plan.block));
+      composer.focus();
+    }
     return;
   }
+  fieldFeedback(composer).clear();
   const machine = selectedMachineId ? machines.get(selectedMachineId) : undefined;
   const session = selectedSession;
   const supervisor = machine && session ? supervisorTarget(sessions.get(machine.id)?.find((item) => item.name === session)) : undefined;
@@ -4555,7 +4569,7 @@ async function submitSupervisorMessage(quick?: { text: string; replyTo?: number;
       }
     });
   }
-  const sent = await deliverSupervisorMessage(machine, session, supervisor, text, destination, release, replyTo, quick?.retryOf, editOf);
+  const sent = await deliverSupervisorMessage(machine, session, supervisor, text, destination, release, replyTo, quick?.retryOf, editOf, reportTextError);
   if (sent && uploads && hasAttachments) {
     uploads.clear();
     if (messageStatus?.session === submissionKey && !messageStatus?.held) clearComposerStatus();
@@ -5716,11 +5730,7 @@ function fleetOpsContext(status: Record<string, unknown>): FleetOpsViewContext |
       // cas-4cf2: the phone sheet covers the header that names the conversation.
       where: phoneLayout() ? conversationWhere() || undefined : undefined,
       on: {
-        // Typing keeps the field and its caret; only stage changes redraw.
-        changed: () => {},
-        // cas-5020: a refusal focuses the control that fixes it and is announced.
-        review: () => { writeGrant.review(); if (writeGrant.result) fleetAnnounce(writeGrant.result.text, { repeat: true }); rerender(writeGrant.stage === "confirm-grant" ? "header:grant-go" : focusAfterResult(writeGrant)); },
-        revoke: () => { writeGrant.askRevoke(); if (writeGrant.result) fleetAnnounce(writeGrant.result.text, { repeat: true }); rerender(writeGrant.stage === "confirm-revoke" ? "header:grant-go" : focusAfterResult(writeGrant)); },
+        reviewed: () => rerender("header:grant-go"),
         cancel: () => { const opener = writeGrant.stage === "confirm-revoke" ? "header:grant-revoke" : "header:grant-review"; writeGrant.cancel(); rerender(opener); },
         confirm: () => { void runWriteGrant(); },
       },
@@ -6472,10 +6482,8 @@ function bindEvents(): void {
   }
   const pairForm = document.querySelector<HTMLFormElement>("#pair-form");
   const pairCancel = document.querySelector<HTMLButtonElement>("#pair-cancel");
-  const pairDevice = pairForm?.querySelector<HTMLInputElement>('input[name="device"]');
-  if (pairDevice) pairDevice.addEventListener("input", () => pairDevice.setCustomValidity(""));
   const pairClose = document.querySelector<HTMLButtonElement>("#pair-close");
-  const pairCreate = document.querySelector<HTMLButtonElement>("#pair-create");
+  const pairEmail = document.querySelector<HTMLInputElement>("#pair-email");
   const pairDialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
   if (pairDialog) bindPairBarRule(pairDialog);
   if (pairDialog) bindPairingDialogCancel(
@@ -6542,22 +6550,45 @@ function bindEvents(): void {
   };
   const pairCleanupRetry = document.querySelector<HTMLButtonElement>("#pair-cleanup-retry");
   if (pairCleanupRetry) pairCleanupRetry.onclick = () => { void retryPairingCleanup(); };
-  if (pairCreate) pairCreate.onclick = () => {
-    pairCreate.disabled = true;
-    const email = document.querySelector<HTMLInputElement>("#pair-email")?.value.trim() ?? "";
-    void startRelayPairing(email).then((created) => {
-      if (!created) return;
-      const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
-      if (dialog && !dialog.open) dialog.showModal();
-    }).catch((error) => {
-      pairingStatus = error instanceof PairingRelayError ? error.message : "The pairing service is unavailable.";
-      render();
-      const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
-      if (dialog && !dialog.open) dialog.showModal();
+  if (pairEmail?.form) {
+    const feedback = fieldFeedback(pairEmail);
+    const pairCreate = pairEmail.form.querySelector<HTMLButtonElement>("#pair-create");
+    bindForm(pairEmail.form, () => {
+      if (!pairCreate || pairCreate.disabled) return;
+      if (pairEmail.validity.typeMismatch) {
+        feedback.show("Enter an email address, or leave it blank.");
+        return;
+      }
+      pairCreate.disabled = true;
+      void startRelayPairing(pairEmail.value.trim()).then((created) => {
+        if (!created) return;
+        const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
+        if (dialog && !dialog.open) dialog.showModal();
+      }).catch((error) => {
+        pairingStatus = error instanceof PairingRelayError ? error.message : "The pairing service is unavailable.";
+        render();
+        const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
+        if (dialog && !dialog.open) dialog.showModal();
+      });
     });
+  }
+  const pairFields = [...pairForm?.querySelectorAll<HTMLInputElement>("input[required]") ?? []];
+  const pairFieldIssue = (field: HTMLInputElement): string | undefined => {
+    if (field.validity.typeMismatch) return "Enter the machine’s full hub address.";
+    if (field.value.trim()) return undefined;
+    if (field.name === "url") return "Enter the machine’s hub address.";
+    if (field.name === "label") return "Enter the machine’s name.";
+    return field.name === "device" ? "Enter a name for this browser." : "Enter your name.";
   };
-  if (pairForm) pairForm.onsubmit = (event) => {
-    event.preventDefault();
+  for (const field of pairFields) fieldFeedback(field);
+  if (pairForm) bindForm(pairForm, () => {
+    if (pairingExchangeInFlight) return;
+    for (const field of pairFields) {
+      const issue = pairFieldIssue(field);
+      if (!issue) continue;
+      fieldFeedback(field).show(issue);
+      return;
+    }
     void pairMachine(pairForm).then((installed) => {
       if (!installed) return;
       // Saved and connected are announced at the installation seam inside
@@ -6588,9 +6619,8 @@ function bindEvents(): void {
       if (error instanceof PairingExchangeError) return;
       toast(error instanceof Error ? error.message : "Pairing failed");
     });
-  };
+  });
   bindSpeechComposer();
-  if (document.querySelector<HTMLButtonElement>("#message-send")) document.querySelector<HTMLButtonElement>("#message-send")!.onclick = () => { void submitSupervisorMessage(); };
 }
 
 // A rebuild deferred while the operator was mid-sentence runs once the field is
