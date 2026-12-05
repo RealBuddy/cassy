@@ -627,7 +627,7 @@ async fn relayed_hard_rule_approval_accepts_a_verified_reply_to_an_ask() {
         .unwrap()
         .id();
     let words = "Review prompt changes in pull requests.";
-    let attribution = crate::ui::factory::protocol::MessageAttribution {
+    let attribution = crate::ui::factory::MessageAttribution {
         device_id: Some("device-fixture".into()),
         credential_id: Some("credential-fixture".into()),
         device_label: Some("Phone".into()),
