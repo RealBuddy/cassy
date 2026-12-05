@@ -18,6 +18,9 @@ async function everyFieldAboveTheFold(dialog: Locator): Promise<void> {
 
 test("HUB-J1 first open and pair a machine with a code", async ({ page, journey }) => {
   const hub = await journey.hub({ machines: [ATLAS], relay: { machine: "atlas", claimAfter: 2, authorizeAfter: 4 } });
+  // The machine claims the code only after the operator has copied the command
+  // to run on it; a claim racing the copy rebuilds the dialog under the click.
+  const runOnMachine = hub.holdRelay();
   const dialog = pairDialog(page);
   const phone = await phoneLayout(page);
 
@@ -83,6 +86,7 @@ test("HUB-J1 first open and pair a machine with a code", async ({ page, journey 
   });
 
   await journey.stage("Approve on the machine", async () => {
+    runOnMachine();
     await expect(dialog.getByRole("heading", { name: "Machine authorized" })).toBeVisible({ timeout: 15_000 });
     await expect(dialog.getByText("Atlas · Linux").first()).toBeVisible();
     await expect(dialog.getByTestId("pair-machine")).toBeVisible();
