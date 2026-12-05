@@ -82,7 +82,7 @@ struct Pair {
     minutes: Option<f64>,
     source: String,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub(super) struct ParkLatency {
     pub(super) first_parks: usize,
     pub(super) merged: usize,

@@ -105,6 +105,26 @@ fn scorecard_explicit_window_uses_recorded_rows_through_the_cli() {
 }
 
 #[test]
+fn scorecard_check_refuses_with_its_own_status_while_a_sensor_is_broken() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join(".cas");
+    std::fs::create_dir(&root).unwrap();
+    let event = cas_store::NewQualityEvent::new("issue-1", cas_store::QualityPayload::Friction {
+        source: cas_store::FrictionSource::Issue, reference: "org/repo/issues/1".into(), severity: None, project: None,
+    });
+    cas_store::record_quality_event(&root, &event).unwrap();
+    // No release bounds this store, so park history cannot be read: the report
+    // still prints, and only the check turns that into a refusal.
+    let scorecard = |check: &[&str]| {
+        let mut cmd = cas_cmd(temp.path());
+        cmd.current_dir(temp.path()).args(["scorecard", "--offline"]).args(check);
+        cmd.assert()
+    };
+    scorecard(&[]).success();
+    scorecard(&["--check"]).code(76).stderr(predicate::str::contains("park_to_train_merge"));
+}
+
+#[test]
 fn test_version() {
     let temp = TempDir::new().unwrap();
     cas_cmd(temp.path())

@@ -1555,7 +1555,7 @@ mod tests {
         release.occurred_at = at + Duration::minutes(50);
         assert!(crate::quality_ledger::emit(&root, &release));
         let mut db = Connection::open(root.join("cas.db")).unwrap();
-        let report = super::super::window::build(&root, window.0, window.1, 10).unwrap();
+        let report = super::super::window::build(&root, window.0, window.1).unwrap();
         let report = serde_json::to_value(report).unwrap();
         let s = &report["efficiency"]["time_sinks"];
         assert!(
