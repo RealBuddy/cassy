@@ -4892,6 +4892,8 @@ impl std::fmt::Display for PostSwapRefreshFailure {
 impl std::error::Error for PostSwapRefreshFailure {}
 
 fn execute_post_swap(args: &UpdateArgs, cli: &Cli, current_version: &str) -> anyhow::Result<()> {
+    // cas-bacf: Commander shows "Updating" until the reloaded MCPs register.
+    let _updating = (!args.dry_run).then(|| crate::factory_binary_skew::UpdateInFlight::begin(current_version));
     let first_launch_ms = post_swap_first_launch_ms()?;
     // Keep the old version available to the internal protocol and future
     // diagnostics without rendering it into the normal update receipt.
