@@ -5581,7 +5581,6 @@ mod tests {
             prompt.text
         );
 
-        // cas-3798: a task staffing refuses reads exactly like a gated one.
         let mut refused = make_data(1);
         refused.start_gated_task_ids.insert("task-0".to_string());
         let at = chrono::Utc::now();

@@ -3342,7 +3342,6 @@ impl CasService {
 
         // Refuse locally knowable provision failures before provider probes,
         // brief/delivery-mode writes or the success-shaped enqueue receipt.
-        // cas-3798: a task pinned to a dead epic lane moves to trunk here.
         let mut retarget_notice = None;
         if isolate
             && let Ok(repo) = crate::worktree::GitOperations::detect_repo_root(&self.inner.cas_root)

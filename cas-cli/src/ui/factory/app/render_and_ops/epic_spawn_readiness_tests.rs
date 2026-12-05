@@ -703,7 +703,6 @@ fn dead_epic_target_moves_to_trunk_or_is_listed_apart_cas_3798() {
         let target = |id: &str| tasks.get(id).unwrap().deliverables.work_target.unwrap().target_branch;
         let preflight = |fixture: &Fixture, id: &str| preflight_spawn_base(&fixture.root, &fixture.repo, Some(id), None);
 
-        // The incident: an open epic's lane that main absorbed and outran.
         let absorbed = pin("cas-absorbed");
         fixture.advance_parent();
         commit(&fixture.repo, "second-parent-change");
@@ -717,7 +716,6 @@ fn dead_epic_target_moves_to_trunk_or_is_listed_apart_cas_3798() {
         let prepared = fixture.app.prepare_worker_spawn(Some("round2-worker"), true, Some(&absorbed)).unwrap();
         assert_eq!(prepared.worktree_info.unwrap().parent_branch, "main");
 
-        // A retired epic's lane that holds work main lacks needs a target.
         let stranded = pin("cas-stranded");
         git(&fixture.repo, &["checkout", "-q", "epic/round2"]);
         commit(&fixture.repo, "unlanded-epic-work");
@@ -739,7 +737,6 @@ fn dead_epic_target_moves_to_trunk_or_is_listed_apart_cas_3798() {
         assert!(data.start_gated_task_ids.contains(&stranded));
         assert!(!data.start_gated_task_ids.contains(&absorbed));
 
-        // A deleted lane moves to trunk: there is nothing left to cut from.
         git(&fixture.repo, &["branch", "-D", "epic/round2"]);
         assert!(preflight(fixture, &stranded).unwrap().is_some());
         assert_eq!(target(&stranded), "main");
