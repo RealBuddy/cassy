@@ -1989,7 +1989,7 @@ mod launch_profile_tests {
                 logged_in: true,
                 is_default: false,
                 recommendation: None,
-                usage: None, windows: Vec::new(), usage_observed_at: None, usage_source: None,
+                usage: None, windows: Vec::new(), usage_observed_at: None, usage_source: None, usage_last_read_at: None,
                 exclusion: None,
             },
             super::super::launch_env::LaunchProfile {
@@ -1997,7 +1997,7 @@ mod launch_profile_tests {
                 logged_in: false,
                 is_default: true,
                 recommendation: None,
-                usage: None, windows: Vec::new(), usage_observed_at: None, usage_source: None,
+                usage: None, windows: Vec::new(), usage_observed_at: None, usage_source: None, usage_last_read_at: None,
                 exclusion: None,
             },
         ];
@@ -2031,7 +2031,7 @@ mod launch_profile_tests {
             logged_in: true,
             is_default: true,
             recommendation: None,
-            usage: None, windows: Vec::new(), usage_observed_at: None, usage_source: None,
+            usage: None, windows: Vec::new(), usage_observed_at: None, usage_source: None, usage_last_read_at: None,
             exclusion: None,
         }])));
         let body = serde_json::json!({"claude": available, "codex": missing});

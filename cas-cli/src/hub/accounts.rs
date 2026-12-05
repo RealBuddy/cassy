@@ -1,6 +1,6 @@
 //! Machine-local account catalog and allowlisted lifecycle. Browser keys are
 //! provider-qualified aliases; credentials and absolute profile paths never leave here.
-use crate::account_registry::{Account, LoginState, UsageWindow};
+use crate::account_registry::{Account, LoginState, UsageSource, UsageWindow};
 use crate::accounts::Provider;
 use anyhow::{Result, bail, ensure};
 use chrono::{DateTime, Utc};
@@ -20,6 +20,9 @@ pub(super) struct QuotaSource {
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// When an unreachable hub last answered this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_read_at: Option<DateTime<Utc>>,
 }
 #[derive(Serialize)]
 pub(super) struct Row {
@@ -40,7 +43,7 @@ pub(super) struct Row {
     exclusion: Option<String>,
     windows: Vec<UsageWindow>,
     usage_observed_at: Option<DateTime<Utc>>,
-    /// `hub`, `local` or `hub_unreachable`; absent when no hub is configured.
+    /// `hub`, `not_on_hub` or `hub_unreachable`; absent when no hub is configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     usage_source: Option<&'static str>,
     /// None means supported; a string explains the refusal.
@@ -49,12 +52,10 @@ pub(super) struct Row {
 const OPERATIONS: [&str; 5] = ["remove", "disable", "enable", "rename", "set_default"];
 
 pub(super) fn catalog(home: &Path) -> Result<Catalog> {
-    catalog_with(home, &super::server::gateway_accounts::shared_quota())
+    catalog_from(home, crate::account_registry::collect(home)?)
 }
 
-pub(super) fn catalog_with(home: &Path, quota: &super::server::gateway_accounts::SharedQuota) -> Result<Catalog> {
-    let mut accounts = crate::account_registry::collect(home)?;
-    let sources = quota.apply(&mut accounts);
+pub(super) fn catalog_from(home: &Path, accounts: Vec<Account>) -> Result<Catalog> {
     let config = crate::config::Config::load(&home.join(".cas"))?;
     let defaults = config.hub.as_ref().and_then(|h| h.launch_profiles.as_ref());
     let policy = crate::account_selection::load_policy(None);
@@ -85,7 +86,6 @@ pub(super) fn catalog_with(home: &Path, quota: &super::server::gateway_accounts:
                 .filter(|r| r.account.name == account.name)
                 .map(|r| r.reason.clone());
             let mut row = project(account, &accounts, default, recommendation, home);
-            row.usage_source = sources.get(&account.folder).copied();
             row.exclusion = selection.excluded.iter().find(|(excluded, _)| excluded.name == account.name).map(|(_, reason)| reason.clone());
             rows.push(row);
         }
@@ -115,8 +115,13 @@ pub(super) fn catalog_with(home: &Path, quota: &super::server::gateway_accounts:
             })
             .collect(),
     });
-    let (state, reason) = quota.state();
-    Ok(Catalog { accounts: rows, quota_source: QuotaSource { state, reason: reason.map(str::to_string) } })
+    // The reader gives every account the same source; say it once for the machine.
+    let quota_source = match accounts.iter().map(|account| &account.usage_source).find(|source| **source != UsageSource::Local) {
+        None => QuotaSource { state: "off", reason: None, last_read_at: None },
+        Some(UsageSource::HubUnreachable { reason, last_read }) => QuotaSource { state: "unreachable", reason: Some(reason.clone()), last_read_at: *last_read },
+        Some(_) => QuotaSource { state: "hub", reason: None, last_read_at: None },
+    };
+    Ok(Catalog { accounts: rows, quota_source })
 }
 
 fn project(
@@ -162,7 +167,7 @@ fn project(
         exclusion: None,
         windows: account.windows.clone(),
         usage_observed_at: account.usage_observed_at,
-        usage_source: None,
+        usage_source: account.usage_source.wire(),
         capabilities,
     }
 }

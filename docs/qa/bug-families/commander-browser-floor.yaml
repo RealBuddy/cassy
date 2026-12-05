@@ -1,0 +1,5 @@
+title: Commander menus, focus indicators and scrims require native browser features
+statement: The supported browser floor includes native popovers, the :has() selector and backdrop custom property inheritance.
+tasks: [cas-7cbc]
+fixed_by: [cas-7cbc]
+journeys: [HUB-J13, HUB-J21]

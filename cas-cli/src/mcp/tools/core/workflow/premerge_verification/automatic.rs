@@ -1195,12 +1195,28 @@ pub(super) async fn approved(
             let detail = format!("Approved; automatic merge held: {other:?}");
             let reason = other.as_ref().err().and_then(|error| error.data.as_ref())
                 .and_then(|data| data["reason"].as_str());
-            let sent = match reason {
-                Some(reason @ (cas_types::CI_PENDING_RETRY_ARMED | super::super::gate_hold::GATE_HOLD_QUEUED | "candidate_preparation_pending" | "automatic_verifier_scheduled")) =>
-                    notice(core, dispatch, &detail, &format!("{}:approved", dispatch.id), "approved", Some(reason)),
-                _ => attention(core, dispatch, &detail),
+            if let Some(reason @ (cas_types::CI_PENDING_RETRY_ARMED | super::super::gate_hold::GATE_HOLD_QUEUED | "candidate_preparation_pending" | "automatic_verifier_scheduled")) = reason {
+                notice(core, dispatch, &detail, &format!("{}:approved", dispatch.id), "approved", Some(reason)).map_err(fail)?;
+                return Ok(detail);
+            }
+            // GH #2837: any other outcome refused the merge. A Debug dump in an
+            // "Approved" verification notice read as success for 45 minutes;
+            // report it as the manual merge does, refusal first.
+            let refusal = match &other {
+                Err(error) => error.message.to_string(),
+                Ok(result) => result.content.iter().filter_map(|block| block.as_text())
+                    .map(|text| text.text.as_str()).collect::<Vec<_>>().join("\n"),
             };
-            sent.map_err(fail)?;
+            let status = core.open_task_store().ok().and_then(|tasks| tasks.get(&dispatch.task_id).ok())
+                .map_or_else(|| "unknown".to_string(), |task| task.status.to_string());
+            let detail = format!("Merge refused for {branch} after dispatch {} approved it; task status now `{status}`. \
+                Refusal: {refusal}. The approval stands: resolve the refusal, then retry {}factory action=worktree_merge id={branch} task_id={}.",
+                dispatch.id, crate::mcp::tools::core::guidance::supervisor_prefix(), dispatch.task_id,
+                branch = candidate.source_branch);
+            crate::supervisor_notices::publish_merge_outcome(&core.cas_root, Some(&dispatch.owner_agent_id), &detail,
+                &format!("automatic-approval:{}:{refusal}", dispatch.id),
+                serde_json::json!({"task_id":dispatch.task_id, "dispatch_id":dispatch.id, "task_status":status, "refusal":refusal}))
+                .map_err(fail)?;
             return Ok(detail);
         }
     };
@@ -1212,14 +1228,10 @@ pub(super) async fn approved(
         let status = current.as_ref().map_or_else(|| "unknown".to_string(), |task| task.status.to_string());
         let occurrence = current.as_ref().and_then(crate::supervisor_notices::merge_outcome_occurrence)
             .unwrap_or_else(|| format!("automatic-approval:{}", dispatch.id));
-        let woke = (|| -> Result<(), String> {
-            let rows = core.open_agent_store().map_err(|e| e.to_string())?.list(None).map_err(|e| e.to_string())?;
-            let recipient = crate::supervisor_notices::resolve(&rows, Some(&dispatch.owner_agent_id), None);
-            crate::supervisor_notices::enqueue_once(&core.cas_root, &recipient, "merge_outcome",
-                &format!("Task {} dispatch {}: approved; the merge landed automatically and the task status is now `{status}`.",
-                    dispatch.task_id, dispatch.id),
-                &occurrence, None).map_err(|e| e.to_string())
-        })();
+        let woke = crate::supervisor_notices::publish_merge_outcome(&core.cas_root, Some(&dispatch.owner_agent_id),
+            &format!("Task {} dispatch {}: approved; the merge landed automatically and the task status is now `{status}`.",
+                dispatch.task_id, dispatch.id),
+            &occurrence, serde_json::json!({"task_id":dispatch.task_id, "dispatch_id":dispatch.id, "task_status":status}));
         if let Err(error) = woke {
             tracing::warn!(task = %dispatch.task_id, %error, "automatic merge landed; supervisor wake not recorded");
         }

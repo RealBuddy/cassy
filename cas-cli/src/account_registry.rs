@@ -59,6 +59,41 @@ pub struct UsageWindow {
     pub resets_at: Option<DateTime<Utc>>,
 }
 
+/// Where an account's capacity came from. With the home gateway's dashboard
+/// configured, every reader gets the gateway's number or none (cas-571f).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UsageSource {
+    /// Gateway off: this machine's own statusline or session read.
+    #[default]
+    Local,
+    /// The gateway's quota for this login.
+    Hub,
+    /// The gateway holds no quota for this login: no number.
+    NotOnHub,
+    /// The gateway didn't answer: no number, only when it last did.
+    HubUnreachable { reason: String, last_read: Option<DateTime<Utc>> },
+}
+
+impl UsageSource {
+    /// Commander's name for the source; `None` when the gateway is off.
+    pub fn wire(&self) -> Option<&'static str> {
+        match self {
+            UsageSource::Local => None,
+            UsageSource::Hub => Some("hub"),
+            UsageSource::NotOnHub => Some("not_on_hub"),
+            UsageSource::HubUnreachable { .. } => Some("hub_unreachable"),
+        }
+    }
+
+    pub fn last_read(&self) -> Option<DateTime<Utc>> {
+        match self {
+            UsageSource::HubUnreachable { last_read, .. } => *last_read,
+            _ => None,
+        }
+    }
+}
+
 /// Non-secret identity within an Account's provider namespace. Provider IDs
 /// take precedence; `email` is populated only for the fallback identity.
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize)]
@@ -98,6 +133,7 @@ pub struct Account {
     pub windows: Vec<UsageWindow>,
     /// When native capacity was observed; absent means no accepted observation.
     pub usage_observed_at: Option<DateTime<Utc>>,
+    pub usage_source: UsageSource,
     /// Independent findings; selection policies decide which to exclude.
     pub flags: AccountFlags,
 }
@@ -196,6 +232,7 @@ pub(crate) fn account(provider: Provider, home: &Path, folder: PathBuf) -> Accou
         plan,
         windows: Vec::new(),
         usage_observed_at: None,
+        usage_source: UsageSource::Local,
         login_observed_at: None,
         login_state: if never {
             LoginState::NeverLoggedIn
@@ -298,7 +335,7 @@ pub fn collect(home: &Path) -> std::io::Result<Vec<Account>> {
             LoginState::Unknown
         })?);
     }
-    refresh(&mut accounts);
+    refresh(home, &mut accounts);
     Ok(accounts)
 }
 
@@ -309,23 +346,50 @@ pub fn collect_for(
     include_main: bool,
 ) -> std::io::Result<Vec<Account>> {
     let mut accounts = discover_with(provider, home, include_main, |_, _| LoginState::Unknown)?;
-    refresh(&mut accounts);
+    refresh(home, &mut accounts);
     Ok(accounts)
 }
 
-fn refresh(accounts: &mut [Account]) {
+/// The one usage reader for accounts built outside `collect`: the gateway's
+/// numbers (or none) when it's on; untouched when it's off.
+pub(crate) fn apply_usage_source(home: &Path, accounts: &mut [Account]) {
+    crate::hub::shared_quota(home).apply(accounts);
+}
+
+/// One account through the same reader; `None` when the gateway is off and
+/// the caller reads this machine's own sources.
+pub(crate) fn gateway_reading(home: &Path, provider: Provider, folder: &Path) -> Option<Account> {
+    let mut accounts = [account(provider, home, folder.to_path_buf())];
+    apply_usage_source(home, &mut accounts);
+    let [account] = accounts;
+    (account.usage_source != UsageSource::Local).then_some(account)
+}
+
+fn refresh(home: &Path, accounts: &mut [Account]) {
+    let gateway = crate::hub::quota_on(home);
+    std::thread::scope(|scope| {
+        let quota = gateway.then(|| scope.spawn(|| crate::hub::shared_quota(home)));
+        probe(accounts, !gateway);
+        if let Some(Ok(quota)) = quota.map(|quota| quota.join()) {
+            quota.apply(accounts);
+        }
+    });
+}
+
+fn probe(accounts: &mut [Account], read_usage: bool) {
     let (sender, receiver) = std::sync::mpsc::channel();
     let until = Instant::now() + USAGE_DEADLINE;
     for (i, a) in accounts.iter().enumerate() {
         let sender = sender.clone();
         let a = a.clone();
-        let usage_sender = sender.clone();
-        let usage_account = a.clone();
-        std::thread::spawn(move || {
-            let usage =
-                crate::cli::limits::account_usage(usage_account.provider, &usage_account.folder);
-            let _ = usage_sender.send((i, None, Some(usage)));
-        });
+        if read_usage {
+            let usage_sender = sender.clone();
+            let usage_account = a.clone();
+            std::thread::spawn(move || {
+                let usage = crate::cli::limits::account_usage(usage_account.provider, &usage_account.folder);
+                let _ = usage_sender.send((i, None, Some(usage)));
+            });
+        }
         std::thread::spawn(move || {
             let observation = login::observe(a.provider, &a.folder, || match a.provider {
                 Provider::Claude => crate::cli::claude::probe_login_state(&a.name, &a.folder),
