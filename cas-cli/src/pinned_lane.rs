@@ -1,11 +1,3 @@
-//! cas-3798: tasks pinned to an epic lane that has died.
-//!
-//! A task whose own target is an epic lane can outlive that lane: the epic is
-//! retired, the branch is deleted, or trunk absorbed the lane and moved on.
-//! When trunk already holds all of the lane's work, staffing moves the task to
-//! trunk with one decision note. Otherwise staffing refuses, so ready lists
-//! show the task as needing a target and the factory's idle counts skip it.
-
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -15,21 +7,13 @@ use cas_types::{Task, TaskType};
 
 use crate::ui::factory::daemon::runtime::ci_watch::normalize_external_target_branch;
 
-/// What staffing makes of a task's own target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PinnedTarget {
-    /// Not an epic lane, or a lane staffing can cut from.
     Live,
-    /// Staffing moves the task to trunk: the lane is gone, or it is retired
-    /// or stale and trunk holds all of its work. `reason` describes the lane.
     Retarget { lane: String, reason: String },
-    /// Staffing refuses until someone picks a target: the lane is retired or
-    /// stale and holds work trunk lacks.
     Refuse { lane: String, reason: String },
 }
 
-/// The task's own target when it names an epic lane, and whether that lane's
-/// epic is retired. `owners` memoizes the store lookup per lane.
 fn pinned_lane(
     store: &dyn TaskStore,
     task: &Task,
@@ -43,8 +27,6 @@ fn pinned_lane(
     (lane.starts_with("epic/") || retired.is_some()).then_some((lane, retired == Some(true)))
 }
 
-/// Tips of each branch's `origin/` and local refs, origin first, read with
-/// one git call. A branch with neither ref has no entry.
 fn tips(repo: &Path, branches: &[&str]) -> HashMap<String, Vec<String>> {
     let refs = |branch: &str| [format!("refs/remotes/origin/{branch}"), format!("refs/heads/{branch}")];
     let Ok(output) = std::process::Command::new("git")
@@ -70,9 +52,6 @@ fn tips(repo: &Path, branches: &[&str]) -> HashMap<String, Vec<String>> {
         .collect()
 }
 
-/// Commits `tip` has that `trunk_tip` lacks, and commits it lacks that
-/// `trunk_tip` has. Two commits' divergence never changes, so answers are
-/// kept for the life of the process.
 fn divergence(repo: &Path, tip: &str, trunk_tip: &str) -> Option<(usize, usize)> {
     type Answers = HashMap<(PathBuf, String, String), (usize, usize)>;
     static ANSWERS: OnceLock<Mutex<Answers>> = OnceLock::new();
@@ -98,8 +77,6 @@ fn divergence(repo: &Path, tip: &str, trunk_tip: &str) -> Option<(usize, usize)>
     Some(answer)
 }
 
-/// The verdict on `lane` given the refs in `tips`. Staleness only counts when
-/// the spawn would cut from the lane (`base_is_lane`).
 fn verdict(
     repo: &Path,
     lane: String,
@@ -136,8 +113,6 @@ fn verdict(
     }
 }
 
-/// Staffing's verdict on `task`'s own target in `repo`. `base` is the branch
-/// the spawn would cut from.
 pub(crate) fn classify(
     store: &dyn TaskStore,
     repo: &Path,
@@ -156,10 +131,6 @@ pub(crate) fn classify(
     }
 }
 
-/// Moves `current` off its dead `lane` onto `trunk` and records one decision
-/// note, which it returns. An epic, or a task that already started on its
-/// lane, keeps its target and returns `Ok(None)`: moving a recorded start is
-/// the supervisor's migration (G-151).
 pub(crate) fn retarget(
     store: &dyn TaskStore,
     current: &Task,
@@ -198,9 +169,6 @@ pub(crate) fn retarget(
     Ok(Some(note))
 }
 
-/// The tasks in `tasks` that staffing refuses, by id, each with why (for
-/// example "epic/x is retired"). Only lanes in the project's own repository
-/// are judged; anything unreadable counts as staffable.
 pub(crate) fn unstaffable<'a>(
     cas_root: &Path,
     store: &dyn TaskStore,
@@ -246,8 +214,6 @@ pub(crate) fn unstaffable<'a>(
         .collect()
 }
 
-/// Adds every ready task in `data` that staffing refuses to its start gates,
-/// so nothing that counts or recommends ready work names it.
 pub(crate) fn gate_unstaffable(cas_root: &Path, data: &mut cas_factory::DirectorData) {
     let Ok(store) = crate::store::open_task_store_cached(cas_root) else { return };
     let mut lanes: HashMap<String, bool> = HashMap::new();

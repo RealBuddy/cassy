@@ -408,9 +408,6 @@ pub(crate) fn base_diverges_from_focus(
     ) && focused_epic_branch.is_some_and(|focus| focus != base)
 }
 
-/// The repository whose branches a spawn for `target` uses, and whether it is
-/// a sibling checkout rather than the session repository. Branch existence is
-/// left to the caller.
 fn spawn_target_repo(
     cas_dir: &std::path::Path,
     session_repo_root: &std::path::Path,
@@ -923,10 +920,6 @@ pub(crate) fn preflight_spawn_base(
     Ok(retargeted)
 }
 
-/// cas-3798: before staffing resolves a base, move a task off a dead epic
-/// lane onto trunk with one decision note, which it returns. A lane whose work
-/// trunk lacks, or a task that already started there, refuses with
-/// `SPAWN_TARGET_STALE` and the retarget command.
 pub(crate) fn settle_pinned_target(
     cas_dir: &std::path::Path,
     session_repo_root: &std::path::Path,

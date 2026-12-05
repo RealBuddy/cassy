@@ -50,8 +50,8 @@ pub fn compute_gated_task_ids(
 /// `crates/cas-factory/src/director.rs`). Blocked tasks cannot be started, and
 /// Closed tasks never appear in `ready_tasks` at all, but this count decides
 /// whether the `WorkerIdle` / `AgentRegistered` prompts should offer an assign
-/// command. Count only `Open`, unassigned, not dependency-gated (cas-09d0)
-/// and startable or staffable (cas-3798) tasks. See cas-177f.
+/// command. Count only `Open`, unassigned, and not dependency-gated (cas-09d0)
+/// tasks. See cas-177f.
 fn dispatchable_ready_count(data: &DirectorData, gated_task_ids: &HashSet<String>) -> usize {
     data.ready_tasks
         .iter()

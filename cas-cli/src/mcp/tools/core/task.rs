@@ -116,8 +116,6 @@ impl ProjectScope {
     }
 }
 
-/// Ready tasks staffing can take, then the ready tasks it refuses because
-/// they are pinned to a dead epic lane, each with why (cas-3798).
 pub(crate) fn list_ready_tasks(
     cas_root: &std::path::Path,
     store: &dyn cas_store::TaskStore,

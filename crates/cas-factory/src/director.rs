@@ -285,7 +285,7 @@ pub struct DirectorData {
     /// Ids of tasks whose explicit `requires_start` prerequisites are still
     /// open. `task action=start` refuses these, so nothing that recommends an
     /// assignment may name them (cas-6577). The factory app adds the ready
-    /// tasks staffing refuses for a dead epic lane (cas-3798).
+    /// tasks staffing refuses for a dead epic lane.
     pub start_gated_task_ids: HashSet<String>,
 }
 

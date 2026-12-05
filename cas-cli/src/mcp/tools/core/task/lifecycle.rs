@@ -1042,9 +1042,6 @@ fn peer_claim_refusal(task_id: &str, hold: &crate::cloud::peer_claims::PeerHold)
     )
 }
 
-/// cas-3798: ready tasks staffing refuses because their epic lane is dead,
-/// listed apart from the ready list with the command that makes each one
-/// staffable. Empty when there are none.
 fn needs_target_footer(needs_target: &[(Task, String)]) -> String {
     const NAMED: usize = 10;
     if needs_target.is_empty() {
