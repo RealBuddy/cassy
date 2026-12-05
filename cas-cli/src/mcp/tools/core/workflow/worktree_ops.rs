@@ -5078,6 +5078,7 @@ impl CasCore {
         })?;
         let lock_root = cas_root.clone();
         let lock_target = worktree.parent_branch.clone();
+        let target_lock_phase = crate::mcp::tools::service::mutation_receipt::phase("target_lock");
         let _delivery_target_lock = tokio::task::spawn_blocking(move || {
             crate::worktree::target_lock::lock_delivery_target(&lock_root, &canonical_repo, &lock_target)
         }).await.map_err(|error| McpError {
@@ -5087,6 +5088,7 @@ impl CasCore {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Could not acquire merge target lock: {error}")), data: None,
         })?;
+        drop(target_lock_phase);
 
         let pending_observation_recovery = {
             has_pending_delivery_observation_recovery(
@@ -5107,7 +5109,10 @@ impl CasCore {
         {
             let refreshed = if scoped_task.as_deref()
                 .is_some_and(|task| task.delivery_mode == cas_types::DeliveryMode::LocalMerge)
-            { Ok(None) } else { manager.git().fetch_merge_target(&worktree.parent_branch) };
+            { Ok(None) } else {
+                let _phase = crate::mcp::tools::service::mutation_receipt::phase("target_fetch");
+                manager.git().fetch_merge_target(&worktree.parent_branch)
+            };
             target_fetched = matches!(refreshed, Ok(Some(_)));
             match contained_merge_receipt(manager.git(), &worktree.branch, &worktree.parent_branch, refreshed) {
                 Containment::Contained { receipt, origin_verified } => {
@@ -5216,8 +5221,10 @@ impl CasCore {
         let fast_lane_notice = fast_lane.as_ref()
             .map(|(_, _, _, note)| format!("{note}\n\n"))
             .unwrap_or_default();
-        let branch_ci_lookup = fast_lane_lookup
-            .unwrap_or_else(|| lookup_branch_ci(ci_source, &worktree.parent_branch, &cwd));
+        let branch_ci_lookup = fast_lane_lookup.unwrap_or_else(|| {
+            let _phase = crate::mcp::tools::service::mutation_receipt::phase("branch_ci");
+            lookup_branch_ci(ci_source, &worktree.parent_branch, &cwd)
+        });
         let unparked_notice = scoped_task.as_deref()
             .filter(|task| task.status == cas_types::TaskStatus::InProgress
                 && task.task_type != cas_types::TaskType::Epic)
@@ -5699,7 +5706,10 @@ impl CasCore {
                     );
                     let published = match &outcome {
                         crate::worktree::git::TargetPushOutcome::Pushed { sha }
-                        | crate::worktree::git::TargetPushOutcome::AlreadyCurrent { sha } => sha.clone(),
+                        | crate::worktree::git::TargetPushOutcome::AlreadyCurrent { sha } => {
+                            record_published_merge(manager.git(), Some(sha), &branch, &outcome);
+                            sha.clone()
+                        }
                         _ => head.to_string(),
                     };
                     let confirmed = outcome.is_published();
