@@ -8,12 +8,14 @@ import sys
 
 SOURCE_SUFFIXES = {"", ".sh", ".bash", ".zsh", ".ksh", ".bats", ".py", ".js", ".mjs", ".yaml", ".yml"}
 REMOVED_HELPER = re.compile(r"\b(?:cas-mktemp[.]sh|cas[_]mktemp)\b")
-COMMAND = re.compile(
-    r"""(?:^|\$\(|\x60|[;&|]|\b(?:if|elif|then|else|do)\b)[ \t]*"""
+CALL_OR_LITERAL = re.compile(
+    r"""(?P<call>(?:^|\$\(|\x60|[;&|]|\b(?:if|elif|then|else|do)\b)[ \t]*"""
     r"""(?:(?:!|command|exec|env|[A-Za-z_]\w*=[^ \t]+)[ \t]+)*"""
-    r"""["']?(?:[\w./-]*/)?mktemp["']?(?=$|[ \t)\x60;|&<>])"""
+    r"""["']?(?:[\w./-]*/)?mktemp["']?(?=$|[ \t)\x60;|&<>]))"""
+    r"""|'(?:(?!\$\(|\x60)[^'])*'"""
+    r'|"(?:\\.|(?!\$\(|\x60)[^"\\])*"'
 )
-TEMPLATE = re.compile(r'[ \t]+(?:-d[ \t]+)?"([^"]+)"(?=[ \t]*(?:$|[)\x60;|&<>#]))')
+TEMPLATE = re.compile(r'[ \t]+(?:-d[ \t]+)?"([^"]+)"(?=[ \t]*(?:$|[)\x60;|&#]|[0-9]*[<>]))')
 TMPDIR_TEMPLATE = re.compile(r"\$\{TMPDIR:-/tmp\}/[\w.-]*X{6,}")
 FIXED_LOCATION_TEMPLATES = {
     "scripts/check-operator-launch.sh": {"$scratch/job.XXXXXX"},
@@ -63,7 +65,10 @@ def main() -> int:
             if REMOVED_HELPER.search(line):
                 print(f"{path}:{number}: remove the temporary-file helper reference", file=sys.stderr)
                 failed = True
-            if any(not valid_template(path, line, call.end()) for call in COMMAND.finditer(line)):
+            if any(
+                match.lastgroup == "call" and not valid_template(path, line, match.end())
+                for match in CALL_OR_LITERAL.finditer(line)
+            ):
                 print(f"{path}:{number}: mktemp requires a quoted ${{TMPDIR:-/tmp}} template",
                       file=sys.stderr)
                 failed = True

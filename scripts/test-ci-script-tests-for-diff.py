@@ -35,9 +35,12 @@ class Selection(unittest.TestCase):
                 (f'tmp="$({native})"', 1),
                 (f'tmp="$(/usr/bin/{native} -d)"', 1),
                 (f'if ! command {native} -t cassy; then exit 1; fi', 1),
+                (f'tmp="$({native} -d 2>/dev/null)"', 1),
                 (f'tmp="$({native} -d "/tmp/cassy.XXXXXX")"', 1),
                 (f'tmp="$({native} "${{TMPDIR:-/tmp}}/cassy")"', 1),
                 (f'tmp="$({native} -d "${{TMPDIR:-/tmp}}/cassy.XXXXXX")"', 0),
+                (f'tmp="$({native} "${{TMPDIR:-/tmp}}/cassy.XXXXXX" 2>/dev/null)"', 0),
+                (f"printf '%s\\n' 'scratch; {native} creates siblings'", 0),
                 (f'source "$script_dir/{removed_helper}"', 1),
                 (f'. "$script_dir/{removed_helper}"', 1),
             ]
