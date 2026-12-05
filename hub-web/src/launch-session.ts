@@ -438,8 +438,8 @@ export class LaunchSheet {
     this.query = "";
     (this.$("input[name=launch-workers]") as HTMLInputElement).value = "";
     fieldFeedback(this.$("#launch-workers")).clear();
-    this.selectMachine(chosen?.id);
     if (!dialog.open) dialog.showModal();
+    this.selectMachine(chosen?.id);
     this.focusFirst();
   }
 

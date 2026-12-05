@@ -2746,7 +2746,7 @@ async function interruptSupervisor(): Promise<void> {
       if (!take.taken) {
         toast(holder
           ? `${holder} is in control of this session. Interrupt works once it releases control, or from a pairing with administrator access, which can take over.`
-          : "Couldn't take control of this session to interrupt it. Check that it's live, then try again.", { thread: key });
+          : "Couldn't take control of this session to interrupt it. Check that it's live, then try again.", { thread: key, failure: true });
         return;
       }
     }
@@ -4843,7 +4843,6 @@ function render(captureDraft = true, stoppedSelection = false): void {
   // pairing step; the operator keeps their place in it rather than the
   // dialog's autofocus pulling them back to the top (cas-207a).
   const pairPlace = pairDialogWasOpen && pairingView === lastPairingView ? pairDialogPlace() : undefined;
-  // A notice standing inside the pairing dialog outlives the dialog's rebuild.
   const standingToast = document.querySelector<HTMLElement>("#toast");
   if (standingToast && app.contains(standingToast)) document.body.append(standingToast);
   // The open conversation's grid (its thread, connection card and hidden pane
@@ -4923,8 +4922,6 @@ function render(captureDraft = true, stoppedSelection = false): void {
     if (pairPlace) restorePairDialogPlace(pairPlace);
     if (pairingFeedbackWasFocused) focusPairingFeedback(dialog);
   }
-  // The rebuilt dialogs are modal again and stand above a toast seated before
-  // they were: it goes back into the one on top.
   const raisedToast = document.querySelector<HTMLElement>("#toast.visible");
   if (raisedToast && openModalDialog()) placeToast(raisedToast);
   renderRegions({ selected, session: selectedSession, status, connectionSnapshot, liveRegions });
@@ -6746,7 +6743,7 @@ app.addEventListener("click", (event) => {
       // the header shows, rather than the one it had at the click.
       const restate = artifactFailureFollowsConnection(result) ? () => artifactOpenFailure(result, machineLabel, artifactMachineReach(machineId)) : undefined;
       if (onCard && setAttachmentNote(document, artifactId, message, { machineId, transient: !artifactFailureIsAboutTheFile(result), ...(restate ? { restate } : {}) }) > 0) return;
-      toast(message);
+      toast(message, { failure: result?.ok === false });
     },
     machineLabel,
     machineLive: () => artifactMachineReach(machineId),
