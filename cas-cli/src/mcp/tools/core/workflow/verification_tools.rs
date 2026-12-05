@@ -128,12 +128,6 @@ fn parse_verification_issues(issues_json: &str) -> Result<Vec<VerificationIssue>
         .map_err(|_| invalid_verification_issues("could not decode issue objects"))
 }
 
-/// A blocking finding holds the merge only when it is reproduced or reaches
-/// someone today; a theoretical one approves and becomes a follow-up task.
-fn blocks_today(issue: &VerificationIssue) -> bool {
-    issue.is_blocking() && issue.triage.reach != cas_types::FindingReach::Theoretical
-}
-
 fn apply_review_policy(status: VerificationStatus, content: &mut Verification) -> VerificationStatus {
     if !matches!(status, VerificationStatus::Approved | VerificationStatus::Rejected) {
         return status;
@@ -148,7 +142,7 @@ fn apply_review_policy(status: VerificationStatus, content: &mut Verification) -
         }
     }
     let issues = &content.issues;
-    let normalized = if issues.iter().any(blocks_today) {
+    let normalized = if issues.iter().any(VerificationIssue::blocks_today) {
         VerificationStatus::Rejected
     } else if status == VerificationStatus::Rejected && !issues.is_empty()
         && (issues.iter().any(VerificationIssue::is_blocking)
@@ -159,9 +153,7 @@ fn apply_review_policy(status: VerificationStatus, content: &mut Verification) -
         status
     };
     if normalized == VerificationStatus::Approved {
-        // A finding that does not block is stored as a warning, so an approved
-        // verdict never reports blocking issues.
-        for issue in content.issues.iter_mut().filter(|issue| issue.is_blocking()) {
+        for issue in content.issues.iter_mut().filter(|issue| issue.impact.is_some() && issue.is_blocking()) {
             issue.severity = IssueSeverity::Warning;
         }
     }
@@ -216,7 +208,7 @@ impl CasCore {
                 let json = serde_json::to_string(issue).map_err(|e| fail(e.to_string()))?;
                 if issue.impact == Some(cas_types::ReviewImpact::Improvement) {
                     findings.insert(json);
-                } else if verdict.status == VerificationStatus::Approved && !blocks_today(issue)
+                } else if verdict.status == VerificationStatus::Approved && !issue.blocks_today()
                     && (issue.is_blocking() || issue.impact.is_some())
                 {
                     theoretical.insert(json, issue.clone());
@@ -1541,7 +1533,7 @@ impl CasCore {
                 "\nIssues ({blocking} blocking, {warnings} warnings):\n"
             ));
             for issue in &verification.issues {
-                let severity_icon = if issue.is_blocking() {
+                let severity_icon = if verification.is_blocking_issue(issue) {
                     "🚫"
                 } else {
                     "⚠️"
@@ -1895,30 +1887,44 @@ mod lifecycle_friction_tests {
     async fn review_impact_controls_verdict_and_one_followup_cas_8e19() {
         let mut env = TestEnvGuard::temp_home();
         let reproduced = serde_json::json!({"reach":"secondary", "repro":"cargo test view: expected 2, got 3"});
-        // cas-0afd5: Nov 29 rejections on reach:theoretical findings now merge.
+        let theoretical = serde_json::json!({"reach":"theoretical"});
         for (impact, triage, submitted, expected) in [
-            ("improvement", &reproduced, "rejected", VerificationStatus::Approved),
-            ("correctness", &reproduced, "approved", VerificationStatus::Rejected),
-            ("safety", &reproduced, "approved", VerificationStatus::Rejected),
-            ("signal", &reproduced, "approved", VerificationStatus::Rejected),
-            ("user_experience", &reproduced, "approved", VerificationStatus::Rejected),
-            ("correctness", &serde_json::json!({"reach":"theoretical"}), "rejected", VerificationStatus::Approved),
+            (Some("improvement"), &reproduced, "rejected", VerificationStatus::Approved),
+            (Some("correctness"), &reproduced, "approved", VerificationStatus::Rejected),
+            (Some("safety"), &reproduced, "approved", VerificationStatus::Rejected),
+            (Some("signal"), &reproduced, "approved", VerificationStatus::Rejected),
+            (Some("user_experience"), &reproduced, "approved", VerificationStatus::Rejected),
+            (Some("correctness"), &theoretical, "rejected", VerificationStatus::Approved),
+            (None, &theoretical, "rejected", VerificationStatus::Approved),
+            (None, &reproduced, "approved", VerificationStatus::Rejected),
         ] {
             let (_dir, core, task, dispatch) = fixture(&mut env);
-            let mut findings = vec![serde_json::json!({"file":"src/view.rs", "category":"unnecessary_complexity",
-                "problem":"A smaller implementation suffices", "severity":"blocking", "impact":"improvement"})];
-            findings.push(serde_json::json!({"file":"src/view.rs", "category":"fixture_fidelity",
-                "problem":"The observed result differs", "severity":"warning", "impact":impact, "triage":triage}));
+            let mut finding = serde_json::json!({"file":"src/view.rs", "line":42,
+                "category":"fixture_fidelity", "problem":"The observed result differs", "triage":triage,
+                "severity":if impact.is_some() { "warning" } else { "blocking" }});
+            if let Some(impact) = impact {
+                finding["impact"] = serde_json::json!(impact);
+            }
+            let findings = [
+                serde_json::json!({"file":"src/view.rs", "category":"unnecessary_complexity",
+                    "problem":"A smaller implementation suffices", "severity":"blocking", "impact":"improvement"}),
+                finding,
+                serde_json::json!({"file":"src/view.rs", "line":77, "category":"style",
+                    "problem":"Optional style change", "severity":"warning"}),
+            ];
             let request = serde_json::json!({"task_id":task.id, "dispatch_id":dispatch.id,
                 "status":submitted, "summary":"Review finding", "issues":serde_json::to_string(&findings).unwrap()});
             for _ in 0..2 {
                 core.cas_verification_add(Parameters(serde_json::from_value(request.clone()).unwrap())).await.unwrap();
             }
             let verdict = cas_store::get_verification_for_dispatch(&core.cas_root, &dispatch.id).unwrap().unwrap();
-            assert_eq!(verdict.status, expected, "{impact}");
+            assert_eq!(verdict.status, expected, "{impact:?}");
             assert!(!verdict.issues[0].is_blocking());
-            // cas-3492: ver-fdc890b0f96c stored approved with "N blocking".
-            assert_eq!(verdict.blocking_count() == 0, expected == VerificationStatus::Approved, "{impact}");
+            assert_eq!(verdict.blocking_count(), usize::from(expected == VerificationStatus::Rejected), "{impact:?}");
+            if impact.is_none() {
+                assert!(verdict.issues[1].is_blocking());
+                assert_eq!(verdict.issues[1].impact, None);
+            }
             let tasks = core.open_task_store().unwrap().list(None).unwrap();
             let followups: Vec<_> = tasks.iter().filter(|row| row.id == format!("{}-improvements", task.id)).collect();
             assert_eq!(followups.len(), 1);
@@ -1926,13 +1932,14 @@ mod lifecycle_friction_tests {
             assert!(followups[0].assignee.is_none());
             let saved: Vec<serde_json::Value> = followups[0].description.lines()
                 .filter_map(|line| serde_json::from_str(line).ok()).collect();
-            assert_eq!(saved.len(), if impact == "improvement" { 2 } else { 1 });
+            assert_eq!(saved.len(), if impact == Some("improvement") { 2 } else { 1 });
             assert!(saved.iter().all(|issue| issue["impact"] == "improvement"));
             let theoretical = triage["reach"] == "theoretical";
             let findings: Vec<_> = tasks.iter().filter(|row| row.id.starts_with(&format!("{}-finding-", task.id))).collect();
-            assert_eq!(findings.len(), usize::from(theoretical), "{impact}");
+            assert_eq!(findings.len(), usize::from(theoretical), "{impact:?}");
             if let Some(finding) = findings.first() {
-                assert!(finding.description.contains("The observed result differs"));
+                let saved: VerificationIssue = serde_json::from_str(finding.description.lines().last().unwrap()).unwrap();
+                assert_eq!(saved.line, Some(42));
                 assert!(finding.labels.iter().any(|label| label == "reach:theoretical"));
                 let deps = core.open_task_store().unwrap().get_dependencies(&finding.id).unwrap();
                 assert!(deps.iter().any(|dep| dep.to_id == task.id && dep.dep_type == cas_types::DependencyType::DiscoveredFrom));

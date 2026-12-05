@@ -1066,6 +1066,10 @@ impl VerificationIssue {
     pub fn is_blocking(&self) -> bool {
         self.severity == IssueSeverity::Blocking
     }
+
+    pub fn blocks_today(&self) -> bool {
+        self.is_blocking() && self.triage.reach != FindingReach::Theoretical
+    }
 }
 
 /// A task verification result
@@ -1264,14 +1268,22 @@ impl Verification {
         self.status == VerificationStatus::Rejected
     }
 
+    pub fn is_blocking_issue(&self, issue: &VerificationIssue) -> bool {
+        if self.is_approved() {
+            issue.blocks_today()
+        } else {
+            issue.is_blocking()
+        }
+    }
+
     /// Get count of blocking issues
     pub fn blocking_count(&self) -> usize {
-        self.issues.iter().filter(|i| i.is_blocking()).count()
+        self.issues.iter().filter(|issue| self.is_blocking_issue(issue)).count()
     }
 
     /// Get count of warning issues
     pub fn warning_count(&self) -> usize {
-        self.issues.iter().filter(|i| !i.is_blocking()).count()
+        self.issues.len() - self.blocking_count()
     }
 
     /// Add an issue to the verification
