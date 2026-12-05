@@ -1,5 +1,5 @@
 interface FieldFeedback {
-  show(message: string, focus?: HTMLElement | false): void;
+  show(message: string, focus?: HTMLElement): void;
   clear(): void;
 }
 
@@ -21,7 +21,7 @@ export function fieldFeedback(field: HTMLElement, after: Element = field.closest
       error.replaceChildren(message);
       field.setAttribute("aria-invalid", "true");
       field.setAttribute("aria-describedby", [...descriptions(), error.id].join(" "));
-      if (focus) focus.focus();
+      focus.focus();
     },
     clear() {
       if (!error.textContent) return;

@@ -6507,13 +6507,7 @@ function bindEvents(): void {
     if (field.name === "label") return "Enter the machine’s name.";
     return field.name === "device" ? "Enter a name for this browser." : "Enter your name.";
   };
-  for (const field of pairFields) {
-    const feedback = fieldFeedback(field);
-    field.onblur = () => {
-      const issue = pairFieldIssue(field);
-      if (issue) feedback.show(issue, false);
-    };
-  }
+  for (const field of pairFields) fieldFeedback(field);
   if (pairForm) bindForm(pairForm, () => {
     if (pairingExchangeInFlight) return;
     for (const field of pairFields) {
