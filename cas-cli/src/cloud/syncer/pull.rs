@@ -1666,7 +1666,29 @@ fn rejects_delivery_regression(local: &Task, remote: &Task) -> bool {
                 remote.status,
                 crate::types::TaskStatus::Open | crate::types::TaskStatus::InProgress
             ));
-    regresses && !has_explicit_remote_reopen(local, remote)
+    (regresses && !has_explicit_remote_reopen(local, remote))
+        || closes_before_local_park(local, remote)
+}
+
+/// A terminal row for another anchor, closed before this machine's latest
+/// park, is the previous cycle's outcome. A newer row clock cannot let it end
+/// the park.
+fn closes_before_local_park(local: &Task, remote: &Task) -> bool {
+    let minute = |at: DateTime<Utc>| at.timestamp().div_euclid(60);
+    let latest_park = local
+        .notes
+        .split("\n\n")
+        .filter_map(lifecycle_audit_note)
+        .filter(|(_, event)| event.starts_with(audit::PARKED) && event.contains(audit::PARKED_STATE))
+        .map(|(at, _)| at)
+        .max();
+    local.status == TaskStatus::AwaitingMerge
+        && remote.is_terminal()
+        && remote.deliverables.factory_branch_anchor != local.deliverables.factory_branch_anchor
+        && remote
+            .closed_at
+            .zip(latest_park)
+            .is_some_and(|(closed, parked)| minute(closed) < minute(parked))
 }
 
 /// A receiver's later bookkeeping clock cannot hide a completed peer park
@@ -1759,8 +1781,9 @@ pub(crate) fn lifecycle_audit_note(note: &str) -> Option<(chrono::DateTime<chron
 
 /// The replicated timeline is the existing authorization contract: reopen
 /// names an actor/reason, request_changes a supervisor/reason, reset its
-/// explicit transition/recovery reason. Previously observed actions cannot
-/// undo a later park, even if a replica uploads them under a newer row clock.
+/// explicit transition/recovery reason, and a re-park follows the close it
+/// replaces. Previously observed actions cannot undo a later park, even if a
+/// replica uploads them under a newer row clock.
 fn has_explicit_remote_reopen(local: &Task, remote: &Task) -> bool {
     let local_boundary = local
         .notes
@@ -1813,7 +1836,13 @@ fn has_explicit_remote_reopen(local: &Task, remote: &Task) -> bool {
             && event
                 .strip_prefix(audit::MERGE_RECOVERY)
                 .is_some_and(|decision| !decision.trim().is_empty());
-        if !(reopen || request_changes || reset || scope_fix || merge_recovery) {
+        // A machine that never applied this close cannot name a reopen. Its
+        // park after the close still starts a new cycle.
+        let repark = local.is_terminal()
+            && remote.status == crate::types::TaskStatus::AwaitingMerge
+            && event.starts_with(audit::PARKED)
+            && event.contains(audit::PARKED_STATE);
+        if !(reopen || request_changes || reset || scope_fix || merge_recovery || repark) {
             return false;
         }
         // Notes have minute precision. At an equal minute require causal
@@ -5242,6 +5271,61 @@ mod web_close_tests {
             TaskStatus::Closed,
             "sync must not accept a terminal exit lacking actor and reason"
         );
+    }
+
+    /// cas-c959: one machine closed the task. The other never applied that
+    /// close, then started and parked the task again.
+    #[test]
+    fn repark_from_a_machine_that_missed_the_close_replaces_it_cas_c959() {
+        use crate::mcp::tools::core::task::audit;
+        use chrono::TimeZone;
+        let at = |h: u32, m: u32, s: u32| chrono::Utc.with_ymd_and_hms(2026, 12, 5, h, m, s).unwrap();
+        let temp = TempDir::new().unwrap();
+        let cas_dir = init_cas_dir(temp.path()).unwrap();
+        let store = open_task_store(&cas_dir).unwrap();
+        let queue = Arc::new(SyncQueue::open(&cas_dir).unwrap());
+        queue.init().unwrap();
+        let syncer = CloudSyncer::new(queue, CloudConfig::default(), CloudSyncerConfig::default());
+
+        let (closed_anchor, parked_anchor) = ("a".repeat(40), "b".repeat(40));
+        let mut closed = Task::new("cas-c959-closed".into(), "closed on one machine".into());
+        closed.status = TaskStatus::Closed;
+        closed.assignee = Some("golden-panda-6".into());
+        closed.updated_at = at(0, 34, 0);
+        closed.closed_at = Some(at(0, 34, 0));
+        closed.close_reason = Some("PASS delivered".into());
+        closed.notes = audit::closed_note(at(0, 34, 0), "PASS delivered");
+        closed.deliverables.factory_branch_anchor = Some(closed_anchor.clone());
+        closed.deliverables.green_merge_commit = Some("c".repeat(40));
+        store.add(&closed).unwrap();
+        let stale_close = store.get(&closed.id).unwrap();
+
+        let mut reparked = stale_close.clone();
+        reparked.status = TaskStatus::AwaitingMerge;
+        reparked.assignee = Some("vivid-tiger-80".into());
+        reparked.updated_at = at(11, 20, 10);
+        reparked.closed_at = None;
+        reparked.close_reason = None;
+        reparked.deliverables = Default::default();
+        reparked.deliverables.record_park(Some("factory/vivid-tiger-80"), Some(&parked_anchor), Some("vivid-tiger-80"));
+        reparked.notes = format!("{}\n\n{}", stale_close.notes, audit::parked_note(at(11, 18, 46), "MERGE REQUIRED"));
+
+        let applied = syncer.upsert_task_with_owner_preference(&*store, reparked, true, None, "sync-c959", "team_pull");
+        assert!(matches!(applied, Ok(UpsertResult::Updated)), "the re-park never replaced the close");
+        let adopted = store.get(&closed.id).unwrap();
+        assert_eq!(adopted.status, TaskStatus::AwaitingMerge);
+        assert_eq!(adopted.assignee.as_deref(), Some("vivid-tiger-80"));
+        assert_eq!(adopted.deliverables.factory_branch_anchor.as_deref(), Some(parked_anchor.as_str()));
+        assert_eq!(adopted.deliverables.parked_branch.as_deref(), Some("factory/vivid-tiger-80"));
+        assert!(adopted.closed_at.is_none());
+
+        let mut replay = stale_close;
+        replay.updated_at = at(11, 30, 0);
+        let replayed = syncer.upsert_task_with_owner_preference(&*store, replay, true, None, "sync-replay", "team_pull");
+        assert!(matches!(replayed, Ok(UpsertResult::Skipped(_))), "the stale close ended the new park");
+        let kept = store.get(&closed.id).unwrap();
+        assert_eq!(kept.status, TaskStatus::AwaitingMerge);
+        assert_eq!(kept.deliverables.factory_branch_anchor.as_deref(), Some(parked_anchor.as_str()));
     }
 
     #[test]

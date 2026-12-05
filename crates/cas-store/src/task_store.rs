@@ -382,6 +382,7 @@ impl SqliteTaskStore {
                 )
                 .optional()?;
             let mut persisted_deliverables = task.deliverables.clone();
+            let mut stored_anchor = None;
             // cas-faa9: every retarget keeps the target it left, whichever
             // writer moved it. A stale in-memory copy cannot drop entries.
             if let Some(stored) = tx
@@ -398,12 +399,20 @@ impl SqliteTaskStore {
                 {
                     persisted_deliverables.record_prior_work_target(Some(previous));
                 }
+                stored_anchor = stored.factory_branch_anchor;
             }
             let mut persisted_terminal_outcome = task.terminal_outcome.clone();
             let reopening_terminal = matches!(prev_status.as_deref(), Some("closed" | "cancelled"))
                 && !task.is_terminal();
             let resuming_merge_conflict = prev_status.as_deref() == Some("awaiting_merge")
                 && task.status == TaskStatus::InProgress;
+            // A park synced from a machine that went on past this close
+            // carries its own cycle's anchor; only an anchor this row already
+            // held belongs to the completed cycle.
+            let fresh_synced_park = from_sync
+                && task.status == TaskStatus::AwaitingMerge
+                && task.deliverables.factory_branch_anchor.is_some()
+                && task.deliverables.factory_branch_anchor != stored_anchor;
             if reopening_terminal || resuming_merge_conflict {
                 // cas-ed9a: a close-cycle anchor is evidence for that completed
                 // cycle only. Enforce invalidation at the persistence choke point
@@ -411,7 +420,9 @@ impl SqliteTaskStore {
                 // recovery, and future callers) gets the same protection.
                 // cas-5054 extends that invariant to conflict rework: the parked
                 // anchor must not satisfy or false-reject the eventual re-close.
-                persisted_deliverables.retain_factory_branch_anchor_as_history();
+                if !fresh_synced_park {
+                    persisted_deliverables.retain_factory_branch_anchor_as_history();
+                }
                 if reopening_terminal {
                     persisted_deliverables.negative_result = None;
                     persisted_deliverables.evidence_only = None;
@@ -433,7 +444,7 @@ impl SqliteTaskStore {
                     task.status,
                     TaskStatus::Closed | TaskStatus::Blocked | TaskStatus::AwaitingMerge
                 );
-            if reopening_terminal || leaving_park {
+            if (reopening_terminal && !fresh_synced_park) || leaving_park {
                 // cas-eda0: both describe one park/merge cycle; a new cycle
                 // must re-park and re-merge before Cassy may close for it.
                 persisted_deliverables.parked_close_reason = None;
