@@ -6,7 +6,9 @@
 //! last hour's top callers. One user token serves every Cassy process on both
 //! machines, so a rate-limit response sets a shared backoff stamp and every
 //! Cassy `gh` call on this machine fails fast until it expires, instead of
-//! each caller retrying into the limit.
+//! each caller retrying into the limit. A limit that a background poll
+//! tripped holds only background polls; admission, release and bug filing
+//! still ask GitHub, and its own refusal to one of them holds everyone.
 use std::ffi::OsStr;
 use std::io::Write;
 use std::panic::Location;
@@ -32,11 +34,32 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+thread_local! {
+    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Held by a standing poll (the CI watch, the history sync, a merge alert's
+/// CI read): the `gh` calls this thread makes while it lives are background.
+/// Every other call is priority (merge admission, release, bug filing).
+#[must_use]
+pub(crate) struct Background(bool);
+
+pub(crate) fn background() -> Background {
+    Background(BACKGROUND.with(|flag| flag.replace(true)))
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        BACKGROUND.with(|flag| flag.set(self.0));
+    }
+}
+
 /// One `gh` invocation being measured.
 pub(crate) struct GhCall {
     caller: String,
     class: String,
     started: Instant,
+    background: bool,
 }
 
 impl GhCall {
@@ -58,16 +81,22 @@ impl GhCall {
             caller: format!("{file}:{}", caller.line()),
             class: endpoint_class(&command.get_args().collect::<Vec<_>>()),
             started: Instant::now(),
+            background: BACKGROUND.with(std::cell::Cell::get),
         })
     }
 
     /// The failure a caller gets while the shared backoff holds; GitHub is
-    /// not called. Reads that cost nothing (`rate_limit`, `auth`) still run.
+    /// not called. Reads that cost nothing (`rate_limit`, `auth`) still run,
+    /// and so does a priority call under a hold a background poll armed: it
+    /// is the reserve, and GitHub's own refusal to it arms the hold for all.
     pub(crate) fn backoff_output(&self) -> Option<Output> {
         if self.class == "api rate_limit" || self.class.starts_with("auth ") {
             return None;
         }
         let remaining = backoff_remaining()?;
+        if !self.background && backoff_cause().is_some_and(|cause| cause.background) {
+            return None;
+        }
         record_line(&self.caller, &self.class, 0, "backoff");
         Some(failed_output(refusal(remaining)))
     }
@@ -80,7 +109,7 @@ impl GhCall {
                 // Only a call that reached GitHub arrives here; a held call
                 // returns from `backoff_output` and never arms (cas-86d6).
                 if let Some(limit) = rate_limit_kind(output) {
-                    arm(BACKOFF, Some((limit, &self.class, &self.caller)));
+                    arm(BACKOFF, Some((limit, &self.class, &self.caller, self.background)));
                     "rate-limited".to_string()
                 } else {
                     format!("exit {}", output.status.code().unwrap_or(-1))
@@ -150,6 +179,8 @@ pub(crate) struct Cause {
     pub class: String,
     pub caller: String,
     pub armed_at: u64,
+    /// A background poll armed it, so it holds background calls only.
+    pub background: bool,
 }
 
 /// The backoff refusal for a failed `gh` output, so callers that hide
@@ -385,9 +416,11 @@ pub(crate) fn backoff_remaining() -> Option<Duration> {
 pub(crate) fn backoff_cause() -> Option<Cause> {
     let until = read_stamp().filter(|until| *until > now_secs())?;
     let text = std::fs::read_to_string(cas_home()?.join(CAUSE)).ok()?;
-    let mut fields = text.trim_end().splitn(5, '\t');
+    let mut fields = text.trim_end().splitn(6, '\t');
     let (cause_until, armed_at, limit, class, caller) =
         (fields.next()?, fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+    // The scope field is absent from a stamp an older binary wrote: that holds all.
+    let background = fields.next() == Some("background");
     let limit = [Limit::Core, Limit::GraphQl, Limit::Secondary].into_iter().find(|l| l.name() == limit)?;
     let armed_at = armed_at.parse().ok()?;
     // A cause names its own stamp: a later stamp without one is not blamed on it.
@@ -396,6 +429,7 @@ pub(crate) fn backoff_cause() -> Option<Cause> {
         class: class.to_string(),
         caller: caller.to_string(),
         armed_at,
+        background,
     })
 }
 
@@ -405,7 +439,7 @@ pub(crate) fn set_backoff(duration: Duration) {
 
 /// Write the stamp, after the cause that names it so no reader sees a stamp
 /// whose cause is still the previous arm's.
-fn arm(duration: Duration, cause: Option<(Limit, &str, &str)>) {
+fn arm(duration: Duration, cause: Option<(Limit, &str, &str, bool)>) {
     let Some(home) = cas_home() else { return };
     let _ = std::fs::create_dir_all(&home);
     let now = now_secs();
@@ -416,8 +450,9 @@ fn arm(duration: Duration, cause: Option<(Limit, &str, &str)>) {
             let _ = std::fs::rename(&staging, home.join(name));
         }
     };
-    if let Some((limit, class, caller)) = cause {
-        write(CAUSE, format!("{until}\t{now}\t{}\t{class}\t{caller}", limit.name()));
+    if let Some((limit, class, caller, background)) = cause {
+        let scope = if background { "\tbackground" } else { "" };
+        write(CAUSE, format!("{until}\t{now}\t{}\t{class}\t{caller}{scope}", limit.name()));
     }
     write(STAMP, until.to_string());
 }
