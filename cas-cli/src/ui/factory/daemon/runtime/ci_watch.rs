@@ -1912,7 +1912,9 @@ pub(crate) fn read_github(
     if !pending.is_empty() && let Some(runs)=transport.completed.get() {
         for run in runs.iter().filter(|run|run.conclusion.as_deref()==Some("success")) {
             let stage=match (run.name.as_str(),run.event.as_str()) {
+                ("CI","push") if run.head_branch.starts_with("factory/")=>"lane_ci",
                 ("CI","push") if run.head_branch.starts_with("epic/release-train-")=>"train_tip_suite",
+                ("CI","workflow_dispatch") if run.head_branch.starts_with("epic/release-train-")=>"train_tip_suite",
                 ("CI","merge_group")=>"merge_queue", ("Release","push")=>"release_publish", _=>continue,
             };
             if !pending.contains(&format!("{stage}:{}",run.head_sha)) { continue; }

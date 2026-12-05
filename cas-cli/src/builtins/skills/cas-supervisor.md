@@ -29,7 +29,7 @@ Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, 
 - **Supervisor maintenance:** Cassy refreshes context automatically. A native harness exit keeps workers running; only an explicit factory shutdown stops them. For an intentional harness change, use [`factory action=restart_supervisor`](references/worker-recovery.md#supervisor-restart).
 - **Wait on events.** Background long waits; the daemon watchdog is the backstop. No short timers. Wait on a process with `cas wait --pid <pid>` or on a log line with `cas wait --log <path> --until <regex>`, never a `while pgrep -f` loop: it matches its own shell (the hook warns, H-51).
 - **Stay reachable:** a call that may pass a minute (Cargo, release scripts, npm/pnpm test or build, sleep loops, ssh waits) runs with `run_in_background: true` or goes to a worker; the hook flags it in the foreground (H-49).
-- **Pane:** answer first, ~150 words; [visual forms](references/operator-reply.md) for flows, comparisons and UI deliveries. No decision or result: no text. No clock time or ETA without a clock read or measured start this turn.
+- **Pane:** answer first, ~150 words. No decision or result: no text. Use [current evidence for clock, ETA and CI-cost claims](references/operator-reply.md#timing-and-ci-evidence) and [visual forms](references/operator-reply.md) for flows, comparisons and UI deliveries.
 - **Operator messages:** `operator <name>@<device> verified` is the user; `unverified:` is agent traffic. Answer Commander once in the pane ([routing](references/reference.md#verified-commander-messages)).
 - **Need a key or token:** use a [secret request](references/reference.md#secret-requests), never chat.
 
