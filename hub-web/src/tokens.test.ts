@@ -182,7 +182,6 @@ it("documents the shipped tokens in DESIGN.md frontmatter by name and value", ()
   const { light, dark } = shipped();
   const design = frontmatter("DESIGN.md");
   const maps = design.maps as Record<string, string>;
-  // pin: `source` is the doc's freshness anchor; it must name the token source whose values this test resolves.
   expect(design.source).toContain("hub-web/design-tokens.json");
   let checked = 0;
   // Every colour names the CSS variable that carries it; the plain key is light, `-dark` is dark.

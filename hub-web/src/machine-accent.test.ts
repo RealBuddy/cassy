@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { MACHINE_ACCENT_BASE, MACHINE_ACCENT_COUNT, MACHINE_ACCENT_STORAGE_KEY, assignMachineAccents, fnv1a32, jumpConsistentHash, machineAccentClass, machineAccentIndex, machineMonogram, setMachineAccentFleet, storageAccentStore } from "./machine-accent";
 
@@ -128,15 +126,5 @@ describe("machine accent assignment", () => {
     expect(machineMonogram("  studio mac")).toBe("S");
     expect(machineMonogram("7th floor")).toBe("7");
     expect(machineMonogram("· ")).toBe("?");
-  });
-});
-
-describe("selected and active states carry a >= 3:1 edge cue (WCAG 1.4.11, cas-08b4)", () => {
-  const css = readFileSync(fileURLToPath(new URL("./styles.css", import.meta.url)), "utf8");
-
-  it("draws an accent edge bar on the selected conversation row", () => {
-    expect(css).toContain('.conversation-row[aria-current="true"]::before { content: ""; position: absolute;');
-    expect(css).toMatch(/\.conversation-row\[aria-current="true"\]::before \{[^}]*background: var\(--accent\);/);
-    expect(css).toContain(".conversation-row { position: relative;");
   });
 });

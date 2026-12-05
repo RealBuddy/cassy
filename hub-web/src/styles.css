@@ -1801,9 +1801,6 @@ dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
 .conversation-row[aria-current="true"] { background: var(--accent-soft); color: var(--ink); }
 /* One selection colour: the generic button:hover must not turn the open row grey under the pointer (journey F11). */
 .conversation-row[aria-current="true"]:is(:hover, :focus-visible):not(:disabled) { background: var(--accent-soft); }
-/* --accent-soft is 1.3:1 light / 1.16:1 dark against the sidebar, so the
-   selected row also carries a >= 3:1 accent edge bar (WCAG 1.4.11). */
-.conversation-row[aria-current="true"]::before { content: ""; position: absolute; top: var(--space-4); bottom: var(--space-4); left: 5px; width: 3px; border-radius: var(--radius-pill); background: var(--accent); }
 .conversation-avatar { grid-row: span 2; display: flex; align-items: center; justify-content: center; width: 42px; height: 42px; border-radius: var(--radius-pill); background: var(--accent); color: var(--accent-fg); font: var(--weight-semibold) 17px/1 var(--font-ui); }
 .conversation-who { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
 /* Journey F7: users think in projects. The title is the project, then the
@@ -2505,7 +2502,6 @@ button.chip:disabled { cursor: default; }
   .conversation-row[aria-current="true"].grouped .conversation-supervisor { color: HighlightText; }
   .conversation-row[aria-current="true"] .conversation-avatar { outline: 1px solid HighlightText; outline-offset: -1px; }
   .conversation-row[aria-current="true"] .conversation-sep { background: HighlightText; }
-  .conversation-row[aria-current="true"]::before { background: HighlightText; }
   /* The row's ring sits outside it, past a Canvas gap, so it stays Highlight
      (opaque) rather than flipping like the picker's inset ring. */
   .conversation-row[aria-current="true"]:focus-visible { outline-color: Highlight; outline-color: color(from Highlight srgb r g b / 1); }
@@ -3480,7 +3476,6 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .project-card-rows[hidden] { display: none; }
 .project-card .conversation-row { grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: var(--space-2); min-height: 36px; padding: var(--space-1) var(--space-2); border-radius: var(--radius-control); border-top: var(--line-width) solid var(--line-subtle); }
 .project-card .conversation-row:first-child { border-top: 0; }
-.project-card .conversation-row[aria-current="true"]::before { top: var(--space-2); bottom: var(--space-2); left: 1px; }
 /* DESIGN.md Avatars: card rows keep the full avatar disc; the auto column fits it, so the name starts one --space-2 gap after it (cas-be27). */
 .project-card .conversation-avatar { grid-row: auto; }
 .project-card .conversation-avatar .supervisor-state { width: 8px; height: 8px; border-width: 1px; }
@@ -3890,7 +3885,6 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 @media (prefers-reduced-motion: reduce) { .reload-wait i { animation: none; opacity: 0.7; } }
 @media (forced-colors: active) { .reload-wait i { background: CanvasText; } }
 
-:root .conversation-row[aria-current="true"]::before { display: none; }
 :root, :root body { background: var(--bg-root); }
 
 @media (forced-colors: none) {
