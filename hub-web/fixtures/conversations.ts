@@ -104,14 +104,6 @@ export function fixtureManySessionRows(): ConversationRow[] {
   })));
 }
 
-/**
- * cas-b01a: the Lanes card four minutes into an install of 4.75.0. cassy runs
- * on four machines: soundwave is loading it, prowl has one of two supervisors
- * on it while its hub still runs 4.74.2, ravage went offline, and jazz took it
- * forty minutes ago with one supervisor that never reloaded. pulse-card
- * and accounting each sit on soundwave alone, so their line folds into the
- * card head, and the update spans projects, so one line leads the cards.
- */
 const LANE_MACHINES = [
   { id: 'soundwave', label: 'soundwave', address: 'soundwave.test', connection: 'Connected', connected: true, lastSeen: 'Last seen just now', runtime: '4.75.0', installed: '4.75.0' },
   { id: 'prowl', label: 'prowl', address: 'prowl.test', connection: 'Connected', connected: true, lastSeen: 'Last seen just now', runtime: '4.74.2', installed: '4.75.0' },
@@ -130,6 +122,7 @@ export function fixtureLaneRows(now: number): ConversationRow[] {
     { ...base, ...on('ravage'), key: 'ravage:marten', session: 'cassy-quiet-marten-7', supervisor: 'quiet-marten-7', projectDir: '/projects/cassy', when: '6m', connection: 'Last known', machine_online: false, supervisorState: 'offline', installed_version: '4.74.2' },
     { ...base, ...on('jazz'), key: 'jazz:finch', session: 'cassy-brisk-finch-21', supervisor: 'brisk-finch-21', projectDir: '/projects/cassy', when: '1m', activityAt: now - 60_000, supervisorState: 'working', workerCount: 2, installed_at: at(40), mcp_version: '4.74.2', supervisor_build: { state: 'restart_needed', version: '4.74.2' } },
     { ...base, ...on('jazz'), key: 'jazz:heron', session: 'cassy-mellow-heron-5', supervisor: 'mellow-heron-5', projectDir: '/projects/cassy', when: '30m', activityAt: now - 30 * 60_000, supervisorState: 'idle', installed_at: at(40), mcp_version: '4.75.0', mcp_loaded_at: at(38), supervisor_build: { state: 'current', version: '4.75.0' } },
+    { ...base, ...on('prowl'), key: 'prowl:wren', session: 'gabber-studio-steady-wren-4', supervisor: 'steady-wren-4', projectDir: '/projects/gabber-studio', when: '9m', supervisorState: 'working', workerCount: 1, statusLine: { blocked: 0 }, mcp_version: '4.75.0', mcp_loaded_at: at(3), supervisor_build: { state: 'current', version: '4.75.0' } },
     { ...base, ...on('soundwave'), key: 'soundwave:hound', session: 'pulse-card-watchful-hound-2', supervisor: 'watchful-hound-2', projectDir: '/projects/pulse-card', when: '4m', attention: 1, supervisorState: 'needs-you', workerCount: 2, statusLine: { blocked: 0 }, supervisor_build: { state: 'updating', version: '4.75.0' } },
     { ...base, ...on('soundwave'), key: 'soundwave:otter', session: 'accounting-calm-otter-12', supervisor: 'calm-otter-12', projectDir: '/projects/accounting', when: '2h', supervisorState: 'idle', standby: true, workerCount: 0, mcp_version: '4.75.0', mcp_loaded_at: at(3), supervisor_build: { state: 'current', version: '4.75.0' } },
   ];
