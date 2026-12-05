@@ -12804,6 +12804,55 @@ mod worker_commit_guard_tests {
         assert!(check_worker_git_commit_scope_for_command(cwd, &redirected).is_some());
     }
 
+    /// GH #2110: a supervisor-approved temporary hotfix is cut in a nested
+    /// worktree under the worker's checkout. Its supported route is the
+    /// worker's own task branch, entered without losing the edits; an invented
+    /// suffix and another worker's task branch stay refused in that checkout.
+    #[test]
+    fn nested_hotfix_worktree_commits_only_on_the_workers_task_branch_gh_2110() {
+        let repo = make_git_repo();
+        let root = repo.path();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        git(root, &["switch", "-c", "factory/worker"]);
+        let nested = root.join(".hotfix");
+        git(root, &["worktree", "add", "-q", "-b", "factory/worker-hotfix", nested.to_str().unwrap()]);
+        std::fs::write(nested.join("f.txt"), "obsolete test deleted").unwrap();
+
+        let home = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::with_optional_vars(&[
+            ("CAS_CLONE_PATH", root.to_str()), ("CAS_AGENT_NAME", Some("worker")),
+            ("HOME", home.path().to_str()),
+        ]);
+        let cas_root = crate::store::init_cas_dir(root).unwrap();
+        crate::store::open_agent_store(&cas_root).unwrap().register(&cas_types::Agent::new_with_role(
+            "sibling-id".into(), "sibling".into(), cas_types::AgentRole::Worker,
+        )).unwrap();
+        let nested_cwd = nested.to_str().unwrap();
+        let commit = "git commit -am hotfix";
+
+        let refused = check_worker_git_commit_scope_for_command(nested_cwd, commit)
+            .expect("an invented suffix is not the worker's branch");
+        assert!(refused.starts_with("WORKER_BRANCH_NOT_OWNED"), "{refused}");
+
+        // The task-owned route: the checkout and its edits stay, the branch changes.
+        let route = "factory/worker-cas-1234";
+        let switch = format!("git switch -c {route}");
+        assert!(check_worker_git_commit_scope_for_command(nested_cwd, &switch).is_none(), "{switch}");
+        let edited = std::fs::read(nested.join("f.txt")).unwrap();
+        git(&nested, &["switch", "-c", route]);
+        assert_eq!(std::fs::read(nested.join("f.txt")).unwrap(), edited);
+        assert_eq!(check_worker_git_commit_scope_for_command(nested_cwd, commit), None);
+
+        // Another worker's task branch is never committable from here.
+        git(&nested, &["switch", "-c", "factory/sibling-cas-1234"]);
+        let refused = check_worker_git_commit_scope_for_command(nested_cwd, commit)
+            .expect("a sibling's task branch is not committable");
+        assert!(refused.contains("WORKER ISOLATION MISBINDING") && refused.contains("'sibling'"), "{refused}");
+    }
+
     #[test]
     fn own_factory_branch_commit_is_still_allowed() {
         let tmp = make_git_repo();
