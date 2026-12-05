@@ -1,6 +1,6 @@
 use crate::mcp::tools::core::task::audit;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
@@ -2747,7 +2747,10 @@ impl CloudSyncer {
         let endpoint_tasks = body.tasks.clone();
         // Process tasks
         let task_sync_id = uuid::Uuid::new_v4().to_string();
-        let quarantined_task_ids = self.queue.quarantined_ids(EntityType::Task.as_str())?;
+        let quarantined_task_ids = self.pull_quarantined_task_ids(
+            body.tasks.as_deref().unwrap_or_default(),
+            current_project_id,
+        )?;
         for mut raw_task in body.tasks.unwrap_or_default() {
             if quarantined_task_ids.contains(pull_wire_id(&raw_task)) {
                 continue;
@@ -3160,6 +3163,50 @@ impl CloudSyncer {
         }
         result.duration_ms = start.elapsed().as_millis() as u64;
         Ok(result)
+    }
+
+    /// Task ids the quarantine ledger still hides from this pull.
+    ///
+    /// The ledger is keyed by bare id and short ids collide across projects,
+    /// so an entry covers the row that existed when it was written. A wire row
+    /// this project owns and that was created after the entry is another row
+    /// (cas-581f). The ledger's own staleness rule needs a local task to
+    /// compare, and honoring the entry here kept that task from ever
+    /// arriving: prowl's `cas-d9c2` and `cas-727d` were dropped on soundwave
+    /// by ids quarantined a week before they were created.
+    fn pull_quarantined_task_ids(
+        &self,
+        wire_rows: &[serde_json::Value],
+        current_project_id: &str,
+    ) -> Result<BTreeSet<String>, CasError> {
+        let mut hidden = self.queue.quarantined_ids(EntityType::Task.as_str())?;
+        if hidden.is_empty() {
+            return Ok(hidden);
+        }
+        let at = |raw: &str| DateTime::parse_from_rfc3339(raw).ok();
+        let quarantined_at: BTreeMap<String, String> = self
+            .queue
+            .quarantined_rows(EntityType::Task.as_str())?
+            .into_iter()
+            .map(|row| (row.entity_id, row.quarantined_at))
+            .collect();
+        for raw in wire_rows {
+            let id = pull_wire_id(raw);
+            let created = raw
+                .get("created_at")
+                .and_then(serde_json::Value::as_str)
+                .and_then(at);
+            let reissued = created
+                .zip(quarantined_at.get(id).map(String::as_str).and_then(at))
+                .is_some_and(|(created, quarantined)| created > quarantined)
+                && task_wire_origin_project(raw).is_some_and(|origin| {
+                    origin != "unknown" && project_ids_match(origin, current_project_id)
+                });
+            if reissued {
+                hidden.remove(id);
+            }
+        }
+        Ok(hidden)
     }
 
     /// Re-assert the local quarantine after a pull has written rows
@@ -3814,7 +3861,45 @@ impl CloudSyncer {
     ///   Task rows are accepted only when their explicit origin belongs to the
     ///   requested project. A null origin may use a server-attested project
     ///   field, but never the requesting scope as an implicit owner.
+    ///
+    /// A write lock another process holds past the connection's own busy wait
+    /// no longer fails the pull on its first occurrence: the pull is retried
+    /// after a short backoff (cas-581f). Applying a row twice is a no-op, so a
+    /// retry after a partial pass is safe, and the watermark only moves once a
+    /// pass completes.
     pub fn pull_team(
+        &self,
+        team_id: &str,
+        project_id: &str,
+        store: &dyn Store,
+        task_store: &dyn TaskStore,
+        rule_store: &dyn RuleStore,
+        skill_store: &dyn SkillStore,
+    ) -> Result<SyncResult, CasError> {
+        const BUSY_BACKOFF_MS: [u64; 3] = [500, 1_000, 2_000];
+        let mut retries = BUSY_BACKOFF_MS.into_iter();
+        loop {
+            match self.pull_team_once(
+                team_id, project_id, store, task_store, rule_store, skill_store,
+            ) {
+                Err(error) if error.is_busy() => {
+                    // A thread under a store wait budget never sleeps past it.
+                    let Some(sleep) = retries.next().and_then(|ms| {
+                        cas_store::wait_budget::clamp_wait(std::time::Duration::from_millis(ms))
+                    }) else {
+                        return Err(error);
+                    };
+                    tracing::warn!(
+                        "[Cassy sync] team pull hit a locked database, retrying: {error}"
+                    );
+                    std::thread::sleep(sleep);
+                }
+                finished => return finished,
+            }
+        }
+    }
+
+    fn pull_team_once(
         &self,
         team_id: &str,
         project_id: &str,
@@ -3866,7 +3951,20 @@ impl CloudSyncer {
         // leaked across projects, causing the second project to skip its
         // historical backfill.
         let since_key = team_pull_watermark_key(team_id, project_id);
-        let since = self.queue.get_metadata(&since_key)?;
+        let mut since = self.queue.get_metadata(&since_key)?;
+
+        // cas-581f: a host whose quarantine ledger hid rows it should have
+        // pulled has a watermark past them, so an incremental pull keeps
+        // answering "nothing newer". Re-offer everything once; only hosts
+        // with task quarantine entries pay for it.
+        let reconsidered_key =
+            format!("team_pull_quarantine_reconsidered_v1_{team_id}_{project_id}");
+        let reconsider = since.is_some()
+            && self.queue.get_metadata(&reconsidered_key)?.is_none()
+            && self.queue.quarantined_count(EntityType::Task.as_str())? > 0;
+        if reconsider {
+            since = None;
+        }
 
         let mut pull_url = format!(
             "{}/api/teams/{}/sync/pull",
@@ -3976,6 +4074,7 @@ impl CloudSyncer {
                 Ok(UpsertResult::Skipped(_)) => {
                     result.record_local_conflict();
                 }
+                Err(e) if e.is_busy() => return Err(e),
                 Err(e) => {
                     result.errors.push(format!("Entry error: {e}"));
                 }
@@ -3990,7 +4089,10 @@ impl CloudSyncer {
         // stale foreign-keyed replica, then apply the same origin-first
         // ownership rule doctor uses. Foreign rows are parked at ingest and
         // never become local contamination.
-        let quarantined_task_ids = self.queue.quarantined_ids(EntityType::Task.as_str())?;
+        let quarantined_task_ids = self.pull_quarantined_task_ids(
+            body.tasks.as_deref().unwrap_or_default(),
+            current_project_id,
+        )?;
         let raw_tasks = body
             .tasks
             .unwrap_or_default()
@@ -4119,6 +4221,8 @@ impl CloudSyncer {
                 Ok(UpsertResult::Skipped(_)) => {
                     result.record_local_conflict();
                 }
+                // A row lost to a lock must not be consumed by the watermark.
+                Err(e) if e.is_busy() => return Err(e),
                 Err(e) => {
                     result.errors.push(format!("Task error: {e}"));
                 }
@@ -4185,6 +4289,7 @@ impl CloudSyncer {
                 Ok(UpsertResult::Skipped(_)) => {
                     result.record_local_conflict();
                 }
+                Err(e) if e.is_busy() => return Err(e),
                 Err(e) => {
                     result.errors.push(format!("Rule error: {e}"));
                 }
@@ -4231,6 +4336,7 @@ impl CloudSyncer {
                 Ok(UpsertResult::Skipped(_)) => {
                     result.record_local_conflict();
                 }
+                Err(e) if e.is_busy() => return Err(e),
                 Err(e) => {
                     result.errors.push(format!("Skill error: {e}"));
                 }
@@ -4246,6 +4352,9 @@ impl CloudSyncer {
         // result, so we swallow the error.
         if let Some(pulled_at) = body.pulled_at {
             let _ = self.queue.set_metadata(&since_key, &pulled_at);
+            if reconsider {
+                let _ = self.queue.set_metadata(&reconsidered_key, "1");
+            }
             let legacy_key = format!("last_team_pull_at_{team_id}");
             let _ = self.queue.delete_metadata(&legacy_key);
         }

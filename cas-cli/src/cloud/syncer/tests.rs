@@ -6351,6 +6351,11 @@ async fn peer_verdicts_reopen_the_owning_store_cas_a836() {
 /// entry older than a local task this project created under the same id hid
 /// that task's peer updates from every pull and deleted its queued pushes. A
 /// row that already existed when it was quarantined stays quarantined.
+///
+/// cas-581f: the same entry also hid a peer row this project owns that had no
+/// local twin and was created after the entry, so soundwave never received
+/// prowl's `cas-d9c2` and `cas-727d`. The wire row's own creation time now
+/// decides, and nothing is read from a local task that does not exist.
 #[tokio::test]
 async fn stale_quarantine_entry_for_a_later_local_task_no_longer_blocks_pull_or_push_cas_3d8b() {
     use crate::cloud::{CloudConfig, CloudSyncer, CloudSyncerConfig, EntityType, SyncOperation};
@@ -6359,7 +6364,8 @@ async fn stale_quarantine_entry_for_a_later_local_task_no_longer_blocks_pull_or_
 
     let _env = crate::test_support::TestEnvGuard::temp_home();
     let (project, team) = ("stale-quarantine-project", "stale-quarantine-team");
-    let (stale, leaked) = ("cas-stale-quarantine", "cas-leaked-quarantine");
+    let (stale, leaked, reissued) =
+        ("cas-stale-quarantine", "cas-leaked-quarantine", "cas-reissued-quarantine");
     let temp = tempfile::tempdir().unwrap();
     let root = crate::store::init_cas_dir(temp.path()).unwrap();
     std::fs::write(root.join("config.toml"), format!("[project]\ncanonical_id = \"{project}\"\n")).unwrap();
@@ -6376,7 +6382,7 @@ async fn stale_quarantine_entry_for_a_later_local_task_no_longer_blocks_pull_or_
     // The leaked row existed locally when it was quarantined; the other id was
     // quarantined first and a new task took the same bare id afterwards.
     tasks.add(&old(leaked)).unwrap();
-    for id in [stale, leaked] {
+    for id in [stale, leaked, reissued] {
         queue.quarantine_row("task", id, "purge-foreign peer-evidence row from verified delete-set").unwrap();
     }
     let mut live = old(stale);
@@ -6386,7 +6392,12 @@ async fn stale_quarantine_entry_for_a_later_local_task_no_longer_blocks_pull_or_
         Some(&serde_json::to_string(&live).unwrap()), team).unwrap();
 
     let parked_at = chrono::Utc::now() - chrono::Duration::hours(1);
-    let rows = [stale, leaked].map(|id| team_task_fixture(id, TaskStatus::AwaitingMerge, project, project, parked_at));
+    let rows = [stale, leaked, reissued].map(|id| {
+        let mut raw = team_task_fixture(id, TaskStatus::AwaitingMerge, project, project, parked_at);
+        let created = if id == leaked { chrono::Duration::hours(-3) } else { chrono::Duration::seconds(1) };
+        raw["created_at"] = serde_json::json!(chrono::Utc::now() + created);
+        raw
+    });
     let server = MockServer::start().await;
     Mock::given(method("GET")).and(path(format!("/api/teams/{team}/sync/pull")))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -6405,6 +6416,59 @@ async fn stale_quarantine_entry_for_a_later_local_task_no_longer_blocks_pull_or_
 
     assert_eq!(tasks.get(stale).unwrap().status, TaskStatus::AwaitingMerge, "peer park never applied");
     assert_eq!(queue.pending_for_team(team, 10, 5).unwrap().len(), 1, "queued push was deleted");
+    assert_eq!(tasks.get(reissued).unwrap().status, TaskStatus::AwaitingMerge, "reissued owner row never arrived");
     assert_eq!(tasks.get(leaked).unwrap().status, TaskStatus::Open, "a quarantined row must stay out");
     assert_eq!(queue.quarantined_ids("task").unwrap().into_iter().collect::<Vec<_>>(), [leaked.to_string()]);
+}
+
+/// cas-581f: another process holding the write lock past the queue
+/// connection's own busy wait failed the whole team pull on its first
+/// occurrence ("database is locked") while the CLI exited 0. The pull retries.
+#[tokio::test]
+async fn team_pull_survives_a_write_lock_held_past_the_busy_wait_cas_581f() {
+    use crate::cloud::{CloudConfig, CloudSyncer, CloudSyncerConfig};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _env = crate::test_support::TestEnvGuard::temp_home();
+    let (project, team) = ("busy-pull-project", "busy-pull-team");
+    let temp = tempfile::tempdir().unwrap();
+    let root = crate::store::init_cas_dir(temp.path()).unwrap();
+    std::fs::write(root.join("config.toml"), format!("[project]\ncanonical_id = \"{project}\"\n")).unwrap();
+    let tasks = crate::store::open_task_store_local(&root).unwrap();
+    let queue = Arc::new(SyncQueue::open(&root).unwrap());
+    queue.init().unwrap();
+
+    // A foreign row is parked through the queue connection's write path.
+    let foreign = team_task_fixture("cas-busy-foreign", TaskStatus::Open, "another-project", "another-project", chrono::Utc::now());
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path(format!("/api/teams/{team}/sync/pull")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "tasks": [foreign], "task_dependencies": [], "team_id": team,
+            "pulled_at": "2026-11-22T23:00:00Z", "status": "ok"
+        }))).mount(&server).await;
+    let syncer = CloudSyncer::new_for_project(Arc::clone(&queue), CloudConfig {
+        endpoint: server.uri(), token: Some("test-token".into()), ..Default::default()
+    }, CloudSyncerConfig::default(), project.into(), &root);
+
+    // Open every store first: opening one can write, and must not meet the lock.
+    let (entries, rules, skills) = (
+        crate::store::open_store_local(&root).unwrap(),
+        crate::store::open_rule_store_local(&root).unwrap(),
+        crate::store::open_skill_store_local(&root).unwrap(),
+    );
+    let holder = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(5_500));
+        holder.execute_batch("COMMIT").unwrap();
+    });
+
+    let pulled = syncer.pull_team(team, project, &*entries, &*tasks, &*rules, &*skills);
+    release.join().unwrap();
+
+    let pulled = pulled.expect("a lock held past one busy wait must not fail the pull");
+    assert!(pulled.errors.is_empty(), "{:?}", pulled.errors);
+    assert!(queue.list_conflicts(10).unwrap().iter().any(|row| row.entity_id == "cas-busy-foreign"),
+        "foreign row was not parked after the retry");
 }
