@@ -71,6 +71,185 @@ pub fn note_blocks(notes: &str) -> Vec<&str> {
     blocks.into_iter().filter(|block| !block.is_empty()).collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GateKind {
+    PredictedImpact,
+    DeliveredImpact,
+    AcChecklist,
+}
+
+struct GateBlock<'a> {
+    kind: GateKind,
+    stamp: &'a str,
+    revision: i64,
+    range: Range<usize>,
+}
+
+const SNAPSHOT: &str = "[CAS_GATE_SNAPSHOT ";
+const END_SNAPSHOT: &str = "[CAS_GATE_SNAPSHOT_END]";
+const PREDICTED_IMPACT: &str = "Predicted QA impact (paths named in title, description, design and proof targets; not a delivery diff):";
+const PREDICTION_UNAVAILABLE: &str = "Predicted QA impact unavailable (non-blocking): ";
+const DELIVERED_IMPACT: &str = "Authoritative QA impact @";
+const AC_ADVISORY: &str = "⚠️ AC CHECKLIST ADVISORY: task ";
+const LEDGER_GUIDANCE: &str = "Record one ledger row per live journey: PASS, FAIL, NOT A ROUTE, or NOT EXERCISED: <reason>.";
+
+pub fn gate_snapshot_body(kind: GateKind, text: &str) -> String {
+    let key = match kind {
+        GateKind::PredictedImpact => "predicted-impact",
+        GateKind::DeliveredImpact => "delivered-impact",
+        GateKind::AcChecklist => "ac-checklist",
+    };
+    let revision = chrono::Utc::now().timestamp_micros();
+    format!("{SNAPSHOT}{key} {revision}]\n{}\n{END_SNAPSHOT}", text.trim_end())
+}
+
+fn snapshot_header(line: &str) -> Option<(GateKind, i64)> {
+    let (key, revision) = line.strip_prefix(SNAPSHOT)?.strip_suffix(']')?.split_once(' ')?;
+    let kind = match key {
+        "predicted-impact" => GateKind::PredictedImpact,
+        "delivered-impact" => GateKind::DeliveredImpact,
+        "ac-checklist" => GateKind::AcChecklist,
+        _ => return None,
+    };
+    Some((kind, revision.parse().ok()?))
+}
+
+fn gate_blocks(notes: &str) -> Vec<GateBlock<'_>> {
+    if !notes.contains(SNAPSHOT) && !notes.contains("QA impact") && !notes.contains("AC CHECKLIST") {
+        return Vec::new();
+    }
+    let mut blocks = Vec::new();
+    let mut pending: Option<(GateBlock<'_>, Option<bool>)> = None;
+    let mut offset = 0;
+    let mut boundary = true;
+    let mut stamp = "";
+    let mut revision = i64::MIN;
+    let mut allow_legacy_prediction = true;
+    for line in notes.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let timestamped = boundary && is_timestamped_note(line);
+        if timestamped {
+            stamp = &line[1..17];
+            revision = chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M")
+                .map_or(i64::MIN, |at| at.and_utc().timestamp_micros());
+            pending = None;
+            let rest = &line[18..];
+            allow_legacy_prediction = rest == " START CONTEXT" || rest.starts_with(" Published artifact ");
+        }
+        if is_reserved_line(line) {
+            pending = None;
+        }
+        let header = if timestamped { line[18..].trim_start() } else { line };
+        let predicted = timestamped || (boundary && allow_legacy_prediction);
+        let kind = if predicted && (header == PREDICTED_IMPACT || header.starts_with(PREDICTION_UNAVAILABLE)) {
+            Some(GateKind::PredictedImpact)
+        } else if timestamped && header.strip_prefix(DELIVERED_IMPACT)
+            .and_then(|head| head.strip_suffix(':'))
+            .is_some_and(|head| head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            Some(GateKind::DeliveredImpact)
+        } else if timestamped && (header.starts_with(AC_ADVISORY)
+            || header.starts_with("⚠️ AC CHECKLIST REQUIRED: task artifacts unresolved: "))
+        {
+            Some(GateKind::AcChecklist)
+        } else {
+            None
+        };
+        let stamped = timestamped.then(|| snapshot_header(header)).flatten();
+        if let Some((kind, revision)) = stamped.or_else(|| kind.map(|kind| (kind, revision))) {
+            let block = GateBlock { kind, stamp, revision, range: start..start + line.len() };
+            if header.starts_with(PREDICTION_UNAVAILABLE) {
+                blocks.push(block);
+                pending = None;
+            } else {
+                pending = Some((block, if stamped.is_some() { None } else { Some(false) }));
+            }
+        } else if let Some((block, legacy_table)) = &mut pending {
+            let complete = match legacy_table {
+                None => line == END_SNAPSHOT,
+                Some(_) if block.kind == GateKind::AcChecklist => line == "[G-166]",
+                Some(has_table) => {
+                    *has_table |= line.starts_with("| Journey | Status | Share | ");
+                    *has_table && line == LEDGER_GUIDANCE
+                }
+            };
+            if complete {
+                let (mut block, _) = pending.take().unwrap();
+                block.range.end = start + line.len();
+                blocks.push(block);
+            }
+        }
+        boundary = line.is_empty();
+    }
+    blocks
+}
+
+pub fn is_gate_snapshot(block: &str) -> bool {
+    gate_blocks(block).iter().any(|gate| gate.range == (0..block.len()))
+}
+
+fn gate_snapshot_text(note: &str) -> Option<(GateKind, &str)> {
+    let (header, text) = note.split_once('\n')?;
+    let (kind, _) = snapshot_header(header.get(18..)?.trim_start())?;
+    Some((kind, text.strip_suffix(END_SNAPSHOT)?.strip_suffix('\n')?))
+}
+
+pub(crate) fn repeats_gate_snapshot(notes: &str, candidate: &str) -> bool {
+    let Some((kind, text)) = gate_snapshot_text(candidate) else {
+        return false;
+    };
+    gate_blocks(notes).into_iter()
+        .filter(|gate| gate.kind == kind)
+        .max_by_key(|gate| gate.revision)
+        .and_then(|gate| gate_snapshot_text(&notes[gate.range]))
+        .is_some_and(|(_, current)| current == text)
+}
+
+pub fn compact_gate_notes(notes: &str) -> Cow<'_, str> {
+    let gates = gate_blocks(notes);
+    let mut latest = std::collections::BTreeMap::new();
+    for (index, gate) in gates.iter().enumerate() {
+        match latest.entry(gate.kind) {
+            std::collections::btree_map::Entry::Vacant(entry) => { entry.insert(index); }
+            std::collections::btree_map::Entry::Occupied(mut entry) if gates[*entry.get()].revision <= gate.revision => {
+                entry.insert(index);
+            }
+            _ => {}
+        }
+    }
+    let legacy = |gate: &GateBlock<'_>| !is_timestamped_note(&notes[gate.range.clone()]);
+    let obsolete = gates.iter().enumerate()
+        .filter(|(index, gate)| latest[&gate.kind] != *index || legacy(gate))
+        .map(|(_, gate)| gate.range.clone());
+    let mut compacted = remove_note_ranges(notes, obsolete);
+    for index in latest.into_values() {
+        let gate = &gates[index];
+        if legacy(gate) {
+            let stamp = if gate.stamp.is_empty() { "0001-01-01 00:00" } else { gate.stamp };
+            let next = compacted.to_mut();
+            if !next.is_empty() { next.push_str("\n\n"); }
+            next.push_str(&format!("[{stamp}] {}", &notes[gate.range.clone()]));
+        }
+    }
+    compacted
+}
+
+fn remove_note_ranges(notes: &str, ranges: impl DoubleEndedIterator<Item = Range<usize>>) -> Cow<'_, str> {
+    let mut next = Cow::Borrowed(notes);
+    for mut range in ranges.rev() {
+        if next[range.end..].starts_with("\n\n") {
+            range.end += next[range.end..].bytes().take_while(|byte| *byte == b'\n').count();
+        } else if next[..range.start].ends_with("\n\n") {
+            range.start -= 2;
+            if &next[range.end..] == "\n" { range.end += 1; }
+        }
+        next.to_mut().replace_range(range, "");
+    }
+    next
+}
+
 /// A trusted artifact receipt upgrades only its exact, complete raw copy.
 /// Different enriched receipts and unrelated proof lines remain untouched.
 pub(crate) fn replace_raw_artifact_note(notes: &str, receipt: &str) -> Option<String> {
@@ -154,6 +333,17 @@ pub fn is_compacted_away(block: &str, archived: &HashSet<String>) -> bool {
         && archived.contains(&block_fingerprint(block))
 }
 
+pub fn remove_compacted_blocks<'a>(notes: &'a str, archived: &HashSet<String>) -> Cow<'a, str> {
+    if archived.is_empty() {
+        return Cow::Borrowed(notes);
+    }
+    let ranges = note_blocks(notes).into_iter().filter(|block| is_compacted_away(block, archived)).map(|block| {
+        let start = block.as_ptr() as usize - notes.as_ptr() as usize;
+        start..start + block.len()
+    });
+    remove_note_ranges(notes, ranges)
+}
+
 /// GH #2309: a trusted compaction record removes the blocks it archived in the
 /// same write, leaving every other block (a concurrent append) in place.
 pub(crate) fn replace_compaction(notes: &str, note: &str) -> Option<String> {
@@ -161,13 +351,8 @@ pub(crate) fn replace_compaction(notes: &str, note: &str) -> Option<String> {
         return None;
     }
     let archived = compacted_fingerprints(note);
-    let blocks = note_blocks(notes);
-    let kept = blocks.iter().copied().filter(|block| !is_compacted_away(block, &archived)).collect::<Vec<_>>();
-    if kept.len() == blocks.len() && blocks.contains(&note) {
-        return Some(notes.to_string());
-    }
-    let mut next = kept.join("\n\n");
-    if !kept.contains(&note) {
+    let mut next = remove_compacted_blocks(notes, &archived).into_owned();
+    if !note_blocks(&next).contains(&note) {
         if !next.is_empty() {
             next.push_str("\n\n");
         }

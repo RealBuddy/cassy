@@ -3,6 +3,7 @@ use super::close_ops;
 use crate::mcp::tools::core::imports::*;
 use crate::qa_impact::{self, Change};
 use anyhow::{Context, Result, anyhow};
+use cas_store::task_note_markers::{GateKind, gate_snapshot_body};
 use serde_json::Value;
 use std::path::Path;
 
@@ -101,6 +102,11 @@ pub(crate) fn predicted(core: &CasCore, task: &Task) -> String {
     }
 }
 
+pub(super) fn prediction_note(prediction: &str) -> String {
+    format!("[{}] {}", chrono::Utc::now().format("%Y-%m-%d %H:%M"),
+        gate_snapshot_body(GateKind::PredictedImpact, prediction))
+}
+
 impl CasCore {
     /// Cache the committed delivery using close's task attribution. A lane's
     /// later work and the caller's working-tree metadata are never selected.
@@ -164,12 +170,12 @@ impl CasCore {
         store
             .patch_execution_state(&task.id, &serde_json::json!({"qa_impact": value}))
             .context("store authoritative QA impact")?;
-        store.append_note(
+        store.append_trusted_note(
             &task.id,
             &format!(
-                "[{}] Authoritative QA impact @{head}:\n{}",
+                "[{}] {}",
                 chrono::Utc::now().format("%Y-%m-%d %H:%M"),
-                render(&value)
+                gate_snapshot_body(GateKind::DeliveredImpact, &format!("Authoritative QA impact @{head}:\n{}", render(&value)))
             ),
         )?;
         Ok(value)

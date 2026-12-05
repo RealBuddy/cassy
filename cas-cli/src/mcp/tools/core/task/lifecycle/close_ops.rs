@@ -8450,7 +8450,8 @@ impl CasCore {
                 && task.deliverables.green_merge_commit.is_none()
                 && let Err(message) = ac_checklist::at_park(&self.cas_root, &task)
             {
-                close_notes.record(&mut task, &message);
+                use cas_store::task_note_markers::{GateKind, gate_snapshot_body};
+                close_notes.record(&mut task, &gate_snapshot_body(GateKind::AcChecklist, &message));
                 registry_upkeep_notices.push(message);
             }
             let fast_lane_qa = match &fast_lane_stage {
@@ -20574,10 +20575,12 @@ impl<'a> CloseNoteTracker<'a> {
 /// cas-7c35 (GH #2322): a park replaces its earlier evidence-sync summary, so
 /// a superseded summary counts as retained once a newer one is present.
 fn preserves_close_note_history(before: &str, after: &str) -> bool {
-    use cas_store::task_note_markers::{is_evidence_sync_block, note_blocks};
-    let resynced = note_blocks(after).into_iter().any(is_evidence_sync_block);
-    note_blocks(before).iter().all(|block| {
-        (resynced && is_evidence_sync_block(block)) || std::iter::once(0)
+    use cas_store::task_note_markers::{compact_gate_notes, is_evidence_sync_block, is_gate_snapshot, note_blocks};
+    let before = compact_gate_notes(before);
+    let after = compact_gate_notes(after);
+    let resynced = note_blocks(&after).into_iter().any(is_evidence_sync_block);
+    note_blocks(&before).iter().all(|block| {
+        is_gate_snapshot(block) || (resynced && is_evidence_sync_block(block)) || std::iter::once(0)
             .chain(after.match_indices('\n').map(|(offset, _)| offset + 1))
             .any(|start| after[start..].strip_prefix(*block)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n')))
@@ -20641,6 +20644,9 @@ fn update_close_snapshot_preserving_notes(
         match task_store.update_if_current(task, &baseline) {
             Ok(stamp) => {
                 task.updated_at = stamp;
+                if let std::borrow::Cow::Owned(notes) = cas_store::task_note_markers::compact_gate_notes(&task.notes) {
+                    task.notes = notes;
+                }
                 return Ok(stamp);
             }
             Err(error @ cas_store::StoreError::Other(_)) if attempt < 2 => {

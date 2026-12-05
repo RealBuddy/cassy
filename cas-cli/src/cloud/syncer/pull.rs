@@ -1593,6 +1593,7 @@ fn restore_task_proofs(
 /// Merge append-only task-note blocks without allowing a whole-row conflict
 /// resolution to discard one machine's timeline.
 pub(crate) fn merge_task_notes(local: &str, remote: &str) -> String {
+    use cas_store::task_note_markers::{compact_gate_notes, compacted_fingerprints, remove_compacted_blocks};
     // cas-a8e2: the remote row's provenance is rendered fresh from Cloud's
     // attested record, so it replaces the local copy. A union would keep both
     // whenever a field's formatting differs (received_at did) and leave two
@@ -1600,8 +1601,12 @@ pub(crate) fn merge_task_notes(local: &str, remote: &str) -> String {
     let remote_has_provenance = remote.split("\n\n").any(is_provenance_paragraph);
     // GH #2309: blocks an intentional compaction archived on either machine
     // stay archived; a peer's older copy cannot restore them.
-    let mut archived = cas_store::task_note_markers::compacted_fingerprints(local);
-    archived.extend(cas_store::task_note_markers::compacted_fingerprints(remote));
+    let mut archived = compacted_fingerprints(local);
+    archived.extend(compacted_fingerprints(remote));
+    let local = remove_compacted_blocks(local, &archived);
+    let remote = remove_compacted_blocks(remote, &archived);
+    let local = compact_gate_notes(&local);
+    let remote = compact_gate_notes(&remote);
     let mut blocks = Vec::<(Option<chrono::NaiveDateTime>, usize, String)>::new();
     // cas-3588: a timestamped note can be read with a different untimestamped
     // tail on each machine (note_blocks glues a following orphan paragraph to
@@ -1611,12 +1616,11 @@ pub(crate) fn merge_task_notes(local: &str, remote: &str) -> String {
     fn paragraphs(block: &str) -> Vec<&str> {
         block.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect()
     }
-    for (is_local, notes) in [(true, local), (false, remote)] {
+    for (is_local, notes) in [(true, local.as_ref()), (false, remote.as_ref())] {
         for block in cas_store::task_note_markers::note_blocks(notes) {
             let block = block.trim();
             if block.is_empty()
                 || (is_local && remote_has_provenance && is_provenance_paragraph(block))
-                || cas_store::task_note_markers::is_compacted_away(block, &archived)
                 || blocks.iter().any(|(_, _, existing)| existing == block)
             {
                 continue;
@@ -1645,11 +1649,12 @@ pub(crate) fn merge_task_notes(local: &str, remote: &str) -> String {
         }
     }
     blocks.sort_by_key(|(timestamp, order, _)| (timestamp.is_none(), *timestamp, *order));
-    blocks
+    let merged = blocks
         .into_iter()
         .map(|(_, _, note)| note)
         .collect::<Vec<_>>()
-        .join("\n\n")
+        .join("\n\n");
+    compact_gate_notes(&merged).into_owned()
 }
 
 /// Parked and terminal deliveries are lifecycle outcomes, not whole-row LWW
@@ -2079,6 +2084,7 @@ impl CloudSyncer {
     /// the owner row. Conversely, an owner row replaces a foreign replica even
     /// when its timestamp is older, provided the lifecycle is unchanged.
     /// Lifecycle writes still require freshness and explicit terminal reopen.
+    // gate-audit[incoming_is_owner]: selector Resolves replica conflicts using the origin role established by Cloud routing; lifecycle guards still apply.
     fn upsert_task_with_owner_preference(
         &self,
         store: &dyn TaskStore,
@@ -4973,6 +4979,56 @@ mod web_close_tests {
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].winner_side, "merged");
         assert!(conflicts[0].discarded_row_json.contains("local first"));
+    }
+
+    #[test]
+    fn next_note_write_compacts_legacy_gate_history_without_losing_decisions() {
+        use cas_store::task_note_markers::{is_gate_snapshot, note_blocks};
+
+        let temp = TempDir::new().unwrap();
+        let store = open_task_store(&init_cas_dir(temp.path()).unwrap()).unwrap();
+        let mut task = Task::new("cas-legacy-gates".into(), "Legacy gates".into());
+        let first_head = "a".repeat(40);
+        let latest_head = "b".repeat(40);
+        let impact = |stamp: &str, head: &str| format!(
+            "[{stamp}] Authoritative QA impact @{head}:\n\n| Journey | Status | Share | Invariants and evidence required |\n| --- | --- | --- | --- |\n| FIXTURE | live | unknown | fixture payload |\n\nRecord one ledger row per live journey: PASS, FAIL, NOT A ROUTE, or NOT EXERCISED: <reason>."
+        );
+        let decision = "[2026-11-10 12:02] ✅ DECISION  retain α exactly  \n\nThe second paragraph matters.";
+        let blocker = "[2026-11-10 12:03] 🚧 BLOCKER Keep the physical proof on hold.";
+        let operator = "[2026-11-10 12:04] operator:  Do not retry.\n\nKeep both lines.";
+        let advisory = |stamp: &str, item: &str| format!(
+            "[{stamp}] ⚠️ AC CHECKLIST ADVISORY: task cas-legacy-gates has incomplete coverage:\n- {item}\n\n[G-166]"
+        );
+        let prediction = |value: &str| format!(
+            "Predicted QA impact (paths named in title, description, design and proof targets; not a delivery diff):\n\n| Journey | Status | Share | Invariants and evidence required |\n| --- | --- | --- | --- |\n| FIXTURE | live | unknown | {value} |\n\nRecord one ledger row per live journey: PASS, FAIL, NOT A ROUTE, or NOT EXERCISED: <reason>."
+        );
+        let artifact = "[2026-11-10 11:58] Published artifact art-fixture";
+        let start = "[2026-11-10 11:59] START CONTEXT\n\nComplete instructions beyond the response budget.";
+        let start_tail = "Related context kept with the start instructions.";
+        let current_prediction = prediction("second prediction");
+        let standalone_prediction = format!("[2026-11-10 11:59] {current_prediction}");
+        let current_impact = impact("2026-11-10 12:05", &latest_head);
+        let current_advisory = advisory("2026-11-10 12:06", "AC2");
+        task.notes = [
+            artifact, &prediction("first prediction"), start, &current_prediction, start_tail,
+            impact("2026-11-10 12:00", &first_head).as_str(),
+            advisory("2026-11-10 12:01", "AC1").as_str(),
+            decision, blocker, operator, &current_impact, &current_advisory,
+        ].join("\n\n");
+        store.add(&task).unwrap();
+        let next = "[2026-11-10 12:07] 📝 PROGRESS updated receipt";
+        store.append_note(&task.id, next).unwrap();
+        let compacted = store.get(&task.id).unwrap().notes;
+        let snapshots = |notes: &str| note_blocks(notes).into_iter().filter(|block| is_gate_snapshot(block)).count();
+        assert_eq!(snapshots(&compacted), 3);
+        assert_eq!(compacted, [artifact, start, start_tail, decision, blocker, operator,
+            &current_impact, &current_advisory, next, &standalone_prediction].join("\n\n"));
+        for merged in [merge_task_notes(&compacted, &task.notes), merge_task_notes(&task.notes, &compacted)] {
+            assert_eq!(snapshots(&merged), 3);
+            for note in [artifact, decision, blocker, operator, &current_impact, &current_advisory, next, &standalone_prediction] {
+                assert!(merged.contains(note));
+            }
+        }
     }
 
     /// GH #2309: after a supervisor compacts oversized notes, a peer that still
