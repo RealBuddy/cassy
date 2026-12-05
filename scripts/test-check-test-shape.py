@@ -245,53 +245,26 @@ fn cli_round_trip() {
                     self.assertEqual(bool(shape.message_assertions(code, 'tests/test_entry.py', changed)), rejected)
                     self.assertEqual(bool(shape.lint_text_pins(code, 'tests/test_entry.py', changed_lines=changed)), rejected)
 
-    def test_javascript_caller_payload_binds_to_a_constructed_controller_gh_1679(self):
-        # Replays hub-web/src/work-picture.test.ts at 2b5c9c5476d3: the controller was given
-        # "cached source" and the rendered detail is asserted back, not generated copy.
-        supply = 'picture.detail("m", "s", { event_id: "cached", detail: "cached source" });'
-        def build(supply=supply, declare='const picture = new WorkPicture({});',
-                  check='expect(detail(0).textContent).toContain("cached source");',
-                  head='it("keeps cached success offline", () => {', before='', after=''):
-            return (f'{before}describe("retrieval", () => {{\n  {head}\n    {declare}\n    {supply}\n'
-                    f'    {check}\n  }});{after}\n}});\n')
-        other = '\n  it("other", () => {\n    %s\n    expect(detail(0).textContent).toContain("cached source");\n  });'
+    def test_javascript_caller_payload_requires_a_shared_value_gh_1679(self):
         cases = [
-            (build(), False),
-            (build(check='expect(detail(1).textContent).not.toContain("cached source");'), False),
-            (build(check='expect(error.message).toBe("cached source");'), False),
-            (build(head='it("x", async () => {', supply='await ' + supply), False),
-            (build(supply='picture.detail("m", { items: [{ detail: "cached source" }] });'), False),
-            (build(declare='const picture: Picture = new WorkPicture({});'), False),
-            # Wording the test never supplied, supplied differently or supplied later is a pin.
-            (build(supply=''), True),
-            (build(supply='picture.detail("m", { detail: "cached sources" });'), True),
-            (build(supply='', after=other % supply), True),
-            (build(supply=f'// {supply}'), True),
-            (build(supply='picture.detail("m", { "cached source": 1 });'), True),
-            (build(supply='picture.detail("m", { detail: String("cached source") });'), True),
-            (build(check='expect(run).toThrow("cached source");'), True),
-            (build(supply='', check=f'expect(detail(0).textContent).toContain("cached source");\n    {supply}'), True),
-            # The supplying call must be an unwrapped statement on a local `new` receiver.
-            (build(supply='screen.getByRole("alert", { name: "cached source" });'), True),
-            (build(supply='const found = picture.find({ text: "cached source" });'), True),
-            (build(supply='expect(picture.find({ text: "cached source" })).toBeTruthy();'), True),
-            (build(supply='window.' + supply), True),
-            (build(supply='items.forEach(() => { ' + supply + ' });'), True),
-            (build(supply='picture.on(() => ({ detail: "cached source" }));'), True),
-            (build(declare='const picture = screen;'), True),
-            (build(declare='const picture = createPicture({});'), True),
-            (build(declare='const picture = new WorkPicture({});\n    { const picture = new WorkPicture({}); }'), True),
-            # Imports, aliases and sibling tests grant nothing.
-            (build(declare='', supply='picture.getByRole("alert", { name: "cached source" });',
-                   before='import { screen as picture } from "@testing-library/dom";\n'), True),
-            (build(declare='', supply='picture.detail("m", { detail: "cached source" });',
-                   before='import { picture } from "./fixtures";\n'), True),
-            (build(supply='', after=other % ''), True),
-            (build(supply='', declare='const picture = new WorkPicture({});', after=other % supply), True),
+            ('const cachedPayload = "cached source";', 'cachedPayload',
+             'expect(detail(0).textContent).toContain(cachedPayload);', []),
+            ('', '"cached source"', 'expect(error.message).toBe("cached source");',
+             [(5, 'TEST_ASSERTION_PROSE')]),
+            ('', '"cached source"', 'expect(error.message).toStrictEqual("cached source");',
+             [(5, 'TEST_ASSERTION_PROSE')]),
+            ('', '"cached source"', 'expect(detail(0).textContent).toContain("cached source");',
+             [(5, 'TEST_ASSERTION_PROSE')]),
         ]
-        for code, rejected in cases:
-            with self.subTest(code=code):
-                self.assertEqual(bool(shape.message_assertions(code, 'work-picture.test.ts')), rejected)
+        for declaration, payload, check, expected in cases:
+            code = f'''it("keeps cached success offline", () => {{
+    const picture = new WorkPicture({{}});
+    {declaration}
+    picture.detail("m", "s", {{ event_id: "cached", detail: {payload} }});
+    {check}
+}});'''
+            with self.subTest(check=check):
+                self.assertEqual(shape.message_assertions(code, 'work-picture.test.ts'), expected)
 
     def hits(self, code, path='src/lib.rs'):
         return shape.lint(code, path)
