@@ -424,8 +424,8 @@ mod tests {
         assert!(waiting[0].contains("cas-actionable"));
     }
 
-    #[test]
-    fn missing_delivery_wake_is_a_one_cycle_defect_cas_f16b() {
+    #[tokio::test]
+    async fn missing_delivery_wake_is_a_one_cycle_defect_cas_f16b() {
         const SESSION: &str = "unarmed-delivery-f16b";
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_FACTORY_SESSION", SESSION);
@@ -484,15 +484,53 @@ mod tests {
         git(&["init", "-q", "-b", "main"]);
         git(&["commit", "-q", "--allow-empty", "-m", "base"]);
         let now = chrono::Utc::now();
-        let crown = |agent_id: &str| crate::cloud::crown::record(&root, "fixture", &crate::cloud::crown::Holder {
+        let crown = |root: &std::path::Path, agent_id: &str| crate::cloud::crown::record(root, "fixture", &crate::cloud::crown::Holder {
             agent_id: agent_id.into(), name: agent_id.into(), machine: "soundwave".into(), renewed_at: now,
             expires_at: now + chrono::Duration::minutes(5), epoch: 1, renewal_count: 0,
         }, now).unwrap();
         let owner_of = || crate::factory_delivery_wake::owner(&root, &task, "").unwrap().map(|agent| agent.id);
-        crown(other.id.as_str());
+        crown(&root, &other.id);
         assert_eq!(owner_of(), Some(other.id.clone()));
-        crown("remote-holder");
-        assert_eq!(owner_of(), None);
+
+        let peer = env.home().join("peer");
+        git(&["clone", "-q", project.to_str().unwrap(), peer.to_str().unwrap()]);
+        let peer_root = crate::store::init_cas_dir(&peer).unwrap();
+        std::fs::write(peer_root.join("config.toml"), "[project]\ncanonical_id = 'fixture'\n").unwrap();
+        std::fs::create_dir_all(peer.join(".github/workflows")).unwrap();
+        std::fs::write(peer.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+        let mut holder = Agent::new_with_role("remote-holder".into(), "remote-holder".into(), AgentRole::Supervisor);
+        holder.factory_session = Some("remote-factory".into());
+        crate::store::open_agent_store(&peer_root).unwrap().register(&holder).unwrap();
+        crown(&root, &holder.id);
+        crown(&peer_root, &holder.id);
+
+        let peer_tasks = crate::store::open_task_store_local(&peer_root).unwrap();
+        let mut delivery = task.clone();
+        delivery.id = "cas-peer-trunk".into();
+        delivery.origin_project = Some("fixture".into());
+        crate::store::open_task_store_local(&root).unwrap().add(&delivery).unwrap();
+        peer_tasks.add(&delivery).unwrap();
+        let mut topic = delivery.clone();
+        topic.id = "cas-peer-topic".into();
+        topic.deliverables.work_target.as_mut().unwrap().target_branch = "topic".into();
+        peer_tasks.add(&topic).unwrap();
+
+        crate::factory_delivery_wake::arm_task(&root, &delivery, &owner.id).unwrap();
+        for _ in 0..2 {
+            crate::factory_delivery_wake::reconcile_contained(&peer_root, "remote-factory").await.unwrap();
+        }
+        let source_watches = crate::store::open_reminder_store(&root).unwrap();
+        let peer_watches = crate::store::open_reminder_store(&peer_root).unwrap();
+        assert!(source_watches.list_for_task(&delivery.id).unwrap().is_empty());
+        assert!(peer_watches.list_for_task(&topic.id).unwrap().is_empty());
+        let watches = peer_watches.list_for_task(&delivery.id).unwrap();
+        assert_eq!(watches.len(), 2);
+        assert!(watches.iter().all(|row| row.target_id == holder.id && row.owner_id == holder.id));
+        assert!(watches.iter().any(|row| row.trigger_event.as_deref() == Some("ci_completed")
+            && row.trigger_filter.as_ref().unwrap()["sha"] == sha));
+        assert!(watches.iter().any(|row| row.trigger_event.as_deref() == Some("branch_contained_in")
+            && row.trigger_filter.as_ref().unwrap()["commit"] == sha
+            && row.trigger_filter.as_ref().unwrap()["target_branch"] == "main"));
     }
 
     /// The daemon-armed active-work checks still pending in `root`.

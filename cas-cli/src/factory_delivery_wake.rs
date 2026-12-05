@@ -23,6 +23,10 @@ pub(crate) fn full_sha(value: &str) -> bool {
 pub(crate) fn owner(root: &Path, task: &Task, actor: &str) -> Result<Option<Agent>> {
     let agents = crate::store::open_agent_store(root)?;
     let registered = agents.list(None)?;
+    if let Some(holder) = crown_holder_for_delivery(root, task) {
+        return Ok(registered.into_iter().find(|agent| agent.id == holder.agent_id
+            && agent.role == cas_types::AgentRole::Supervisor && agent.status != cas_types::AgentStatus::Shutdown));
+    }
     let actor = task.assignee.as_deref().and_then(|assignee| registered.iter()
         .find(|agent| agent.id == assignee || agent.name == assignee))
         .or_else(|| registered.iter().find(|agent| agent.id == actor || agent.name == actor));
@@ -36,16 +40,12 @@ pub(crate) fn owner(root: &Path, task: &Task, actor: &str) -> Result<Option<Agen
             agents.get(&supervisor.agent_id)?
         }
     };
-    let Some(holder) = crown_merger(root, task, &supervisor.id) else { return Ok(Some(supervisor)) };
-    Ok(registered.into_iter().find(|agent| agent.id == holder.agent_id
-        && agent.role == cas_types::AgentRole::Supervisor && agent.status != cas_types::AgentStatus::Shutdown))
+    Ok(Some(supervisor))
 }
 
-/// The live crown holder when it, not `supervisor` (id or name), merges
-/// `task`: only the holder may merge to the default branch (G-177).
-pub(crate) fn crown_merger(root: &Path, task: &Task, supervisor: &str) -> Option<crate::cloud::crown::Holder> {
+pub(crate) fn crown_holder_for_delivery(root: &Path, task: &Task) -> Option<crate::cloud::crown::Holder> {
     let holder = crate::cloud::crown::snapshot(root)?.holder;
-    if holder.expires_at <= chrono::Utc::now() || holder.agent_id == supervisor || holder.name == supervisor {
+    if holder.expires_at <= chrono::Utc::now() {
         return None;
     }
     let trunk = crate::mcp::tools::core::task::repo_context::resolve_default_branch(root.parent().unwrap_or(root)).ok()?;
@@ -245,6 +245,13 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
         .into_iter().find_map(|id| agents.get(&id).ok().filter(|agent| agent.role == cas_types::AgentRole::Supervisor))
     else { return Ok(()) };
     let project_id = crate::cloud::resolve_canonical_id(root);
+    let crown_target = crate::cloud::crown::snapshot(root)
+        .filter(|snapshot| snapshot.holder.agent_id == supervisor.id && snapshot.holder.expires_at > chrono::Utc::now())
+        .and_then(|_| {
+            let project = root.parent()?.canonicalize().ok()?;
+            let target = repo_context::resolve_default_branch(&project).ok()?;
+            Some((project, target))
+        });
     let active = |id: &str| cas_store::get_latest_verification_dispatch(root, id).ok().flatten().is_some_and(|dispatch|
         matches!(dispatch.state, VerificationDispatchState::Pending | VerificationDispatchState::Claimed)
             && dispatch.deadline_at > chrono::Utc::now());
@@ -267,13 +274,36 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
         let Some(anchor) = start_only.as_ref().map(|(_, tip)| tip.as_str())
             .or_else(|| task.deliverables.factory_branch_anchor.as_deref().filter(|sha| full_sha(sha)))
         else { continue };
-        if active(&task.id)
+        let verification_active = active(&task.id);
+        if (verification_active && crown_target.is_none())
             || !crate::mcp::tools::core::task::task_owned_by_project(&task, root, project_id.as_deref())
         {
             continue;
         }
         let Ok((project, target)) = delivery_context(root, tasks.as_ref(), &task) else { continue };
-        let Some(landed) = contained_tip(&project, anchor, &target) else {
+        let landed = contained_tip(&project, anchor, &target);
+        if task.status == TaskStatus::AwaitingMerge
+            && crown_target.as_ref().is_some_and(|(repo, branch)| *branch == target
+                && project.canonicalize().is_ok_and(|project| project == *repo))
+        {
+            let result = (|| -> Result<()> {
+                if !watched(root, &task, &supervisor)? {
+                    arm_plan(root, &ArmPlan {
+                        supervisor: supervisor.clone(),
+                        task: task.id.clone(),
+                        sha: anchor.to_string(),
+                        target: target.clone(),
+                        ci: landed.is_none() && ci_watch::local_workflow_defined(&project, "CI"),
+                    })?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                tracing::warn!(task_id = %task.id, %error, "crown delivery watches unavailable");
+            }
+        }
+        if verification_active { continue }
+        let Some(landed) = landed else {
             if task.status == TaskStatus::AwaitingMerge
                 && let Some((trunk, why)) = retired_target(root, &project, &task, &target)
             {

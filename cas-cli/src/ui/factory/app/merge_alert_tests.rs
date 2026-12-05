@@ -1695,6 +1695,37 @@ fn project_hold_generates_no_ready_backlog_and_next_event_alerts_once() {
     assert!(f.relay().is_empty(), "the decision is delivered only once");
 }
 
+#[test]
+fn remote_crown_gets_one_ready_wake_for_the_green_delivery() {
+    let mut f = Fixture::new();
+    git(f.repo.path(), &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/epic/test"]);
+    let root = f.app.cas_dir.clone();
+    let sender = cas_types::Agent::new_with_role("local-supervisor".into(), f.app.supervisor_name.clone(), cas_types::AgentRole::Supervisor);
+    crate::store::open_agent_store(&root).unwrap().register(&sender).unwrap();
+    let now = Utc::now();
+    let holder = crate::cloud::crown::Holder {
+        agent_id: "remote-holder".into(), name: "remote-holder".into(), machine: "peer".into(),
+        renewed_at: now, expires_at: now + chrono::Duration::minutes(5), epoch: 1, renewal_count: 0,
+    };
+    let project = crate::cloud::resolve_canonical_id(&root).unwrap();
+    crate::cloud::crown::record(&root, &project, &holder, now).unwrap();
+    let db = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+    let count = || db.query_row("SELECT count(*) FROM peer_message_outbox", [], |row| row.get::<_, i64>(0)).unwrap();
+    f.ci(None);
+    assert!(f.relay().is_empty());
+    assert_eq!(count(), 0);
+    f.ci(Some("success"));
+    assert!(f.relay().is_empty());
+    assert!(f.relay().is_empty());
+    assert_eq!(count(), 1);
+    let payload: String = db.query_row("SELECT payload FROM peer_message_outbox", [], |row| row.get(0)).unwrap();
+    let message: crate::cloud::peer_mailbox::PeerSend = serde_json::from_str(&payload).unwrap();
+    assert_eq!(message.recipient_agent_id, holder.agent_id);
+    assert_eq!(message.sender_agent_id, sender.id);
+    assert_eq!(message.project_id, project);
+    assert_eq!(crate::cloud::peer_mailbox::split_message_intent(&message.body).0, Some(crate::cloud::peer_mailbox::PeerMessageKind::Ready));
+}
+
 /// cas-d49a: a merged delivery whose detached job exited woke the supervisor
 /// about every 15 s. Reads that lost the worker row alternated with complete
 /// ones, each looked new, and the relay quoted the park's stale MERGE REQUIRED.
