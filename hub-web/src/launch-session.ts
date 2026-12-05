@@ -14,6 +14,7 @@ import type { AccountWindow, UsageSource } from "./accounts-model";
 //   POST /v1/sessions {target, supervisor_cli, workers?}
 //        202/200 {session, attached} · error {error, detail} · 403 scope_denied
 import { escapeHtml, projectTitle } from "./cloud-brand";
+import { fieldMarkup } from "./field";
 import { bindForm, fieldFeedback } from "./form-submit";
 import { LAUNCH_SCOPE, canEnableSessionLaunch, launchGrantCommand } from "./pairing-scopes";
 import { BROWSER_BLOCKED, BROWSER_UNSUPPORTED, CANT_REACH_RETRYING, NEEDS_PAIRING, UNSTEADY } from "./connection-state";
@@ -330,7 +331,7 @@ export function launchSheetMarkup(): string {
   return `<dialog id="launch-dialog" class="launch-sheet" aria-labelledby="launch-title">
   <div class="launch-flow">
     <header class="launch-head"><h2 id="launch-title">New session</h2><button type="button" class="launch-close" data-launch-action="close" aria-label="Close new session">×</button></header>
-    <label class="launch-machine" data-launch-machine-field>Machine<select name="launch-machine"></select></label>
+    ${fieldMarkup({ kind: "select", id: "launch-machine", name: "launch-machine", label: "Machine", fieldClass: "launch-machine", options: [] })}
     <form class="launch-view" data-testid="launch-view" data-launch-view="form" aria-labelledby="launch-title">
       <section class="launch-plan" data-testid="launch-plan" aria-label="This session" aria-live="polite"><div data-plan="project"><p class="launch-plan-k">Project</p><p class="launch-plan-v"></p></div><div data-plan="supervisor"><p class="launch-plan-k"></p><p class="launch-plan-v"></p><p class="launch-plan-meta"></p></div><div data-plan="workers"><p class="launch-plan-k">Workers</p><p class="launch-plan-v"></p></div></section>
       <fieldset class="launch-project">
@@ -340,7 +341,7 @@ export function launchSheetMarkup(): string {
           <button type="button" role="tab" id="launch-tab-browse" data-launch-mode="browse" aria-selected="false" hidden>Browse</button>
         </div>
         <div id="launch-panel-known" role="tabpanel" aria-labelledby="launch-tab-known" class="launch-panel">
-          <input type="search" name="launch-query" aria-label="Filter projects" placeholder="Filter projects" autocomplete="off">
+          ${fieldMarkup({ kind: "search", id: "launch-query", name: "launch-query", label: "Filter projects", enter: "go" })}
           <div class="launch-list" data-launch-list="known" role="radiogroup" aria-label="Projects" aria-required="true"></div>
         </div>
         <div id="launch-panel-browse" role="tabpanel" aria-labelledby="launch-tab-browse" class="launch-panel" hidden>
@@ -351,7 +352,7 @@ export function launchSheetMarkup(): string {
       <div class="launch-options">
       <fieldset class="launch-cli" aria-describedby="launch-cli-hint"><legend>Supervisor</legend><div class="launch-cli-options">${clis}</div><small id="launch-cli-hint" class="field-hint">Which assistant runs the supervisor.</small></fieldset>
       <fieldset class="launch-account" hidden><legend>Account</legend><div class="launch-account-body" data-launch-accounts></div></fieldset>
-      <div class="launch-workers"><label for="launch-workers">Workers <span class="launch-optional">(optional)</span></label><input id="launch-workers" name="launch-workers" type="text" inputmode="numeric" autocomplete="off" placeholder="None" aria-describedby="launch-workers-hint"><small id="launch-workers-hint" class="field-hint">Up to 16. None starts the supervisor alone.</small></div>
+      ${fieldMarkup({ kind: "count", id: "launch-workers", name: "launch-workers", label: "Workers", optional: true, enter: "go", hint: "Up to 16. None starts the supervisor alone.", fieldClass: "launch-workers", attrs: { placeholder: "None" } })}
       <fieldset class="launch-route" data-testid="launch-route" aria-describedby="launch-route-scope" hidden><legend>Workers' model traffic</legend><div class="launch-cli-options"><label class="launch-cli-option"><input type="radio" name="launch-route" value="direct"><span>Direct</span></label><label class="launch-cli-option"><input type="radio" name="launch-route" value="gateway"><span>Home gateway</span></label></div><div class="launch-route-line"><small id="launch-route-scope" class="field-hint"></small><details class="launch-route-more" hidden><summary aria-label="About the home gateway" title="About the home gateway">ⓘ</summary><small class="field-hint launch-route-note"></small></details></div><small class="field-hint launch-route-warn" role="status" hidden></small></fieldset>
       </div>
       <div class="dialog-actions launch-actions"><p class="launch-summary" aria-live="polite"></p><button type="button" data-launch-action="close">Cancel</button><button type="submit" class="primary" data-launch-action="start">Start</button></div>
@@ -467,7 +468,7 @@ export class LaunchSheet {
 
   private bind(dialog: HTMLDialogElement): void {
     const form = dialog.querySelector<HTMLFormElement>('form[data-launch-view="form"]')!;
-    fieldFeedback(this.$("#launch-workers"), this.$("#launch-workers-hint"));
+    fieldFeedback(this.$("#launch-workers"));
     for (const list of form.querySelectorAll<HTMLElement>("[data-launch-list]")) fieldFeedback(list, list.previousElementSibling ?? list);
     bindForm(form, () => { void this.start(); });
     dialog.addEventListener("close", () => {
@@ -773,7 +774,7 @@ export class LaunchSheet {
     const select = this.$("select[name=launch-machine]") as HTMLSelectElement;
     select.innerHTML = machines.map((m) => `<option value="${escapeHtml(m.id)}"${m.id === this.machineId ? " selected" : ""}>${escapeHtml(launchMachineOption(m))}</option>`).join("");
     // One machine needs no picker; its name leads the summary instead.
-    this.$("[data-launch-machine-field]").hidden = machines.length < 2;
+    this.$(".launch-machine").hidden = machines.length < 2;
   }
 
   private renderAll(): void {
@@ -813,7 +814,7 @@ export class LaunchSheet {
     this.view = view;
     for (const section of this.dialog!.querySelectorAll<HTMLElement>("[data-launch-view]")) section.hidden = section.dataset.launchView !== view;
     // The machine picker belongs to choosing; a launch in progress keeps its machine.
-    const machineField = this.$("[data-launch-machine-field]");
+    const machineField = this.$(".launch-machine");
     if (view === "starting" || view === "error") machineField.hidden = true;
     else machineField.hidden = this.host.machines().length < 2;
   }

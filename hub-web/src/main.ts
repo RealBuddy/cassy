@@ -82,6 +82,7 @@ import { runFleetOperation } from "./fleet-ops-request";
 import { detectSpeechInput, focusAfterDictation, SpeechDictationController, type SpeechInputCapability, type SpeechInputState } from "./speech-input";
 import { clearStoredSelection, forgetMachine, loadStoredSelection, pairedSessionToOpen, restorableSession, saveStoredSelection, selectionAfterPairing, selectSelection, type SelectionState, type SelectionStorage, type SessionSelection } from "./session-selection";
 import { planSupervisorSend, sendBlockTone, sendsOnEnter, supervisorMessage, supervisorTarget } from "./supervisor-message";
+import { fieldMarkup } from "./field";
 import { bindForm, fieldFeedback } from "./form-submit";
 import { readablePanes } from "./worker-visibility";
 import { dormantCommandLabel, dormantRevealed, dormantRoute, saveDormantRevealed } from "./dormant-visibility";
@@ -4816,7 +4817,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
     <dialog id="command-palette" class="command-palette" aria-label="Commands">
       <section>
         <header><strong>Commands</strong><button id="command-palette-close" type="button" aria-label="Close command palette">×</button></header>
-        <input id="command-palette-query" type="search" aria-label="Filter commands" placeholder="Type a command or conversation">
+        ${fieldMarkup({ kind: "search", id: "command-palette-query", name: "command", label: "Filter commands", enter: "go", attrs: { placeholder: "Type a command or conversation" } })}
         <div class="palette-commands" data-testid="palette-commands">
           <section class="palette-group" data-palette-group="conversations" role="group" aria-labelledby="palette-group-conversations">
             <h3 id="palette-group-conversations" class="palette-group-heading" data-testid="palette-group-heading">Conversations</h3>

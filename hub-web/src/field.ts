@@ -72,7 +72,7 @@ interface ChoiceField extends FieldCommon {
 /** A secret field's reveal button is wired by `field`, so markup alone cannot carry one. */
 type MarkupSpec = TextField<Exclude<TextKind, "secret">> | SelectField | ChoiceField;
 type FieldSpec = MarkupSpec | TextField<"secret">;
-type ControlOf<Spec extends FieldSpec> = Spec extends SelectField ? HTMLSelectElement : Spec extends { lines: number } ? HTMLTextAreaElement : HTMLInputElement;
+interface Built<Control extends HTMLElement> { readonly root: HTMLElement; readonly control: Control }
 
 let nextId = 0;
 
@@ -118,11 +118,15 @@ function markup(spec: FieldSpec): string {
   return `<div class="${fieldClass}">${label}<span class="field-row">${control}<button type="button" class="field-reveal" aria-pressed="false" aria-controls="${id}">Show value</button></span>${hint}</div>`;
 }
 
-export function field<Spec extends FieldSpec>(document: Document, spec: Spec): { root: HTMLElement; control: ControlOf<Spec> } {
+export function field(document: Document, spec: SelectField): Built<HTMLSelectElement>;
+export function field(document: Document, spec: TextField<TextKind> & { readonly lines: number }): Built<HTMLTextAreaElement>;
+/** For `radios` and `checkboxes` the control is the first choice. */
+export function field(document: Document, spec: FieldSpec): Built<HTMLInputElement>;
+export function field(document: Document, spec: FieldSpec): Built<HTMLElement> {
   const template = document.createElement("template");
   setHtml(template, trustedHtml(markup(spec)));
   const root = template.content.firstElementChild as HTMLElement;
-  const control = root.querySelector<HTMLElement>("input, select, textarea") as ControlOf<Spec>;
+  const control = root.querySelector<HTMLElement>("input, select, textarea")!;
   const reveal = root.querySelector<HTMLButtonElement>(".field-reveal");
   if (reveal) reveal.onclick = () => {
     const shown = reveal.getAttribute("aria-pressed") !== "true";

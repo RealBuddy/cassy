@@ -835,12 +835,8 @@ main {
 .fleet-ops-panel select { min-height: var(--rail-item-min); max-width: 100%; }
 /* cas-ab04: Write access — task, folder, modes and reason; then confirm. */
 .write-grant, .fleet-ops-add-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); align-items: stretch; }
-.write-grant-field { display: grid; gap: var(--space-1); font-size: var(--fs-meta); color: var(--text-mid); }
-.write-grant-field select, .write-grant-field input { min-height: var(--rail-item-min); width: 100%; min-width: 0; box-sizing: border-box; padding: 0 var(--space-2); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-card); background: var(--bg-panel); color: var(--text-hi); font: var(--weight-regular) var(--fs-base)/1.3 var(--font-ui); }
-.write-grant-path { font-family: var(--font-mono); }
-.write-grant-modes { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: 0; padding: 0; border: 0; font-size: var(--fs-meta); color: var(--text-hi); }
-.write-grant-modes legend { padding: 0; margin-bottom: var(--space-1); color: var(--text-mid); }
-.write-grant-modes label { display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--rail-item-min); }
+.fleet-ops-panel .field-label { color: var(--text-mid); }
+.fleet-ops-panel .field-control { min-height: var(--rail-item-min); width: 100%; min-width: 0; padding: 0 var(--space-2); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-card); background: var(--bg-panel); color: var(--text-hi); font: var(--weight-regular) var(--fs-base)/1.3 var(--font-ui); }
 .write-grant-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .write-grant-confirm p { margin: 0; color: var(--text-hi); font-size: var(--fs-meta); overflow-wrap: anywhere; }
 /* cas-a8d9 F03: include the rail's bottom padding as well as the fade gap. */
@@ -1316,7 +1312,7 @@ dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer),
 
 /* A focused field brings its hint with it, so a hint never ends up under the
    sticky action row on a short phone screen (QA F03). */
-dialog label:has(> .field-hint) > input { scroll-margin-bottom: 3em; }
+.field:has(> .field-hint) > .field-control { scroll-margin-bottom: 3em; }
 
 dialog h2,
 dialog p { margin: 0; }
@@ -1534,6 +1530,26 @@ fieldset {
 }
 
 .field-hint code { font-size: var(--fs-xs); }
+
+/* field.ts: a label, its control, then the hint and the error. */
+.field { display: grid; gap: var(--space-1); min-width: 0; }
+.field[hidden] { display: none; }
+.field-label { display: block; font-size: var(--fs-meta); }
+.field-mark { color: var(--text-mid); font-weight: var(--weight-regular); }
+fieldset.field { grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0; background: none; border-radius: 0; }
+legend.field-label { padding: 0; margin-bottom: var(--space-1); }
+.field-choices { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); }
+.field-choice { display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--rail-item-min); font-size: var(--fs-meta); }
+.field-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.field-row > .field-control { flex: 1; min-width: 0; }
+.field-reveal { flex: none; padding: 0 var(--space-3); border: var(--line-width) solid currentColor; border-radius: var(--radius-pill); background: transparent; color: inherit; font-size: var(--fs-meta); }
+.field-reveal[aria-pressed="true"] { background: color-mix(in srgb, currentColor 16%, transparent); }
+/* The one size floor, which no surface may undercut: iOS zooms the page when
+   a focused control is under 16px, and a finger needs 48px. */
+@media (max-width: 53rem), (pointer: coarse) {
+  .field-control { min-height: var(--space-12) !important; font-size: max(1rem, 1em) !important; }
+  .field-reveal { min-height: var(--space-12); }
+}
 
 /* A secondary action: outlined in the UI face, so it reads as a button and
    never as a code sample. The edge is --ink-mid for the 3:1 a control
@@ -2312,8 +2328,9 @@ dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
 .pinned-ask .obj.t-a .obj-foot button.chip:hover:not(:disabled) { background: var(--pin-chip-hover); }
 /* cas-1996: a secret request is an ask's tray holding a masked field, Save
  * securely and Decline. Same object, same tokens; no new shape. */
-.obj.t-a.secret .secret-form { display: flex; flex-wrap: wrap; gap: 9px; flex: 1 1 100%; margin: 0; }
-.obj.t-a.secret .secret-value { flex: 1 1 100%; min-width: 0; padding: 8px 14px; border: 1px solid var(--tray-chip-line); border-radius: 999px; background: var(--panel); color: var(--ink); font: var(--weight-regular) 15px/1.4 var(--font-mono); }
+.obj.t-a.secret .secret-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 9px; flex: 1 1 100%; margin: 0; }
+.obj.t-a.secret .secret-form > .field:first-child { flex: 1 1 100%; }
+.obj.t-a.secret .secret-value { padding: 8px 14px; border: 1px solid var(--tray-chip-line); border-radius: 999px; background: var(--panel); color: var(--ink); font: var(--weight-regular) 15px/1.4 var(--font-mono); }
 .obj.t-a.secret .secret-value:focus-visible { outline: 2px solid var(--tray-focus); outline-offset: 1px; }
 .obj.t-a.secret .secret-save { font-weight: var(--weight-semibold); }
 /* cas-2f55: the deletion choice is one more chip-shaped control in the tray. */
@@ -2499,12 +2516,14 @@ button.chip:disabled { cursor: default; }
    aria-label, "Send to <codename>", keeps the whole name. */
 .conversation-composer { position: relative; display: grid; grid-template-columns: auto minmax(min(16rem, 45%), 1fr) auto; grid-template-areas: "clip field send" "status status status"; align-items: center; column-gap: 11px; row-gap: var(--space-2); padding: 14px 30px 22px; padding-bottom: max(22px, env(safe-area-inset-bottom)); margin: 0; border-top: 0; background: var(--canvas); color: var(--ink); }
 .conversation-composer h2 { margin: 0; } /* .sr-only from dressComposer: the label is for the reader */
+/* The field wrapper steps aside so the clip, the upload strip and the textarea stay the composer's grid items. */
+.message > .field { display: contents; }
 /* Without the attach clip (cas-17e3) the field takes the first column. */
 .conversation-composer:not(:has(.composer-clip)) { grid-template-columns: minmax(min(16rem, 45%), 1fr) auto; grid-template-areas: "field send" "status status"; }
 .conversation-composer .composer-clip { grid-area: clip; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; min-height: 44px; padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--panel); color: var(--ink-mid); box-shadow: var(--lift); }
 .conversation-composer .composer-clip:disabled { opacity: 1; color: var(--ink-mid); }
 .conversation-composer .composer-clip svg { width: 19px; height: 19px; display: block; opacity: 0.55; }
-.conversation-composer textarea { grid-area: field; width: 100%; min-width: 0; min-height: 46px; height: auto; field-sizing: content; max-height: 25dvh; padding: 12px 22px; border: var(--line-width) solid var(--line-strong); border-radius: 23px; resize: none; background: var(--panel); color: var(--ink); box-shadow: var(--lift); font: var(--weight-regular) 14px/1.55 var(--font-ui); }
+.conversation-composer textarea { grid-area: field; width: 100%; min-width: 0; min-height: 46px; height: auto; field-sizing: content; max-height: 25dvh; padding: 12px 22px; border: var(--line-width) solid var(--line-strong); border-radius: 23px; resize: none; background: var(--panel); color: var(--ink); box-shadow: var(--lift); font: var(--weight-regular) 14px/22px var(--font-ui); }
 .conversation-composer textarea::placeholder { color: var(--ink-mid); opacity: 1; }
 /* field-sizing: content sizes the empty field to its placeholder, so a long
    supervisor name used to grow it to three lines (3.30.0 journey F9). Until
@@ -2724,7 +2743,7 @@ button.chip:disabled { cursor: default; }
   body:has(.conversation-shell.thread-open) #toast { top: calc(env(safe-area-inset-top) + 56px + var(--space-2)); }
 
   .conversation-composer { padding-top: var(--space-2); padding-bottom: max(var(--space-2), env(safe-area-inset-bottom)); }
-  .conversation-composer textarea { height: var(--rail-item-min); min-height: var(--rail-item-min); padding-top: 10px; padding-bottom: 10px; }
+  .conversation-composer textarea { height: var(--space-12); padding-top: 10px; padding-bottom: 10px; }
   .conversation-composer .composer-clip { width: var(--rail-item-min); height: var(--rail-item-min); }
   .conversation-composer #message-send.send { min-height: var(--rail-item-min); }
 }
@@ -2883,15 +2902,10 @@ button.chip:disabled { cursor: default; }
 .launch-account-tag { color: var(--text-mid); font-size: var(--fs-xs); font-weight: var(--weight-regular); }
 .launch-cli-default { flex-basis: 100%; padding-inline-start: calc(16px + var(--space-2)); }
 .launch-cli-default[hidden] { display: none; }
-.launch-workers { display: grid; gap: var(--space-1); }
-.launch-workers input:focus { scroll-margin-bottom: 3em; }
-.launch-workers input { width: 100%; max-width: 12rem; box-sizing: border-box; }
-.launch-optional { color: var(--text-mid); }
-.launch-workers input { min-height: var(--button-height); }
+.launch-workers input { width: 100%; max-width: 12rem; min-height: var(--button-height); }
 .form-field-error { display: block; min-width: 0; color: var(--state-crit); font-size: var(--fs-meta); overflow-wrap: anywhere; }
 .form-field-error:empty { position: absolute; }
 .launch-workers .form-field-error, .conversation-composer .form-field-error { grid-column: 1 / -1; }
-.obj.t-a.secret .form-field-error { flex-basis: 100%; }
 /* Account (cas-9666): every account for the chosen CLI. Names are usually
    email addresses; they wrap anywhere rather than widen the sheet. */
 .launch-account[hidden] { display: none; }
@@ -3144,9 +3158,9 @@ button.chip:disabled { cursor: default; }
   .fleet-sheet-close { display: flex; align-items: center; justify-content: center; margin: 0 0 var(--space-2) auto; min-width: var(--rail-item-min); min-height: var(--rail-item-min); border: 0; border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--text-hi); font-size: var(--fs-lg); cursor: pointer; }
   .fleet-action-sheet .fleet-ops-menu, .fleet-action-sheet .fleet-ops-confirm, .fleet-action-sheet .fleet-ops-preview { width: 100%; min-width: 0; box-sizing: border-box; border: 0; padding: 0; background: var(--color-transparent); }
   .fleet-action-sheet .fleet-ops-confirm-actions, .fleet-action-sheet .fleet-ops-panel { display: grid; width: 100%; }
-  .fleet-action-sheet .fleet-ops-item, .fleet-action-sheet .fleet-ops-confirm-actions button, .fleet-action-sheet select, .fleet-action-sheet input, .fleet-action-sheet .fleet-ops-add-go { width: 100%; min-height: var(--rail-item-min); box-sizing: border-box; }
+  .fleet-action-sheet .fleet-ops-item, .fleet-action-sheet .fleet-ops-confirm-actions button, .fleet-action-sheet .field-control, .fleet-action-sheet .fleet-ops-add-go { width: 100%; min-height: var(--rail-item-min); box-sizing: border-box; }
   .fleet-action-sheet .fleet-ops-picker { align-content: start; }
-  .fleet-action-sheet input { font: var(--weight-regular) var(--fs-md)/var(--line-ui) var(--font-ui); padding: var(--space-2) var(--space-3); border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-pane); background: var(--bg-panel); color: var(--text-hi); }
+  .fleet-action-sheet input.field-control { font: var(--weight-regular) var(--fs-md)/var(--line-ui) var(--font-ui); padding: var(--space-2) var(--space-3); border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-pane); background: var(--bg-panel); color: var(--text-hi); }
   #conversation-composer-slot:has(#fleet-phone-undo) { flex-shrink: 0; }
   #fleet-phone-undo { margin: 0 var(--space-3) var(--space-2); border: var(--line-width) solid var(--line-strong); box-shadow: var(--lift); }
   .conversation-context > #fleet-phone-undo { margin: var(--space-3) 0 0; }

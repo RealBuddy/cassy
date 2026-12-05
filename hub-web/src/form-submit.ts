@@ -6,7 +6,7 @@ interface FieldFeedback {
 const fields = new WeakMap<HTMLElement, FieldFeedback>();
 let nextErrorId = 0;
 
-export function fieldFeedback(field: HTMLElement, after: Element = field.closest("label") ?? field): FieldFeedback {
+export function fieldFeedback(field: HTMLElement, after: Element = field.closest(".field")?.lastElementChild ?? field): FieldFeedback {
   const existing = fields.get(field);
   if (existing) return existing;
   const error = field.ownerDocument.createElement("span");

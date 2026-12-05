@@ -1,4 +1,5 @@
 import { emojiData } from "./emoji-data";
+import { fieldMarkup } from "./field";
 
 const RECENTS_KEY = "cassy.emoji.recents";
 const RECENTS_LIMIT = 12;
@@ -25,9 +26,8 @@ export function openEmojiPicker(trigger: HTMLButtonElement, pick: (emoji: string
   tray.id = `emoji-picker-${++nextId}`;
   tray.className = "emoji-picker";
   tray.setAttribute("role", "dialog"); tray.setAttribute("aria-label", "Insert emoji");
-  tray.innerHTML = '<header><strong>Emoji</strong><button type="button" aria-label="Close emoji picker">×</button></header><label class="sr-only" for="emoji-search">Search emoji</label><input id="emoji-search" type="search" placeholder="Search emoji" aria-label="Search emoji" autocomplete="off"><p class="emoji-count" role="status" aria-live="polite"></p><div class="emoji-scroll"><div class="emoji-recent"></div><div class="emoji-grid" role="group" aria-label="Emoji results"></div><button class="emoji-more" type="button">Show more emoji</button></div>';
+  tray.innerHTML = `<header><strong>Emoji</strong><button type="button" aria-label="Close emoji picker">×</button></header>${fieldMarkup({ kind: "search", id: `${tray.id}-search`, name: "emoji-search", label: "Search emoji", hideLabel: true, enter: "go", attrs: { placeholder: "Search emoji" } })}<p class="emoji-count" role="status" aria-live="polite"></p><div class="emoji-scroll"><div class="emoji-recent"></div><div class="emoji-grid" role="group" aria-label="Emoji results"></div><button class="emoji-more" type="button">Show more emoji</button></div>`;
   const search = tray.querySelector<HTMLInputElement>("input")!;
-  search.id = `${tray.id}-search`; tray.querySelector("label")!.htmlFor = search.id;
   const grid = tray.querySelector<HTMLElement>('.emoji-grid')!;
   const recent = tray.querySelector<HTMLElement>('.emoji-recent')!;
   const count = tray.querySelector<HTMLElement>('.emoji-count')!;

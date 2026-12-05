@@ -182,8 +182,8 @@ const SEND_GLYPH = '<svg class="send-glyph" viewBox="0 0 20 20" fill="currentCol
 export function dressComposer(composer: HTMLElement, supervisor?: string, project?: string): void {
   composer.classList.add("conversation-composer");
   composer.dataset.testid = "conversation-composer";
-  const label = composer.querySelector("label"); if (label) label.textContent = "Your message";
-  composer.querySelector("h2")?.classList.add("sr-only");
+  const heading = composer.querySelector("h2");
+  if (heading) { heading.textContent = "Your message"; heading.classList.add("sr-only"); }
   const input = composer.querySelector("textarea");
   if (input) {
     // The longest wording that fits the field is chosen when the field is

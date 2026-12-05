@@ -77,7 +77,6 @@ code.accounts-sub { font-family: var(--font-mono); }
 .accounts-menu button { text-align: start; }
 /* The shared dialog form grid overrides the browser's [hidden] display. */
 .accounts-sheet .accounts-editor[hidden] { display: none; }
-.accounts-field { display: grid; gap: var(--space-2); }
 .accounts-field input { width: 100%; box-sizing: border-box; border-radius: var(--radius-control); }
 .accounts-sheet button:focus-visible, .accounts-field input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 @media (max-width: 600px) {
