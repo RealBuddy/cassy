@@ -25,9 +25,23 @@ function renderScheme(): Scheme {
   const root = document.documentElement;
   if (root.dataset.scheme && root.dataset.scheme !== scheme) switchAtomically(root, scheme);
   else root.dataset.scheme = scheme;
-  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute(
-    "content", getComputedStyle(document.documentElement).getPropertyValue("--bg-root").trim(),
+  document.querySelector('meta[name="color-scheme"]')?.setAttribute(
+    "content", preference === "system" ? "light dark" : scheme,
   );
+  const override = document.getElementById("theme-color-override");
+  if (preference === "system") override?.remove();
+  else {
+    const schemeMeta = document.querySelector<HTMLMetaElement>(`meta[name="theme-color"][media="(prefers-color-scheme: ${scheme})"]`);
+    if (schemeMeta) {
+      const theme = override ?? schemeMeta.cloneNode() as HTMLMetaElement;
+      theme.setAttribute("content", schemeMeta.content);
+      if (!override) {
+        theme.removeAttribute("media");
+        theme.id = "theme-color-override";
+        document.querySelector('meta[name="theme-color"]')?.before(theme);
+      }
+    }
+  }
   return scheme;
 }
 
