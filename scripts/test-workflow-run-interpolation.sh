@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 checker="$repo_root/scripts/check-workflow-run-interpolation.py"
-fixture="$(mktemp)"
+fixture="$(mktemp "${TMPDIR:-/tmp}/test-workflow-run-interpolation.XXXXXX")"
 trap 'rm -f "$fixture"' EXIT
 
 python3 "$checker"

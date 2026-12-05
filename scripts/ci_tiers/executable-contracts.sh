@@ -140,7 +140,7 @@ else
     fail=$((fail + 1))
 fi
 
-impact_fixture_log="$(mktemp)"
+impact_fixture_log="$(mktemp "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
 if python3 "$repo_root/scripts/test-ci-test-impact.py" >"$impact_fixture_log" 2>&1; then
     printf 'ok   impact selector Git/execution/recall fixtures pass\n'
     pass=$((pass + 1))
@@ -151,7 +151,7 @@ else
 fi
 rm -f "$impact_fixture_log"
 
-measure_log="$(mktemp)"
+measure_log="$(mktemp "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
 if python3 "$repo_root/scripts/test-ci-archive-measure.py" >"$measure_log" 2>&1; then
     printf 'ok   archive build measurement reports and keeps the build status\n'
     pass=$((pass + 1))
@@ -236,7 +236,7 @@ if [[ -x "$classifier" ]]; then
         fi
     }
     classifier_failure_case 'unresolvable ref fails the classifier instead of reading empty' 'audit-nonexistent-base' 'HEAD' ''
-    failing_git_dir="$(mktemp -d)"
+    failing_git_dir="$(mktemp -d "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
     real_git="$(command -v git)"
     printf '#!/usr/bin/env bash\nif [[ "$1" == diff ]]; then echo "fatal: injected diff failure" >&2; exit 128; fi\nexec %q "$@"\n' "$real_git" >"$failing_git_dir/git"
     chmod +x "$failing_git_dir/git"
@@ -247,7 +247,7 @@ else
     fail=$((fail + 1))
 fi
 
-tag_push_output="$(mktemp)"
+tag_push_output="$(mktemp "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
 if BASE_SHA="0000000000000000000000000000000000000000" \
     GITHUB_OUTPUT="$tag_push_output" \
     bash < <(python3 "$policy_parser" action-run .github/actions/classify-required-diff/action.yml); then
@@ -260,7 +260,7 @@ else
 fi
 rm -f "$tag_push_output"
 
-first_branch_output="$(mktemp)"
+first_branch_output="$(mktemp "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
 if BASE_SHA="0000000000000000000000000000000000000000" \
     ZERO_BASE_REF="HEAD" \
     GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/factory/fixture \
@@ -275,7 +275,7 @@ else
 fi
 rm -f "$first_branch_output"
 
-unknown_base_output="$(mktemp)"
+unknown_base_output="$(mktemp "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
 if BASE_SHA="1111111111111111111111111111111111111111" \
     GITHUB_OUTPUT="$unknown_base_output" \
     bash < <(python3 "$policy_parser" action-run .github/actions/classify-required-diff/action.yml); then
@@ -290,7 +290,7 @@ rm -f "$unknown_base_output"
 # These fixtures exercise explicit path comparisons. A calling factory push
 # widens its own comparison to the delivery fork, so give each fixture the
 # pull-request event it is modeling instead of inheriting the outer lane.
-bridge_touched_output="$(mktemp)"
+bridge_touched_output="$(mktemp "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
 if GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/fixture/merge \
     BASE_SHA="c070753a^" \
     GITHUB_OUTPUT="$bridge_touched_output" \
@@ -302,7 +302,7 @@ else
 fi
 rm -f "$bridge_touched_output"
 
-bridge_untouched_output="$(mktemp)"
+bridge_untouched_output="$(mktemp "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
 if GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/fixture/merge \
     BASE_SHA="HEAD" \
     GITHUB_OUTPUT="$bridge_untouched_output" \
@@ -326,7 +326,7 @@ fi
 
 if [[ -x "$stale_queue_script" ]]; then
 
-    stale_tmp="$(mktemp -d)"
+    stale_tmp="$(mktemp -d "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
     mkdir -p "$stale_tmp/bin"
     cat >"$stale_tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -391,7 +391,7 @@ fi
 
 tree_guard="$repo_root/scripts/check-ci-tree-validation.sh"
 merge_queue_guard="$repo_root/scripts/check-ci-merge-queue-validation.sh"
-guard_tmp="$(mktemp -d)"
+guard_tmp="$(mktemp -d "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
 mkdir -p "$guard_tmp/bin"
 cat >"$guard_tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -505,7 +505,7 @@ fi
 # cas-f95b: release creation lives in scripts/release-publish.sh, whose own
 # self-test (scripts/test-release-publish.sh) proves the refuse-existing,
 # annotated-tag and notes contracts this block used to replay from the YAML.
-retry_tmp="$(mktemp -d)"
+retry_tmp="$(mktemp -d "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
 trap 'rm -rf "$retry_tmp"' EXIT
 if [[ -x "$repo_root/scripts/release-publish.sh" && -x "$repo_root/scripts/test-release-publish.sh" ]]; then
     printf 'ok   release publication script and its self-test are executable\n'
@@ -550,7 +550,7 @@ fi
 
 summary_script="$repo_root/scripts/ci-sccache-summary.sh"
 
-skew_tmp="$(mktemp -d)"
+skew_tmp="$(mktemp -d "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
 skew_guard='if [[ -x ./scripts/ci-sccache-summary.sh ]]; then
   ./scripts/ci-sccache-summary.sh "Probe"
 else
@@ -576,7 +576,7 @@ rm -rf "$skew_tmp"
 if [[ -x "$summary_script" ]]; then
     printf 'ok   sccache summary script is executable\n'
     pass=$((pass + 1))
-    stats_tmp="$(mktemp -d)"
+    stats_tmp="$(mktemp -d "${TMPDIR:-/tmp}/executable-contracts.XXXXXX")"
     mkdir -p "$stats_tmp/bin"
     cat >"$stats_tmp/bin/sccache" <<'EOF'
 #!/usr/bin/env bash

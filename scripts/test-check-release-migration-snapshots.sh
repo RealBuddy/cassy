@@ -5,7 +5,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 guard="$script_dir/check-release-migration-snapshots.sh"
-tmpdir="$(mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/test-check-release-migration-snapshots.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
 
 repo="$tmpdir/repo"

@@ -18,6 +18,41 @@ TIER = ["python3 scripts/test-worker-memory.py", "python3 scripts/test-example.p
 
 
 class Selection(unittest.TestCase):
+    def test_mktemp_lint_is_selected_and_enforces_standalone_templates(self):
+        root = Path(__file__).resolve().parents[1]
+        lint = "scripts/test-script-mktemp.py"
+        commands = SELECTOR.tier_commands(root)
+        self.assertIn((lint, f"python3 {lint}"), SELECTOR.select(commands, ["scripts/new-tool.sh"]))
+        self.assertNotIn(lint, dict(SELECTOR.select(commands, ["docs/unrelated.md"])))
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            (repo / "scripts").mkdir()
+            script = repo / "scripts/new-tool.sh"
+            native = "mktemp"
+            removed_helper = "cas-mktemp" + ".sh"
+            cases = [
+                (f'tmp="$({native})"', 1),
+                (f'tmp="$(/usr/bin/{native} -d)"', 1),
+                (f'if ! command {native} -t cassy; then exit 1; fi', 1),
+                (f'tmp="$({native} -d 2>/dev/null)"', 1),
+                (f'tmp="$({native} -d "/tmp/cassy.XXXXXX")"', 1),
+                (f'tmp="$({native} "${{TMPDIR:-/tmp}}/cassy")"', 1),
+                (f'tmp="$({native} -d "${{TMPDIR:-/tmp}}/cassy.XXXXXX")"', 0),
+                (f'tmp="$({native} "${{TMPDIR:-/tmp}}/cassy.XXXXXX" 2>/dev/null)"', 0),
+                (f"printf '%s\\n' 'scratch; {native} creates siblings'", 0),
+                (f'source "$script_dir/{removed_helper}"', 1),
+                (f'. "$script_dir/{removed_helper}"', 1),
+            ]
+            script.touch()
+            subprocess.run(["git", "add", "scripts/new-tool.sh"], cwd=repo, check=True)
+            for source, status in cases:
+                with self.subTest(source=source):
+                    script.write_text(f"#!/bin/bash\n{source}\n")
+                    result = subprocess.run([sys.executable, str(root / lint)], cwd=repo,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, status, result.stderr)
+
     def test_shared_skill_scripts_select_their_suite_once(self):
         commands = SELECTOR.tier_commands(Path(__file__).resolve().parents[1])
         for resource, suite, command in [
@@ -151,8 +186,6 @@ class Selection(unittest.TestCase):
                 with self.subTest(changed=changed):
                     for path in changed:
                         (repo / path).write_text("changed\n")
-                    output = ("ci-script-tests-changed: would run node --test " + terminal + "\n"
-                              if expected else "ci-script-tests-changed: no script test covers this lane's changes\n")
                     modes = [[], ["--only", terminal]] if other_test not in changed else [["--only", terminal]]
                     for mode in modes:
                         result = subprocess.run(
@@ -161,7 +194,8 @@ class Selection(unittest.TestCase):
                             capture_output=True, text=True,
                         )
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(result.stdout, output)
+                        self.assertEqual(sum(line.endswith("node --test " + terminal)
+                                             for line in result.stdout.splitlines()), int(expected))
                     git("restore", ".")
 
     def test_package_scripts_select_the_named_weight_assertion_not_the_suite_cas_eac2(self):

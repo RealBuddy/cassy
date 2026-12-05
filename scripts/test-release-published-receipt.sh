@@ -11,7 +11,7 @@ source "$script_dir/release-portable.sh"
 release_portable_define_sha256sum
 receipt="$script_dir/release-published-receipt.sh"
 template="$script_dir/../docs/release-notes/runtime-release-template.md"
-tmpdir="$(mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/test-release-published-receipt.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
 
 fixture="$tmpdir/fixture"

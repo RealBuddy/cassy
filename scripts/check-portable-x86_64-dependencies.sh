@@ -8,7 +8,7 @@ usage() {
   echo "Usage: scripts/check-portable-x86_64-dependencies.sh [--tree-file <cargo-tree-output>]" >&2
 }
 
-tmpdir="$(mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/check-portable-x86_64-dependencies.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
 tree_file="$tmpdir/cargo-tree.txt"
 

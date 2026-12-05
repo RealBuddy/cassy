@@ -54,7 +54,7 @@ $dry || /bin/rm -f "$token_file"
 cd /
 stage=''
 if $dry; then
-    stage="$(/usr/bin/mktemp -d)"
+    stage="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/cassy-ci-runners.XXXXXX")"
     echo "dry run: privileged commands are printed, files are staged under $stage"
 fi
 

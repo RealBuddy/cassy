@@ -103,7 +103,7 @@ regenerate_reference_history() {
   done
 }
 
-logs=$(mktemp -d)
+logs=$(mktemp -d "${TMPDIR:-/tmp}/regenerate-generated-artifacts.XXXXXX")
 steps=(hub-web/dist reference-history)
 failed=()
 failed_steps=()

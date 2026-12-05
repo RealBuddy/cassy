@@ -124,7 +124,7 @@ if [[ -z "$repo" ]]; then
     fi
 fi
 
-api_failure_file="$(mktemp)"
+api_failure_file="$(mktemp "${TMPDIR:-/tmp}/find-release-prebuild.XXXXXX")"
 trap 'rm -f "$api_failure_file"' EXIT
 
 # Bound each API request independently. While polling, also cap the request to

@@ -2,11 +2,17 @@
 # Linux-only fixture: GNU tools, mount tables and /proc are the tested runner contracts.
 set -euo pipefail
 
+if [[ "$(uname -s)" != Linux ]]; then
+    printf 'SKIP runner cache pruning: Linux mount and /proc contracts\n'
+    exit 0
+fi
+
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pruner="$script_dir/prune-cassy-actions-cache.sh"
 mount_guard="$script_dir/check-cassy-actions-cache-mount.sh"
-fixture_root="$(mktemp -d)"
+fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/test-prune-cassy-actions-cache.XXXXXX")"
 trap 'rm -rf "$fixture_root"' EXIT
+fixture_root="$(realpath -e -- "$fixture_root")"
 
 cache_root="$fixture_root/cache"
 cgroup_root="$fixture_root/cgroup"
@@ -62,8 +68,13 @@ while (($#)); do
         *) shift ;;
     esac
 done
-case "$field:$target" in
-    TARGET:*cache*)
+case "$target" in
+    "$CASSY_ACTIONS_CACHE_ROOT"|"$CASSY_ACTIONS_CACHE_ROOT"/*) mount=cache ;;
+    "$CASSY_ACTIONS_VOLUME_ROOT") mount=volume ;;
+    *) exit 2 ;;
+esac
+case "$field:$mount" in
+    TARGET:cache)
         if (( recursive )) && [[ "${TEST_MOUNT_ENUM_FAIL:-}" == 1 ]]; then
             exit 3
         fi
@@ -75,7 +86,7 @@ case "$field:$target" in
             printf '%s\n' "$CASSY_ACTIONS_CACHE_ROOT"
         fi
         ;;
-    MAJ:MIN:*cache*)
+    MAJ:MIN:cache)
         if [[ "${TEST_PADDED_ROWS:-}" == 1 && "$raw" == 0 &&
               "$target" == "$CASSY_ACTIONS_CACHE_ROOT" ]]; then
             printf '%s  \n' "${TEST_CACHE_DEVICE:-259:1}"
@@ -87,8 +98,8 @@ case "$field:$target" in
             printf '%s\n' "${TEST_CACHE_DEVICE:-259:1}"
         fi
         ;;
-    MAJ:MIN:*) printf '%s\n' "${TEST_VOLUME_DEVICE:-259:1}" ;;
-    FSROOT:*cache*) printf '%s\n' "${TEST_CACHE_FSROOT:-/home/.cassy-actions-cache}" ;;
+    MAJ:MIN:volume) printf '%s\n' "${TEST_VOLUME_DEVICE:-259:1}" ;;
+    FSROOT:cache) printf '%s\n' "${TEST_CACHE_FSROOT:-/home/.cassy-actions-cache}" ;;
     *) exit 2 ;;
 esac
 EOF

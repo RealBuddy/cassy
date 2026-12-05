@@ -7,7 +7,7 @@ set -euo pipefail
 unset $(git rev-parse --local-env-vars)
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-release.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 pass=0
