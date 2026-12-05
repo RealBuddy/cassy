@@ -269,7 +269,7 @@ describe("the rail's controls draw that state (cas-a474)", () => {
   });
 
   it("collapses permissions to one line, hides unavailable controls and links the pairing remedy", () => {
-    const writeAccess: WriteAccessContext = { state: new WriteGrantState(), tasks: [], on: { changed: vi.fn(), review: vi.fn(), revoke: vi.fn(), confirm: vi.fn(), cancel: vi.fn() } };
+    const writeAccess: WriteAccessContext = { state: new WriteGrantState(), tasks: [], on: { reviewed: vi.fn(), confirm: vi.fn(), cancel: vi.fn() } };
     const header = headerControls(document, { ...context(CONTROL), writeAccess }, undefined);
     expect(header.querySelectorAll("button")).toHaveLength(0);
     expect(header.querySelector("details")?.open).toBe(false);

@@ -702,7 +702,7 @@ bug_families:
     invariants: [FACTORY-MACHINE-COMMAND-SHAPE]
     journeys: [FACTORY-CLOSE]
   commander-accounts-inline-confirm:
-    title: An account removal confirms inside the card it acts on, with Confirm disabled until the typed text matches and no browser validation bubble; duplicate lines name the other account for people, and protected main accounts are never offered for cleanup
+    title: An account removal confirms inside the card it acts on, with a linked inline error instead of a browser validation bubble when the typed text does not match; duplicate lines name the other account for people, and protected main accounts are never offered for cleanup
     tasks: [cas-b2e9]
     invariants: [HUB-J13-ACCOUNT-MANAGEMENT]
     journeys: [HUB-J13]
@@ -3423,6 +3423,7 @@ owner_groups:
       CSS, composition and fixture hunks.
     globs:
     - hub-web/src/main.ts
+    - hub-web/src/form-submit.ts
     - hub-web/src/status-refresh.ts
     - hub-web/src/styles.css
     - hub-web/src/types.ts

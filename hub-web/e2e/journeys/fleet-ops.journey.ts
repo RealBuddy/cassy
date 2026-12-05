@@ -351,7 +351,7 @@ test("HUB-J17 run the fleet from a conversation", async ({ page, journey }) => {
     // cas-5d53: the panel reads like Write access: a heading, labels, and nothing past the rail's edge.
     const toggle = rail.getByRole("button", { name: "Add worker…" });
     await toggle.click();
-    const panel = rail.getByRole("group", { name: "Add workers" });
+    const panel = rail.getByRole("form", { name: "Add workers" });
     await expect(panel.getByRole("heading", { name: "Add workers" })).toBeVisible();
     const edge = (await rail.boundingBox())!;
     for (const field of [panel.getByLabel("How many"), panel.getByLabel("Start on")]) {

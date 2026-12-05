@@ -54,6 +54,13 @@ test("HUB-J1 first open and pair a machine with a code", async ({ page, journey 
       };
       new MutationObserver(read).observe(document.body, { subtree: true, childList: true, characterData: true });
     });
+    const email = dialog.getByRole("textbox", { name: /^Email me the code/ });
+    await email.fill("me@");
+    await email.press("Enter");
+    await expect(email).toHaveAttribute("aria-invalid", "true");
+    await expect(email).toBeFocused();
+    await email.fill("");
+    await expect(email).toHaveAttribute("aria-invalid", "false");
     await activate(page, dialog.getByRole("button", { name: "Create pairing code" }));
     await expect(dialog.getByText("cas hub authorize KQ7M-4XTR")).toBeVisible();
     // cas-a56c: someone who does not run the machine can send the code on in

@@ -44,7 +44,7 @@ export function renderFleetOpsFixture(app: HTMLElement, name: string): void {
     state, scopes: name === "fleet-ops-confirm" || writing ? [...SCOPES, "factory-manage"] : SCOPES, origin: "https://commander.example", now: Date.now(),
     agents: AGENTS, tasks: TASKS, epics: ["cas-f29b", "cas-c4d3"], currentEpic: "cas-f29b", asked: new Map(), relative: () => "2m ago",
     on: { toggleMenu: noop, choose: noop, confirm: noop, cancelConfirm: noop, openPreview: noop, sendMerge: noop, closePanels: noop, toggleAssign: noop, toggleHeader: noop, undo: noop },
-    writeAccess: { state: grant, tasks: TASKS, on: { changed: noop, review: noop, revoke: noop, confirm: noop, cancel: noop } },
+    writeAccess: { state: grant, tasks: TASKS, on: { reviewed: noop, confirm: noop, cancel: noop } },
   };
   const rail = document.createElement("aside");
   rail.className = "conversation-context";
