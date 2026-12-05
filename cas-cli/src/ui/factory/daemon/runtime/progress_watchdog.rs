@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 
-const QUIET_SECS: i64 = 45 * 60;
+pub(crate) const QUIET_SECS: i64 = 45 * 60;
 
 /// Per-session episode: the last fingerprint, when it was first seen, and
 /// the last wake cadence and whether this episode paged the operator.
