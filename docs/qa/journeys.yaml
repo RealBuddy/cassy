@@ -5856,6 +5856,7 @@ journeys:
   owners:
   - hub-web/src/conversation-shell.ts
   - hub-web/src/transcript-view.ts
+  - hub-web/src/scroll-region.ts
   - hub-web/src/raw-output.ts
   - hub-web/src/connection-state-view.ts
   - hub-web/src/connection.ts
@@ -6123,6 +6124,7 @@ journeys:
   owners:
   - hub-web/src/markdown-renderer.ts
   - hub-web/src/code-frame.ts
+  - hub-web/src/scroll-region.ts
   - hub-web/src/code-frame.css
   - hub-web/src/object-frame.brief.md
   - hub-web/src/rich-code.ts
