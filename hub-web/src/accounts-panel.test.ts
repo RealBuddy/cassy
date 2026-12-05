@@ -57,7 +57,6 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
     if (operation === "remove") {
       expect(input.closest(".accounts-row")!.querySelector(`[data-account="${row.key}"]`)).not.toBeNull();
       expect(input.required).toBe(true);
-      // A phone keyboard that capitalised or corrected the typed key made it never match (cas-29a9).
       expect([input.getAttribute("autocapitalize"), input.getAttribute("autocorrect")]).toEqual(["none", "off"]);
       expect(confirm.disabled).toBe(false);
       input.value = "cancelled confirmation";

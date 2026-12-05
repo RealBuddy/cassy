@@ -68,7 +68,6 @@ for (const [width, colorScheme, part] of [[1280, "light", false], [390, "dark", 
         const review = panel.getByRole("button", { name: "Review grant" });
         await review.click();
         await expect(folder).toHaveAttribute("aria-invalid", "true");
-        // The field's own hint stays in the description, ahead of the error.
         const [hintId, alertId] = (await folder.getAttribute("aria-describedby"))!.split(" ");
         const alert = panel.locator(`[id="${alertId}"]`);
         await expect(alert).toHaveAttribute("role", "alert");

@@ -136,6 +136,7 @@ test("HUB-J9 on a phone: from the list to a reply and back", async ({ page, jour
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scrolling").toBe(true);
     // A phone has no Ctrl K to press, so the search does not offer one (3.30.0 journey F10).
     await expect(page.getByRole("searchbox", { name: "Search conversations" })).toHaveAttribute("placeholder", /^(?!.*Ctrl K).+$/);
+    expect(await page.getByRole("searchbox", { name: "Search conversations" }).evaluate((node) => Number.parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(16);
     // The compose button keeps clear of the status footer (journey F15).
     const compose = page.getByRole("button", { name: "Write to a supervisor" });
     await expect(compose).toBeVisible();

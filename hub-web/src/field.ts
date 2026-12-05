@@ -64,14 +64,12 @@ interface SelectField extends FieldCommon {
   readonly value?: string;
 }
 
-/** One member per kind, so a check on `kind` tells a choice group from a text control. */
 interface ChoiceField<Kind extends "radios" | "checkboxes"> extends FieldCommon {
   readonly kind: Kind;
   readonly options: readonly Choice[];
   readonly value?: string | readonly string[];
 }
 
-/** A secret field's reveal button is wired by `field`, so markup alone cannot carry one. */
 type MarkupSpec = TextField<Exclude<TextKind, "secret">> | SelectField | ChoiceField<"radios"> | ChoiceField<"checkboxes">;
 type FieldSpec = MarkupSpec | TextField<"secret">;
 interface Built<Control extends HTMLElement> { readonly root: HTMLElement; readonly control: Control }

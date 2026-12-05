@@ -34,9 +34,6 @@ it("shows a secret only while its reveal button is pressed", () => {
   expect(control.type).toBe("password");
 });
 
-// Ratchet: a control built outside field.ts can only be removed. What is left
-// is choice rows (radios and checkboxes with their own row layout), the hidden
-// file input, and the conversation list search on the project card.
 const RAW_CONTROLS: Record<string, number> = { "composer-markup.ts": 1, "conversation-shell.ts": 1, "launch-session.ts": 6, "pair-dialog-markup.ts": 3 };
 
 it("no file but field.ts gains a hand-built input, select or textarea", () => {

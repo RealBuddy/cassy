@@ -1531,7 +1531,6 @@ fieldset {
 
 .field-hint code { font-size: var(--fs-xs); }
 
-/* field.ts: a label, its control, then the hint and the error. */
 .field { display: grid; gap: var(--space-1); min-width: 0; }
 .field[hidden] { display: none; }
 .field-label { display: block; font-size: var(--fs-meta); }
@@ -1549,6 +1548,7 @@ legend.field-label { padding: 0; margin-bottom: var(--space-1); }
 @media (max-width: 53rem), (pointer: coarse) {
   .field-control { min-height: var(--space-12) !important; font-size: max(1rem, 1em) !important; }
   .field-reveal { min-height: var(--space-12); }
+  #conversation-search { font-size: max(1rem, 1em); }
 }
 
 /* A secondary action: outlined in the UI face, so it reads as a button and
@@ -2516,7 +2516,6 @@ button.chip:disabled { cursor: default; }
    aria-label, "Send to <codename>", keeps the whole name. */
 .conversation-composer { position: relative; display: grid; grid-template-columns: auto minmax(min(16rem, 45%), 1fr) auto; grid-template-areas: "clip field send" "status status status"; align-items: center; column-gap: 11px; row-gap: var(--space-2); padding: 14px 30px 22px; padding-bottom: max(22px, env(safe-area-inset-bottom)); margin: 0; border-top: 0; background: var(--canvas); color: var(--ink); }
 .conversation-composer h2 { margin: 0; } /* .sr-only from dressComposer: the label is for the reader */
-/* The field wrapper steps aside so the clip, the upload strip and the textarea stay the composer's grid items. */
 .message > .field { display: contents; }
 /* Without the attach clip (cas-17e3) the field takes the first column. */
 .conversation-composer:not(:has(.composer-clip)) { grid-template-columns: minmax(min(16rem, 45%), 1fr) auto; grid-template-areas: "field send" "status status"; }
