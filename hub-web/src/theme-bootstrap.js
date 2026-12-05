@@ -1,10 +1,12 @@
 (() => {
-  let scheme;
+  let scheme, colourway;
   try {
     scheme = localStorage.getItem("commander.scheme");
+    colourway = localStorage.getItem("commander.colourway");
   } catch {
     return;
   }
+  if (colourway) document.documentElement.dataset.colourway = colourway;
   if (scheme !== "light" && scheme !== "dark") return;
 
   document.documentElement.dataset.scheme = scheme;

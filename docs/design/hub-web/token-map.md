@@ -176,3 +176,52 @@ tokens and their consumers, so this table can be checked for completeness:
 | `grep -n "prefers-color-scheme" hub-web/src/styles.css` | 0 | no light scheme exists at 3.17.3 |
 | `grep -n "@media print" hub-web/src/styles.css` | 0 | no print stylesheet exists at 3.17.3 |
 | `grep -n "prefers-reduced-motion" hub-web/src/styles.css` | 2 | reduced-motion blocks exist (lines 1509, 1639) |
+
+## Strata (stage 1, 2026-12-05)
+
+The Glass layer is gone and every colour, radius and shadow above is superseded by this
+section. Type, space and motion still come from `docs/design/design-tokens.json`; colour, radius
+and elevation come from Commander's own `hub-web/design-tokens.json`, which holds five colourways
+(a neutral family and an accent family each, light and dark), the shared status roles, four radii
+and one shadow. `generate-tokens.mjs` measures every pair below before it writes and refuses a
+colourway under WCAG AA.
+
+`tokens.css` declares the roles as `--light-<role>` and `--dark-<role>` on `html` (the first
+colourway in the file is the default) and on `html[data-colourway="<key>"]` for the others. The
+scheme blocks point each product token at `var(--<scheme>-<role>)`, so a colourway is 30 values and
+a dark well reads the dark roles in either scheme.
+
+| Strata role | Product tokens |
+| --- | --- |
+| canvas | `--bg-root` |
+| mark | `--bg-band`, `--bg-hover` |
+| surface | `--bg-panel`, `--panel`, `--sheet-bg`, `--sup-bg`, `--tray-chip-bg`, `--pin-chip-bg`, `--crit-tint`, `--crit-fg` (light) |
+| sunken | `--bg-raised`, `--bg-terminal` (dark value, both schemes), `--crit-fg` (dark) |
+| line | `--line-subtle`, `--fold` |
+| edge | `--line-strong` |
+| ink | `--ink`, `--text-hi`, `--sup-fg`, `--tray-chip-fg`, `--pin-chip-fg`, `--crit-tint-fg` |
+| ink2 | `--ink-mid`, `--ink-soft`, `--text-mid` |
+| off | `--state-off`, `--color-series-neutral` |
+| action | `--color-action`, `--color-focus`, `--accent` (outside a machine), `--you-bg` |
+| on-action | `--you-fg`, `--accent-fg` |
+| link | `--color-verdict` |
+| select | `--bg-active`, `--accent-soft` |
+| you / on-you | `--you-bubble-bg` / `--you-bubble-fg` |
+| needs | `--ask-bg`, `--ask-deep`, `--ask-tint`, `--ask-tint-deep` |
+| on-needs | `--ask-fg`, `--ask-tint-fg`, `--tray-focus` |
+| needs-ink | `--state-warn`, `--warn-text`, `--tint-warn` (10% light, 14% dark) |
+| needs-mark | no product token yet; stage 2's "needs you" dot |
+| ok | `--state-ok` |
+| idle | `--state-idle` |
+| danger | `--state-crit`, `--crit-bg`, `--crit-edge`, `--tint-crit` (6% light, 14% dark) |
+
+| Group | Kept | Retired |
+| --- | --- | --- |
+| Radius | `--radius-container` 16px, `--radius-control` 10px, `--radius-tag` 6px, `--radius-pill` | `--radius-card` (now control), `--radius-pane` and `--radius-surface` (now container), `--radius-sheet`, `--radius-inline`, `--glass-radius` |
+| Shadow | `--shadow-overlay`, on overlays only | every `--lift*`, `--look-shadow-*`, `--overlay-shadow-color` |
+| Glass | none | every `--look-*` and `--glass-*` (fills, gradients, blur, aurora), `--tray-chip-hover`, and the per-machine `--sup-bg`, `--sup-fg`, `--accent-soft` |
+
+Measured pairs: ink, ink2, link, needs-ink, ok and danger at 4.5:1 on canvas, mark, surface,
+sunken and select; on-action on action and on every machine accent, on-you on you, on-needs on
+needs at 4.5:1; needs-ink and danger on their own washes over each field at 4.5:1; edge, action
+and idle on every field, and needs-mark and off on canvas, mark and surface, at 3:1.

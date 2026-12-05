@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { COLOURWAYS } from "./scheme";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 const read = (path: string) => readFileSync(join(app, path), "utf8");
 const refs = (text: string) => [...text.matchAll(/(?:var\(\s*|getPropertyValue\(["'])(--[\w-]+)/g)].map((match) => match[1]);
 
 function scopes() {
-  return [...read("src/tokens.css").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
+  return [...read("src/tokens.css").replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
     selector: match[1].trim(),
     colorScheme: match[2].match(/color-scheme:\s*([^;]+);/)?.[1],
     properties: Object.fromEntries([...match[2].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((decl) => [decl[1], decl[2].trim()])),
@@ -42,16 +43,17 @@ it("defines every CSS and TypeScript token consumer in both schemes and dark wel
   const consumed = refs([read("src/styles.css"), ...runtimeSources.map((path) => read(`src/${path}`))].join("\n"));
   expect(consumed.length).toBeGreaterThan(800);
   const blocks = scopes();
-  const light = blocks.find((block) => block.selector === 'html[data-scheme="light"]')!.properties;
-  const dark = blocks.find((block) => block.selector === 'html[data-scheme="dark"]')!.properties;
+  const roles = blocks.find((block) => block.selector === "html")!.properties;
+  const light = { ...roles, ...blocks.find((block) => block.selector === 'html[data-scheme="light"]')!.properties };
+  const dark = { ...roles, ...blocks.find((block) => block.selector === 'html[data-scheme="dark"]')!.properties };
   expect(Object.keys(light).sort()).toEqual(Object.keys(dark).sort());
   for (const properties of [light, dark]) assertResolved(properties, [...consumed, ...Object.keys(properties)]);
   const well = blocks.find((block) => block.selector.includes(".terminal-mount"))!.properties;
   for (const properties of [light, dark]) assertResolved({ ...properties, ...well }, [...consumed, ...Object.keys(well)]);
-  expect(light["--bg-root"]).toBe("#F7F4EE");
-  expect(dark["--bg-root"]).toBe("#12141A");
-  expect(well["--text-hi"]).toBe("#E9E6E0");
-  expect(well["--text-mid"]).toBe("#A3A7B4");
+  const colourway = strata().colourway[COLOURWAYS[0].key];
+  expect(shipped().light["--bg-root"]).toBe(colourway.light.canvas.$value);
+  expect(shipped().dark["--bg-root"]).toBe(colourway.dark.canvas.$value);
+  for (const properties of [light, dark]) expect(resolved({ ...properties, ...well })["--text-hi"]).toBe(colourway.dark.ink.$value);
   expect(blocks.filter((block) => block.selector.endsWith(":root"))).toHaveLength(2);
   expect(read("src/tokens.css")).toContain("@media (prefers-color-scheme: dark)");
   expect(read("src/styles.css")).not.toContain(":root {");
@@ -75,16 +77,51 @@ it("fails generation with the missing source path named and leaves the output in
   const dir = mkdtempSync(join(tmpdir(), "commander-tokens-"));
   try {
     const source = JSON.parse(read("../docs/design/design-tokens.json"));
-    delete source.color.dark.ink;
+    delete source.space["4"];
     const input = join(dir, "source.json");
     const output = join(dir, "tokens.css");
     writeFileSync(input, JSON.stringify(source));
     writeFileSync(output, "previous output");
     const result = spawnSync(process.execPath, ["scripts/generate-tokens.mjs", "--source", input, "--output", output], { cwd: app, encoding: "utf8" });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("color.dark.ink.$value");
+    expect(result.stderr).toContain("space.4");
     expect(readFileSync(output, "utf8")).toBe("previous output");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("refuses a colourway whose text falls under AA, naming the pair, and leaves the output intact", () => {
+  const dir = mkdtempSync(join(tmpdir(), "commander-tokens-"));
+  try {
+    const source = strata();
+    source.colourway.graphite.dark.ink2.$value = source.colourway.graphite.dark.canvas.$value;
+    const input = join(dir, "strata.json");
+    const output = join(dir, "tokens.css");
+    writeFileSync(input, JSON.stringify(source));
+    writeFileSync(output, "previous output");
+    const result = spawnSync(process.execPath, ["scripts/generate-tokens.mjs", "--strata", input, "--output", output], { cwd: app, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("colourway.graphite.dark.ink2");
+    expect(readFileSync(output, "utf8")).toBe("previous output");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("ships every Appearance colourway from the token source, the first as the default", () => {
+  const keys = Object.keys(strata().colourway).filter((key) => !key.startsWith("$"));
+  expect(COLOURWAYS.map(({ key }) => key)).toEqual(keys);
+  const selectors = scopes().map((block) => block.selector);
+  expect(selectors.filter((selector) => selector.startsWith("html[data-colourway="))).toEqual(keys.slice(1).map((key) => `html[data-colourway="${key}"]`));
+});
+
+it("keeps depth to one overlay shadow and four radii, with no blur", () => {
+  const declared = [...new Set(scopes().flatMap((block) => Object.keys(block.properties)))];
+  expect(declared.filter((name) => /shadow|lift|glow/.test(name))).toEqual(["--shadow-overlay"]);
+  expect(declared.filter((name) => name.startsWith("--radius-")).sort()).toEqual(["--radius-container", "--radius-control", "--radius-pill", "--radius-tag"]);
+  expect(declared.filter((name) => /blur|gradient|glass|look|aurora/.test(name))).toEqual([]);
+  const sheets = readdirSync(join(app, "src")).filter((name) => name.endsWith(".css")).map((name) => read(`src/${name}`)).join("\n");
+  const shadows = [...sheets.matchAll(/box-shadow:\s*([^;}]+)/g)].flatMap((match) => match[1].split(/,(?![^(]*\))/)).map((part) => part.trim());
+  expect(shadows.length).toBeGreaterThan(10);
+  expect(shadows.filter((part) => part !== "none" && part !== "var(--shadow-overlay)" && !part.startsWith("inset "))).toEqual([]);
+  expect(sheets).not.toMatch(/backdrop-filter|blur\(/);
 });
 
 it("detects committed-file drift without overwriting it before the test runs", () => {
@@ -119,29 +156,33 @@ function frontmatter(path: string): Record<string, unknown> {
   return root;
 }
 
-/** What Commander paints in each scheme: the generated roles, re-coloured by glass.css's token blocks. */
+type Role = { $value: string };
+function strata(): { colourway: Record<string, Record<"light" | "dark", Record<string, Role>>> } {
+  return JSON.parse(read("design-tokens.json"));
+}
+
+function resolved(properties: Record<string, string>): Record<string, string> {
+  const resolve = (value: string): string => {
+    const name = value.match(/^var\((--[\w-]+)\)$/)?.[1];
+    return name && properties[name] ? resolve(properties[name]) : value;
+  };
+  return Object.fromEntries(Object.entries(properties).map(([name, value]) => [name, resolve(value)]));
+}
+
 function shipped(): Record<"light" | "dark", Record<string, string>> {
-  const glass = read("src/glass.css").replace(/\/\*[\s\S]*?\*\//g, "");
-  const glassBlock = (selector: string) => {
-    const found = [...glass.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((match) => match[1].trim() === selector);
-    if (!found) throw new Error(`glass.css has no ${selector} block`);
-    return Object.fromEntries([...found[2].matchAll(/(--[\w-]+):\s*((?:"[^"]*"|[^;"])+);/g)].map((decl) => [decl[1], decl[2].replace(/\s+/g, " ").trim()]));
-  };
-  const house = (scheme: string) => scopes().find((block) => block.selector === `html[data-scheme="${scheme}"]`)!.properties;
-  return {
-    light: { ...house("light"), ...glassBlock(":root, html[data-scheme]"), ...glassBlock(':root, html[data-scheme="light"]') },
-    dark: { ...house("dark"), ...glassBlock(":root, html[data-scheme]"), ...glassBlock('html[data-scheme="dark"]') },
-  };
+  const blocks = scopes();
+  const roles = blocks.find((block) => block.selector === "html")!.properties;
+  const scheme = (name: string) => resolved({ ...roles, ...blocks.find((block) => block.selector === `html[data-scheme="${name}"]`)!.properties });
+  return { light: scheme("light"), dark: scheme("dark") };
 }
 
 const same = (value: string) => value.replace(/\s+/g, "").toLowerCase();
 
-it("documents the shipped Glass tokens in DESIGN.md frontmatter by name and value", () => {
+it("documents the shipped tokens in DESIGN.md frontmatter by name and value", () => {
   const { light, dark } = shipped();
   const design = frontmatter("DESIGN.md");
   const maps = design.maps as Record<string, string>;
-  // pin: `source` is the doc's freshness anchor; it must name glass.css, the file whose values this test resolves.
-  expect(design.source).toContain("hub-web/src/glass.css");
+  expect(design.source).toContain("hub-web/design-tokens.json");
   let checked = 0;
   // Every colour names the CSS variable that carries it; the plain key is light, `-dark` is dark.
   for (const [role, value] of Object.entries(design.colors as Record<string, string>)) {

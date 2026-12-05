@@ -1055,9 +1055,9 @@ pub(crate) fn prepare_receipt(
         }
         heads.insert(id.clone(), anchor);
     }
-    let production_candidate = match &batch_report {
+    let (production_candidate, production_carry) = match &batch_report {
         Some(report) => walk.validate(staging, &body, &ledger, report)?,
-        None => None,
+        None => (None, None),
     };
     Ok(QaBatchReceipt {
         schema_version: schema,
@@ -1069,6 +1069,7 @@ pub(crate) fn prepare_receipt(
         ledger_size_bytes: artifact.size_bytes,
         staging_sha: staging.to_ascii_lowercase(),
         production_candidate,
+        production_carry,
         task_heads: heads,
         recorder_agent_id: recorder.id.clone(),
         recorded_at: chrono::Utc::now().to_rfc3339(),
@@ -1136,6 +1137,7 @@ pub(crate) fn prepare_release_tag_receipt(
         recorded_at: chrono::Utc::now().to_rfc3339(),
         release_tag: Some(tag.to_string()),
         production_candidate: None,
+        production_carry: None,
         ledger_author_id: None,
         ledger_author_role: None,
         author_overrides: BTreeMap::new(),

@@ -167,12 +167,6 @@ export const composerClipMarkup = `<button type="button" id="message-attach" cla
 const SEND_GLYPH = '<svg class="send-glyph" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" focusable="false"><path d="M2.4 9.1l14.3-6.4c.7-.3 1.4.4 1.1 1.1l-6.4 14.3c-.3.7-1.4.6-1.5-.2l-.8-5.3-5.3-.8c-.8-.1-.9-1.2-.2-1.5z"/></svg>';
 
 /**
- * Pebble composer (cas-3800): the field is a pill on --panel with --lift, the
- * send button takes the machine accent from the shell root, and the attach
- * clip sits beside the field and opens the native file picker. Dresses the existing
- * `.message` region in place so the ids the live-region updater and the send
- * handler bind to are untouched.
- *
  * The field and the button lead with the project, never the generated
  * codename (journey F13): "Message the cas-src supervisor" and "Send". The
  * codename is an identifier, not a name to read in prose; the header shows it.
