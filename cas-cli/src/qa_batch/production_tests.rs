@@ -102,7 +102,8 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
             &root, &recorder, "external-reviewer", &[covering.to_owned()], head,
             &artifact.id, &ledger, cas_store::QA_BATCH_RECEIPT_SCHEMA,
         )?;
-        cas_store::record_qa_batch_receipt(&root, &receipt).map_err(|error| error.to_string())
+        cas_store::record_qa_batch_receipt(&root, &receipt).map_err(|error| error.to_string())?;
+        Ok::<_, String>(receipt)
     };
     let receive = |head: &str, build: &str, cited: Option<&str>| receive_for(&task.id, head, build, cited);
     let candidate = production::merge_tree_candidate(repo, &base, &source).unwrap();
@@ -223,28 +224,40 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     );
     // cas-fda31: main moves after the walk. A change with no rendered path keeps the walk of
     // the same source valid, at admission and when the clean merge lands on the moved base.
-    let moved = git(repo, &["commit-tree", &format!("{base}^{{tree}}"), "-p", &base, "-m", "advance production"]);
+    let advance = |file: &str| {
+        let (ignore, blob) = (git(repo, &["rev-parse", &format!("{base}:.gitignore")]), git(repo, &["hash-object", "-w", "unrelated.png"]));
+        let mut mktree = Command::new("git").arg("-C").arg(repo).arg("mktree")
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut mktree.stdin.take().unwrap(),
+            format!("100644 blob {ignore}\t.gitignore\n100644 blob {blob}\t{file}\n").as_bytes()).unwrap();
+        let tree = String::from_utf8(mktree.wait_with_output().unwrap().stdout).unwrap();
+        git(repo, &["commit-tree", tree.trim(), "-p", &base, "-m", "advance production"])
+    };
+    let moved = advance("engine.rs");
     set_main(&moved);
     admit_at(&moved).unwrap();
+    // cas-60c55: a candidate walked on the old base is still recorded once main has moved without
+    // a rendered change; the receipt keeps the base it walked and names the one it was carried to.
+    let carried = receive(&synthetic, &synthetic, Some(&walked)).unwrap();
+    assert_eq!(carried.production_candidate, Some(candidate.clone()));
+    assert_eq!(carried.production_carry, Some(cas_store::ProductionCarry {
+        base_sha: moved.clone(), changed_paths: git(repo, &["diff", "--name-only", "--no-renames", &base, &moved]).lines().count(),
+    }));
     assert_eq!(raw_merge("supervisor", "main", &moved, &pinned), None);
     let merged = production::merge_tree_candidate(repo, &moved, &source).unwrap().tree;
     let landing = git(repo, &["commit-tree", &merged, "-p", &moved, "-p", &source, "-m", "land onto the moved base"]);
     set_main(&landing);
-    let walked = cas_store::list_qa_batch_receipts(&root, "candidate-fixture").unwrap()
-        .into_iter().find(|receipt| receipt.staging_sha == synthetic).unwrap();
-    assert_eq!(production::integrated_candidate(&root, repo, "main", &walked), Some(landing));
-    // A rendered path changed under the walk: refused, and the refusal names it.
-    let (ignore, page) = (git(repo, &["rev-parse", &format!("{base}:.gitignore")]), git(repo, &["hash-object", "-w", "unrelated.png"]));
-    let mut mktree = Command::new("git").arg("-C").arg(repo).arg("mktree")
-        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
-    std::io::Write::write_all(&mut mktree.stdin.take().unwrap(),
-        format!("100644 blob {ignore}\t.gitignore\n100644 blob {page}\trestyle.html\n").as_bytes()).unwrap();
-    let styled = String::from_utf8(mktree.wait_with_output().unwrap().stdout).unwrap();
-    let restyled = git(repo, &["commit-tree", styled.trim(), "-p", &base, "-m", "restyle production"]);
+    assert_eq!(production::integrated_candidate(&root, repo, "main", &carried), Some(landing));
+    // A rendered path changed under the walk: refused at admission and at recording, and each
+    // refusal names it.
+    let restyled = advance("restyle.html");
     set_main(&restyled);
     let error = admit_at(&restyled).unwrap_err();
     assert!(error.split_ascii_whitespace().any(|field| field == "drifted_paths=restyle.html"), "{error}");
     assert_eq!(code(error), "PRODUCTION_BATCH_QA_REQUIRED");
+    let error = receive(&synthetic, &synthetic, Some(&walked)).unwrap_err();
+    assert!(error.split_ascii_whitespace().any(|field| field == "drifted_paths=restyle.html"), "{error}");
+    assert_eq!(code(error), "PRODUCTION_BATCH_QA_CANDIDATE_UNRESOLVED");
     assert_eq!(raw_merge("supervisor", "main", &restyled, &pinned).as_deref(), Some("PRODUCTION_BATCH_QA_REQUIRED"));
     set_main(&base);
     git(repo, &["checkout", "-q", "main"]);

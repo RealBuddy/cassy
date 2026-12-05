@@ -58,7 +58,11 @@ impl CasService {
                 actor: None,
             });
         }
-        let note = format!("[{}] {label} {}: staging={} ledger={} recorder={} author={} ({})",
+        let carried = receipt.production_candidate.as_ref().zip(receipt.production_carry.as_ref())
+            .map(|(walked, carry)| format!(" carried_forward walked_base_sha={} base_sha={} changed_paths={} rendered_paths=0",
+                walked.base_sha, carry.base_sha, carry.changed_paths))
+            .unwrap_or_default();
+        let note = format!("[{}] {label} {}: staging={} ledger={} recorder={} author={} ({}){carried}",
             receipt.recorded_at, receipt.id, receipt.staging_sha, receipt.ledger_artifact_id, receipt.recorder_agent_id,
             receipt.ledger_author_id.as_deref().unwrap_or("unrecorded"), receipt.ledger_author_role.as_deref().unwrap_or("unknown"));
         let author_override_accepted = !receipt.author_overrides.is_empty();
@@ -72,7 +76,7 @@ impl CasService {
             }
         }
         let closes = self.inner.close_release_covered_deliveries(&receipt).await;
-        let response = format!("{label} {} recorded: {} tasks at staging {}. Ledger: {} ({}).{closes}",
+        let response = format!("{label} {} recorded: {} tasks at staging {}{carried}. Ledger: {} ({}).{closes}",
             receipt.id, receipt.task_heads.len(), receipt.staging_sha,
             receipt.ledger_artifact_id, receipt.ledger_path);
         Ok(Self::success(if !author_override_accepted { response } else {

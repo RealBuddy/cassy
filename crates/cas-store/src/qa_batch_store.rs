@@ -33,6 +33,14 @@ pub struct ProductionCandidate {
     pub tree: String,
 }
 
+/// A walk recorded after production moved off the base it walked: `changed_paths` differ between
+/// the candidate's `base_sha` and this `base_sha`, and none of them is a rendered path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProductionCarry {
+    pub base_sha: String,
+    pub changed_paths: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QaBatchReceipt {
     pub schema_version: u32,
@@ -45,6 +53,8 @@ pub struct QaBatchReceipt {
     pub staging_sha: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_candidate: Option<ProductionCandidate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production_carry: Option<ProductionCarry>,
     /// Only PASS tasks, each bound to its own delivery anchor.
     pub task_heads: BTreeMap<String, String>,
     pub recorder_agent_id: String,
@@ -372,6 +382,7 @@ mod tests {
             ledger_size_bytes: 4,
             staging_sha: "b".repeat(40),
             production_candidate: None,
+            production_carry: None,
             recorder_agent_id: "supervisor".into(),
             recorded_at: Utc::now().to_rfc3339(),
             release_tag: None,
