@@ -208,6 +208,21 @@ it("lists hub accounts apart from native profiles, read-only, and only when the 
   }
 });
 
+it("shows markup a hub sends where a number belongs as text, not elements", async () => {
+  const markup = '<img src=x onerror="alert(1)"><b>bold</b>';
+  const hostile = { status: "ready", host: "loopback", inventory: "ok", team_accounts: markup,
+    accounts: [{ provider: "claude", label: "hub@example.test", state: "active", recent_requests: markup, recent_failed: markup, recent_minutes: markup }] } as unknown as GatewayInventory;
+  setup(true, row, undefined, async () => hostile);
+  await settle();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const section = document.querySelector<HTMLElement>('[data-testid="accounts-gateway"]')!;
+  for (const selector of ['[data-testid="gateway-team"]', ".accounts-cols", ".accounts-num"]) {
+    const node = section.querySelector(selector)!;
+    expect(node.querySelector("img, b"), selector).toBeNull();
+    expect(node.textContent, selector).toContain(markup);
+  }
+});
+
 it("an unreachable hub shows no capacity number, and a recommended account under 20% left says why on its row", async () => {
   const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
   const low: AccountRow = { ...row, key: "codex:pippenz", provider: "codex", name: "pippenz", login_state: "logged_in", recommendation: "resets Wed 9:12 AM, 14% left", usage_source: "hub", usage_observed_at: at(-5), windows: [{ name: "weekly", used_percent: 86, resets_at: at(2 * 1440) }] };
