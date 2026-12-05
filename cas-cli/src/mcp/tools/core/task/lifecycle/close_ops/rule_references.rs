@@ -23,8 +23,8 @@ struct Site {
 /// bulleted or quoted declaration is parsed rather than skipped. Text after
 /// the array (a closing backtick or prose) is ignored; a malformed array
 /// refuses with its line.
-fn declarations(text: &str) -> Result<Vec<Site>, String> {
-    let mut sites = Vec::new();
+fn declarations(text: &str) -> Result<Option<Vec<Site>>, String> {
+    let mut sites = None;
     for line in text.lines() {
         let Some((_, rest)) = line.split_once(DECLARATION) else {
             continue;
@@ -43,7 +43,7 @@ fn declarations(text: &str) -> Result<Vec<Site>, String> {
                     line.trim()
                 )
             })?;
-        sites.extend(values);
+        sites.get_or_insert_with(Vec::new).extend(values);
     }
     Ok(sites)
 }
@@ -69,18 +69,20 @@ fn validate(
     task: &Task,
     receipt: &str,
     rules: &[Rule],
+    has_no_delivered_changes: impl FnOnce() -> bool,
 ) -> Result<(), String> {
     let mut sites = declarations(task_brief(task))?;
-    let receipt_sites = declarations(receipt)?;
-    if receipt_sites.is_empty() {
-        sites.extend(declarations(task.deliverables.parked_close_reason.as_deref().unwrap_or_default())?);
-    } else {
-        sites.extend(receipt_sites);
+    let receipt_sites = match declarations(receipt)? {
+        Some(sites) => Some(sites),
+        None => declarations(task.deliverables.parked_close_reason.as_deref().unwrap_or_default())?,
+    };
+    if let Some(receipt_sites) = receipt_sites {
+        sites.get_or_insert_default().extend(receipt_sites);
     }
     let mut missing_ids = cited_ids(task, rules);
     let mut anchors = BTreeMap::new();
     let mut problems = Vec::new();
-    for site in &sites {
+    for site in sites.iter().flatten() {
         let Some(rule) = rules.iter().find(|rule| rule.id == site.rule_id) else {
             return Err(format!(
                 "declared site {} cites unknown rule {}",
@@ -101,7 +103,12 @@ fn validate(
             }
         }
     }
-    if missing_ids.is_empty() && anchors.is_empty() {
+    if anchors.is_empty()
+        && (missing_ids.is_empty()
+            || (task.execution_note.as_deref() == Some("no-code")
+                && sites.as_ref().is_some_and(Vec::is_empty)
+                && has_no_delivered_changes()))
+    {
         return Ok(());
     }
     let head = head.ok_or("cannot resolve the delivered tip for cited rules")?;
@@ -132,6 +139,8 @@ impl CasCore {
         repo: &Path,
         head: Option<&str>,
         receipt: &str,
+        target: &str,
+        attribution: TaskCommitAttribution<'_>,
     ) -> Result<(), String> {
         if !context(task).contains("rule-")
             && !receipt.contains(DECLARATION)
@@ -149,7 +158,13 @@ impl CasCore {
             .map_err(|error| crate::gates::tag("G-48", format!("{PREFIX}: {error}")))?
             .list()
             .map_err(|error| crate::gates::tag("G-48", format!("{PREFIX}: cannot read cited rules: {error}")))?;
-        validate(repo, head, task, receipt, &rules)
-            .map_err(|message| crate::gates::tag("G-48", format!("{PREFIX}:\n{message}")))
+        validate(repo, head, task, receipt, &rules, || {
+            no_code_task_without_own_commits(repo, task, target, attribution.receipt)
+                || attribution.window
+                    .zip(head)
+                    .and_then(|(window, head)| task_attribution::paths(repo, target, window, Some(head)))
+                    .is_some_and(|paths| paths.is_empty())
+        })
+        .map_err(|message| crate::gates::tag("G-48", format!("{PREFIX}:\n{message}")))
     }
 }

@@ -246,6 +246,8 @@ struct HandlerClose {
     task: Task,
     notices: Vec<String>,
     closed_on_verdict: bool,
+    /// origin/main once the child shipped.
+    release: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -263,11 +265,13 @@ enum Closer {
 /// override.
 #[cfg(unix)]
 async fn close_finished_epic(child_on_main: bool, declared: Option<bool>) -> HandlerClose {
-    close_finished_epic_with_spec(child_on_main, declared, &[], Closer::Epic, false).await
+    close_finished_epic_with_spec(child_on_main, declared, &[], Closer::Epic, false, None).await
 }
 
 /// `close_finished_epic` with a live spec linked to the epic, one acceptance
-/// criterion per entry of `spec_criteria`.
+/// criterion per entry of `spec_criteria`. `main_ci` puts the repository on
+/// GitHub without a merge queue, moves main past the child's landing commit,
+/// and answers check-runs for `[landing, moved tip]`.
 #[cfg(unix)]
 async fn close_finished_epic_with_spec(
     child_on_main: bool,
@@ -275,6 +279,7 @@ async fn close_finished_epic_with_spec(
     spec_criteria: &[&str],
     closer: Closer,
     verified: bool,
+    main_ci: Option<[&str; 2]>,
 ) -> HandlerClose {
     use crate::mcp::CasService;
     use crate::store::{open_agent_store, open_rule_store, open_skill_store, open_store, open_task_store};
@@ -307,6 +312,30 @@ async fn close_finished_epic_with_spec(
     // The lane is gone locally and was never on origin; the anchor object
     // stays in the repository, as it does after a squash or merge.
     git(p, &["branch", "-D", "factory/alpha"]);
+    if let Some([landing_checks, tip_checks]) = main_ci {
+        commit_file(p, "later.rs");
+        git(p, &["push", "-q", "origin", "main"]);
+        let tip = resolve_branch_sha(p, "refs/remotes/origin/main").unwrap();
+        let gh = env.home().join("gh");
+        crate::test_paths::warm_stub(&gh, &format!(r#"#!/bin/sh
+case "$1 $2" in
+'repo view') printf '%s\n' '{{"nameWithOwner":"acme/epic"}}' ;;
+'api graphql') printf '%s\n' '{{"data":{{"repository":{{"mergeQueue":null}}}}}}' ;;
+'api --method')
+  case "$4" in
+  repos/acme/epic/branches/main/protection/required_status_checks) printf '%s\n' '{{"checks":[]}}' ;;
+  repos/acme/epic/commits/{release}/check-runs) printf '%s\n' '{landing_checks}' ;;
+  repos/acme/epic/commits/{tip}/check-runs) printf '%s\n' '{tip_checks}' ;;
+  *) exit 97 ;;
+  esac ;;
+*) exit 97 ;;
+esac
+"#));
+        env.set(crate::github_issue_attach::GH_BIN_ENV, &gh);
+        let bare = bare.path().to_str().unwrap();
+        git(p, &["config", &format!("url.{bare}.insteadOf"), "https://github.com/acme/epic"]);
+        git(p, &["config", "remote.origin.url", "https://github.com/acme/epic"]);
+    }
     if !child_on_main {
         // Keep the unlanded commit reachable so it is measurable.
         git(p, &["tag", "unlanded-alpha", &anchor]);
@@ -472,6 +501,7 @@ async fn close_finished_epic_with_spec(
         task: store.get(&epic.id).unwrap(),
         notices,
         closed_on_verdict,
+        release,
     }
 }
 
@@ -492,12 +522,40 @@ async fn cas_7f60_finished_epic_closes_with_dead_owner_and_gone_branch() {
     assert!(run.task.notes.contains("epic/gone"), "{}", run.task.notes);
 }
 
+/// cas-c46f, the cas-0877 refusals: the factory kept merging, so main's tip
+/// never had finished CI. A retired epic is proven by CI on the main commit
+/// where its children landed, or any later green one; a refusal names it.
+#[cfg(unix)]
+#[tokio::test]
+async fn epic_ci_binds_to_where_children_landed_not_moving_main_cas_c46f() {
+    let checks = |status: &str, conclusion: &str| {
+        format!(r#"{{"check_runs":[{{"name":"Tests","status":"{status}","conclusion":{conclusion}}}]}}"#)
+    };
+    let green = checks("completed", r#""success""#);
+    let red = checks("completed", r#""failure""#);
+    let pending = checks("in_progress", "null");
+    for (case, landing, tip, closes) in [
+        ("landing green, tip pending", &green, &pending, true),
+        ("landing red, later tip green", &red, &green, true),
+        ("nothing green yet", &pending, &pending, false),
+    ] {
+        let ci = Some([landing.as_str(), tip.as_str()]);
+        let run = close_finished_epic_with_spec(true, None, &[], Closer::Epic, false, ci).await;
+        assert_eq!(run.task.status == TaskStatus::Closed, closes, "{case}: {}", run.text);
+        assert_eq!(run.is_error, !closes, "{case}: {}", run.text);
+        if !closes {
+            let receipt = format!("ASSEMBLY_PROOF: head={} result=PASS", run.release);
+            assert!(run.text.contains(&receipt), "{case}: {}", run.text);
+        }
+    }
+}
+
 /// GH #2377: spec criteria no delivered child or supervisor ruling names warn
 /// in the close response; the epic still closes.
 #[cfg(unix)]
 #[tokio::test]
 async fn unbound_spec_criteria_warn_and_the_epic_still_closes_gh_2377() {
-    let run = close_finished_epic_with_spec(true, None, &["code uses the new names", "events are normalized"], Closer::Epic, false).await;
+    let run = close_finished_epic_with_spec(true, None, &["code uses the new names", "events are normalized"], Closer::Epic, false, None).await;
     assert!(!run.is_error, "{}", run.text);
     assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
     for needle in ["G-175", "SC1", "SC2"] {
@@ -510,7 +568,7 @@ async fn unbound_spec_criteria_warn_and_the_epic_still_closes_gh_2377() {
 #[tokio::test]
 async fn closing_the_last_child_closes_its_epic_cas_fe25() {
     for closer in [Closer::LastChild, Closer::LastChildInVerifier] {
-        let run = close_finished_epic_with_spec(true, None, &[], closer, false).await;
+        let run = close_finished_epic_with_spec(true, None, &[], closer, false, None).await;
         assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
         assert!(run.notices.is_empty(), "{:?}", run.notices);
     }
@@ -519,7 +577,7 @@ async fn closing_the_last_child_closes_its_epic_cas_fe25() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_approved_epic_verdict_closes_the_epic_without_another_call_cas_fe25() {
-    let run = close_finished_epic_with_spec(true, None, &[], Closer::LastChild, true).await;
+    let run = close_finished_epic_with_spec(true, None, &[], Closer::LastChild, true, None).await;
     assert!(run.closed_on_verdict, "{}", run.text);
     assert_eq!(run.task.status, TaskStatus::Closed, "{}", run.text);
 }
@@ -527,7 +585,7 @@ async fn an_approved_epic_verdict_closes_the_epic_without_another_call_cas_fe25(
 #[cfg(unix)]
 #[tokio::test]
 async fn a_real_gap_keeps_the_epic_open_and_is_named_once_cas_fe25() {
-    let run = close_finished_epic_with_spec(false, None, &[], Closer::LastChild, false).await;
+    let run = close_finished_epic_with_spec(false, None, &[], Closer::LastChild, false, None).await;
     assert_ne!(run.task.status, TaskStatus::Closed, "{}", run.text);
     assert_eq!(run.notices.len(), 1, "{:?}", run.notices);
     assert!(run.notices[0].contains("cas-7f60-child"), "{}", run.notices[0]);
