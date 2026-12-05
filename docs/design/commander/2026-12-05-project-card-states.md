@@ -123,6 +123,52 @@ Three things made eight routine minutes read as a fault:
 2. "Unverified" is used for "reloading". The label is honest only when the build truly cannot be read. Commander's own rule is that an unknown is quiet evidence text and never a status pill (`hub-web/DESIGN.md`, "Unknown and empty states").
 3. Red for a routine count. Blocked tasks do not wait on the operator, yet the count is the only red on the card, and it sat beside the amber.
 
+## Where each state sits in the three concepts
+
+Row numbers are the ones above. A is Ledger, B is Lanes, C is Briefing. "Drawn" names the panel on the concepts page that shows it; "not drawn" means the seat is specified here only.
+
+The **update window** is the time from an install until every live supervisor on that machine has loaded the new build. Proposed limit: 15 minutes from the install (the December 5 fleet took eight). Inside it, a supervisor on the old build is expected. After it, the same fact is a reload that is overdue.
+
+| Rows | State | A · Ledger | B · Lanes | C · Briefing | Drawn |
+| --- | --- | --- | --- | --- | --- |
+| 1–4 | Card, name, muted name, collapsed | Card head, as today | Card head, as today | Card head, as today | All panels; muted name in Idle; collapsed not drawn |
+| 5–7 | Machine dot: online, offline, not known yet | Foot row: dot and name, with the word "offline" | The machine line's dot; in the card head for a one-machine project | Chips in the card head | Normal, Machine offline; "not known yet" not drawn |
+| 8 | Hub older than the installed build | The caption line under the grid | A second line on the machine line | The line above all the cards during the window; the card's sentence after it | Mid-update |
+| 9 | Update available | The caption line, in muted ink | The machine line: "4.75.0 · 4.76.0 available" | One line above all the cards | Not drawn |
+| 10 | Amber card edge | Only when a row needs you | Only when a row needs you | Only when a row needs you | Normal (pulse-card) |
+| 11–12 | Train bar and count; "idle" | Card head, right | Summary line | Summary line; "Idle." is the sentence | Normal, Idle |
+| 13–14 | Worker count; "no workers" | Under each supervisor's state, summed in the foot row | Summary line | Summary line | All panels |
+| 15–16 | Blocked count | Card head; ink at medium weight above zero, never red | Summary line; ink at medium weight above zero, never red | Summary line in muted ink; the sentence names a large count and says it does not wait on you | Many blocked, Mid-update |
+| 17 | No status read yet | Head facts and foot sums stay empty | Summary line hidden, as today | Summary line hidden; the sentence reads "Connecting." | Not drawn |
+| 18 | Avatar or provider mark | 16px mark at the start of the row | 32px avatar | 16px mark in the supervisor's chip | All panels |
+| 19–22 | Working, Idle, Needs you, Offline | State column: dot and the word | Dot on the avatar; "needs you" is also a word on the row; an offline machine's rows turn quiet | Dot on the mark; needs you and offline rise to the sentence | Normal, Machine offline |
+| 23 | Supervisor name | Supervisor column | Row | Chip | All panels |
+| 24–25 | Crown, and its 320ms settle | After the name | After the name | After the name | All cassy panels |
+| 26 | Machine name | Under the name | The machine line, once; not on the row | Second line of the chip | All panels |
+| 27–28 | "passes in 3 min"; amber under two minutes | Under the machine name | The word beside the name | The sentence | Crown handoff |
+| 29 | Codename and "Most recent" for two sessions on one machine | Codename in mono after the machine name; "recent" under the newer row's time | Codename in mono as the row's word, then "most recent" | Codename in mono in place of the machine name on the chip | Not drawn |
+| 30 | Standby | State column reads "Standby" | The row's word | Second line of the chip; the sentence when every row is parked | Idle |
+| 31–32 | Last activity; amber when the row needs you | Last column | End of the row | Second line of the chip, never amber: the card edge and the dot carry it | All panels |
+| 33–34 | Unread count; amber dot for a waiting ask | Last column, under the time | End of the row | Right side of the chip | Normal |
+| 35 | Open conversation: violet edge | Left edge of the grid row | Left edge of the row | Outline of the chip | Not drawn |
+| 36–38 | Supervisor behind the installed build, inside the update window | Build column: the new version with "loading", or the old version with "next" | Row word "loading" or "next"; the machine line counts "1 of 2" | Not on the card. The line above the cards counts per machine; a reloading chip says "reloading" | Mid-update |
+| 36–38 | The same, after the window | Build column: the old version with "reload" in amber text | Row word "still on 4.74.2 · Reload" | The sentence: "fierce-pelican-9 is still on 4.74.2", with Reload as the card's action | Not drawn |
+| 37 | Build truly cannot be read, no install in progress | Build column: "–" with "not read" | Row word "build not read" | Second line of the chip | Not drawn |
+| 39 | Current build and when it loaded | Build column, always visible | Version once on the machine line; "loaded 9:01 AM" as the row word during a window, in the row's title text otherwise | The chip's title text only | All panels |
+| 40–41 | No build shown; "Last known" | Build column keeps the version with "last known" | The machine line: "offline since 9:02 AM · 2 last known" | The sentence, and "last known" on each chip | Machine offline |
+| 42 | Ended, workers stopped, still alive | State column "Ended" with the stopped count; survivors in the caption line | The row's word | Second line of the chip | Not drawn |
+| 43–44 | Waiting for supervisor; reconnecting and its variants | Second line of the State column, in place of the worker count | The row's word | Second line of the chip; the sentence when every row is affected | Not drawn |
+| 45 | Draft | The word "draft" under the time; the text shows when the row opens | The row's word: "draft: …" | The word "draft" on the chip | Not drawn |
+| 46–49 | Reload Cassy, its progress, its confirmation, or the reason it is unavailable | Opens under the row, as today | Opens under the row, as today | Opens from the chip; after the window it is also the card's one action | Not drawn |
+| 50 | Resume | Under the row; at the card foot when the card has one row | Same | The card's one action | Idle |
+| 51–52 | Bestow and its confirmation | With the row's other controls when the row opens. While a countdown shows, one "Pass crown…" at the card foot opens the same confirmation | Same | Same, beside the sentence | Crown handoff |
+| 53–54 | End session; "ended" notice | In the row's place, as today | In the row's place, as today | In the chip's place | Not drawn |
+| 55 | Crown line when the holder is not listed | A grid row with the crown, the holder and its machine; State and Build read "not listed" | A quiet row under the holder's machine line, or a last line "crown · name on machine" when that machine is not on the card | A line under the chips; the sentence when the crown is passing | Not drawn |
+| 56–58 | Needs you section, filters, empty filter | Outside the card, unchanged | Outside the card, unchanged | Outside the card, unchanged; the card's sentence repeats the question | Not drawn |
+| 59 | Skeleton rows | Unchanged | Unchanged | Unchanged | Not drawn |
+
+Two changes apply to all three and are not seats: the label "Build unverified" is never shown during an update window, and the blocked count is never red.
+
 ## What the concepts need that the hub does not send yet
 
 All three concepts read the same data as today, plus one new fact.

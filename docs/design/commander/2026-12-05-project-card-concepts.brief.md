@@ -9,7 +9,7 @@ An update is one event per machine, so the card should say it once, on the machi
 
 ## Hero form
 
-Before/after pair. The same card at the same minute (cassy, 9:03 AM on December 5) is drawn the way it looks today and the way Lanes draws it. Today's card carries four amber outlines and one red count; the Lanes card carries one quiet line per machine. The change in the number of marks is the claim, so the two cards carry it without a chart.
+Before/after pair. The same card at the same minute (cassy, 9:03 AM on December 5) is drawn the way it looks today and the way Lanes draws it. Today's card carries three amber outlines and one red count; the Lanes card carries one quiet line per machine. The change in the number of marks is the claim, so the two cards carry it without a chart.
 
 ## Emotional register
 
@@ -17,7 +17,7 @@ Calm, exact, unhurried. Earned by: no status colour on the "now" card during an 
 
 ## Distinctive move
 
-Every concept is drawn as the real card at the real rail width (374px), from Commander's own tokens, and held to the same six moments. The page has no mock-up frames and no annotations on the cards: the cards are the figure.
+Every concept is drawn as the real card from Commander's own tokens and held to the same six moments: at the real rail width (374px) in the hero pair, and at 347px, the tighter case, in the small multiples. The page has no mock-up frames and no annotations on the cards: the cards are the figure.
 
 ## Deliberately omitted
 

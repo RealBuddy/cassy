@@ -90,7 +90,7 @@ function ledger(card) {
   const rows = card.sups.map((s) => {
     const [version, word] = build(s);
     const machine = card.machines.find((m) => m.name === s.machine);
-    return `<div class="lg lg-r"><div class="lg-who"><span class="imark">${mark(s.harness)}</span><span class="l1"><span class="role">${s.name}</span>${s.crown ? CROWN : ""}</span><span class="l2">${s.machine}${s.passes ? ` · <span class="nb">${s.passes}</span>` : ""}</span></div>
+    return `<div class="lg lg-r"><div class="lg-who"><span class="imark">${mark(s.harness)}</span><span class="l1"><span class="role">${s.name}</span>${s.crown ? CROWN : ""}</span><span class="l2">${s.machine}${s.passes ? `<br><span class="nb">${s.passes}</span>` : ""}</span></div>
 <div><span class="l1 st ${s.state}"><i class="dot"></i>${s.standby ? "Standby" : STATE[s.state]}</span><span class="l2">${s.state === "offline" ? machine.since : workersText(s.workers)}</span></div>
 <div><span class="l1 mono">${version}</span><span class="l2">${word}</span></div>
 <div class="end">${when(s)}<span class="marks">${marks(s)}</span></div></div>`;
@@ -144,10 +144,12 @@ const CONCEPTS = [
     lede: "Each card leads with the one sentence that matters most right now, chosen in a fixed order: needs you, machine offline, crown passing, reload overdue, working, idle. An update is stated once above all the cards and never on a card." },
 ];
 
+// Card heights in px at 347px wide, measured headless at 1280x800 from this page. Re-measure after a CSS change.
+const HEIGHTS = { today: { normal: 219, update: 295 }, ledger: { normal: 250, update: 330 }, lanes: { normal: 237, update: 256 }, briefing: { normal: 201, update: 217 } };
 const COMPARE = [
   ["Where an update is stated", "The build column of each row, plus one caption on the card", "The machine line, once per machine", "One line above all the cards"],
   ["Amber and red marks on cassy at 9:03 AM (today: 3 amber, 1 red)", "0", "0", "0"],
-  ["Height of the cassy card at 346px, normal (today: {today.normal}px)", "{ledger.normal}px", "{lanes.normal}px", "{briefing.normal}px"],
+  ["Height of the cassy card at 347px wide, normal (today: {today.normal}px)", "{ledger.normal}px", "{lanes.normal}px", "{briefing.normal}px"],
   ["Height of the same card mid-update (today: {today.update}px)", "{ledger.update}px", "{lanes.update}px", "{briefing.update}px"],
   ["Machine offline", "Each of its rows says Offline and when", "One machine line says it; its rows turn quiet", "The sentence says it"],
   ["Which supervisor is behind after an update", "Readable in the build column at any time", "A quiet word on the row during the update; the machine line after", "Not shown per supervisor until a reload is overdue"],
@@ -157,8 +159,8 @@ const COMPARE = [
   ["Weakest point", "Tightest at rail width and the tallest card", "One extra line per machine on a two-machine project", "Hides which machine a problem is on until the sentence names it"],
 ];
 
-function page(heights) {
-  const fill = (text) => text.replace(/\{(\w+)\.(\w+)\}/g, (_, concept, scenario) => heights?.[concept]?.[scenario] ?? "–");
+function page() {
+  const fill = (text) => text.replace(/\{(\w+)\.(\w+)\}/g, (_, concept, scenario) => HEIGHTS[concept][scenario]);
   const update = SCENARIOS[1].cards[0];
   const sections = CONCEPTS.map((concept, index) => `<section class="sec${concept.pick ? " pick" : ""}" id="${concept.key}" aria-labelledby="${concept.key}-h">
 <p class="eyebrow">${String(index + 1).padStart(2, "0")} / 05 · ${concept.eyebrow}</p><h2 id="${concept.key}-h">${concept.title}</h2><p class="lede">${concept.lede}</p>
@@ -190,7 +192,7 @@ ${CSS}
 ${sections}
 <section class="sec" id="compare" aria-labelledby="compare-h">
 <p class="eyebrow">05 / 05 · Comparison</p><h2 id="compare-h">Lanes is the pick</h2>
-<p class="lede">An install, an outage and a hub restart are all facts about a machine. Lanes is the only concept that gives the machine a place to say them, so they are said once. From Briefing it should take the single fleet line for an update that spans projects; from Ledger, the rule that a blocked count is weight and never red.</p>
+<p class="lede">An install, an outage and a hub restart are all facts about a machine. Lanes is the only concept that gives the machine a place to say them, so they are said once. From Briefing it should take the single fleet line for an update that spans projects. All three already share two rules: a blocked count is weight and never red, and a supervisor that is reloading is never called unverified.</p>
 <table class="ledger"><thead><tr><th scope="col">Question</th><th scope="col">A · Ledger</th><th scope="col" class="pickcol">B · Lanes</th><th scope="col">C · Briefing</th></tr></thead>
 <tbody>${COMPARE.map(([question, a, b, c]) => `<tr><th scope="row">${fill(question)}</th><td data-label="A · Ledger">${fill(a)}</td><td data-label="B · Lanes" class="pickcol">${fill(b)}</td><td data-label="C · Briefing">${fill(c)}</td></tr>`).join("")}</tbody></table>
 <p class="lede after">Next step: publish the install time from the hub, then build Lanes behind the existing card. Until the hub sends that time, the update window can start at the first reload Commander sees, which misses the first minute or two.</p>
@@ -289,7 +291,7 @@ h1 em{color:var(--color-verdict)}
 .pc-act{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;padding:4px 8px;color:var(--ink-mid);font-size:var(--fs-xs)}
 .btn{display:inline-flex;align-items:center;min-height:var(--pill-action-height);padding:0 12px;border:var(--line-width) solid var(--line-strong);border-radius:var(--radius-pill);background:var(--bg-panel);color:var(--ink);font:var(--weight-medium) var(--fs-meta)/1 var(--font-ui)}
 
-.lg{display:grid;grid-template-columns:minmax(0,1fr) 78px 62px 30px;column-gap:6px;margin:0 6px}
+.lg{display:grid;grid-template-columns:minmax(0,1fr) 82px 62px 30px;column-gap:6px;margin:0 6px}
 .lg>.lg-who{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:4px;align-content:center;align-items:center}
 .lg-who .imark{grid-row:1/span 2}
 .lg>div{display:flex;flex-direction:column;justify-content:center;min-width:0}
@@ -303,6 +305,7 @@ h1 em{color:var(--color-verdict)}
 .imark{position:relative;flex:none;display:inline-flex;width:16px;height:16px;color:var(--ink)}
 .imark svg{width:16px;height:16px}
 .imark .sd{right:-4px;bottom:-3px;width:8px;height:8px;border-width:1px}
+.l1.st{flex-wrap:nowrap;white-space:nowrap}
 .st .dot{flex:none;width:8px;height:8px;border-radius:var(--radius-pill);background:var(--state-idle)}
 .st.working .dot{background:var(--state-ok)}
 .st.needs .dot{background:var(--state-warn)}
@@ -363,16 +366,15 @@ body{background:var(--bg-panel);font-size:10pt}
 body::before{display:none}
 .page{max-width:none;padding:0}
 .hero{background:var(--bg-panel);-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}
-.sec{box-shadow:none;padding:12px 0}
+.sec{box-shadow:none;border-radius:0;padding:12px 0;break-before:page}
+.sec.pick{box-shadow:none;border-top:2px solid var(--color-verdict)}
+.sec h2,.sec .eyebrow,.lede,.panel figcaption{break-after:avoid}
 .multiples{grid-template-columns:repeat(2,minmax(0,1fr))}
 .panel,.pc,.ledger tr,.pair figure{break-inside:avoid}
 .pc,.pickcol{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }
 `;
 
-const heightsPath = join(here, "2026-12-05-project-card-concepts.heights.json");
-let heights;
-try { heights = JSON.parse(readFileSync(heightsPath, "utf8")); } catch { heights = undefined; }
 const out = join(here, "2026-12-05-project-card-concepts.html");
-writeFileSync(out, page(heights));
+writeFileSync(out, page());
 console.log(`wrote ${out}`);
