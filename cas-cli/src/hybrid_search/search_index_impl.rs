@@ -546,21 +546,6 @@ impl SearchIndex {
         doc
     }
 
-    /// Index a single skill
-    pub fn index_skill(&self, skill: &Skill) -> Result<(), MemError> {
-        #[cfg(test)]
-        let _disk_index_test_lock = crate::test_support::disk_index_test_lock();
-        let mut writer = self.writer()?;
-
-        // Delete existing document with same ID
-        let id_term = tantivy::Term::from_field_text(self.id_field, &skill.id);
-        writer.delete_term(id_term);
-
-        writer.add_document(self.skill_document(skill))?;
-        writer.commit()?;
-        Ok(())
-    }
-
     fn skill_document(&self, skill: &Skill) -> tantivy::TantivyDocument {
         // Build content from name + description + invocation + example
         let mut content = skill.name.clone();
