@@ -169,6 +169,8 @@ One tablist module: arrows move focus, Enter, Space or click selects, each panel
 - **Retires (2):** TAB-10, TAB-12
 - **Also covers, no visible effect (4):** TAB-01, TAB-05, TAB-08, TAB-11
 
+Outcome (December 5, 2026, cas-7cae): `hub-web/src/tabs.ts` is the one tablist module (`bindTablist`, `markSelectedTab`), and `styles.css` holds one selected-tab rule with its forced-colors rule on `[role="tablist"] [role="tab"]`. Conversation / Team binds it with automatic activation (an arrow selects, as before); New session binds it with manual activation. Closed by it: TAB-10 (arrows move focus only, so the chosen project survives; click, Enter or Space picks the tab), TAB-12 (the weight change is gone and the strip has the forced-colors rule), TAB-01 and TAB-08 (`aria-controls` dropped from all four tabs), TAB-11 (Home and End work on both strips). Left as is: TAB-05, because no tab panel here uses `hidden="until-found"`; move the Team panel's padding and background into a wrapper if one ever does.
+
 ### 11. Safari-only scheme gaps
 
 Scrollbar fallback block as the guide gives it; an explicit scheme parameter on the embedded visual reply page. Check on Safari first: neither was run.

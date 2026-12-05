@@ -190,6 +190,18 @@ test("HUB-J13 recover from a refused launch by browsing a folder", journeyPart, 
     await expect(sheet.getByRole("radio", { name: /old-notes/ })).toBeChecked();
   });
 
+  await journey.stage("Arrow keys on the project tabs keep the chosen project", async () => {
+    const known = sheet.getByRole("tab", { name: "Known projects" });
+    await known.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(sheet.getByRole("tab", { name: "Browse" })).toBeFocused();
+    await expect(known).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowLeft");
+    await expect(known).toBeFocused();
+    await expect(sheet.getByRole("radio", { name: /old-notes/ })).toBeChecked();
+    await expect(sheet.getByRole("button", { name: "Start", exact: true })).toBeEnabled();
+  });
+
   await journey.stage("Browse a launch folder and start a repository in it", async () => {
     await sheet.getByRole("tab", { name: "Browse" }).tap();
     await sheet.getByRole("button", { name: /clients/ }).tap();
