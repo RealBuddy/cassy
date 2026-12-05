@@ -102,7 +102,7 @@ it("keeps a chosen colourway across boot beside the scheme, and marks its Appear
   expect(document.documentElement.dataset.colourway).toBe(chosen.key);
   document.body.innerHTML = COLOURWAYS.map(({ key }) => `<button data-palette-colourway="${key}"><small></small></button>`).join("");
   markAppearanceCommands(document.body);
-  expect([...document.querySelectorAll("[aria-current]")].map((row) => (row as HTMLElement).dataset.paletteColourway)).toEqual([chosen.key]);
+  expect([...document.querySelectorAll('[aria-checked="true"]')].map((row) => (row as HTMLElement).dataset.paletteColourway)).toEqual([chosen.key]);
   // A name this build does not ship falls back to the default instead of an unstyled page.
   localStorage.setItem("commander.colourway", "retired");
   applyScheme();

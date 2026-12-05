@@ -3,6 +3,7 @@ import { exclusionText, fillMeters, meterMarkup, NOT_ON_HUB, pickReason, readAge
 import "./accounts-panel.css";
 import { escapeHtml } from "./cloud-brand";
 import { accountLoginCommand } from "./launch-session";
+import { menuButton, menuButtonAttributes, menuList, watchMenu } from "./menu";
 import { accountTime, type AccountChange, type AccountOperation, type AccountRow, type AccountsCatalog, type GatewayInventory } from "./accounts-model";
 import { FACTORY_MANAGE_SCOPE, scopeGrantCommand } from "./pairing-scopes";
 import { HARNESS_NAME, providerAvatarMarkup } from "./provider-mark";
@@ -88,7 +89,7 @@ export class AccountsSheet {
   /** One editor, moved into the card (or cleanup banner) it acts on. */
   private form!: HTMLFormElement;
   private generation = 0;
-  private focusTarget?: { machine: string; account: string; operation: string };
+  private focusTarget?: { machine: string; account: string };
   private readonly usageChecks: AccountUsageChecks;
   constructor(private readonly host: AccountsHost, private readonly doc: Document = document) {
     this.usageChecks = new AccountUsageChecks((...args) => host.checkUsage(...args), () => this.dialog, () => {
@@ -191,6 +192,27 @@ export class AccountsSheet {
   }
   private render(machine: AccountsMachine, body: HTMLElement, catalog: AccountsCatalog): void {
     body.innerHTML = this.rows(machine, catalog); fillMeters(body); this.placeEditor();
+    for (const row of body.querySelectorAll<HTMLElement>(".accounts-more")) {
+      const trigger = row.querySelector<HTMLButtonElement>(".accounts-more-toggle")!;
+      const popup = row.querySelector<HTMLElement>(".accounts-menu-popup")!;
+      const list = menuList(popup.querySelector<HTMLElement>(".accounts-menu")!);
+      let stopWatching: (() => void) | undefined;
+      const close = (restore: boolean) => {
+        stopWatching?.();
+        popup.hidden = true;
+        if (restore) trigger.focus({ preventScroll: true });
+      };
+      menuButton(trigger, false, (enter, forceOpen) => {
+        if (!popup.hidden) { if (forceOpen) list.focus(enter); else close(true); return; }
+        popup.hidden = false;
+        list.refresh();
+        stopWatching = watchMenu(popup, trigger, close);
+        if (enter) list.focus(enter);
+      });
+      popup.addEventListener("click", (event) => {
+        if ((event.target as Element).closest("button:not(:disabled)")) close(true);
+      }, { capture: true });
+    }
   }
   private notice(text: string): void { this.$(".accounts-notice").textContent = text; }
   private machineBody(id: string): HTMLElement | undefined {
@@ -299,7 +321,8 @@ export class AccountsSheet {
       return `<button type="button" ${attrs} data-operation="${op}"${this.pending || reason !== null ? ` disabled title="${escapeHtml(reason ?? "Unavailable")}"` : ""}>${ACTIONS[op]}</button>`;
     };
     const reasons = [...new Set([account.capabilities.remove, account.capabilities.rename].filter(Boolean))].join(" · ");
-    const actions = grok ? "" : `<div class="accounts-actions" role="group" aria-label="Actions for ${escapeHtml(account.display_name)}">${this.usageChecks.markup(machine.id, account.key)}<details class="accounts-more" data-testid="account-actions"><summary aria-label="More actions for ${escapeHtml(account.display_name)}" title="More actions">⋯</summary><div class="accounts-menu">${this.usageChecks.markup(machine.id, account.key, "menu")}${operations.map(button).join("")}${reasons ? `<p class="accounts-quiet" data-testid="accounts-readonly">${escapeHtml(reasons)}</p>` : ""}</div></details></div>`;
+    const label = `More actions for ${escapeHtml(account.display_name)}`;
+    const actions = grok ? "" : `<div class="accounts-actions" role="group" aria-label="Actions for ${escapeHtml(account.display_name)}">${this.usageChecks.markup(machine.id, account.key)}<div class="accounts-more" data-testid="account-actions"><button type="button" class="accounts-more-toggle" ${menuButtonAttributes} aria-label="${label}" title="More actions">⋯</button><div class="accounts-menu-popup" hidden><div class="accounts-menu" aria-label="${label}">${this.usageChecks.markup(machine.id, account.key, "menu")}${operations.map(button).join("")}</div>${reasons ? `<p class="accounts-quiet" data-testid="accounts-readonly">${escapeHtml(reasons)}</p>` : ""}</div></div></div>`;
     const loggedIn = account.login_state === "logged_in";
     const cells = grok ? `<div class="accounts-cell accounts-span"><p class="accounts-quiet" data-testid="accounts-readonly">Grok uses one account and doesn't report usage.</p></div>`
       : !loggedIn && !checked ? `<div class="accounts-cell accounts-span"><p class="accounts-quiet">Not read · ${account.login_state === "stale_login" ? "stale login" : "logged out"}</p><div class="accounts-login"><code>${escapeHtml(accountLoginCommand(account.provider, account.name))}</code><button type="button" ${attrs} data-login aria-label="Copy login command for ${escapeHtml(account.display_name)}">Copy</button></div></div>`
@@ -313,7 +336,7 @@ export class AccountsSheet {
 
   private begin(machine: AccountsMachine, account: AccountRow, operation: AccountOperation): void {
     if (!machine.scopes.includes("factory-manage") || account.capabilities[operation] !== null) return;
-    this.focusTarget = { machine: machine.id, account: account.key, operation };
+    this.focusTarget = { machine: machine.id, account: account.key };
     if (operation === "enable" || operation === "set_default") { void this.mutate(machine, [{ operation, account: account.key }]); return; }
     this.edit = { machine, account, operation };
     const form = this.editor(); form.hidden = false;
@@ -379,9 +402,7 @@ export class AccountsSheet {
     await this.load(machine); this.focusRow();
   }
   private focusRow(): void {
-    const target = [...this.dialog!.querySelectorAll<HTMLButtonElement>("[data-operation]")].find(button => !button.disabled && button.dataset.machine === this.focusTarget?.machine && button.dataset.account === this.focusTarget?.account && button.dataset.operation === this.focusTarget?.operation);
-    const menu = target?.closest("details");
-    if (menu) menu.open = true;
-    (target ?? this.$<HTMLButtonElement>("[data-accounts-close]")).focus();
+    const target = [...this.dialog!.querySelectorAll<HTMLElement>("[data-account-key]")].find(row => row.closest("section[data-machine]")?.getAttribute("data-machine") === this.focusTarget?.machine && row.dataset.accountKey === this.focusTarget?.account);
+    (target?.querySelector<HTMLButtonElement>(".accounts-more-toggle") ?? this.$<HTMLButtonElement>("[data-accounts-close]")).focus();
   }
 }
