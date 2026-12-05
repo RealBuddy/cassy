@@ -36,8 +36,6 @@ pub(crate) fn owner(root: &Path, task: &Task, actor: &str) -> Result<Option<Agen
             agents.get(&supervisor.agent_id)?
         }
     };
-    // cas-066ae: the crown holder merges this one, so its wakes are the
-    // holder's; a holder on another machine gets none from this one.
     let Some(holder) = crown_merger(root, task, &supervisor.id) else { return Ok(Some(supervisor)) };
     Ok(registered.into_iter().find(|agent| agent.id == holder.agent_id
         && agent.role == cas_types::AgentRole::Supervisor && agent.status != cas_types::AgentStatus::Shutdown))

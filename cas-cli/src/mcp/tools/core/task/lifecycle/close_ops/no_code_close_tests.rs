@@ -3221,8 +3221,6 @@ async fn pending_close_dispatch_suppresses_only_its_watchdog_relay_cas_31d9d() {
         open_task_store(&f.cas_dir()).unwrap().as_ref(), &f.task(&epic.id),
     ).unwrap().unwrap_or_else(|| panic!("{refused}"));
     assert_eq!(refusal.code, "phase_outcome_gate");
-    // cas-066ae: the same refusal finishing as a late close no longer adds a
-    // `blocker` supervisor notice beside the watchdog relay below.
     let journals = f.cas_dir().join("close-continuations");
     std::fs::create_dir_all(&journals).unwrap();
     std::fs::write(journals.join("late-31d9d.json"), serde_json::json!({
