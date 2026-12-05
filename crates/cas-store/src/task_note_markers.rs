@@ -190,6 +190,23 @@ pub fn is_gate_snapshot(block: &str) -> bool {
     gate_blocks(block).iter().any(|gate| gate.range == (0..block.len()))
 }
 
+fn gate_snapshot_text(note: &str) -> Option<(GateKind, &str)> {
+    let (header, text) = note.split_once('\n')?;
+    let (kind, _) = snapshot_header(header.get(18..)?.trim_start())?;
+    Some((kind, text.strip_suffix(END_SNAPSHOT)?.strip_suffix('\n')?))
+}
+
+pub(crate) fn repeats_gate_snapshot(notes: &str, candidate: &str) -> bool {
+    let Some((kind, text)) = gate_snapshot_text(candidate) else {
+        return false;
+    };
+    gate_blocks(notes).into_iter()
+        .filter(|gate| gate.kind == kind)
+        .max_by_key(|gate| gate.revision)
+        .and_then(|gate| gate_snapshot_text(&notes[gate.range]))
+        .is_some_and(|(_, current)| current == text)
+}
+
 pub fn compact_gate_notes(notes: &str) -> Cow<'_, str> {
     let gates = gate_blocks(notes);
     let mut latest = std::collections::BTreeMap::new();

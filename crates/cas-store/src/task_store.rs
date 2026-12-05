@@ -700,7 +700,8 @@ impl SqliteTaskStore {
             } else { None };
             let next = if let Some(next) = replacement {
                 std::borrow::Cow::Owned(next)
-            } else if trusted && markers::contains_complete_lines(&notes, formatted_note) {
+            } else if trusted && (markers::repeats_gate_snapshot(&notes, formatted_note)
+                || markers::contains_complete_lines(&notes, formatted_note)) {
                 std::borrow::Cow::Borrowed(notes.as_str())
             } else if notes.is_empty() {
                 safe_note.clone()
