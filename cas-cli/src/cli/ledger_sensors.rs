@@ -651,7 +651,7 @@ mod tests {
         assert_eq!(matched.median_minutes, Some(5.0));
 
         // The incident: deliveries merged to main, the sensor counted epic merges
-        // only, and thirteen releases in a row read "0 of N parks merged".
+        // only, and every release after the switch read "0 of N parks merged".
         let temp = tempfile::tempdir().unwrap();
         let root = crate::store::init_cas_dir(temp.path()).unwrap();
         let mut task = cas_types::Task::new("cas-main".into(), "Delivered to main".into());
