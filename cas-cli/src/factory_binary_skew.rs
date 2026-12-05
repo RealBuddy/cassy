@@ -297,6 +297,14 @@ fn installed_program_in(path: Option<std::ffi::OsString>, launched_as: Option<st
         .or_else(|| launched_as.map(std::path::PathBuf::from).filter(|path| path.is_absolute() && executable(path)))
 }
 
+/// When the installed `cas` was last replaced: its inode change time, which
+/// an install's rename sets and a later read of the file leaves alone.
+pub(crate) fn installed_at() -> Option<DateTime<Utc>> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = installed_program()?.metadata().ok()?;
+    DateTime::from_timestamp(meta.ctime(), u32::try_from(meta.ctime_nsec()).ok()?)
+}
+
 /// Lib tests may not change process PATH; a fixture names the installed build here.
 #[cfg(test)]
 pub(crate) static INSTALLED_VERSION_FOR_TEST: Mutex<Option<String>> = Mutex::new(None);

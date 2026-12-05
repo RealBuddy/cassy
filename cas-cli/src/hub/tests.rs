@@ -6744,6 +6744,7 @@ fn supervisor_mcp_versions_stay_bound_to_the_live_session_cas_8125() {
             read_at: std::time::Instant::now(),
             snapshot: Some((Snapshot { installed: "9.99.2".into(), servers }, Some("d140f3f".into()))),
             fronts: super::mcp_fronts_stamp(&root),
+            installed_at: chrono::DateTime::from_timestamp(1_800_000_000, 0),
         });
         let row = model.project(&[SessionInfo { is_running: live, ..session.clone() }]).remove(0);
         let wire = serde_json::to_value(row).unwrap();
@@ -6751,6 +6752,7 @@ fn supervisor_mcp_versions_stay_bound_to_the_live_session_cas_8125() {
         assert_eq!(wire["mcp_reload_needed"], expected.is_some());
         if expected.is_some() {
             assert_eq!(wire["installed_version"], "9.99.2");
+            assert_eq!(wire["installed_at"], "2027-01-15T08:00:00Z");
             for (build, reload_needed) in [("c140f3f", true), ("d140f3f", false)] {
                 {
                     let mut versions = model.versions.lock().unwrap();
