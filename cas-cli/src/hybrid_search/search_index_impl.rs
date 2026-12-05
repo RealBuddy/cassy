@@ -8,6 +8,7 @@ use cas_core::search::{ArtifactDocument, artifact_document_id};
 use crate::error::MemError;
 use crate::hybrid_search::frontmatter::{FrontmatterFields, extract_frontmatter_fields};
 use crate::hybrid_search::{DEFAULT_WRITER_MEMORY, DocType, EXPECTED_FIELD_COUNT, SearchIndex};
+use crate::store::{RuleStore, SkillStore, Store, TaskStore};
 use crate::types::{Entry, Rule, Skill, Spec, Task};
 
 /// Add memory frontmatter fields to a Tantivy document. Safe to call for
@@ -84,7 +85,7 @@ impl SearchIndex {
                 // versioned path through `rebuild` when it owns that action.
                 drop(existing_index);
                 return Err(MemError::Other(format!(
-                    "schema mismatch at {}: existing index has {existing_field_count} fields, expected {EXPECTED_FIELD_COUNT}; run the reindex maintenance action (`mcp__cas__system action=reindex bm25=true`) from an agent session",
+                    "schema mismatch at {}: existing index has {existing_field_count} fields, expected {EXPECTED_FIELD_COUNT}; repair the index with `cas doctor --fix`",
                     index_dir.display()
                 )));
             } else {
@@ -266,7 +267,12 @@ impl SearchIndex {
         let id_term = tantivy::Term::from_field_text(self.id_field, &entry.id);
         writer.delete_term(id_term);
 
-        // Add new document
+        writer.add_document(self.entry_document(entry))?;
+        writer.commit()?;
+        Ok(())
+    }
+
+    fn entry_document(&self, entry: &Entry) -> tantivy::TantivyDocument {
         let mut doc = tantivy::TantivyDocument::new();
         doc.add_text(self.id_field, &entry.id);
         doc.add_text(self.content_field, &entry.content);
@@ -288,10 +294,7 @@ impl SearchIndex {
             self.mem_date_field,
         );
 
-        writer.add_document(doc)?;
-        writer.commit()?;
-
-        Ok(())
+        doc
     }
 
     /// Index multiple entries efficiently with a single commit
@@ -333,29 +336,7 @@ impl SearchIndex {
             let id_term = tantivy::Term::from_field_text(self.id_field, &entry.id);
             writer.delete_term(id_term);
 
-            // Add new document
-            let mut doc = tantivy::TantivyDocument::new();
-            doc.add_text(self.id_field, &entry.id);
-            doc.add_text(self.content_field, &entry.content);
-            doc.add_text(self.tags_field, entry.tags.join(" "));
-            doc.add_text(self.type_field, entry.entry_type.to_string());
-            doc.add_text(self.doc_type_field, DocType::Entry.as_str());
-            if let Some(ref title) = entry.title {
-                doc.add_text(self.title_field, title);
-            }
-            let fm = extract_frontmatter_fields(&entry.content);
-            add_frontmatter_terms(
-                &mut doc,
-                &fm,
-                self.module_field,
-                self.track_field,
-                self.problem_type_field,
-                self.severity_field,
-                self.root_cause_field,
-                self.mem_date_field,
-            );
-
-            writer.add_document(doc)?;
+            writer.add_document(self.entry_document(entry))?;
             count += 1;
         }
 
@@ -377,33 +358,8 @@ impl SearchIndex {
         let _disk_index_test_lock = crate::test_support::disk_index_test_lock();
         let mut writer = self.writer()?;
 
-        // Delete existing document with same ID
-        let id_term = tantivy::Term::from_field_text(self.id_field, &task.id);
-        writer.delete_term(id_term);
-
-        // Build content from title + description + acceptance criteria
-        let mut content = task.title.clone();
-        if !task.description.is_empty() {
-            content.push(' ');
-            content.push_str(&task.description);
-        }
-        if !task.acceptance_criteria.is_empty() {
-            content.push(' ');
-            content.push_str(&task.acceptance_criteria);
-        }
-
-        // Add new document
-        let mut doc = tantivy::TantivyDocument::new();
-        doc.add_text(self.id_field, &task.id);
-        doc.add_text(self.content_field, &content);
-        doc.add_text(self.tags_field, ""); // Tasks don't have tags
-        doc.add_text(self.type_field, task.status.to_string());
-        doc.add_text(self.doc_type_field, DocType::Task.as_str());
-        doc.add_text(self.title_field, &task.title);
-
-        writer.add_document(doc)?;
+        self.add_task_document(&mut writer, task)?;
         writer.commit()?;
-
         Ok(())
     }
 
@@ -451,7 +407,7 @@ impl SearchIndex {
                 DocType::Task.as_str(),
             ));
             for task in tasks {
-                Self::add_task_document(&mut writer, self, task)?;
+                self.add_task_document(&mut writer, task)?;
                 rewritten += 1;
             }
         } else if let Some(previous) = previous {
@@ -474,7 +430,7 @@ impl SearchIndex {
                 if previous_by_id.get(task.id.as_str()) == Some(&task.updated_at.timestamp_micros()) {
                     continue;
                 }
-                Self::add_task_document(&mut writer, self, task)?;
+                self.add_task_document(&mut writer, task)?;
                 rewritten += 1;
             }
         }
@@ -492,13 +448,13 @@ impl SearchIndex {
         Ok(rewritten)
     }
 
-    fn add_task_document(
-        writer: &mut tantivy::IndexWriter,
-        index: &SearchIndex,
-        task: &Task,
-    ) -> Result<(), MemError> {
-        writer.delete_term(tantivy::Term::from_field_text(index.id_field, &task.id));
+    fn add_task_document(&self, writer: &mut IndexWriter, task: &Task) -> Result<(), MemError> {
+        writer.delete_term(tantivy::Term::from_field_text(self.id_field, &task.id));
+        writer.add_document(self.task_document(task))?;
+        Ok(())
+    }
 
+    fn task_document(&self, task: &Task) -> tantivy::TantivyDocument {
         let mut content = task.title.clone();
         if !task.description.is_empty() {
             content.push(' ');
@@ -510,14 +466,13 @@ impl SearchIndex {
         }
 
         let mut doc = tantivy::TantivyDocument::new();
-        doc.add_text(index.id_field, &task.id);
-        doc.add_text(index.content_field, &content);
-        doc.add_text(index.tags_field, "");
-        doc.add_text(index.type_field, task.status.to_string());
-        doc.add_text(index.doc_type_field, DocType::Task.as_str());
-        doc.add_text(index.title_field, &task.title);
-        writer.add_document(doc)?;
-        Ok(())
+        doc.add_text(self.id_field, &task.id);
+        doc.add_text(self.content_field, &content);
+        doc.add_text(self.tags_field, "");
+        doc.add_text(self.type_field, task.status.to_string());
+        doc.add_text(self.doc_type_field, DocType::Task.as_str());
+        doc.add_text(self.title_field, &task.title);
+        doc
     }
 
     /// Index durable task artifacts with one commit for a close-time scan or
@@ -535,29 +490,33 @@ impl SearchIndex {
             let id = artifact_document_id(&artifact.task_id, &artifact.path);
             writer.delete_term(tantivy::Term::from_field_text(self.id_field, &id));
 
-            let mut doc = tantivy::TantivyDocument::new();
-            doc.add_text(self.id_field, &id);
-            doc.add_text(
-                self.content_field,
-                format!(
-                    "{} {} {} {}",
-                    artifact.task_id,
-                    artifact.path,
-                    std::path::Path::new(&artifact.path)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or_default(),
-                    artifact.content
-                ),
-            );
-            doc.add_text(self.tags_field, "");
-            doc.add_text(self.type_field, &artifact.task_id);
-            doc.add_text(self.doc_type_field, DocType::Artifact.as_str());
-            doc.add_text(self.title_field, &artifact.path);
-            writer.add_document(doc)?;
+            writer.add_document(self.artifact_document(artifact, &id))?;
         }
         writer.commit()?;
         Ok(artifacts.len())
+    }
+
+    fn artifact_document(&self, artifact: &ArtifactDocument, id: &str) -> tantivy::TantivyDocument {
+        let mut doc = tantivy::TantivyDocument::new();
+        doc.add_text(self.id_field, id);
+        doc.add_text(
+            self.content_field,
+            format!(
+                "{} {} {} {}",
+                artifact.task_id,
+                artifact.path,
+                std::path::Path::new(&artifact.path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default(),
+                artifact.content
+            ),
+        );
+        doc.add_text(self.tags_field, "");
+        doc.add_text(self.type_field, &artifact.task_id);
+        doc.add_text(self.doc_type_field, DocType::Artifact.as_str());
+        doc.add_text(self.title_field, &artifact.path);
+        doc
     }
 
     /// Index a single rule
@@ -570,7 +529,12 @@ impl SearchIndex {
         let id_term = tantivy::Term::from_field_text(self.id_field, &rule.id);
         writer.delete_term(id_term);
 
-        // Add new document
+        writer.add_document(self.rule_document(rule))?;
+        writer.commit()?;
+        Ok(())
+    }
+
+    fn rule_document(&self, rule: &Rule) -> tantivy::TantivyDocument {
         let mut doc = tantivy::TantivyDocument::new();
         doc.add_text(self.id_field, &rule.id);
         doc.add_text(self.content_field, &rule.content);
@@ -579,22 +543,10 @@ impl SearchIndex {
         doc.add_text(self.doc_type_field, DocType::Rule.as_str());
         doc.add_text(self.title_field, ""); // Rules don't have separate titles
 
-        writer.add_document(doc)?;
-        writer.commit()?;
-
-        Ok(())
+        doc
     }
 
-    /// Index a single skill
-    pub fn index_skill(&self, skill: &Skill) -> Result<(), MemError> {
-        #[cfg(test)]
-        let _disk_index_test_lock = crate::test_support::disk_index_test_lock();
-        let mut writer = self.writer()?;
-
-        // Delete existing document with same ID
-        let id_term = tantivy::Term::from_field_text(self.id_field, &skill.id);
-        writer.delete_term(id_term);
-
+    fn skill_document(&self, skill: &Skill) -> tantivy::TantivyDocument {
         // Build content from name + description + invocation + example
         let mut content = skill.name.clone();
         if !skill.description.is_empty() {
@@ -619,10 +571,52 @@ impl SearchIndex {
         doc.add_text(self.doc_type_field, DocType::Skill.as_str());
         doc.add_text(self.title_field, &skill.name);
 
-        writer.add_document(doc)?;
-        writer.commit()?;
+        doc
+    }
 
-        Ok(())
+    pub(crate) fn replace_store_documents(
+        &self,
+        entries: &dyn Store,
+        tasks: &dyn TaskStore,
+        rules: &dyn RuleStore,
+        skills: &dyn SkillStore,
+        artifacts_root: &Path,
+        begin_publication: impl FnOnce() -> bool,
+    ) -> Result<usize, MemError> {
+        #[cfg(test)]
+        let _disk_index_test_lock = crate::test_support::disk_index_test_lock();
+        let mut writer = self.writer()?;
+        let entries = entries.list()?;
+        let tasks = tasks.list(None)?;
+        let rules = rules.list()?;
+        let skills = skills.list(None)?;
+        let artifacts =
+            crate::hybrid_search::artifacts::discover_all_task_artifacts(artifacts_root);
+
+        writer.delete_all_documents()?;
+        let documents = entries
+            .iter()
+            .map(|entry| self.entry_document(entry))
+            .chain(tasks.iter().map(|task| self.task_document(task)))
+            .chain(rules.iter().map(|rule| self.rule_document(rule)))
+            .chain(skills.iter().map(|skill| self.skill_document(skill)))
+            .chain(artifacts.iter().map(|artifact| {
+                let id = artifact_document_id(&artifact.task_id, &artifact.path);
+                self.artifact_document(artifact, &id)
+            }));
+        let mut count = 0;
+        for document in documents {
+            writer.add_document(document)?;
+            count += 1;
+        }
+        let prepared = writer.prepare_commit()?;
+        if !begin_publication() {
+            return Err(MemError::Other(
+                "BM25 publication cancelled before commit".into(),
+            ));
+        }
+        prepared.commit()?;
+        Ok(count)
     }
 
     /// Delete an entry from the index

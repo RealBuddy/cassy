@@ -28,7 +28,7 @@ assert_group_args org --runnergroup cassy-public-trusted
 assert_group_args repo
 printf 'PASS repository runner registration omits the organization-only runner group\n'
 
-fixture="$(mktemp -d)"
+fixture="$(mktemp -d "${TMPDIR:-/tmp}/test-cassy-actions-runner-registration.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 cat >"$fixture/id" <<'EOF'
 #!/usr/bin/env bash

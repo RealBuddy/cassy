@@ -329,6 +329,11 @@ impl CasCore {
         );
         let source_readback = recorded_source_readback(&task);
         output.push_str(&source_readback);
+        let qa_walk_cadence = task.epic_qa_walk_cadence();
+        let qa_walk_summary = qa_walk_cadence
+            .map(|cadence| format!("QA walk cadence: {cadence}\n"))
+            .unwrap_or_default();
+        output.push_str(&qa_walk_summary);
         // cas-ea9c (GH #1005): cited issues attached at assignment.
         if let Some(section) =
             crate::github_issue_attach::cited_issue_section(&self.cas_root, &task)
@@ -856,7 +861,7 @@ impl CasCore {
         // Builtin verifier/epic flows consume Type and Demo from bare show.
         // Name full-only sections so callers cannot silently infer absence.
         let summary = format!(
-            "{}Type: {}\nDemo: {}\n{qa_summary}Omitted from summary (full=true): Design, Deliverables (files/commit/merge), Dependencies/Epic/Subtasks, Outcome/Terminal reason/Superseded by, worktree.\n{}\n{}{}{}{}\nNotes:\n{}",
+            "{}Type: {}\nDemo: {}\n{qa_walk_summary}{qa_summary}Omitted from summary (full=true): Design, Deliverables (files/commit/merge), Dependencies/Epic/Subtasks, Outcome/Terminal reason/Superseded by, worktree.\n{}\n{}{}{}{}\nNotes:\n{}",
             task_read_state(&view, delivery_next_action),
             task.task_type,
             clipping.excerpt(&task.demo_statement, 160),
@@ -876,14 +881,18 @@ impl CasCore {
             &req.read,
         )?);
         if req.read.full {
-            answer.structured_content = Some(match current_qa {
+            let mut structured = match current_qa {
                 Ok(impact) => serde_json::json!({"text": output, "qa_impact": impact}),
                 Err(error) => serde_json::json!({
                     "text": output,
                     "qa_impact": null,
                     "qa_impact_error": format!("{error:#}"),
                 }),
-            });
+            };
+            if let Some(cadence) = qa_walk_cadence {
+                structured["qa_walk_cadence"] = serde_json::json!(cadence);
+            }
+            answer.structured_content = Some(structured);
         }
         Ok(answer)
     }

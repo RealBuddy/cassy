@@ -6232,6 +6232,74 @@ async fn visual_reply_page_is_ticketed_sandboxed_and_serves_only_passive_assets(
     assert_ne!(get(page_url, None).await.unwrap().status(), StatusCode::OK);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn paired_session_previews_only_its_intact_local_publication() {
+    use crate::artifacts::{PublishContext, paths::PublishRoots, publish};
+    use cas_store::SqliteArtifactStore;
+
+    let mut f = ops_fixture([Scope::SessionRead].into_iter().collect());
+    let artifacts_root = f._temp.path().join("artifacts");
+    std::fs::write(
+        f.cas_dir.join("config.toml"),
+        format!("[factory]\nartifacts_root = {:?}\n", artifacts_root.to_str().unwrap()),
+    ).unwrap();
+    let roots = PublishRoots::new(&f.cas_dir, &artifacts_root, OPS_TASK);
+    let source = roots.task_artifacts_dir.join("screenshots/evidence.png");
+    let png = include_bytes!("../../../hub-web/e2e/media/evidence.png");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, png).unwrap();
+    let store = SqliteArtifactStore::open(&f.cas_dir).unwrap();
+    let outcome = publish(&PublishContext {
+        store: &store,
+        roots,
+        task_id: OPS_TASK.into(),
+        cloud: None,
+    }, &source).unwrap();
+    assert_eq!(outcome.artifact.status, "local");
+    assert!(outcome.artifact.cloud_artifact_id.is_none());
+    let id = &outcome.artifact.id;
+
+    let queue = crate::store::open_prompt_queue_store(&f.cas_dir).unwrap();
+    let row = queue.enqueue_with_session("supervisor", "operator", "media", OPS_SESSION).unwrap();
+    queue.stamp_operator_reply(row, "status", &[outcome.artifact_ref()]).unwrap();
+    let sessions = [OPS_SESSION, "another-session"].map(|name| {
+        let mut session = fixture_session(name);
+        session.project_dir = Some(f.cas_dir.parent().unwrap().display().to_string());
+        session
+    });
+    f.app = router(HubState::new(
+        SessionCatalog::new(RecordingReadModel::with_sessions(sessions.to_vec())),
+        Arc::new(PreAuthAuthorizer),
+        MachineIdentity { id: "machine-test".into() },
+        DaemonConnector::new(SessionMultiplexer::new(4), f.events.clone()),
+        f.events.clone(),
+    ).with_auth(f.auth.clone()).with_effective_origin("https://controller.example"));
+
+    let ticket_route = format!("/v1/sessions/{OPS_SESSION}/artifacts/{id}/ticket");
+    let foreign_ticket = format!("/v1/sessions/another-session/artifacts/{id}/ticket");
+    assert_eq!(f.call("POST", &foreign_ticket, None).await.0, StatusCode::NOT_FOUND);
+    let (status, ticket) = f.call("POST", &ticket_route, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let content = format!("/v1/sessions/{OPS_SESSION}/artifacts/{id}/content?t={}", ticket["ticket"].as_str().unwrap());
+    let fetch = || f.app.clone().oneshot(Request::get(content.as_str()).body(Body::empty()).unwrap());
+    let response = fetch().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(&to_bytes(response.into_body(), png.len()).await.unwrap()[..], &png[..]);
+
+    let mut changed = png.to_vec();
+    *changed.last_mut().unwrap() ^= 1;
+    std::fs::write(&source, changed).unwrap();
+    assert_eq!(fetch().await.unwrap().status(), StatusCode::NOT_FOUND);
+    std::fs::remove_file(&source).unwrap();
+    assert_eq!(fetch().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let foreign = f._temp.path().join("not-in-artifacts.png");
+    std::fs::write(&foreign, png).unwrap();
+    std::os::unix::fs::symlink(&foreign, &source).unwrap();
+    assert_eq!(fetch().await.unwrap().status(), StatusCode::NOT_FOUND);
+}
+
 /// Media elements need reusable, narrowly scoped capabilities instead of a
 /// pairing credential in a URL (cas-1b35). One table drives the public router.
 #[tokio::test]

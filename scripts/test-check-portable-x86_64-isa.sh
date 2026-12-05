@@ -17,7 +17,7 @@ if ! release_portable_x86_64_linux_cc; then
   exit 2
 fi
 compiler=("${RELEASE_PORTABLE_X86_64_CC[@]}")
-tmpdir="$(mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/test-check-portable-x86_64-isa.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
 
 if [[ "$#" -gt 1 ]]; then

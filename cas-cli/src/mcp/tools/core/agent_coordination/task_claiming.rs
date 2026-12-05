@@ -946,7 +946,7 @@ impl CasCore {
         let agent_store = self.open_agent_store()?;
 
         // Get ready tasks (open, not blocked)
-        let ready_tasks = super::super::task::list_ready_tasks(&self.cas_root, task_store.as_ref()).map_err(|e| McpError {
+        let (ready_tasks, _) = super::super::task::list_ready_tasks(&self.cas_root, task_store.as_ref()).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to list tasks: {e}")),
             data: None,

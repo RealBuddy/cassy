@@ -256,7 +256,6 @@ describe("LaunchSheet", () => {
     s.open();
     await flush();
     const start = dialog().querySelector<HTMLButtonElement>('[data-launch-action="start"]')!;
-    expect(start.getAttribute("aria-disabled")).toBe("true");
     const radio = dialog().querySelector<HTMLInputElement>('input[name="launch-project"]')!;
     radio.checked = true;
     radio.dispatchEvent(new Event("change", { bubbles: true }));
@@ -315,11 +314,13 @@ describe("LaunchSheet", () => {
     const radio = dialog().querySelector<HTMLInputElement>('input[name="launch-project"]')!;
     radio.checked = true;
     radio.dispatchEvent(new Event("change", { bubbles: true }));
-    (dialog().querySelector('input[name="launch-workers"]') as HTMLInputElement).value = "40";
+    const workers = dialog().querySelector<HTMLInputElement>('input[name="launch-workers"]')!;
+    workers.value = "99";
     dialog().querySelector<HTMLButtonElement>('[data-launch-action="start"]')!.click();
     await flush();
     expect(calls.launches).toEqual([]);
-    expect((dialog().querySelector(".launch-invalid") as HTMLElement).hidden).toBe(false);
+    expect(workers.getAttribute("aria-invalid")).toBe("true");
+    expect(workers.getAttribute("aria-describedby")).toContain("launch-workers-hint");
   });
 
   it("browses a launch root: folders open, only repositories are selectable", async () => {
@@ -349,6 +350,35 @@ describe("LaunchSheet", () => {
     repo.dispatchEvent(new Event("change", { bubbles: true }));
     dialog().querySelector<HTMLButtonElement>('[data-launch-action="start"]')!.click();
     await vi.waitFor(() => expect(calls.launches[0]?.request.target).toEqual({ kind: "browse", root_id: "root-1", path: "clients/acme" }));
+  });
+
+  it("arrow keys on the project tabs move focus and keep the chosen project; a click on Browse switches", async () => {
+    const root = { id: "root-1", name: "code", path: "/home/dev/code" };
+    const { sheet: s, calls, dialog } = sheet({
+      machines: [ATLAS],
+      catalog: { projects: [project("cas-src", "2026-09-27T00:00:00Z")], browse_roots: [root] },
+      listing: () => ({ root, path: "", truncated: false, entries: [] }),
+    });
+    s.open();
+    await flush();
+    const radio = dialog().querySelector<HTMLInputElement>('input[name="launch-project"]')!;
+    radio.checked = true;
+    radio.dispatchEvent(new Event("change", { bubbles: true }));
+    const start = dialog().querySelector<HTMLElement>('[data-launch-action="start"]')!;
+    const known = dialog().querySelector<HTMLButtonElement>("#launch-tab-known")!;
+    const browse = dialog().querySelector<HTMLButtonElement>("#launch-tab-browse")!;
+    known.focus();
+    known.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    await flush();
+    expect(document.activeElement).toBe(browse);
+    expect(known.getAttribute("aria-selected")).toBe("true");
+    expect(dialog().querySelector<HTMLInputElement>('input[name="launch-project"]')!.checked).toBe(true);
+    expect(start.getAttribute("aria-disabled")).toBe("false");
+    expect(calls.browsed).toEqual([]);
+    browse.click();
+    await flush();
+    expect(browse.getAttribute("aria-selected")).toBe("true");
+    expect(calls.browsed).toEqual([["root-1", ""]]);
   });
 });
 

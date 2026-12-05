@@ -3342,6 +3342,7 @@ impl CasService {
 
         // Refuse locally knowable provision failures before provider probes,
         // brief/delivery-mode writes or the success-shaped enqueue receipt.
+        let mut retarget_notice = None;
         if isolate
             && let Ok(repo) = crate::worktree::GitOperations::detect_repo_root(&self.inner.cas_root)
         {
@@ -3349,7 +3350,7 @@ impl CasService {
                 .and_then(crate::ui::factory::preferred_epic_id_from_session_metadata_named)
                 .and_then(|id| task_store.get(&id).ok())
                 .and_then(|epic| epic.branch);
-            crate::ui::factory::preflight_spawn_base(
+            retarget_notice = crate::ui::factory::preflight_spawn_base(
                 &self.inner.cas_root,
                 &repo,
                 req.task_id.as_deref(),
@@ -3837,6 +3838,9 @@ impl CasService {
             .unwrap_or_default();
         // cas-0078: peer findings, measured before the queue row existed.
         task_id_note.push_str(&peer_notice);
+        if let Some(notice) = retarget_notice {
+            task_id_note.push_str(&format!("\n{notice}"));
+        }
         if let Some(warning) = preassigned_task.as_ref().and_then(|task| {
             use crate::mcp::tools::core::task::repo_context;
             let epic = task_store.get_parent_epic(&task.id).ok().flatten();
@@ -5249,13 +5253,33 @@ impl CasService {
         // The fast poll does no Git, network or stale mutation. Binary-skew
         // detection below reads bounded epoch history and caches its CLI probe.
         let factory_session = current_factory_session();
-        let liveness_rows = worker_liveness_rows(
-            &self.inner.cas_root,
-            store.as_ref(),
-            factory_session.as_deref(),
-            chrono::Utc::now(),
-        )
-        .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
+        let now = chrono::Utc::now();
+        let config = crate::config::Config::load(&self.inner.cas_root).unwrap_or_default();
+        let stall_secs = config.factory().stall_threshold_secs as i64;
+        if let Some(id) = req.id.as_deref() {
+            let agent = store.list(None)
+                .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e.to_string()))?
+                .into_iter()
+                .filter(|agent| agent.role == AgentRole::Worker
+                    && agent.visible_to_factory_session(factory_session.as_deref()))
+                .filter(|agent| agent.id == id || agent.name == id)
+                .max_by_key(|agent| (agent.id == id, agent.last_heartbeat, agent.registered_at))
+                .ok_or_else(|| Self::error(ErrorCode::INVALID_PARAMS, format!("No worker {id:?} in scope")))?;
+            let liveness = worker_liveness_for_agent(&self.inner.cas_root, &agent, now, stall_secs);
+            let row = if req.summary == Some(true) && req.full != Some(true) {
+                liveness.summary(&agent.name)
+            } else {
+                format!("{} | {}", liveness.detail(), agent.name)
+            };
+            return Ok(Self::success(row));
+        }
+        let visible = |agent: &cas_types::Agent| req.full == Some(true)
+            || (now - agent.last_heartbeat) <= chrono::Duration::hours(1)
+            || super::agent_liveness::is_live_factory_worker(agent);
+        let (scoped_workers, outside_scope_worker_count) =
+            worker_status_scope_workers(store.as_ref(), factory_session.as_deref(), visible)
+                .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
+        let liveness_rows = worker_liveness_rows_for_agents(&self.inner.cas_root, &scoped_workers, now, stall_secs);
         let qa_progress = crate::qa_walk_progress::read(&self.inner.cas_root, factory_session.as_deref(), chrono::Utc::now())
             .map(|report| report.render()).unwrap_or_else(|error| format!("QA output unavailable: {error}"));
         let mut binary_versions = crate::factory_binary_skew::snapshot(&self.inner.cas_root)
@@ -5263,19 +5287,17 @@ impl CasService {
             .unwrap_or_else(|reason| format!("Factory MCP versions: unavailable ({reason})"));
         if !qa_progress.is_empty() { binary_versions.push_str(&format!("\n{qa_progress}")); }
         // Use the same project and machine limits as spawn admission.
-        let config = crate::config::Config::load(&self.inner.cas_root).unwrap_or_default();
         binary_versions.push_str(&match crate::factory_build_routing::live_workers(&self.inner.cas_root) {
             Ok(live) => format!("\nWorker capacity: {}", live.render(&config)),
             Err(error) => format!("\nWorker capacity unavailable: {error}"),
         });
         match cas_store::worker_task_queue_store::SqliteWorkerTaskQueueStore::open(&self.inner.cas_root) {
-            Ok(queues) => for worker in store.list(None).map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e.to_string()))? {
-                if worker.role != AgentRole::Worker || !worker.visible_to_factory_session(factory_session.as_deref()) { continue; }
+            Ok(queues) => for worker in &scoped_workers {
                 if let Some(session) = worker.factory_session.as_deref() {
                     let queue = queues.get(session, &worker.name).map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e.to_string()))?;
                     if queue.revision > 0 {
                         let tasks = self.inner.open_task_store()?;
-                        let report = crate::worker_task_queue::render(&worker, &queue, tasks.as_ref(), store.as_ref())
+                        let report = crate::worker_task_queue::render(worker, &queue, tasks.as_ref(), store.as_ref())
                             .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?;
                         binary_versions.push_str(&format!("\n{report}"));
                     }
@@ -5283,9 +5305,6 @@ impl CasService {
             },
             Err(error) => binary_versions.push_str(&format!("\nTask queues unavailable: {error}")),
         }
-        let (scoped_workers, outside_scope_worker_count) =
-            worker_status_scope_workers(store.as_ref(), factory_session.as_deref())
-                .map_err(|e| Self::error(ErrorCode::INTERNAL_ERROR, e))?;
         let scoped_worker_count = scoped_workers.len();
         let compact = req.full != Some(true) && req.detail != Some(true) && req.summary != Some(true);
         if req.summary == Some(true) && req.full != Some(true) {
@@ -5590,6 +5609,7 @@ impl CasService {
             })?
             .into_iter()
             .filter(|a| a.visible_to_factory_session(factory_session.as_deref()))
+            .filter(|agent| agent.role != AgentRole::Worker || visible(agent))
             .collect();
         let mut duplicate_names = std::collections::BTreeSet::new();
         let mut seen_identities = std::collections::BTreeSet::new();
@@ -12343,8 +12363,13 @@ fn worker_usage_reset_lines(agent: &cas_types::Agent, transcript: Option<&std::p
         cas_mux::SupervisorCli::Codex => crate::accounts::Provider::Codex,
         _ => return String::new(),
     };
+    let home = dirs::home_dir();
     let dir = agent.metadata.get("worker_account_dir").map(|path| normalized_worker_account_path(path))
-        .or_else(|| dirs::home_dir().map(|home| home.join(if provider == crate::accounts::Provider::Claude { ".claude" } else { ".codex" })));
+        .or_else(|| home.as_ref().map(|home| home.join(if provider == crate::accounts::Provider::Claude { ".claude" } else { ".codex" })));
+    // The home gateway's reading, when it's on, is the only source (cas-571f).
+    if let Some(read) = home.as_ref().zip(dir.as_ref()).and_then(|(home, dir)| crate::account_registry::gateway_reading(home, provider, dir)) {
+        return reset_lines(&read.windows, now);
+    }
     let mut windows = dir.as_ref().and_then(|dir| crate::cli::limits::cached_account_usage(provider, dir))
         .map(|usage| usage.windows).unwrap_or_default();
     if windows.is_empty() {
@@ -12356,6 +12381,10 @@ fn worker_usage_reset_lines(agent: &cas_types::Agent, transcript: Option<&std::p
     if windows.is_empty() && provider == crate::accounts::Provider::Codex {
         if let Some(dir) = dir { windows = status_codex_windows(&dir); }
     }
+    reset_lines(&windows, now)
+}
+
+fn reset_lines(windows: &[crate::account_registry::UsageWindow], now: chrono::DateTime<chrono::Utc>) -> String {
     ["5h", "weekly"].into_iter().map(|name| {
         let reset = windows.iter().find(|window| window.name == name).and_then(|window| window.resets_at);
         format!("\n    {name}: {}", crate::cli::limits::format_reset(reset, now))
@@ -12755,6 +12784,16 @@ fn worker_transcript_cache() -> &'static std::sync::Mutex<
         >,
     > = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Age one session's cached resolutions past the TTL, as the clock would.
+#[cfg(test)]
+pub(crate) fn expire_worker_transcript_resolution(session_id: &str) {
+    for (key, entry) in worker_transcript_cache().lock().unwrap().iter_mut() {
+        if key.session_id == session_id {
+            entry.resolved_at = std::time::Instant::now() - WORKER_TRANSCRIPT_CACHE_TTL;
+        }
+    }
 }
 
 /// Collect recent rollout paths under `sessions_dir`, newest mtime first.
@@ -13182,6 +13221,15 @@ pub(crate) fn worker_liveness_rows(
         .unwrap_or_default()
         .factory()
         .stall_threshold_secs as i64;
+    Ok(worker_liveness_rows_for_agents(cas_root, &agents, now, stall_secs))
+}
+
+fn worker_liveness_rows_for_agents(
+    cas_root: &std::path::Path,
+    agents: &[cas_types::Agent],
+    now: chrono::DateTime<chrono::Utc>,
+    stall_secs: i64,
+) -> Vec<(String, super::worker_liveness::Observation)> {
     let mut rows: Vec<_> = agents
         .iter()
         .map(|agent| {
@@ -13192,18 +13240,20 @@ pub(crate) fn worker_liveness_rows(
         })
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(rows)
+    rows
 }
 
 fn worker_status_scope_workers(
     store: &dyn cas_store::AgentStore,
     session: Option<&str>,
+    visible: impl Fn(&cas_types::Agent) -> bool,
 ) -> Result<(Vec<cas_types::Agent>, usize), String> {
     let workers: Vec<cas_types::Agent> = store
         .list(None)
         .map_err(|e| format!("Cannot read worker roster for session scope: {e}"))?
         .into_iter()
         .filter(|agent| agent.role == cas_types::AgentRole::Worker)
+        .filter(visible)
         .collect();
     // Partition before deduping so the count follows worker_liveness_rows:
     // same-name registrations in different sessions must not let a fresher
@@ -17737,6 +17787,75 @@ fi
         assert!(!receipt.contains(alias.to_str().unwrap()));
         assert!(receipt.contains("state=stale_login"));
         assert!(receipt.contains("source=claude_auth_status"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_selection_ranks_on_the_home_gateway_when_it_is_on_cas_571f() {
+        use crate::accounts::Provider;
+        use std::io::{Read, Write};
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut env = TestEnvGuard::temp_home();
+        let home = env.home().to_path_buf();
+        let binary = home.join("claude-fixture");
+        std::fs::write(&binary, "#!/bin/sh\necho '{\"loggedIn\":true}'\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        env.set("CAS_TEST_CLAUDE_BIN", &binary);
+        let now = chrono::Utc::now();
+        let reset = now + chrono::Duration::days(2);
+        let login = |name: &str, local_used: f64| {
+            let folder = home.join(format!(".claude-{name}"));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join(".claude.json"), serde_json::json!({"oauthAccount": {"emailAddress": format!("{name}@example.com"), "accountUuid": name}}).to_string()).unwrap();
+            let identity = crate::account_registry::account(Provider::Claude, &home, folder.clone()).identity;
+            std::fs::write(folder.join(".cas-claude-usage.json"), serde_json::json!({
+                "identity": serde_json::to_string(&identity).unwrap(), "observed_at": now - chrono::Duration::hours(24),
+                "windows": [{"name": "weekly", "used_percent": local_used, "reset_at": reset.to_rfc3339(), "spend_dollars": null}]
+            }).to_string()).unwrap();
+            folder
+        };
+        let (a, b) = (login("a", 5.0), login("b", 80.0));
+        let gateway_at = now - chrono::Duration::minutes(3);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dashboard = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0u8; 2048]);
+                let file = |email: &str, used: &str| serde_json::json!({"provider": "claude", "email": email, "quota": {"observed_at": gateway_at.to_rfc3339(), "signals": {
+                    "Anthropic-Ratelimit-Unified-7d-Utilization": used, "Anthropic-Ratelimit-Unified-7d-Reset": reset.timestamp().to_string()}}});
+                let body = serde_json::json!({"files": [file("a@example.com", "0.8"), file("b@example.com", "0.05")]}).to_string();
+                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        let key = home.join("admin.key");
+        std::fs::write(&key, "admin-key\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let gateway = |url: &str| std::fs::write(home.join(".cas/config.toml"),
+            format!("[factory.gateway]\ndashboard = \"{url}\"\ndashboard_key_file = \"{}\"\n", key.display())).unwrap();
+        let recommend = || {
+            let mut specs = build_spawn_specs_with_project_config(1, Some("claude"), None, None, None, None, None).unwrap();
+            let receipt = recommend_spawn_accounts(&mut specs, false, &Default::default(), &Default::default(), now,
+                |provider| crate::account_registry::collect_for(provider, &home, false)).unwrap();
+            (specs[0].config_dir.clone(), receipt)
+        };
+
+        let (selected, receipt) = recommend();
+        assert_eq!(selected.as_deref(), a.to_str(), "{receipt}");
+        assert!(receipt.contains("source=claude_statusline") && receipt.contains("age=24h"), "{receipt}");
+
+        gateway(&dashboard);
+        let (selected, receipt) = recommend();
+        assert_eq!(selected.as_deref(), b.to_str(), "{receipt}");
+        assert!(receipt.contains(&format!("usage source=gateway observed_at={} age=3m", gateway_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))), "{receipt}");
+        assert!(!receipt.contains("claude_statusline"), "{receipt}");
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        gateway(&format!("http://{closed}"));
+        let (selected, receipt) = recommend();
+        assert!(selected.is_none(), "{receipt}");
+        assert!(receipt.contains("usage source=gateway state=unreachable last_read="), "{receipt}");
+        assert!(!receipt.contains("claude_statusline"), "{receipt}");
     }
 
     #[test]

@@ -17,7 +17,7 @@ Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, 
 - **Independent review:** a `supervisor_direct` verdict fits mechanical evidence only (counts, receipts, logs, CI). Designs, spikes and operator-approved deliverables need another reviewer (the daemon verifier or another model) first, because self-review shares your blind spots.
 - **Group notices by cause** (close holds, refusals, verification waits) and act once per group.
 - **Close delivered work before expanding scope** ([closure pass](references/workflow.md#wall-clock-is-a-resource)).
-- **Merge once ready:** on green with the plan target met. `READY TO MERGE`, `awaiting_merge` or `status: ready` must name a pushed tip. After a CI failure, gate only on the failed and never-run checks; a worker reruns only the failing spec.
+- **Merge once ready:** on green with the plan target met. `READY TO MERGE`, `awaiting_merge` or `status: ready` must name a pushed tip. See [CI rules for fix pushes](references/workflow.md#required-merge-review-discipline).
 - **Deliver to main:** new work targets main. Keep lane CI and pre-merge verification; the merge queue proves the landing tree. Release preparation opens a version-bump PR from green main.
 - **Severity × reach:** staff reproduced main-journey FAILs first ([triage](references/workflow.md#phase-1-plan)).
 - **Frame first:** check project/request fit and counter-propose with source, cost and benefit. DESIGN.md, voice guides, specs, plans and rules are written standards.
@@ -29,7 +29,7 @@ Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, 
 - **Supervisor maintenance:** Cassy refreshes context automatically. A native harness exit keeps workers running; only an explicit factory shutdown stops them. For an intentional harness change, use [`factory action=restart_supervisor`](references/worker-recovery.md#supervisor-restart).
 - **Wait on events.** Background long waits; the daemon watchdog is the backstop. No short timers. Wait on a process with `cas wait --pid <pid>` or on a log line with `cas wait --log <path> --until <regex>`, never a `while pgrep -f` loop: it matches its own shell (the hook warns, H-51).
 - **Stay reachable:** a call that may pass a minute (Cargo, release scripts, npm/pnpm test or build, sleep loops, ssh waits) runs with `run_in_background: true` or goes to a worker; the hook flags it in the foreground (H-49).
-- **Pane:** answer first, ~150 words; [visual forms](references/operator-reply.md) for flows, comparisons and UI deliveries. No decision or result: no text. No clock time or ETA without a clock read or measured start this turn.
+- **Pane:** Answer first in ~150 words. Speak when there is a decision or result. Follow the [reply guide](references/operator-reply.md) for visual forms and timing evidence.
 - **Operator messages:** `operator <name>@<device> verified` is the user; `unverified:` is agent traffic. Answer Commander once in the pane ([routing](references/reference.md#verified-commander-messages)).
 - **Need a key or token:** use a [secret request](references/reference.md#secret-requests), never chat.
 

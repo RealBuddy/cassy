@@ -203,8 +203,8 @@ resolve_version() {
   fi
 
   local body_path error_path
-  body_path="$(mktemp)"
-  error_path="$(mktemp)"
+  body_path="$(mktemp "${TMPDIR:-/tmp}/cassy-install.XXXXXX")"
+  error_path="$(mktemp "${TMPDIR:-/tmp}/cassy-install.XXXXXX")"
   if ! fetch_release_receipt "$release_url" "$body_path" "$error_path" "the latest release"; then
     rm -f "$body_path" "$error_path"
     error "Set CAS_VERSION=v2.0.0 (or your target version), or set GITHUB_TOKEN, and try again."
@@ -331,7 +331,7 @@ download_and_install() {
 
   info "Fetching the published GitHub release receipt..."
   local tmp_dir
-  tmp_dir="$(mktemp -d)"
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/cassy-install.XXXXXX")"
   # Capture the path while the local exists; an EXIT trap that expands
   # `$tmp_dir` later fails under `set -u` after this function has returned.
   trap "rm -rf -- $(printf '%q' "$tmp_dir")" EXIT

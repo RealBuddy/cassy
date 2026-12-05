@@ -4,7 +4,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 guard="$script_dir/check-release-preflight.sh"
-tmpdir="$(mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/test-check-release-preflight.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT
 
 repo="$tmpdir/repo"

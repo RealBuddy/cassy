@@ -675,8 +675,7 @@ pub(crate) fn record_supervisor_test(
     package_manifest(&workspace, &test.package)?;
     validate_harness(&workspace, &test)?;
     let package_dir = nested_package(&repo, &workspace, &test.package)?;
-    let _lane = try_lock_lane(&root, &repo)?
-        .context("worker has an active capped run; retry recording later")?;
+    let _lane = lock_supervisor_receipt_lane(&root, &repo)?;
     let path = scoped_test_receipt_path(&root, &repo, &evidence.head, &test, workspace_id);
     // Just like an executed retry, failed evidence invalidates only this
     // exact command's earlier receipt, never another selection's proof.
@@ -2224,10 +2223,33 @@ struct LaneLockHolder {
     pid: u32,
     command: String,
     started_at: String,
+    #[serde(default)]
+    kind: Option<LaneLockKind>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LaneLockKind {
+    SupervisorReceipt,
+    CappedRun,
 }
 
 pub(crate) fn try_lock_lane(cas_root: &Path, repo: &Path) -> std::io::Result<Option<LaneLock>> {
-    try_lock_lane_with_command(cas_root, repo, "factory lane operation")
+    try_lock_lane_at(
+        &lane_lock_path(cas_root, repo)?,
+        "factory lane operation",
+        None,
+    )
+}
+
+fn lock_supervisor_receipt_lane(cas_root: &Path, repo: &Path) -> Result<LaneLock> {
+    let path = lane_lock_path(cas_root, repo)?;
+    try_lock_lane_at(
+        &path,
+        "record_test_receipt",
+        Some(LaneLockKind::SupervisorReceipt),
+    )?
+    .ok_or_else(|| lane_lock_refusal(&path))
 }
 
 fn try_lock_lane_with_command(
@@ -2235,9 +2257,20 @@ fn try_lock_lane_with_command(
     repo: &Path,
     command: &str,
 ) -> std::io::Result<Option<LaneLock>> {
-    let slots = cas_root.join("worker-check-slots");
-    std::fs::create_dir_all(&slots)?;
-    let mut lock = lock_file(&lane_lock_path(cas_root, repo)?).map_err(std::io::Error::other)?;
+    try_lock_lane_at(
+        &lane_lock_path(cas_root, repo)?,
+        command,
+        Some(LaneLockKind::CappedRun),
+    )
+}
+
+fn try_lock_lane_at(
+    path: &Path,
+    command: &str,
+    kind: Option<LaneLockKind>,
+) -> std::io::Result<Option<LaneLock>> {
+    std::fs::create_dir_all(path.parent().expect("lane lock directory"))?;
+    let mut lock = lock_file(path).map_err(std::io::Error::other)?;
     match lock.try_lock_exclusive() {
         Ok(()) => {
             use std::io::{Read, Seek, SeekFrom, Write};
@@ -2252,6 +2285,7 @@ fn try_lock_lane_with_command(
                 command: sanitize_lane_command(command),
                 started_at: chrono::Utc::now()
                     .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                kind,
             };
             lock.set_len(0)?;
             lock.seek(SeekFrom::Start(0))?;
@@ -2290,15 +2324,27 @@ fn worker_check_command(args: &[String]) -> String {
 }
 
 fn lane_lock_refusal(path: &Path) -> anyhow::Error {
-    let details = std::fs::read_to_string(path)
+    let holder = std::fs::read_to_string(path)
         .ok()
-        .and_then(|contents| serde_json::from_str::<LaneLockHolder>(&contents).ok())
-        .map(|holder| lane_holder_description(&holder, chrono::Utc::now()))
-        .unwrap_or_else(|| {
-            "holder details are unavailable; wait for it or retry later".to_string()
-        });
-    anyhow::anyhow!("This worktree already has a worker check; {details}")
+        .and_then(|contents| serde_json::from_str(&contents).ok());
+    LaneLockBusy(holder).into()
 }
+
+#[derive(Debug)]
+struct LaneLockBusy(Option<LaneLockHolder>);
+
+impl std::fmt::Display for LaneLockBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let details = self
+            .0
+            .as_ref()
+            .map(|holder| lane_holder_description(holder, chrono::Utc::now()))
+            .unwrap_or_else(|| "Holder details are unavailable. Retry later.".to_string());
+        write!(f, "Worktree lane is busy. {details}")
+    }
+}
+
+impl std::error::Error for LaneLockBusy {}
 
 fn stale_lane_holder_notice(holder: &LaneLockHolder, now: chrono::DateTime<chrono::Utc>) -> String {
     let age = lane_holder_age(holder, now);
@@ -2313,18 +2359,23 @@ fn lane_holder_description(holder: &LaneLockHolder, now: chrono::DateTime<chrono
     let age = lane_holder_age(holder, now);
     let start = sanitize_lane_command(&holder.started_at);
     let command = sanitize_lane_command(&holder.command);
+    let operation = match holder.kind {
+        Some(LaneLockKind::SupervisorReceipt) => "supervisor test receipt recording".to_owned(),
+        Some(LaneLockKind::CappedRun) => format!("capped worker run, {command}"),
+        None => command,
+    };
     let when = format!("started {age} ago ({start})");
     match lane_holder_is_alive(holder.pid) {
         Some(true) => format!(
-            "held by pid {} ({command}), {when}; wait for it or stop that check",
+            "Held by pid {} ({operation}), {when}. Retry when the lane is free.",
             holder.pid
         ),
         Some(false) => format!(
-            "stale holder metadata for pid {} ({command}), {when}; an OS lock is still held, so inspect its owner",
+            "Stale holder metadata for pid {} ({operation}), {when}. Inspect the owner of the OS lock.",
             holder.pid
         ),
         None => format!(
-            "holder pid {} ({command}) has unknown liveness, {when}; wait for it or retry later",
+            "Holder pid {} ({operation}) has unknown liveness, {when}. Retry later.",
             holder.pid
         ),
     }
@@ -2897,7 +2948,6 @@ fn execute_selection_at(cas_root: &Path, args: &[String], cwd: &Path, cargo: &Pa
         owned_tests.clear();
     }
     let slots = cas_root.join("worker-check-slots");
-    std::fs::create_dir_all(&slots)?;
     // One check per lane also prevents concurrent PASS/FAIL receipts at the
     // same commit from overwriting one another.
     let lane_key = hex::encode(Sha256::digest(repo.as_os_str().as_encoded_bytes()));
@@ -3846,6 +3896,73 @@ else:
                      2: -> FLOCK  ADVISORY  WRITE 4343 00:2f:555 0 EOF\n";
         assert!(super::flock_held_on_inode(locks, 918_273));
         assert!(!super::flock_held_on_inode(locks, 555), "a waiter does not hold the lock");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn supervisor_receipt_retry_reports_the_lane_holder_cas_ce10() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_SESSION_ID", "receipt-supervisor");
+        let root = crate::store::init_cas_dir(env.home()).unwrap();
+        let repo = root.join("worktrees/worker");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = 'widget'\nversion = '0.1.0'\n",
+        ).unwrap();
+        fixture_commit(&repo);
+        let repo = repo.canonicalize().unwrap();
+        let head = fixture_head(&repo);
+
+        let agents = crate::store::open_agent_store(&root).unwrap();
+        for (id, name, role) in [
+            ("receipt-worker", "worker", cas_types::AgentRole::Worker),
+            ("receipt-supervisor", "supervisor", cas_types::AgentRole::Supervisor),
+        ] {
+            agents
+                .register(&cas_types::Agent::new_with_role(id.into(), name.into(), role))
+                .unwrap();
+        }
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let mut task = cas_types::Task::new("cas-ce10".into(), "Record a test receipt".into());
+        task.assignee = Some("worker".into());
+        tasks.add(&task).unwrap();
+
+        let log = env.home().join("selected.log");
+        std::fs::write(&log, "Summary [ 0.01s] 1 test run: 1 passed, 0 skipped\n").unwrap();
+        let evidence = serde_json::json!({
+            "head": head, "repo": repo, "log_path": log, "exit_code": 0,
+            "cargo_args": ["nextest", "run", "-p", "widget", "--lib", "-E", "test(gear)"],
+        }).to_string();
+        let core = crate::mcp::CasCore::for_cli(root.clone());
+        let record = || record_supervisor_test(&core, &task.id, &evidence);
+
+        for expected in [
+            Some(LaneLockKind::SupervisorReceipt),
+            Some(LaneLockKind::CappedRun),
+            None,
+        ] {
+            let _held = match expected {
+                Some(LaneLockKind::SupervisorReceipt) => {
+                    lock_supervisor_receipt_lane(&root, &repo).unwrap()
+                }
+                Some(LaneLockKind::CappedRun) => {
+                    try_lock_lane_with_command(&root, &repo, "cargo check -p widget")
+                        .unwrap()
+                        .unwrap()
+                }
+                None => try_lock_lane(&root, &repo).unwrap().unwrap(),
+            };
+            let error = record().unwrap_err();
+            let busy = error
+                .downcast_ref::<LaneLockBusy>()
+                .expect("receipt must be refused by the lane lock");
+            assert_eq!(busy.0.as_ref().expect("held lane metadata").kind, expected);
+            assert!(passing_test_packages(&root, &repo, &head).is_empty());
+        }
+
+        record().unwrap();
+        assert_eq!(passing_test_packages(&root, &repo, &head), ["widget"]);
     }
 
     #[cfg(unix)]

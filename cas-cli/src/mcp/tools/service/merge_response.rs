@@ -1,4 +1,4 @@
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,6 +41,7 @@ pub(super) struct MutationResponseReceipt {
     task: Option<String>,
     source: Option<String>,
     kind: Kind,
+    _merge_owner: Option<Arc<File>>,
 }
 
 impl MutationResponseReceipt {
@@ -59,7 +60,10 @@ impl MutationResponseReceipt {
         });
         let directory = if spawn { "spawn-receipts" } else { "merge-receipts" };
         let receipt = Self { path: root.join(directory).join(format!("{id}.json")), id,
-            task, source: get("id"), kind };
+            task, source: get("id"), kind, _merge_owner: None };
+        if kind == Kind::Merge && receipt.task.is_some() {
+            return receipt.begin_tracked_merge(arguments);
+        }
         let explicit = spawn.then(|| get("request_id")).flatten()
             .map(|key| uuid::Uuid::parse_str(&key)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error)))
@@ -110,6 +114,55 @@ impl MutationResponseReceipt {
         Ok(Admission::Start(receipt))
     }
 
+    fn begin_tracked_merge(mut self, arguments: Option<&serde_json::Map<String, Value>>) -> io::Result<Admission> {
+        let fingerprint = Sha256::digest(serde_json::to_vec(&arguments)?);
+        let dispatch = self.path.with_file_name(format!("{fingerprint:x}.active"));
+        std::fs::create_dir_all(dispatch.parent().unwrap())?;
+        let open_lock = |extension| OpenOptions::new().read(true).write(true).create(true)
+            .truncate(false).open(dispatch.with_extension(extension));
+        let admission = open_lock("admit")?;
+        let _wait = cas_store::wait_budget::bound_waits_for(Duration::from_millis(100));
+        cas_store::wait_budget::lock_file_exclusive_within_budget(&admission, "merge admission")?;
+        let owner = open_lock("running")?;
+        let running = match fs2::FileExt::try_lock_exclusive(&owner) {
+            Ok(()) => false,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => true,
+            Err(error) => return Err(error),
+        };
+        match std::fs::read(&dispatch) {
+            Ok(bytes) => {
+                let stored_id: String = serde_json::from_slice(&bytes)?;
+                let id = uuid::Uuid::parse_str(&stored_id)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                let path = self.path.with_file_name(format!("{id}.json"));
+                let mut status: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+                let interrupted = !running && matches!(status["state"].as_str(), Some("preparing" | "merged"));
+                if interrupted {
+                    status["state"] = "interrupted".into();
+                    if status["mutation_outcome"] != "COMMITTED" {
+                        status["mutation_outcome"] = "UNKNOWN".into();
+                    }
+                    persist_json(&path, &status)?;
+                }
+                if running || interrupted {
+                    let previous = Self { id: id.to_string(), path, ..self };
+                    return Ok(Admission::Replay(previous.merge_answer(
+                        status["state"].as_str().unwrap_or("interrupted"),
+                        status["mutation_outcome"].as_str().unwrap_or("UNKNOWN"),
+                        status["commit"].as_str(),
+                        status["timings"].as_str(),
+                    )));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !running => {}
+            Err(error) => return Err(error),
+        }
+        self._merge_owner = Some(Arc::new(owner));
+        self.save(json!({"state":"preparing", "mutation_outcome":"IN_PROGRESS"}))?;
+        persist_json(&dispatch, &self.id)?;
+        Ok(Admission::Start(self))
+    }
+
     /// cas-c475 (GH #2323): one receipt per exact (task, payload), so a retry of
     /// a record that outlived its response finds that record, still running or
     /// already committed, instead of writing it again. A refused or abandoned
@@ -117,7 +170,7 @@ impl MutationResponseReceipt {
     fn begin_record(root: &Path, task: Option<String>, payload: Option<String>) -> io::Result<Admission> {
         let id = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&task, &payload))?));
         let receipt = Self { path: root.join("test-receipt-records").join(format!("{id}.json")),
-            id, task, source: None, kind: Kind::Record };
+            id, task, source: None, kind: Kind::Record, _merge_owner: None };
         if let Some(previous) = std::fs::read(&receipt.path).ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         {
@@ -175,11 +228,13 @@ impl MutationResponseReceipt {
         let (state, outcome) = match commit {
             Some(_) => ("completed", "COMMITTED"),
             None if self.kind == Kind::Record => ("completed", "NOT_COMMITTED"),
+            None if joined.is_err() || receipt.merge_unconfirmed.load(std::sync::atomic::Ordering::Relaxed) => ("interrupted", "UNKNOWN"),
             None if merge_is_held(joined) => ("held", "NOT_COMMITTED"),
             None => ("refused", "NOT_COMMITTED"),
         };
         self.save(json!({"state":state, "result":result, "task_status":task_status,
             "mutation_outcome":outcome, "commit":commit.map(|commit| &commit.description),
+            "timings":receipt.timings(),
             "merge_close_outcome":receipt.followup.lock().ok().and_then(|followup| followup.clone())}))?;
         Ok(state)
     }
@@ -201,11 +256,29 @@ impl MutationResponseReceipt {
         let committed = receipt.commit.get();
         let outcome = if committed.is_some() { "COMMITTED" } else { "IN_PROGRESS" };
         let state = if committed.is_some() { "merged" } else { "preparing" };
+        self.merge_answer(state, outcome, committed.map(|commit| commit.description.as_str()), Some(&receipt.timings()))
+    }
+
+    pub(super) fn merge_published(&self, receipt: &Receipt, commit: &str) {
+        if let Err(error) = self.save(json!({"state":"merged", "mutation_outcome":"COMMITTED",
+            "commit":commit, "timings":receipt.timings()}))
+        {
+            tracing::warn!(%error, receipt_id = %self.id, "Published merge receipt could not be updated");
+        }
+    }
+
+    fn merge_answer(&self, state: &str, outcome: &str, commit: Option<&str>, timings: Option<&str>) -> CallToolResult {
+        let detail = match state {
+            "preparing" | "merged" => "Work continues in the background. Read the receipt for the outcome before retrying.",
+            "interrupted" => "The handler stopped. Check the receipt and current target before retrying.",
+            _ => "The request has finished. Read the receipt for the outcome.",
+        };
         let mut answer = CallToolResult::success(vec![ContentBlock::text(format!(
-            "{outcome}: merge {state}. {}Receipt: {}. Work continues in the background; a supervisor notice reports the outcome. Do not retry.",
-            committed.map(|commit| format!("{}; ", commit.description)).unwrap_or_default(), self.path.display()))]);
+            "{outcome}: merge {state}. {}{detail} Receipt: {}.",
+            commit.map(|commit| format!("{commit}. ")).unwrap_or_default(), self.path.display()))]);
         answer.structured_content = Some(json!({"mutation_outcome":outcome, "state":state,
-            "receipt_id":self.id, "receipt_path":self.path, "task_id":self.task}));
+            "receipt_id":self.id, "receipt_path":self.path, "task_id":self.task,
+            "commit":commit, "timings":timings}));
         answer
     }
 
@@ -251,58 +324,109 @@ impl MutationResponseReceipt {
                 }
                 return;
             }
-            if self.kind == Kind::Spawn {
-                if let Err(error) = tokio::task::spawn_blocking(move || self.finish(&joined, &receipt, None))
-                    .await.map_err(|error| error.to_string())
-                    .and_then(|saved| saved.map_err(|error| error.to_string()))
-                {
-                    tracing::warn!(%error, "Spawn outcome receipt could not be updated");
-                }
-                return;
+            if let Err(error) = tokio::task::spawn_blocking(move || self.finish(&joined, &receipt, None))
+                .await.map_err(|error| error.to_string())
+                .and_then(|saved| saved.map_err(|error| error.to_string()))
+            {
+                tracing::warn!(%error, "Spawn outcome receipt could not be updated");
             }
-            let summary = super::server_handler::late_close_summary(&joined);
-            let recorded = tokio::task::spawn_blocking(move || -> Result<(), String> {
-                let current = self.task.as_deref().and_then(|task| {
-                    service.inner.open_task_store().ok()?.get(task).ok()
-                });
-                let status = current.as_ref().map(|task| task.status.to_string());
-                let state = self.finish(&joined, &receipt, status.as_deref()).map_err(|error| error.to_string())?;
-                let close = receipt.followup.lock().ok().and_then(|followup| followup.clone());
-                let failed = !matches!(&joined, Ok(Ok(result)) if result.is_error != Some(true));
-                let outcome = match close {
-                    Some(close) if failed => format!("{close}. Merge failure: {summary}"),
-                    Some(close) => close,
-                    None => summary,
-                };
-                let detail = format!("Merge {state} for {} (receipt {}); task status now `{}`. Close outcome: {outcome}. Full result: {}",
-                    self.source.as_deref().unwrap_or("<unknown>"), self.id,
-                    status.as_deref().unwrap_or("unknown"), self.path.display());
-                if let Some(task) = &self.task {
-                    let noted = (|| -> Result<(), String> {
-                        let store = service.inner.open_task_store().map_err(|error| error.to_string())?;
-                        // qa_evidence::is_system_outcome_note consumes this prefix.
-                        store.append_note(task, &format!("[{}] 📝 PROGRESS POST_COMMIT_OUTCOME: {detail}", chrono::Utc::now().format("%Y-%m-%d %H:%M")))
-                            .map(|_| ()).map_err(|error| error.to_string())
-                    })();
+        });
+    }
+
+    pub(super) async fn wait_merge(
+        &self,
+        service: CasService,
+        handle: tokio::task::JoinHandle<ToolResult>,
+        receipt: Arc<Receipt>,
+        deadline: tokio::time::Instant,
+        grace: impl std::future::Future<Output = ()>,
+    ) -> ToolResult {
+        let durable = self.clone();
+        let execution = receipt.clone();
+        let work = service.tool_work.permit();
+        let (answered, mut result) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let _work = work;
+            let joined = handle.await;
+            let recorded = tokio::task::spawn_blocking(move || {
+                durable.finish_merge(&service, joined, &execution, answered);
+            }).await;
+            if let Err(error) = recorded {
+                tracing::warn!(%error, "MCP merge outcome writer ended abnormally");
+            }
+        });
+        tokio::select! {
+            biased;
+            completed = &mut result => return completed.unwrap_or_else(|_| Ok(self.answer(&receipt))),
+            _ = tokio::time::timeout_at(deadline, grace) => {}
+        }
+        result.close();
+        result.try_recv().unwrap_or_else(|_| Ok(self.answer(&receipt)))
+    }
+
+    fn finish_merge(
+        &self,
+        service: &CasService,
+        joined: Joined,
+        receipt: &Receipt,
+        answered: tokio::sync::oneshot::Sender<ToolResult>,
+    ) {
+        let current = {
+            let _wait = cas_store::wait_budget::bound_waits_for(Duration::from_millis(100));
+            self.task.as_deref().and_then(|task| service.inner.open_task_store().ok()?.get(task).ok())
+        };
+        let status = current.as_ref().map(|task| task.status.to_string());
+        let state = self.finish(&joined, receipt, status.as_deref());
+        if let Err(error) = &state {
+            tracing::warn!(%error, receipt_id = %self.id, "MCP merge receipt could not be finalized");
+        }
+        let summary = super::server_handler::late_close_summary(&joined);
+        let mut result = joined.unwrap_or_else(|error| Err(rmcp::ErrorData::internal_error(
+            format!("Merge handler ended abnormally: {error}"), None)));
+        let failed = !matches!(&result, Ok(result) if result.is_error != Some(true));
+        if state.as_ref().is_ok_and(|state| *state == "interrupted") {
+            result = Ok(self.merge_answer("interrupted", "UNKNOWN", None, Some(&receipt.timings())));
+        }
+        if let Ok(answer) = &mut result {
+            let timings = receipt.timings();
+            if !timings.is_empty() {
+                answer.content.push(ContentBlock::text(format!("Timing (inclusive): {timings}")));
+            }
+        }
+        if answered.send(result).is_ok() {
+            return;
+        }
+        let recorded = (|| -> Result<(), String> {
+            let state = state.map_err(|error| error.to_string())?;
+            let close = receipt.followup.lock().ok().and_then(|followup| followup.clone());
+            let outcome = match close {
+                Some(close) if failed => format!("{close}. Merge failure: {summary}"),
+                Some(close) => close,
+                None => summary,
+            };
+            let detail = format!("Merge {state} for {} (receipt {}); task status now `{}`. Close outcome: {outcome}. Full result: {}",
+                self.source.as_deref().unwrap_or("<unknown>"), self.id,
+                status.as_deref().unwrap_or("unknown"), self.path.display());
+            if let Some(task) = &self.task {
+                let noted = (|| -> Result<(), String> {
+                    let store = service.inner.open_task_store().map_err(|error| error.to_string())?;
+                    store.append_note(task, &format!("[{}] 📝 PROGRESS POST_COMMIT_OUTCOME: {detail}", chrono::Utc::now().format("%Y-%m-%d %H:%M")))
+                        .map(|_| ()).map_err(|error| error.to_string())
+                })();
                     if let Err(error) = noted {
                         tracing::warn!(%task, %error, "Merge receipt saved; task note unavailable");
                     }
                 }
-                let agents = service.inner.open_agent_store().map_err(|error| error.to_string())?
-                    .list(None).map_err(|error| error.to_string())?;
                 let owner = service.inner.get_registered_agent_id_read_only().ok();
-                let recipient = crate::supervisor_notices::resolve(&agents, owner.as_deref(), None);
                 let occurrence = current.as_ref().and_then(crate::supervisor_notices::merge_outcome_occurrence)
                     .unwrap_or_else(|| self.id.clone());
-                crate::supervisor_notices::enqueue_once(&service.inner.cas_root, &recipient,
-                    "merge_outcome", &detail, &occurrence, Some(json!({"receipt_id":self.id, "receipt_path":self.path,
-                        "task_status":status, "merge_close_outcome":receipt.followup.lock().ok().and_then(|followup| followup.clone())})))
-                    .map_err(|error| error.to_string())
-            }).await;
-            if !matches!(&recorded, Ok(Ok(()))) {
-                tracing::warn!(?recorded, "MCP merge outcome could not be recorded");
-            }
-        });
+                crate::supervisor_notices::publish_merge_outcome(&service.inner.cas_root, owner.as_deref(),
+                    &detail, &occurrence, json!({"receipt_id":self.id, "receipt_path":self.path,
+                        "task_status":status, "merge_close_outcome":receipt.followup.lock().ok().and_then(|followup| followup.clone())}))
+        })();
+        if let Err(error) = recorded {
+            tracing::warn!(%error, "MCP merge outcome notice could not be recorded");
+        }
     }
 }
 

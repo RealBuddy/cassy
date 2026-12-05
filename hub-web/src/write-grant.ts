@@ -34,7 +34,10 @@ export interface WriteGrantResult {
 export type WriteGrantBody = Readonly<Record<string, unknown>>;
 export type WriteGrantSend = (body: WriteGrantBody) => Promise<Readonly<Record<string, unknown>> | undefined>;
 
-const PATH_PROMPT = "Enter the folder to grant, as an absolute path or ~/…";
+interface WriteGrantIssue {
+  readonly field: keyof WriteGrantDraft;
+  readonly message: string;
+}
 
 export class WriteGrantState {
   draft: WriteGrantDraft = { task: "", path: "", modes: new Set(["create", "edit"]), reason: "" };
@@ -49,32 +52,25 @@ export class WriteGrantState {
   }
 
   /** The first thing missing, in words, or undefined when the grant is complete. */
-  validate(): string | undefined {
-    if (!this.draft.task) return "Choose the task the grant is for.";
+  validate(): WriteGrantIssue | undefined {
+    if (!this.draft.task) return { field: "task", message: "Choose the task the grant is for." };
     const path = this.draft.path.trim();
-    if (!(path.startsWith("/") || path.startsWith("~/"))) return PATH_PROMPT;
-    if (!this.draft.reason.trim()) return "Say why: the reason is recorded on the task.";
-    if (this.draft.modes.size === 0) return "Choose at least one of create, edit or delete.";
+    if (!(path.startsWith("/") || path.startsWith("~/"))) return { field: "path", message: "Enter the folder to grant, as an absolute path or ~/…" };
+    if (!this.draft.reason.trim()) return { field: "reason", message: "Say why: the reason is recorded on the task." };
+    if (this.draft.modes.size === 0) return { field: "modes", message: "Choose at least one of create, edit or delete." };
     return undefined;
   }
 
   /** Open the confirmation, or show what is missing. */
-  review(): boolean {
+  review(): WriteGrantIssue | undefined {
     const problem = this.validate();
-    if (problem) {
-      this.result = { tone: "error", text: problem };
-      return false;
-    }
+    if (problem) return problem;
     this.result = undefined;
     this.stage = "confirm-grant";
-    return true;
   }
 
-  askRevoke(): void {
-    if (!this.draft.task) {
-      this.result = { tone: "error", text: "Choose the task the grant is for." };
-      return;
-    }
+  askRevoke(): WriteGrantIssue | undefined {
+    if (!this.draft.task) return { field: "task", message: "Choose the task the grant is for." };
     this.result = undefined;
     this.stage = "confirm-revoke";
   }
@@ -148,22 +144,8 @@ export async function sendWriteGrant(state: WriteGrantState, send: WriteGrantSen
 }
 
 /**
- * cas-5020: where keyboard focus goes once a result line is shown. Never the
- * status line itself (it drew the browser's default outline through its
- * text): after a send, the receipt's next action (Revoke… after a grant,
- * Review grant after a revoke) or the button to retry a refusal; after a
- * refused review, the control that supplies what is missing. The line is
- * announced through the live region instead.
+ * cas-5020: focus the receipt's next action, or the button to retry a refusal.
  */
-export function focusAfterResult(state: WriteGrantState, sent?: "grant" | "revoke"): string {
-  if (sent && state.result) {
-    if (state.result.tone === "ok") return sent === "grant" ? "header:grant-revoke" : "header:grant-review";
-    return sent === "grant" ? "header:grant-review" : "header:grant-revoke";
-  }
-  if (!state.draft.task) return "header:grant-task";
-  const path = state.draft.path.trim();
-  if (!(path.startsWith("/") || path.startsWith("~/"))) return "header:grant-path";
-  if (!state.draft.reason.trim()) return "header:grant-reason";
-  if (state.draft.modes.size === 0) return "header:grant-mode:create";
-  return "header:grant-review";
+export function focusAfterResult(state: WriteGrantState, sent: "grant" | "revoke"): string {
+  return (state.result?.tone === "ok") === (sent === "grant") ? "header:grant-revoke" : "header:grant-review";
 }

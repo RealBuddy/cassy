@@ -815,9 +815,10 @@ main {
 .fleet-ops button.danger { color: var(--state-crit); }
 .fleet-ops .primary, .fleet-ops-header .primary { width: auto; min-height: var(--rail-item-min); padding: 0 var(--space-4); border: 0; border-radius: var(--radius-pill); cursor: pointer; }
 .fleet-ops-menu { display: grid; gap: var(--space-1); min-width: 12rem; padding: var(--space-2); background: var(--bg-panel); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-card); z-index: 2; }
-.fleet-ops-epics[role="menu"] { max-block-size: min(20rem, 50dvh); overflow-y: auto; overflow-wrap: anywhere; }
-.fleet-ops-menu [role="menuitem"] { justify-self: stretch; text-align: left; border-color: transparent; }
-.fleet-ops-separator { height: var(--line-width); margin: var(--space-1) 0; background: var(--line-subtle); }
+.fleet-ops-menu-items { display: grid; gap: var(--space-1); }
+.fleet-ops-epics > .fleet-ops-menu-items { max-block-size: min(20rem, 50dvh); overflow-y: auto; overflow-wrap: anywhere; }
+.fleet-ops-menu-items > button { justify-self: stretch; text-align: left; border-color: transparent; }
+.fleet-ops-separator { width: 100%; height: var(--line-width); margin: var(--space-1) 0; border: 0; background: var(--line-subtle); }
 .fleet-ops-reason, .fleet-ops-instruction { display: block; color: var(--text-mid); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .fleet-ops-confirm, .fleet-ops-preview { display: grid; gap: var(--space-2); padding: var(--space-2); background: var(--bg-panel); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-card); }
 .fleet-ops-question, .fleet-ops-preview-lead { margin: 0; color: var(--text-hi); }
@@ -1240,7 +1241,7 @@ dialog::backdrop { background: var(--overlay-backdrop); }
 .palette-command small, .palette-empty { color: var(--text-mid); }
 
 /* Journey F20: the Appearance row in effect carries a check and "Current". */
-.palette-check { margin-inline-end: var(--space-2); color: var(--accent, var(--you-bg)); font-weight: var(--weight-semibold); }
+.palette-command[aria-checked="true"] > span::before, .conversation-more-menu [aria-checked="true"] .action-label::before { content: "✓" / ""; margin-inline-end: var(--space-2); color: var(--accent, var(--you-bg)); font-weight: var(--weight-semibold); }
 .palette-command small { justify-self: end; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* cas-786a (journey F30): the conversation already open leads its description
    with "Open now". The button is aria-current, so the words are visual only. */
@@ -1293,7 +1294,7 @@ dialog::backdrop { background: var(--overlay-backdrop); }
    that belongs to real controls. */
 .pair-flow[tabindex="-1"]:focus-visible { outline: none; }
 
-dialog form,
+dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer),
 .pair-flow {
   display: grid;
   container-type: inline-size;
@@ -1583,7 +1584,7 @@ button.secondary {
 
 /* Every grid child in the dialog may shrink; a nowrap child otherwise sets
    the form's minimum width and scrolls the whole dialog sideways. */
-dialog form > *,
+dialog form:not(.launch-view, .fleet-ops-panel, .operator-inbox-composer) > *,
 .pair-flow > * { min-width: 0; }
 
 .pair-summary { color: var(--text-hi); font-family: var(--font-ui); }
@@ -1878,8 +1879,9 @@ dialog form > *,
 .compose-fab svg { width: 20px; height: 20px; display: block; flex: none; }
 .conversation-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .conversation-tabs { display: flex; flex: none; gap: var(--space-4); padding: 0 var(--space-4); border-bottom: 1px solid var(--line-subtle); background: var(--bg-panel); color: var(--ink); }
-.conversation-tabs [role="tab"] { border: 0; border-radius: 0; border-bottom: 2px solid transparent; padding: var(--space-3) var(--space-2); background: transparent; color: var(--ink-mid); min-height: 44px; }
-.conversation-tabs [aria-selected="true"] { color: var(--color-action); border-bottom-color: var(--color-action); }
+[role="tablist"] [role="tab"] { border-bottom: 2px solid transparent; background: transparent; color: var(--ink-mid); }
+[role="tablist"] [role="tab"][aria-selected="true"] { color: var(--color-action); border-bottom-color: var(--color-action); }
+.conversation-tabs [role="tab"] { border-radius: 0; padding: var(--space-3) var(--space-2); min-height: 44px; }
 .conversation-tabs [role="tab"]:focus-visible { outline: 2px solid var(--color-action); outline-offset: -4px; }
 .conversation-main.team-open > .conversation-pane-slot, .conversation-main.team-open > #conversation-composer-slot { display: none; }
 .team-panel { flex: 1; overflow: auto; min-height: 0; padding: var(--space-4); background: var(--bg-panel); color: var(--ink); }
@@ -1951,8 +1953,8 @@ dialog form > *,
   .team-trail li:not(:last-child)::after { forced-color-adjust: none; background: GrayText; }
   .team-trail [data-reported="true"]:has(+ [data-reported="true"])::after { background: CanvasText; }
   /* A transparent border is painted in a system color here, so the unselected tab would out-weigh the selected one. */
-  .conversation-tabs [role="tab"] { border-bottom-color: Canvas; }
-  .conversation-tabs [aria-selected="true"] { color: Highlight; border-bottom-color: Highlight; }
+  [role="tablist"] [role="tab"] { border-bottom-color: Canvas; }
+  [role="tablist"] [role="tab"][aria-selected="true"] { color: Highlight; border-bottom-color: Highlight; }
 }
 /* One shared row: identity left, actions right, with secondary phone actions in overflow. */
 .conversation-heading { container: conversation-thread-heading / inline-size; display: block; padding: calc(var(--space-3) + env(safe-area-inset-top)) 30px 17px; background: var(--canvas); color: var(--ink); box-shadow: var(--lift-head); position: relative; z-index: 1; }
@@ -2826,8 +2828,7 @@ button.chip:disabled { cursor: default; }
 .launch-sheet fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; margin: 0; padding: 0; background: transparent; }
 .launch-sheet legend { padding: 0; margin-bottom: var(--space-2); color: var(--text-hi); font-size: var(--fs-meta); font-weight: var(--weight-semibold); }
 .launch-tabs { display: flex; gap: var(--space-1); border-bottom: var(--line-width) solid var(--line-subtle); }
-.launch-tabs [role=tab] { min-height: var(--button-height); margin-bottom: calc(-1 * var(--line-width)); padding: 0 var(--space-3); color: var(--text-mid); background: var(--color-transparent); border-bottom: 2px solid var(--color-transparent); border-radius: var(--radius-card) var(--radius-card) 0 0; }
-.launch-tabs [role=tab][aria-selected="true"] { color: var(--text-hi); font-weight: var(--weight-semibold); border-bottom-color: var(--color-action); }
+.launch-tabs [role=tab] { min-height: var(--button-height); margin-bottom: calc(-1 * var(--line-width)); padding: 0 var(--space-3); border-radius: var(--radius-card) var(--radius-card) 0 0; }
 .launch-tabs [role=tab][hidden] { display: none; }
 .launch-panel { display: grid; gap: var(--space-2); min-width: 0; }
 .launch-panel[hidden] { display: none; }
@@ -2884,11 +2885,15 @@ button.chip:disabled { cursor: default; }
 .launch-account-tag { color: var(--text-mid); font-size: var(--fs-xs); font-weight: var(--weight-regular); }
 .launch-cli-default { flex-basis: 100%; padding-inline-start: calc(16px + var(--space-2)); }
 .launch-cli-default[hidden] { display: none; }
+.launch-workers { display: grid; gap: var(--space-1); }
+.launch-workers input:focus { scroll-margin-bottom: 3em; }
 .launch-workers input { width: 100%; max-width: 12rem; box-sizing: border-box; }
 .launch-optional { color: var(--text-mid); }
 .launch-workers input { min-height: var(--button-height); }
-.launch-invalid { color: var(--state-crit); font-size: var(--fs-meta); }
-.launch-invalid[hidden] { display: none; }
+.form-field-error { display: block; min-width: 0; color: var(--state-crit); font-size: var(--fs-meta); overflow-wrap: anywhere; }
+.form-field-error:empty { position: absolute; }
+.launch-workers .form-field-error, .conversation-composer .form-field-error { grid-column: 1 / -1; }
+.obj.t-a.secret .form-field-error { flex-basis: 100%; }
 /* Account (cas-9666): every account for the chosen CLI. Names are usually
    email addresses; they wrap anywhere rather than widen the sheet. */
 .launch-account[hidden] { display: none; }
@@ -2958,8 +2963,8 @@ button.chip:disabled { cursor: default; }
   .launch-view[data-launch-view="form"] {
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
     /* The filler row soaks up a tall account list, so the left column keeps one section gap. */
-    grid-template-areas: "plan plan" "project cli" "project account" "workers account" "route account" ". account" "invalid invalid" "actions actions";
-    grid-template-rows: auto auto auto auto auto 1fr auto auto;
+    grid-template-areas: "plan plan" "project cli" "project account" "workers account" "route account" ". account" "actions actions";
+    grid-template-rows: auto auto auto auto auto 1fr auto;
     column-gap: var(--space-6); row-gap: var(--space-4); align-items: start;
   }
   .launch-view[data-launch-view="form"] > .launch-plan { grid-area: plan; }
@@ -2969,7 +2974,6 @@ button.chip:disabled { cursor: default; }
   .launch-options > .launch-account { grid-area: account; }
   .launch-options > .launch-workers { grid-area: workers; }
   .launch-options > .launch-route { grid-area: route; }
-  .launch-view[data-launch-view="form"] > .launch-invalid { grid-area: invalid; }
   .launch-view[data-launch-view="form"] > .launch-actions { grid-area: actions; }
 }
 @media (min-width: 62rem) and (min-height: 30.01rem) {
@@ -3526,7 +3530,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
    the name's 1000 because even a sub-pixel loss shows the name's ellipsis. The
    open row's machine name clips too: the one-line card cannot wrap it. */
 .project-card .supervisor-version { display: block; flex: 0 10000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.project-card .supervisor-version.runtime-warning { flex-shrink: 1; }
+.project-card .supervisor-version.runtime-warning, .project-card .supervisor-version.updating { flex-shrink: 1; }
 .project-card .conversation-row:is(:focus-visible, [aria-current="true"]) .conversation-machine-name { overflow: hidden; text-overflow: ellipsis; }
 .project-card .conversation-supervisor-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-soft); font: var(--weight-regular) var(--fs-xs)/1.35 var(--font-mono); }
 .project-card .conversation-when { font-family: var(--font-mono); }
@@ -3678,12 +3682,12 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .conversation-reload button.primary { width: auto; border-color: transparent; color: var(--you-fg); background: var(--you-bg); font-weight: var(--weight-semibold); }
 .conversation-reload button:disabled { color: var(--ink-mid); cursor: default; }
 .supervisor-command-palette > strong { display: block; margin-block-end: var(--space-2); font-size: var(--fs-meta); }
-.supervisor-command-palette > button {
+.supervisor-command-palette [data-supervisor-command] {
   display: flex; flex-direction: column; align-items: start; width: 100%; min-height: 44px;
   padding: var(--space-2); border: 0; border-radius: var(--radius-card);
   background: var(--color-transparent); color: var(--ink); text-align: start;
 }
-.supervisor-command-palette > button:hover { background: var(--bg-hover); }
+.supervisor-command-palette [data-supervisor-command]:hover { background: var(--bg-hover); }
 .supervisor-command-palette small { color: var(--ink-mid); }
 .supervisor-command-palette button:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus); outline-offset: 2px; }
 .supervisor-command-receipt button { min-height: 44px; margin: var(--space-1); }
@@ -3837,11 +3841,11 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .meter-bar > span { display: block; block-size: 100%; inline-size: 0; border-radius: inherit; background: var(--state-ok); transition: inline-size 150ms ease-out; }
 .meter[data-tone="low"] .meter-bar > span { background: var(--state-warn); }
 .meter[data-tone="crit"] .meter-bar > span { background: var(--state-crit); }
-.meter:is([data-state="stale"], [data-state="local"]) .meter-bar > span { background: var(--state-off); }
+.meter[data-state="stale"] .meter-bar > span { background: var(--state-off); }
 .meter-value { grid-area: value; justify-self: end; min-inline-size: 6ch; text-align: end; color: var(--ink); white-space: nowrap; font: var(--weight-medium) var(--fs-meta)/var(--line-ui) var(--font-mono); font-variant-numeric: tabular-nums; }
 .meter-value--none { font-family: var(--font-ui); text-align: start; }
 .meter-unit { color: var(--ink-mid); font: var(--weight-regular) var(--fs-xs)/1 var(--font-ui); }
-.meter:is([data-state="stale"], [data-state="local"]) .meter-value, .meter-value--none { color: var(--ink-mid); font-weight: var(--weight-regular); }
+.meter[data-state="stale"] .meter-value, .meter-value--none { color: var(--ink-mid); font-weight: var(--weight-regular); }
 /* A reading with no number spans the bar and value columns: one quiet line. */
 .meter-value--none { grid-column: bar / value; grid-row: 1; justify-self: start; z-index: 0; overflow: hidden; text-overflow: ellipsis; }
 .meter:has(.meter-value--none) .meter-bar { visibility: hidden; }
@@ -3910,8 +3914,6 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 @media (prefers-reduced-motion: reduce) { .account-refresh { transition: none; } .account-refresh[aria-busy="true"] svg { animation: none; } }
 /* The Start bar matches the dialog's rounding instead of a square inset slab; its summary sits on the bar's inner padding. */
 .launch-sheet .launch-actions { border-radius: var(--radius-card); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); }
-/* A local check's line names whose check it was; it wraps rather than cut. */
-.meter[data-state="local"] .meter-when { white-space: normal; }
 /* New session: a check's result lands on the row's meters; only a failure needs words beside ↻. */
 .launch-account-entry .account-usage-result:not(.is-error) { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* cas-8c4f: Reload Cassy's wait. Three soft dots breathe in turn in the action ink; reduced motion keeps them still. */

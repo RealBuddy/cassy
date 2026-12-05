@@ -395,16 +395,31 @@ use crate::config::operator_policy::{
 };
 
 impl CasService {
-    pub(in crate::mcp::tools::service) async fn system_estimate(&self, req: SystemRequest) -> Result<CallToolResult,McpError> {
-        let query=req.query.as_deref().unwrap_or("");
-        let parts:Vec<_>=query.splitn(3,':').collect();
-        if parts.len()<2 || (parts[0]=="pipeline" && parts.len()<3) {
-            return Err(Self::error(ErrorCode::INVALID_PARAMS,"query: pipeline:<stage>:<sha>, task:<id>, epic:<id> or release:<version>"));
-        }
-        let result=crate::quality_ledger::estimates::estimate(&self.inner.cas_root,parts[0],parts[1],parts.get(2).copied(),
-            req.recipient.as_deref().unwrap_or("operator"),20,true)
-            .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS,error.to_string()))?;
-        Ok(Self::success(serde_json::to_string_pretty(&result).map_err(|error|Self::error(ErrorCode::INTERNAL_ERROR,error.to_string()))?))
+    pub(in crate::mcp::tools::service) async fn system_estimate(&self, req: SystemRequest) -> Result<CallToolResult, McpError> {
+        let root = self.inner.cas_root.clone();
+        let result = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+            use crate::quality_ledger::estimates::{estimate, run_receipt};
+            let query = req.query.as_deref().unwrap_or("");
+            let recipient = req.recipient.as_deref().unwrap_or("operator");
+            match query.split(':').collect::<Vec<_>>().as_slice() {
+                ["clock"] => {
+                    let now = chrono::Utc::now();
+                    Ok(serde_json::json!({
+                        "observed_at": now,
+                        "local_time": super::message::operator_clock_at(now),
+                    }))
+                }
+                ["run", id] => run_receipt(&root, id.parse()?),
+                ["pipeline", stage, sha] => Ok(serde_json::to_value(estimate(&root, "pipeline", stage, Some(sha), recipient, 20, true)?)?),
+                [kind @ ("walk" | "task" | "epic" | "release"), subject] => {
+                    Ok(serde_json::to_value(estimate(&root, kind, subject, None, recipient, 20, true)?)?)
+                }
+                _ => anyhow::bail!("query must be clock, run:<id>, pipeline:<stage>:<sha>, walk:<id>, task:<id>, epic:<id> or release:<version>"),
+            }
+        }).await.map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?
+            .map_err(|error| Self::error(ErrorCode::INVALID_PARAMS, error.to_string()))?;
+        Ok(Self::success(serde_json::to_string_pretty(&result)
+            .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR, error.to_string()))?))
     }
 
     pub(in crate::mcp::tools::service) async fn system_version(

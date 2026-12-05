@@ -1,9 +1,11 @@
 import { escapeHtml } from "./cloud-brand";
-import type { AccountWindow } from "./accounts-model";
+import type { AccountWindow, UsageSource } from "./accounts-model";
 
 export interface CheckedAccountUsage {
   checked_at: string; observed_at: string | null; source: string;
   windows: AccountWindow[]; reason: string | null;
+  /** The home gateway's reading when it's on (see `UsageSource`); absent when it's off. */
+  usage_source?: UsageSource; usage_last_read_at?: string;
 }
 export type CheckAccountUsage = (machine: string, account: string, signal: AbortSignal) => Promise<CheckedAccountUsage>;
 type CheckState = { pending?: boolean; result?: CheckedAccountUsage; error?: string };
@@ -32,7 +34,7 @@ export class AccountUsageChecks {
   markup(machine: string, account: string, variant: "icon" | "menu" = "icon"): string {
     const state = this.states.get(this.key(machine, account)) ?? {};
     const status = state.pending ? "Refreshing usage" : state.error ? state.error : state.result ? `Usage refreshed${state.result.reason ? `. ${state.result.reason}` : ""}` : "";
-    if (variant === "menu") return `<span class="account-usage-check account-usage-menu" data-usage-variant="menu" data-usage-machine="${escapeHtml(machine)}" data-usage-account="${escapeHtml(account)}"><button type="button" data-check-usage${state.pending ? ' aria-busy="true" disabled' : ""}>${state.pending ? "Refreshing usage…" : "Refresh usage"}</button>${state.error ? `<span class="account-usage-result is-error">${escapeHtml(state.error)}</span>` : ""}</span>`;
+    if (variant === "menu") return `<span class="account-usage-check account-usage-menu" data-usage-variant="menu" data-usage-machine="${escapeHtml(machine)}" data-usage-account="${escapeHtml(account)}"><button type="button" role="menuitem" tabindex="-1" data-check-usage${state.pending ? ' aria-busy="true" disabled' : ""}>${state.pending ? "Refreshing usage…" : "Refresh usage"}</button>${state.error ? `<span class="account-usage-result is-error">${escapeHtml(state.error)}</span>` : ""}</span>`;
     return `<span class="account-usage-check" data-usage-machine="${escapeHtml(machine)}" data-usage-account="${escapeHtml(account)}"><button type="button" class="account-refresh" data-testid="account-refresh" data-check-usage${state.pending ? ' aria-busy="true" disabled' : ""} aria-label="Check usage for ${escapeHtml(account)}" title="Refresh usage"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><span class="account-usage-result${state.error ? " is-error" : ""}" data-testid="account-usage-status" role="status" aria-label="Usage for ${escapeHtml(account)}" aria-live="polite">${escapeHtml(status)}</span></span>`;
   }
   handle(event: Event): boolean {

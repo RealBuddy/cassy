@@ -5928,8 +5928,8 @@ async fn transfer_adopt_branch_recovers_unassigned_recorded_source_cas_fa05() {
 #[tokio::test]
 async fn transfer_adopt_branch_takeover_cases_cas_ea31() {
     let mut failures = Vec::new();
-    for case in ["receiver-on-candidate", "anchor-in-history", "receiver-at-delivery-after-return",
-        "receiver-at-train-tip", "receiver-own-work"] {
+    for case in ["receiver-on-candidate", "receiver-at-delivery", "anchor-in-history",
+        "receiver-at-delivery-after-return", "receiver-at-train-tip", "receiver-own-work"] {
         let mut env = TestEnvGuard::temp_home();
         let BranchAdoptionFixture { temp, destination, service, mut task, receiver, tip, .. } =
             branch_adoption_fixture(&mut env);
@@ -5943,6 +5943,10 @@ async fn transfer_adopt_branch_takeover_cases_cas_ea31() {
                 branch_transfer_git(root, &["branch", handoff, &tip]);
                 branch_transfer_git(dest, &["switch", handoff]);
                 task.deliverables.handoff_branches.push(handoff.into());
+            }
+            // GH #2073: a receiver reset to the delivery tip adopts it as a no-op.
+            "receiver-at-delivery" => {
+                branch_transfer_git(dest, &["reset", "--hard", &tip]);
             }
             // GH #2073: after a review return the receiver was reset to the
             // delivery tip and was still refused as diverging.
@@ -5972,8 +5976,11 @@ async fn transfer_adopt_branch_takeover_cases_cas_ea31() {
         })).unwrap();
         let result = service.task(Parameters(request)).await;
         if case == "receiver-own-work" {
-            if result.is_ok() || branch_transfer_git(dest, &["rev-parse", "HEAD"]) != before {
-                failures.push(format!("{case}: a receiver with its own unintegrated commit must be refused untouched"));
+            // A refusal names the receiver HEAD and the delivery it compared.
+            let names_both = result.as_ref().err()
+                .is_some_and(|error| error.message.contains(&before) && error.message.contains(&tip));
+            if !names_both || branch_transfer_git(dest, &["rev-parse", "HEAD"]) != before {
+                failures.push(format!("{case}: a receiver with its own unintegrated commit must be refused untouched, naming both commits"));
             }
             continue;
         }
@@ -5989,6 +5996,47 @@ async fn transfer_adopt_branch_takeover_cases_cas_ea31() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// GH #2073: the delivery was cut for a lane the task no longer targets, so
+/// adoption replays it onto the target. A receiver reset to the delivery tip
+/// holds nothing the replay would drop and is adopted, not refused as diverging.
+#[tokio::test]
+async fn transfer_adopt_branch_receiver_at_retargeted_delivery_gh2073() {
+    let mut env = TestEnvGuard::temp_home();
+    let BranchAdoptionFixture { temp, destination, service, mut task, receiver, tip, .. } =
+        branch_adoption_fixture(&mut env);
+    let (root, dest) = (temp.path(), destination.path());
+    let git = branch_transfer_git;
+    let base = git(root, &["rev-parse", &format!("{tip}~1")]);
+    // The target moved on without the delivery: same tree, so the replay is clean.
+    let tree = git(root, &["rev-parse", &format!("{base}^{{tree}}")]);
+    let train = git(root, &["commit-tree", &tree, "-p", &base, "-m", "train advanced"]);
+    git(root, &["branch", "main", &train]);
+    std::fs::write(root.join(".cas/config.toml"), "[project]\ncanonical_id = \"adopt-fixture\"\n").unwrap();
+    git(dest, &["reset", "--hard", &tip]);
+    let target = |branch: &str| cas::types::WorkTarget {
+        repo_selector: "project:adopt-fixture".into(), target_branch: branch.into(),
+    };
+    task.deliverables.work_target = Some(target("main"));
+    task.deliverables.factory_branch_start = Some(cas::types::FactoryBranchStart {
+        work_target: target("epic/retired"), assignee: "test-agent".into(),
+        branch: "factory/test-agent".into(), base_sha: base,
+    });
+    let tasks = open_task_store(&root.join(".cas")).unwrap();
+    tasks.update(&task).unwrap();
+
+    let request = serde_json::from_value(serde_json::json!({
+        "action": "transfer", "id": task.id, "to_agent": receiver.name, "adopt_branch": true,
+    })).unwrap();
+    service.task(Parameters(request)).await.expect("a receiver at the delivery tip is adopted");
+
+    assert_eq!(git(dest, &["branch", "--show-current"]), "factory/new-worker-cas-branch1100");
+    assert_eq!(git(dest, &["rev-parse", "HEAD^"]), train, "the delivery is replayed onto the target");
+    assert_eq!(std::fs::read(dest.join("delivery.txt")).unwrap(), b"inherited work");
+    let adopted = tasks.get(&task.id).unwrap();
+    assert_eq!(adopted.deliverables.factory_branch_anchor, Some(git(dest, &["rev-parse", "HEAD"])));
+    assert!(adopted.deliverables.historical_factory_branch_anchors.contains(&tip));
 }
 
 #[tokio::test]

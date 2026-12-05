@@ -15,8 +15,10 @@ export const SLOT_LABEL: Record<WindowSlot, string> = { "5h": "5h", week: "Week"
 export const STALE_MS = 60 * 60_000;
 
 export type WindowReading =
-  | { slot: WindowSlot; kind: "live" | "stale" | "local"; left: number; reset?: string; resetsIn?: string; resetAt?: string; age?: string }
-  | { slot: WindowSlot; kind: "reset" | "unknown" | "missing" | "unreachable" };
+  | { slot: WindowSlot; kind: "live" | "stale"; left: number; reset?: string; resetsIn?: string; resetAt?: string; age?: string }
+  | { slot: WindowSlot; kind: "reset" | "unknown" | "missing" | "off_hub" }
+  /** `age`: when the hub last answered this machine, if ever. */
+  | { slot: WindowSlot; kind: "unreachable"; age?: string };
 
 const slotOf = (name: string): WindowSlot | undefined => /week|7d|seven/i.test(name) ? "week" : /^5h$|five|session/i.test(name) ? "5h" : undefined;
 
@@ -38,14 +40,17 @@ export function readAge(instant: string, now = Date.now()): string | undefined {
   return `read ${text.replace(" ", " ")} ago`;
 }
 
-/** Both slots, always in order, from whatever windows the source reported. An unreachable hub has no number to show. */
 /**
- * `checkedOn` names the machine whose own ↻ check these windows came from
- * while a hub is configured: such a number isn't the shared one, so it draws
- * muted and says whose check it was and when.
+ * Both slots, always in order, from whatever windows the source reported.
+ * With the home gateway on, its number is the only one: a login it doesn't
+ * hold, or an unreachable hub, has none. `lastRead` is when the hub last answered.
  */
-export function readings(windows: readonly AccountWindow[] | undefined, observed: string | null | undefined, now = Date.now(), source?: UsageSource, checkedOn?: string): WindowReading[] {
-  if (source === "hub_unreachable") return SLOTS.map(slot => ({ slot, kind: "unreachable" }));
+export function readings(windows: readonly AccountWindow[] | undefined, observed: string | null | undefined, now = Date.now(), source?: UsageSource, lastRead?: string | null): WindowReading[] {
+  if (source === "hub_unreachable") {
+    const age = lastRead ? readAge(lastRead, now) : undefined;
+    return SLOTS.map(slot => ({ slot, kind: "unreachable", age }));
+  }
+  if (source === "not_on_hub") return SLOTS.map(slot => ({ slot, kind: "off_hub" }));
   const observedAt = observed ? new Date(observed).getTime() : NaN;
   const stale = Number.isFinite(observedAt) && now - observedAt > STALE_MS;
   return SLOTS.map(slot => {
@@ -55,13 +60,12 @@ export function readings(windows: readonly AccountWindow[] | undefined, observed
     if (reset !== undefined && Number.isFinite(reset) && reset <= now) return { slot, kind: "reset" };
     const used = window.used_percent;
     if (used === null || !Number.isFinite(used) || used < 0 || used > 100) return { slot, kind: "unknown" };
-    const ago = observed ? readAge(observed, now)?.replace(/^read\s/, "") : undefined;
     return {
-      slot, kind: checkedOn ? "local" : stale ? "stale" : "live", left: Math.round(100 - used),
+      slot, kind: stale ? "stale" : "live", left: Math.round(100 - used),
       reset: window.resets_at && reset !== undefined && Number.isFinite(reset) ? accountTime(window.resets_at) : undefined,
       resetsIn: window.resets_at ? relativeIn(window.resets_at, now) : undefined,
       resetAt: window.resets_at && reset !== undefined && Number.isFinite(reset) ? new Date(reset).toISOString() : undefined,
-      age: checkedOn ? `${checkedOn}'s check${ago ? `, ${ago}` : ""}` : stale && observed ? readAge(observed, now) : undefined,
+      age: stale && observed ? readAge(observed, now) : undefined,
     };
   });
 }
@@ -76,16 +80,16 @@ export const tone = (left: number): "ok" | "low" | "crit" => left < 10 ? "crit" 
 export function meterMarkup(reading: WindowReading, options: { labelled: boolean; brief?: boolean }): string {
   const label = options.labelled ? `<span class="meter-window">${SLOT_LABEL[reading.slot]}</span>` : "";
   const name = SLOT_LABEL[reading.slot];
-  if (reading.kind === "live" || reading.kind === "stale" || reading.kind === "local") {
+  if (reading.kind === "live" || reading.kind === "stale") {
     const value = reading.kind === "stale" ? `≤ ${reading.left}%` : `${reading.left}%`;
     const when = reading.kind !== "live" ? `<span class="meter-age">${escapeHtml(reading.age ?? "")}</span>` : reading.resetsIn ? `<span class="meter-in">${escapeHtml(reading.resetsIn)}</span>` : "";
     const at = !options.brief && reading.reset ? `<span class="meter-at">${when ? " · " : ""}resets ${escapeHtml(reading.reset)}</span>` : "";
     const aria = `${name}: ${reading.kind === "stale" ? "at most " : ""}${reading.left}% left${reading.reset ? `, resets ${reading.reset}` : ""}${reading.age ? `, ${reading.age}` : ""}`;
     return `<div class="meter" data-testid="account-meter" data-window="${reading.slot}" data-state="${reading.kind}" data-left="${reading.left}"${reading.resetAt ? ` data-reset="${reading.resetAt}"` : ""} data-tone="${tone(reading.left)}" role="img" aria-label="${escapeHtml(aria)}">${label}<span class="meter-bar" aria-hidden="true"><span data-fill="${reading.left}"></span></span><span class="meter-value">${value}<span class="meter-unit"> left</span></span><span class="meter-when">${when}${at}</span></div>`;
   }
-  const words = reading.kind === "reset" ? "Unknown · reset since last read" : reading.kind === "unknown" ? "Unknown" : reading.kind === "unreachable" ? "Hub unreachable" : "Not reported";
-  // An unreachable hub is said once, above the ledger; each cell is a muted dash.
-  const shown = reading.kind === "unreachable" ? "—" : words;
+  const words = reading.kind === "reset" ? "Unknown · reset since last read" : reading.kind === "unknown" ? "Unknown" : reading.kind === "unreachable" ? "Hub unreachable" : reading.kind === "off_hub" ? NOT_ON_HUB : "Not reported";
+  // No hub number is said once (above the ledger, or across the row); each cell is a muted dash.
+  const shown = reading.kind === "unreachable" || reading.kind === "off_hub" ? "—" : words;
   return `<div class="meter" data-testid="account-meter" data-window="${reading.slot}" data-state="${reading.kind}" role="img" aria-label="${escapeHtml(`${name}: ${words}`)}">${label}<span class="meter-bar meter-bar--none" aria-hidden="true"></span><span class="meter-value meter-value--none">${shown}</span></div>`;
 }
 
@@ -96,7 +100,7 @@ export function leastLeft(list: readonly WindowReading[]): number | undefined {
 }
 /** Below this, a recommended account says on its row why it is still first. */
 export const LOW_PICK = 20;
-type Known = Extract<WindowReading, { kind: "live" | "stale" | "local" }>;
+type Known = Extract<WindowReading, { kind: "live" | "stale" }>;
 const weekOf = (list: readonly WindowReading[]): Known | undefined => list.find((reading): reading is Known => reading.slot === "week" && "left" in reading);
 export interface PickCandidate { name: string; list: readonly WindowReading[]; exclusion?: string }
 export interface PickReason { text: string; low: boolean; reset?: string; soonest?: boolean }
@@ -122,20 +126,18 @@ export function pickReason(pick: PickCandidate, others: readonly PickCandidate[]
     : earlier.every(other => other.exclusion) ? ` Sooner login${earlier.length === 1 ? " is" : "s are"} excluded: ${sooner.other.exclusion}.`
     // The recommender ranked on the reads it had; say which read differs rather than leave a bare "not chosen".
     : first?.kind === "stale" ? ` ${sooner.other.name} resets sooner, but its read is ${first.age ?? "old"}.`
-    : first?.kind === "local" ? ` ${sooner.other.name} resets sooner by ${first.age ?? "this machine's check"}, which the recommender didn't use.`
     : ` ${sooner.other.name} resets sooner (${first?.resetsIn ?? "unknown"}) on this read, newer than the recommender's.`;
   const text = `${lead}${why}`;
   return { text, low, reset: week.resetAt, soonest: !sooner };
 }
 
-/**
- * A login the hub doesn't carry has no shared number: its machine's own read
- * is muted text with its date, never a meter.
- */
-export function localReadLine(list: readonly WindowReading[], observed: string | null | undefined, now = Date.now()): string {
-  const known = list.filter((reading): reading is Known => "left" in reading);
-  const age = observed ? readAge(observed, now) : undefined;
-  return `Not on the hub${known.length ? ` · ${known.map(reading => `${reading.kind === "stale" ? AT_MOST : ""}${reading.left}% ${SLOT_LABEL[reading.slot].toLowerCase()}`).join(", ")} left${age ? `, ${age}` : ""}` : ""}`;
+/** A login the hub doesn't hold has no number: this machine's own read is never shown in its place. */
+export const NOT_ON_HUB = "Not on the hub · no usage reading";
+
+/** An unreachable hub, with when it last answered. */
+export function unreachableLine(list: readonly WindowReading[]): string {
+  const age = list.find(reading => reading.kind === "unreachable")?.age;
+  return `Hub unreachable${age ? ` · last ${age}` : ""}`;
 }
 
 /**
@@ -157,13 +159,13 @@ const AT_MOST = "≤\u00a0";
 
 /** "77% 5h left · 62% week left · 5h resets in 2 h": the plan strip's one-line summary. */
 export function capacityLine(list: readonly WindowReading[]): string {
-  if (list.every(reading => reading.kind === "unreachable")) return "hub unreachable";
+  if (list.every(reading => reading.kind === "unreachable")) return unreachableLine(list);
+  if (list.every(reading => reading.kind === "off_hub")) return NOT_ON_HUB;
   // Every figure says "left"; a window the provider doesn't report is left out.
   const parts = list.filter(reading => reading.kind !== "missing").map(reading => "left" in reading ? `${reading.kind === "stale" ? AT_MOST : ""}${reading.left}% ${SLOT_LABEL[reading.slot].toLowerCase()} left` : `${SLOT_LABEL[reading.slot].toLowerCase()} unknown`);
   const known = list.filter((reading): reading is Known => "left" in reading && Boolean(reading.resetsIn));
   const soonest = known.sort((a, b) => Date.parse(a.resetAt ?? "") - Date.parse(b.resetAt ?? ""))[0];
-  const local = list.find((reading): reading is Known => reading.kind === "local");
-  return `${parts.join(" · ")}${soonest?.resetsIn ? ` · ${SLOT_LABEL[soonest.slot].toLowerCase()} resets ${soonest.resetsIn}` : ""}${local?.age ? ` · ${local.age}` : ""}`;
+  return `${parts.join(" · ")}${soonest?.resetsIn ? ` · ${SLOT_LABEL[soonest.slot].toLowerCase()} resets ${soonest.resetsIn}` : ""}`;
 }
 
 /** Bar widths go through CSSOM: the hub's style-src refuses inline style attributes. */

@@ -153,6 +153,22 @@ pub(crate) fn merge_outcome_occurrence(task: &cas_types::Task) -> Option<String>
     Some(format!("{}:{tip}:{}", task.id, task.status))
 }
 
+/// The one `merge_outcome` publisher: a manual merge that finished after its
+/// caller left, and a merge an approved verdict continued, landed or refused
+/// (GH #2365, GH #2837).
+pub(crate) fn publish_merge_outcome(
+    root: &Path,
+    owner: Option<&str>,
+    detail: &str,
+    occurrence: &str,
+    context: serde_json::Value,
+) -> Result<(), String> {
+    let agents = open_agent_store(root).map_err(|e| e.to_string())?
+        .list(None).map_err(|e| e.to_string())?;
+    enqueue_once(root, &resolve(&agents, owner, None), "merge_outcome", detail, occurrence, Some(context))
+        .map_err(|e| e.to_string())
+}
+
 /// Keep routing identity separate from the operator-facing summary.
 pub(crate) fn enqueue_with_summary(
     root: &Path,

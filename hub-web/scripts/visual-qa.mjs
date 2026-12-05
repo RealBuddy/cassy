@@ -58,6 +58,8 @@ export const FIXTURE_NAMES = [
   "launch-grant-command",
   "accounts",
   "accounts-read-only",
+  "accounts-gateway",
+  "accounts-gateway-unreachable",
 ];
 
 export const REQUIRED_SCHEMES = ["light", "dark"];

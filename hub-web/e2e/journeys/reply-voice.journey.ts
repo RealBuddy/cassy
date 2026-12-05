@@ -54,6 +54,8 @@ test("HUB-J6 reply by voice", async ({ page, journey }) => {
     await page.keyboard.press("Escape"); await expect(trigger).toBeFocused();
     await expect(dialog).toHaveCount(0);
     await page.setViewportSize({ width: 1280, height: 800 });
+    // cas-e0f4: the header's More actions leave the phone menu in place, as Tab-order buttons.
+    await expect(page.locator("#conversation-more-menu :is([role^=menuitem], [tabindex='-1'])")).toHaveCount(0);
     await composer.focus();
   });
 

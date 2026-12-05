@@ -1,5 +1,5 @@
 import { AccountUsageChecks, type CheckAccountUsage, type CheckedAccountUsage } from "./account-usage-check";
-import { capacityLine, exclusionText, fillMeters, localReadLine, meterMarkup, pickReason, readings, type PickReason, type WindowReading } from "./account-meters";
+import { capacityLine, exclusionText, fillMeters, meterMarkup, NOT_ON_HUB, pickReason, readings, unreachableLine, type PickReason, type WindowReading } from "./account-meters";
 import type { AccountWindow, UsageSource } from "./accounts-model";
 // New session (cas-0f51): start a factory session on a paired machine from
 // Commander — machine → project → supervisor → start — and land on its
@@ -14,8 +14,10 @@ import type { AccountWindow, UsageSource } from "./accounts-model";
 //   POST /v1/sessions {target, supervisor_cli, workers?}
 //        202/200 {session, attached} · error {error, detail} · 403 scope_denied
 import { escapeHtml, projectTitle } from "./cloud-brand";
+import { bindForm, fieldFeedback } from "./form-submit";
 import { LAUNCH_SCOPE, canEnableSessionLaunch, launchGrantCommand } from "./pairing-scopes";
 import { BROWSER_BLOCKED, BROWSER_UNSUPPORTED, CANT_REACH_RETRYING, NEEDS_PAIRING, UNSTEADY } from "./connection-state";
+import { bindTablist, markSelectedTab } from "./tabs";
 import type { Scope } from "./types";
 import { countUsage } from "./usage";
 
@@ -61,7 +63,7 @@ export interface LaunchRequest { target: LaunchTarget; supervisor_cli: Superviso
 export interface GatewayRouteOption { available: boolean; reason?: string; preselected: WorkerRoute; clients: string[] }
 
 /** One account profile a CLI can run as (GET /v1/launch/profiles, cas-7b52). */
-export interface LaunchProfile { name: string; logged_in: boolean; is_default: boolean; recommendation?: string; exclusion?: string; usage?: string; windows?: AccountWindow[]; usage_observed_at?: string | null; usage_source?: UsageSource }
+export interface LaunchProfile { name: string; logged_in: boolean; is_default: boolean; recommendation?: string; exclusion?: string; usage?: string; windows?: AccountWindow[]; usage_observed_at?: string | null; usage_source?: UsageSource; usage_last_read_at?: string }
 
 /** Logged-out logins and duplicates can't run a supervisor; they collapse under one disclosure. */
 export const notOffered = (profile: LaunchProfile): boolean => !profile.logged_in || Boolean(profile.exclusion?.startsWith("duplicate of "));
@@ -329,32 +331,31 @@ export function launchSheetMarkup(): string {
   <div class="launch-flow">
     <header class="launch-head"><h2 id="launch-title">New session</h2><button type="button" class="launch-close" data-launch-action="close" aria-label="Close new session">×</button></header>
     <label class="launch-machine" data-launch-machine-field>Machine<select name="launch-machine"></select></label>
-    <section class="launch-view" data-testid="launch-view" data-launch-view="form" aria-labelledby="launch-title">
+    <form class="launch-view" data-testid="launch-view" data-launch-view="form" aria-labelledby="launch-title">
       <section class="launch-plan" data-testid="launch-plan" aria-label="This session" aria-live="polite"><div data-plan="project"><p class="launch-plan-k">Project</p><p class="launch-plan-v"></p></div><div data-plan="supervisor"><p class="launch-plan-k"></p><p class="launch-plan-v"></p><p class="launch-plan-meta"></p></div><div data-plan="workers"><p class="launch-plan-k">Workers</p><p class="launch-plan-v"></p></div></section>
       <fieldset class="launch-project">
         <legend>Project</legend>
         <div class="launch-tabs" role="tablist" aria-label="How to find the project">
-          <button type="button" role="tab" id="launch-tab-known" data-launch-mode="known" aria-controls="launch-panel-known" aria-selected="true">Known projects</button>
-          <button type="button" role="tab" id="launch-tab-browse" data-launch-mode="browse" aria-controls="launch-panel-browse" aria-selected="false" hidden>Browse</button>
+          <button type="button" role="tab" id="launch-tab-known" data-launch-mode="known" aria-selected="true">Known projects</button>
+          <button type="button" role="tab" id="launch-tab-browse" data-launch-mode="browse" aria-selected="false" hidden>Browse</button>
         </div>
         <div id="launch-panel-known" role="tabpanel" aria-labelledby="launch-tab-known" class="launch-panel">
           <input type="search" name="launch-query" aria-label="Filter projects" placeholder="Filter projects" autocomplete="off">
-          <div class="launch-list" data-launch-list="known" role="radiogroup" aria-label="Projects"></div>
+          <div class="launch-list" data-launch-list="known" role="radiogroup" aria-label="Projects" aria-required="true"></div>
         </div>
         <div id="launch-panel-browse" role="tabpanel" aria-labelledby="launch-tab-browse" class="launch-panel" hidden>
           <nav class="launch-crumbs" aria-label="Folder"></nav>
-          <div class="launch-list" data-launch-list="browse" role="radiogroup" aria-label="Folders"></div>
+          <div class="launch-list" data-launch-list="browse" role="radiogroup" aria-label="Folders" aria-required="true" tabindex="-1"></div>
         </div>
       </fieldset>
       <div class="launch-options">
       <fieldset class="launch-cli" aria-describedby="launch-cli-hint"><legend>Supervisor</legend><div class="launch-cli-options">${clis}</div><small id="launch-cli-hint" class="field-hint">Which assistant runs the supervisor.</small></fieldset>
       <fieldset class="launch-account" hidden><legend>Account</legend><div class="launch-account-body" data-launch-accounts></div></fieldset>
-      <label class="launch-workers"><span>Workers <span class="launch-optional">(optional)</span></span><input name="launch-workers" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="None" aria-describedby="launch-workers-hint"><small id="launch-workers-hint" class="field-hint">Up to 16. None starts the supervisor alone.</small></label>
+      <div class="launch-workers"><label for="launch-workers">Workers <span class="launch-optional">(optional)</span></label><input id="launch-workers" name="launch-workers" type="text" inputmode="numeric" autocomplete="off" placeholder="None" aria-describedby="launch-workers-hint"><small id="launch-workers-hint" class="field-hint">Up to 16. None starts the supervisor alone.</small></div>
       <fieldset class="launch-route" data-testid="launch-route" aria-describedby="launch-route-scope" hidden><legend>Workers' model traffic</legend><div class="launch-cli-options"><label class="launch-cli-option"><input type="radio" name="launch-route" value="direct"><span>Direct</span></label><label class="launch-cli-option"><input type="radio" name="launch-route" value="gateway"><span>Home gateway</span></label></div><div class="launch-route-line"><small id="launch-route-scope" class="field-hint"></small><details class="launch-route-more" hidden><summary aria-label="About the home gateway" title="About the home gateway">ⓘ</summary><small class="field-hint launch-route-note"></small></details></div><small class="field-hint launch-route-warn" role="status" hidden></small></fieldset>
       </div>
-      <p class="launch-invalid" role="alert" hidden></p>
-      <div class="dialog-actions launch-actions"><p class="launch-summary" aria-live="polite"></p><button type="button" data-launch-action="close">Cancel</button><button type="button" class="primary" data-launch-action="start" aria-disabled="true">Start</button></div>
-    </section>
+      <div class="dialog-actions launch-actions"><p class="launch-summary" aria-live="polite"></p><button type="button" data-launch-action="close">Cancel</button><button type="submit" class="primary" data-launch-action="start">Start</button></div>
+    </form>
     <section class="launch-view launch-grant" data-testid="launch-view" data-launch-view="grant" hidden>
       <p class="launch-lead" data-testid="launch-lead"></p>
       <p class="launch-grant-error" role="alert" hidden></p>
@@ -436,7 +437,7 @@ export class LaunchSheet {
     this.route = undefined;
     this.query = "";
     (this.$("input[name=launch-workers]") as HTMLInputElement).value = "";
-    this.$(".launch-invalid").hidden = true;
+    fieldFeedback(this.$("#launch-workers")).clear();
     this.selectMachine(chosen?.id);
     if (!dialog.open) dialog.showModal();
     this.focusFirst();
@@ -465,6 +466,10 @@ export class LaunchSheet {
   }
 
   private bind(dialog: HTMLDialogElement): void {
+    const form = dialog.querySelector<HTMLFormElement>('form[data-launch-view="form"]')!;
+    fieldFeedback(this.$("#launch-workers"), this.$("#launch-workers-hint"));
+    for (const list of form.querySelectorAll<HTMLElement>("[data-launch-list]")) fieldFeedback(list, list.previousElementSibling ?? list);
+    bindForm(form, () => { void this.start(); });
     dialog.addEventListener("close", () => {
       this.launchGeneration += 1;
       this.stopTicker();
@@ -476,13 +481,10 @@ export class LaunchSheet {
       const target = event.target as HTMLElement;
       const action = target.closest<HTMLElement>("[data-launch-action]")?.dataset.launchAction;
       if (action === "close") { this.close(); return; }
-      if (action === "start") { void this.start(); return; }
       if (action === "allow") { void this.grant(); return; }
       if (action === "back") { this.showView("form"); this.focusFirst(); return; }
       if (action === "copy") { void this.copyCommand(target.closest<HTMLButtonElement>("button")!); return; }
       if (action === "retry-accounts" && this.machineId) { void this.loadProfiles(this.machineId); return; }
-      const mode = target.closest<HTMLElement>("[data-launch-mode]")?.dataset.launchMode as Mode | undefined;
-      if (mode) { this.setMode(mode); return; }
       const attach = target.closest<HTMLElement>("[data-launch-attach]")?.dataset.launchAttach;
       if (attach && this.machineId) { this.land(this.machineId, attach); return; }
       const folder = target.closest<HTMLElement>("[data-launch-folder]");
@@ -498,17 +500,10 @@ export class LaunchSheet {
     });
     dialog.addEventListener("input", (event) => {
       const target = event.target as HTMLInputElement;
-      if (target.name === "launch-query") { this.query = target.value; this.renderKnown(); return; }
-      if (target.name === "launch-workers") { this.$(".launch-invalid").hidden = true; this.syncActions(); }
+      if (target.name === "launch-query") { this.query = target.value; this.clearProjectFeedback(); this.renderKnown(); return; }
+      if (target.name === "launch-workers") this.syncActions();
     });
-    dialog.addEventListener("keydown", (event) => {
-      // Arrow keys move between the two tabs, as a tablist does.
-      const tab = (event.target as HTMLElement).closest<HTMLElement>("[role=tab]");
-      if (!tab || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
-      const tabs = [...dialog.querySelectorAll<HTMLElement>("[role=tab]:not([hidden])")];
-      const next = tabs[(tabs.indexOf(tab) + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
-      if (next) { event.preventDefault(); this.setMode(next.dataset.launchMode as Mode); next.focus(); }
-    });
+    bindTablist(this.$(".launch-tabs"), "manual", (tab) => this.setMode(tab.dataset.launchMode as Mode));
   }
 
   private machine(): LaunchMachine | undefined {
@@ -531,6 +526,7 @@ export class LaunchSheet {
     this.browsePath = "";
     this.selection = undefined;
     this.mode = "known";
+    this.clearProjectFeedback();
     const machine = this.machine();
     if (!this.cliChosen) this.cli = defaultSupervisorCli(machine);
     this.renderMachines();
@@ -666,12 +662,11 @@ export class LaunchSheet {
     const offered = step.entry.profiles.filter((profile) => !notOffered(profile));
     const hidden = step.entry.profiles.filter(notOffered);
     const usage = (profile: LaunchProfile) => this.usageChecks.result(this.machineId!, `${this.cli}:${profile.name}`);
-    const label = this.machine()?.label;
-    const candidates = offered.map((profile) => ({ name: profile.name, list: profileReadings(profile, usage(profile), label), exclusion: exclusionText(profile.exclusion) }));
+    const candidates = offered.map((profile) => ({ name: profile.name, list: profileReadings(profile, usage(profile)), exclusion: exclusionText(profile.exclusion) }));
     // An older hub sends no windows: its own reason is all there is.
     const reasonFor = (profile: LaunchProfile, index: number) => !profile.recommendation ? undefined
       : profile.windows || usage(profile) ? pickReason(candidates[index]!, candidates.filter((_, other) => other !== index)) : { text: profile.recommendation, low: false };
-    const rows = offered.map((profile, index) => accountRowMarkup(profile, profile.name === this.account, this.usageChecks.markup(this.machineId!, `${this.cli}:${profile.name}`), usage(profile), reasonFor(profile, index), label)).join("");
+    const rows = offered.map((profile, index) => accountRowMarkup(profile, profile.name === this.account, this.usageChecks.markup(this.machineId!, `${this.cli}:${profile.name}`), usage(profile), reasonFor(profile, index))).join("");
     const more = hidden.length ? `<details class="launch-not-offered" data-testid="launch-not-offered"><summary>${hidden.length} not offered</summary>${hidden.map((profile) => notOfferedMarkup(this.cli, profile)).join("")}</details>` : "";
     body.innerHTML = `<div class="launch-list launch-accounts" role="radiogroup" aria-label="${escapeHtml(supervisorCliLabel(this.cli))} accounts">${rows || `<p class="launch-empty">No ${escapeHtml(supervisorCliLabel(this.cli))} account here can start a session.</p>`}</div>${more}`;
     fillMeters(body);
@@ -695,8 +690,7 @@ export class LaunchSheet {
     set("supervisor", ".launch-plan-k", `Supervisor · ${supervisorCliLabel(this.cli)}`);
     set("supervisor", ".launch-plan-v", profile?.name ?? (ACCOUNT_CLIS.includes(this.cli) ? "Machine default account" : "One account"));
     const checked = profile && this.usageChecks.result(this.machineId!, `${this.cli}:${profile.name}`);
-    const list = profile && profileReadings(profile, checked, this.machine()?.label);
-    set("supervisor", ".launch-plan-meta", !profile || !(checked || profile.windows) ? "" : !checked && profile.usage_source === "local" ? localReadLine(list!, profile.usage_observed_at) : capacityLine(list!));
+    set("supervisor", ".launch-plan-meta", !profile || !(checked || profile.windows) ? "" : capacityLine(profileReadings(profile, checked)));
     const workers = parseWorkers((this.$("input[name=launch-workers]") as HTMLInputElement).value);
     const count = workers.ok ? workers.workers ?? 0 : 0;
     const route = this.chosenRoute();
@@ -723,6 +717,7 @@ export class LaunchSheet {
 
   private setMode(mode: Mode): void {
     if (this.mode === mode) return;
+    this.clearProjectFeedback();
     this.mode = mode;
     this.selection = undefined;
     this.renderAll();
@@ -769,7 +764,7 @@ export class LaunchSheet {
     this.selection = { target, name: input.dataset.launchName ?? input.value, path: input.dataset.launchPath ?? "" };
     if (this.machineId) void this.loadProfiles(this.machineId, true);
     this.syncChecked();
-    this.$(".launch-invalid").hidden = true;
+    this.clearProjectFeedback();
     this.syncActions();
   }
 
@@ -791,11 +786,7 @@ export class LaunchSheet {
     // One way to find a project needs no tab bar; the fieldset's legend already names it.
     this.$(".launch-tabs").hidden = browseTab.hidden;
     if (browseTab.hidden && this.mode === "browse") this.mode = "known";
-    for (const tab of this.dialog.querySelectorAll<HTMLElement>("[role=tab]")) {
-      const selected = tab.dataset.launchMode === this.mode;
-      tab.setAttribute("aria-selected", String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-    }
+    markSelectedTab(this.$(".launch-tabs"), this.$(`[data-launch-mode="${this.mode}"]`));
     this.$("#launch-panel-known").hidden = this.mode !== "known";
     this.$("#launch-panel-browse").hidden = this.mode !== "browse";
     for (const input of this.dialog.querySelectorAll<HTMLInputElement>("input[name=launch-cli]")) {
@@ -938,8 +929,7 @@ export class LaunchSheet {
     const start = this.$('[data-launch-action="start"]');
     const summary = this.$(".launch-summary");
     const machine = this.machine();
-    const ready = Boolean(this.selection && machine && launchUsable(machine));
-    start.setAttribute("aria-disabled", String(!ready));
+    start.setAttribute("aria-disabled", String(!launchUsable(machine)));
     const workers = parseWorkers((this.$("input[name=launch-workers]") as HTMLInputElement).value);
     // One line by Start: the plan strip above carries the detail.
     summary.textContent = this.selection && machine
@@ -949,20 +939,22 @@ export class LaunchSheet {
     this.syncPlan();
   }
 
+  private clearProjectFeedback(): void {
+    for (const list of this.dialog!.querySelectorAll<HTMLElement>("[data-launch-list]")) fieldFeedback(list).clear();
+  }
+
   private async start(): Promise<void> {
     const machine = this.machine();
-    if (!machine || !this.selection) {
-      const invalid = this.$(".launch-invalid");
-      invalid.textContent = "Choose a project first.";
-      invalid.hidden = false;
+    if (this.view !== "form" || !machine || !launchUsable(machine)) return;
+    if (!this.selection) {
+      const list = this.$(`[data-launch-list="${this.mode}"]`);
+      const focus = this.mode === "known" ? this.$('[name="launch-query"]') : list.querySelector<HTMLElement>("input, button") ?? list;
+      fieldFeedback(list).show("Choose a project first.", focus);
       return;
     }
     const workers = parseWorkers((this.$("input[name=launch-workers]") as HTMLInputElement).value);
     if (!workers.ok) {
-      const invalid = this.$(".launch-invalid");
-      invalid.textContent = workers.message;
-      invalid.hidden = false;
-      (this.$("input[name=launch-workers]") as HTMLInputElement).focus();
+      fieldFeedback(this.$("#launch-workers")).show(workers.message);
       return;
     }
     const generation = ++this.launchGeneration;
@@ -1113,21 +1105,22 @@ export function commandTokensMarkup(command: string): string {
     .join(" ");
 }
 
-/** The readings a profile's row draws: an explicit check's, else the listed ones. */
-export function profileReadings(profile: LaunchProfile, usage: CheckedAccountUsage | undefined, machine?: string): WindowReading[] {
-  // With a hub configured, this machine's own check isn't the shared number: it draws muted, named.
-  return readings(usage?.windows ?? profile.windows, usage ? usage.observed_at : profile.usage_observed_at, Date.now(), usage ? undefined : profile.usage_source, usage && profile.usage_source ? machine ?? "this machine" : undefined);
+/** The readings a profile's row draws: an explicit check's, else the listed ones. Both come from the same reader. */
+export function profileReadings(profile: LaunchProfile, usage: CheckedAccountUsage | undefined): WindowReading[] {
+  return usage ? readings(usage.windows, usage.observed_at, Date.now(), usage.usage_source, usage.usage_last_read_at)
+    : readings(profile.windows, profile.usage_observed_at, Date.now(), profile.usage_source, profile.usage_last_read_at);
 }
 
 /** One pickable account: radio, name, why it leads (from its own readings), two brief meters, and ↻. */
-function accountRowMarkup(profile: LaunchProfile, checked: boolean, checkMarkup: string, usage: CheckedAccountUsage | undefined, reason: PickReason | undefined, machine?: string): string {
+function accountRowMarkup(profile: LaunchProfile, checked: boolean, checkMarkup: string, usage: CheckedAccountUsage | undefined, reason: PickReason | undefined): string {
   const name = escapeHtml(profile.name);
-  const list = profileReadings(profile, usage, machine);
+  const list = profileReadings(profile, usage);
   const pick = profile.recommendation ? '<small class="launch-account-pick" data-testid="account-recommended">Recommended</small>' : "";
   const exclusion = exclusionText(profile.exclusion);
   const why = reason ? `<small class="launch-account-why${reason.low ? " launch-account-low" : ""}" data-testid="account-pick-reason"${reason.reset ? ` data-reset="${reason.reset}"` : ""}${reason.soonest === undefined ? "" : ` data-soonest="${reason.soonest}"`}>${escapeHtml(reason.text)}</small>`
     : exclusion ? `<small class="launch-account-why">${escapeHtml(exclusion)}</small>` : "";
-  const meters = !usage && profile.usage_source === "local" ? `<small class="launch-account-why" data-testid="account-local-read">${escapeHtml(localReadLine(list, profile.usage_observed_at))}</small>`
+  const meters = list.every((reading) => reading.kind === "off_hub") ? `<small class="launch-account-why" data-testid="account-not-on-hub">${NOT_ON_HUB}</small>`
+    : list.every((reading) => reading.kind === "unreachable") ? `<small class="launch-account-why" data-testid="account-hub-unreachable">${escapeHtml(unreachableLine(list))}</small>`
     : usage || profile.windows ? `<span class="launch-meters">${list.map((reading) => meterMarkup(reading, { labelled: true, brief: true })).join("")}</span>`
     : profile.usage ? `<small class="launch-account-why">${escapeHtml(profile.usage)}</small>` : "";
   return `<div class="launch-account-entry"><label class="launch-row launch-choice launch-account-row"><input type="radio" name="launch-account" value="${name}"${checked ? " checked" : ""}><span class="launch-row-text"><span class="launch-account-line"><span class="launch-row-name">${name}</span>${pick}${profile.is_default ? '<small class="launch-account-tag">Default</small>' : ""}</span>${why}${meters}</span></label>${checkMarkup}</div>`;

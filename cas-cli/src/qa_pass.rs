@@ -685,16 +685,27 @@ fn record_carry(cas_root: &Path, task: &Task, from: &QaPass, head: &str, reason:
     Some(carried)
 }
 
-/// Changed paths the delivery renders itself: surface paths outside
-/// `qa.api_paths` that match `qa.user_facing_paths`. Backend code that a
-/// catalog journey happens to reach is not among them.
+const RENDERED_STYLE_AND_TEMPLATE_GLOBS: &[&str] = &[
+    "**/*.css", "**/*.scss", "**/*.sass", "**/*.less", "**/*.html", "**/*.vue", "**/*.svelte",
+    "**/*.mjml", "**/*.hbs", "**/*.handlebars", "**/*.liquid", "**/*.mustache",
+];
+
 pub(crate) fn rendered_surface_paths(qa: &QaConfig, paths: &[String]) -> Vec<String> {
+    let rendered: Vec<String> = RENDERED_STYLE_AND_TEMPLATE_GLOBS.iter().map(|glob| (*glob).to_owned())
+        .chain(qa.user_facing_paths.iter().cloned())
+        .collect();
     paths.iter().filter(|path| {
         let one = std::slice::from_ref(*path);
         !is_non_surface_path(path)
             && first_user_facing_path(one, &qa.api_paths).is_none()
-            && first_user_facing_path(one, &qa.user_facing_paths).is_some()
+            && first_user_facing_path(one, &rendered).is_some()
     }).cloned().collect()
+}
+
+pub(crate) fn owes_visual_evidence(task: &Task, qa: &QaConfig, paths: &[String]) -> bool {
+    task.task_type != TaskType::Epic
+        && !task.labels.iter().any(|label| label == QA_PASS_LABEL)
+        && !rendered_surface_paths(qa, paths).is_empty()
 }
 
 fn logged_waiver(pass: &QaPass) -> bool {
@@ -719,7 +730,7 @@ pub(crate) fn tip_visual_waiver(
     if let Some(exact) = passes.iter().find(|pass| logged_waiver(pass) && same_sha(&pass.bound_head, head)) {
         return Some(exact.clone());
     }
-    if !rendered_surface_paths(qa, delivery_paths).is_empty() {
+    if owes_visual_evidence(task, qa, delivery_paths) {
         return None;
     }
     let latest = passes
@@ -2921,6 +2932,72 @@ mod tests {
         assert_ne!(same_source, reviewed);
         assert_eq!(source_patch_id(repo, &reviewed, "main"), source_patch_id(repo, &same_source, "main"));
         assert!(carry_verdict(cas.path(), repo, &task, &failed, &same_source, Some("main")).is_none());
+    }
+
+    #[test]
+    fn style_files_outside_a_custom_list_still_owe_visual_evidence_cas_f28b() {
+        let qa = QaConfig {
+            user_facing_paths: vec!["web/**".into(), "!dist/**".into()],
+            api_paths: vec!["server/**".into()],
+            ..QaConfig::default()
+        };
+        let task = Task::new("cas-f28b-custom".into(), "Custom rendered list".into());
+        let owes = |path: &str| owes_visual_evidence(&task, &qa, &[path.to_owned()]);
+        assert_eq!(
+            ["styles/app.css", "web/src/main.rs", "lib/ranking.rs", "dist/app.css", "server/mail.html",
+                "scripts/visual-qa-fixtures/page.html"].map(owes),
+            [true, true, false, false, false, false],
+        );
+    }
+
+    #[test]
+    fn backend_deliveries_a_journey_reaches_owe_no_visual_evidence_cas_41d9() {
+        let qa = QaConfig {
+            user_facing_paths: paths(&[
+                "**/*.html", "**/*.css", "**/*.scss", "**/*.vue", "**/*.svelte", "**/*.tsx", "**/*.jsx",
+                "hub-web/**", "!hub-web/dist/**",
+            ]),
+            ..QaConfig::default()
+        };
+        let task = Task::new("cas-41d9".into(), "Push guard".into());
+        let owes = |changed: &[&str]| owes_visual_evidence(&task, &qa, &paths(changed));
+        let push_guard = [
+            "cas-cli/src/deterministic_red.rs",
+            "cas-cli/src/deterministic_red_tests.rs",
+            "cas-cli/src/factory_delivery_wake.rs",
+            "cas-cli/src/hooks/handlers/handlers_events/mod.rs",
+            "cas-cli/src/hooks/handlers/handlers_events/pre_tool.rs",
+            "cas-cli/src/mcp/tools/core/workflow/worktree_ops.rs",
+            "cas-cli/src/ui/factory/daemon/runtime/ci_watch.rs",
+            "cas-cli/src/ui/factory/daemon/runtime/lifecycle.rs",
+            "changelog.d/cas-5d47.md",
+        ];
+        let wake_routing = [
+            "cas-cli/src/factory_delivery_wake.rs",
+            "cas-cli/src/mcp/tools/core/task/lifecycle/close_ops/no_code_close_tests.rs",
+            "cas-cli/src/mcp/tools/service/close_continuation.rs",
+            "cas-cli/src/state_snapshot.rs",
+            "cas-cli/src/ui/factory/app/merge_alert.rs",
+            "cas-cli/src/ui/factory/daemon/runtime/progress_watchdog.rs",
+            "cas-cli/src/ui/factory/mod.rs",
+            "changelog.d/cas-066ae.md",
+            "docs/product-overview.d/cas-066ae.md",
+        ];
+        let with_ui = |extra: &'static str| {
+            let mut changed = push_guard.to_vec();
+            changed.push(extra);
+            changed
+        };
+
+        assert_eq!([owes(&push_guard), owes(&wake_routing)], [false, false]);
+        assert_eq!(
+            [
+                owes(&with_ui("hub-web/src/components/Composer.tsx")),
+                owes(&with_ui("hub-web/src/styles/app.css")),
+                owes(&with_ui("hub-web/dist/assets/index.js")),
+            ],
+            [true, true, false],
+        );
     }
 
     /// cas-7aed, replaying cas-4139: a backend delivery that a catalog journey

@@ -300,7 +300,7 @@ async fn retired_assignee_keeps_required_verification_cas_8826() {
     use cas_types::{Verification, VerificationProvenance, VerificationStatus};
     let mut env = TestEnvGuard::temp_home();
     for identity in ["unregistered", "inactive", "unassigned", "active"] {
-        for (prior, override_requested) in [("none", false), ("none", true), ("pending", true), ("error", true), ("legacy-error", true)] {
+        for (prior, override_requested) in [("none", false), ("none", true), ("pending", true), ("error", true), ("legacy-error", true), ("legacy-wait", false)] {
             let f = fixture(&mut env, "main");
             let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
             config.set("verification.enabled", "true").unwrap();
@@ -313,11 +313,18 @@ async fn retired_assignee_keeps_required_verification_cas_8826() {
             task.external_ref = Some(PROOF.into());
             f.put(&task);
             let verifications = cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap();
-            if prior == "legacy-error" {
+            if prior == "legacy-error" || prior == "legacy-wait" {
                 let mut error = Verification::new("ver-prior-error".into(), id.into());
-                error.status = VerificationStatus::Error;
-                error.summary = "Legacy verifier requires supervisor recovery".into();
                 error.provenance = VerificationProvenance::System;
+                if prior == "legacy-wait" {
+                    // GH #1712: an earlier attempt's untyped wait, days old, with no typed dispatch.
+                    error.status = VerificationStatus::Pending;
+                    error.summary = "Dispatch requested - task-verifier subagent must be spawned".into();
+                    error.created_at = chrono::Utc::now() - chrono::Duration::minutes(5946);
+                } else {
+                    error.status = VerificationStatus::Error;
+                    error.summary = "Legacy verifier requires supervisor recovery".into();
+                }
                 cas_store::add_system_verification(&f.cas_dir(), &error).unwrap();
             } else if prior != "none" {
                 let dispatch = cas_store::create_verification_dispatch_bound(
@@ -1402,7 +1409,9 @@ async fn rule_gate_accepts_explicit_empty_sites_only_for_no_code_gh2430() {
         let f = fixture(&mut env, "main");
         let scope = "Review findings before delivery";
         let mut rule = Rule::new("rule-197".into(), scope.into());
+        rule.paths = "**/*.rs".into();
         rule.stakeholder = Some(cas_types::StakeholderAttribution {
+            approval: None,
             name: "Operator".into(),
             quote: scope.into(),
             scope: scope.into(),
@@ -1450,11 +1459,12 @@ async fn approved_host_only_close_validates_the_declared_linux_platform_gh2586()
     config.save(&f.cas_dir()).unwrap();
     env.set("CAS_AGENT_ROLE", "supervisor");
 
-    for (id, linux_scope, receipt, accepted) in [
-        ("cas-a586", false, "platform=linux; command=findmnt /srv/storage; result=PASS", false),
-        ("cas-b586", true, "platform=macos; command=findmnt /srv/linux; result=PASS", false),
-        ("cas-c586", true, "platform=linux; command=findmnt /srv/storage; result=FAIL", false),
-        ("cas-2586", true, "platform=linux; command=findmnt /srv/storage; result=PASS", true),
+    for (id, linux_scope, note_type, receipt, accepted) in [
+        ("cas-a586", false, "platform_proof", "platform=linux; command=findmnt /srv/storage; result=PASS", false),
+        ("cas-b586", true, "platform_proof", "platform=macos; command=findmnt /srv/linux; result=PASS", false),
+        ("cas-c586", true, "platform_proof", "platform=linux; command=findmnt /srv/storage; result=FAIL", false),
+        ("cas-d586", true, "progress", "platform=linux; command=findmnt /srv/storage; result=PASS", false),
+        ("cas-2586", true, "platform_proof", "platform=linux; command=findmnt /srv/storage; result=PASS", true),
     ] {
         let mut task = assigned(id, TaskType::Task, "main");
         task.execution_note = Some("no-code".into());
@@ -1465,8 +1475,11 @@ async fn approved_host_only_close_validates_the_declared_linux_platform_gh2586()
         }
         f.put(&task);
         call(&f.supervisor, serde_json::json!({
-            "action": "notes", "id": id, "note_type": "platform_proof", "notes": receipt,
+            "action": "notes", "id": id, "note_type": note_type, "notes": receipt,
         })).await;
+        let mut rerendered = f.task(id);
+        rerendered.notes = rerendered.notes.replace("🧪 PLATFORM_PROOF", "🔬 proof");
+        f.put(&rerendered);
         let supervisor = "nocode-supervisor-session";
         let dispatch = cas_store::create_verification_dispatch_bound(
             &f.cas_dir(), id, supervisor, supervisor, &cas_types::VerificationProofBoundary::task(),
@@ -3216,6 +3229,16 @@ async fn pending_close_dispatch_suppresses_only_its_watchdog_relay_cas_31d9d() {
         open_task_store(&f.cas_dir()).unwrap().as_ref(), &f.task(&epic.id),
     ).unwrap().unwrap_or_else(|| panic!("{refused}"));
     assert_eq!(refusal.code, "phase_outcome_gate");
+    let journals = f.cas_dir().join("close-continuations");
+    std::fs::create_dir_all(&journals).unwrap();
+    std::fs::write(journals.join("late-31d9d.json"), serde_json::json!({
+        "id": "late-31d9d", "task_id": epic.id, "owner": null, "session": SESSION, "failed": true,
+        "note": format!("A close answered IN_PROGRESS before its handler finished. Result: refused: {refused}"),
+    }).to_string()).unwrap();
+    crate::mcp::tools::service::close_continuation::recover(&f.cas_dir());
+    assert!(f.task(&epic.id).notes.contains("CLOSE_OUTCOME: continuation=late-31d9d"));
+    assert!(crate::store::open_supervisor_queue_store(&f.cas_dir()).unwrap().list_pending(SESSION).unwrap().iter()
+        .all(|notice| !notice.payload.contains("close_continuation_failed")));
     let queue = crate::store::open_prompt_queue_store(&f.cas_dir()).unwrap();
     let sweep = |at| crate::ui::factory::daemon::runtime::progress_watchdog::sweep(&f.cas_dir(), SESSION, at);
     let relays = || queue.peek_all(100).unwrap().into_iter()

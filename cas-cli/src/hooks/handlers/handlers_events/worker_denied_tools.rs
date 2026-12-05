@@ -78,10 +78,10 @@ pub(super) fn denial(input: &HookInput, tool: &str, cas_root: Option<&Path>) -> 
     let tool_input = input.tool_input.as_ref();
     if tool == "Bash" {
         let command = tool_input?.get("command")?.as_str()?;
-        let invocations = super::pre_tool::shell_invocations(command);
+        let (invocations, assignments) = super::pre_tool::shell_invocations_and_assignments(command);
         let copies = own_copies(cas_root, Path::new(&input.cwd));
         if invocations.iter().any(|(name, args)| neon_cli_reaches_production(name, args, input, cas_root, &copies))
-            || reaches_foreign_database(command, &invocations, &copies)
+            || reaches_foreign_database(&invocations, &assignments, &copies)
         {
             return Some((true, production_database_refusal()));
         }
@@ -221,8 +221,8 @@ fn is_read_only_uri(word: &str) -> bool {
 /// programs' arguments. A variable or substitution is not resolved: workers hold no owner
 /// credential, and Postgres refuses the read-only role's writes.
 fn reaches_foreign_database(
-    command: &str,
     invocations: &[(String, Vec<String>)],
+    assignments: &[String],
     copies: &[crate::db_branch::DbBranchRecord],
 ) -> bool {
     let own: Vec<String> = copies
@@ -231,16 +231,8 @@ fn reaches_foreign_database(
         .flat_map(|env| neon_endpoints(&env))
         .collect();
     let foreign = |word: &str| !is_read_only_uri(word) && neon_endpoints(word).iter().any(|endpoint| !own.contains(endpoint));
-    let assigns_foreign = super::pre_tool::shell_invocation_statements(command).iter().flatten().any(|word| {
-        word.split_once('=').is_some_and(|(name, value)| {
-            !name.is_empty()
-                && !name.starts_with(|c: char| c.is_ascii_digit())
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && foreign(value)
-        })
-    });
     // Every client word counts: psql's `\c <uri>` reconnects from SQL.
-    assigns_foreign
+    assignments.iter().any(|word| word.split_once('=').is_some_and(|(_, value)| foreign(value)))
         || invocations.iter().any(|(name, args)| {
             DB_CLIENTS.contains(&runs_cli(name, args).as_str()) && args.iter().any(|arg| foreign(arg.as_str()))
         })

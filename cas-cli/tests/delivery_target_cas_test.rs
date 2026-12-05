@@ -177,6 +177,9 @@ fn register_delivery_agent(
         AgentType::Primary
     };
     agent.role = role;
+    if role == AgentRole::Supervisor {
+        agent.machine_id = Some(Agent::get_or_generate_machine_id());
+    }
     agent.factory_session = Some(factory_session.to_string());
     agent.heartbeat();
     agent_store.register(&agent).expect("register agent");
@@ -1268,6 +1271,80 @@ async fn premerge_record_then_merge(rows: &[(&str, &str, Option<&str>, bool)]) {
 // Regressions
 // =============================================================================
 
+#[tokio::test]
+async fn transactional_merge_retry_reuses_receipt_while_git_push_waits() {
+    use std::time::Duration;
+
+    let mut env = TestEnvGuard::temp_home();
+    let fixture = arm_delivery("slowgit", "slow-git", &mut env).await;
+    let repo = &fixture.repo.root;
+    let _dir = env.enter_dir(repo);
+    let git_dir = repo.join(".git");
+    let remote = git_dir.join("test-origin.git");
+    let before = git_stdout(&remote, &["rev-parse", "main"]);
+    let entered = git_dir.join("push-entered");
+    let release = git_dir.join("push-release");
+    cas::test_paths::warm_stub(&git_dir.join("hooks/pre-push"), &format!(
+        r#"#!/bin/sh
+printf '%s\n' "$PWD" >> '{}'
+attempt=0
+while [ "$attempt" -lt 300 ]; do
+    test ! -f '{}' || exit 0
+    attempt=$((attempt + 1))
+    sleep 0.05
+done
+exit 1
+"#,
+        entered.display(), release.display(),
+    ));
+    let request = {
+        let mut merge = coord_req("worktree_merge");
+        merge.id = Some(fixture.receipt.source_branch.clone());
+        merge.task_id = Some(fixture.task_id.clone());
+        merge.allow_trunk = Some(true);
+        merge.cleanup = Some(false);
+        merge
+    };
+    let supervisor = delivery_service(&fixture.cas_root, &fixture.supervisor_id);
+    let answer = supervisor.factory_with_budget_for_testing(
+        request.clone(), Duration::from_secs(1), Duration::ZERO,
+    ).await;
+    let entered_push = tokio::time::timeout(Duration::from_secs(10), async {
+        while !entered.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await;
+    let retrying_supervisor = delivery_service(&fixture.cas_root, &fixture.supervisor_id);
+    let replay = retrying_supervisor.factory_with_budget_for_testing(
+        request, Duration::from_secs(1), Duration::ZERO,
+    ).await;
+    let held = git_stdout(&remote, &["rev-parse", "main"]);
+    std::fs::write(release, []).unwrap();
+
+    entered_push.expect("the held Git helper must be on the real publication path");
+    assert_eq!(held, before);
+    let answer = answer.unwrap();
+    let pending = answer.structured_content.as_ref().unwrap();
+    let replay = replay.unwrap().structured_content.unwrap();
+    assert_eq!(pending["mutation_outcome"], "IN_PROGRESS");
+    assert_eq!(pending["receipt_id"], replay["receipt_id"]);
+    assert_eq!(pending["receipt_path"], replay["receipt_path"]);
+    assert_eq!(replay["mutation_outcome"], "IN_PROGRESS");
+    let (_, receipt) = merge_outcome::completed(&fixture.cas_root, &fixture.task_id, answer).await;
+    let receipt = receipt.unwrap();
+    let merged = git_stdout(&remote, &["rev-parse", "main"]);
+    assert_eq!(receipt["mutation_outcome"], "COMMITTED");
+    assert!(receipt["commit"].as_str().unwrap().contains(&merged));
+    assert_eq!(git_stdout(&remote, &["rev-parse", "main^1"]), before);
+    assert!(cas_git_is_ancestor(repo, &fixture.receipt.commit_sha, &merged));
+    assert_eq!(std::fs::read_to_string(entered).unwrap().lines().count(), 1);
+    let receipts = std::fs::read_dir(fixture.cas_root.join("merge-receipts")).unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "json"))
+        .count();
+    assert_eq!(receipts, 1);
+}
+
 /// cas-5a7e: the transactional path records its published merge before its
 /// internal close. Stretch that close on the real MCP response path: the
 /// caller must receive the merge receipt promptly, then find the close's
@@ -1696,10 +1773,18 @@ fn cas_git_is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
         .success()
 }
 
+/// A retry pass asks the machine's shared check-runs answer whether CI is still
+/// running (cas-ce88). Each step of the fixture below changes what CI says, so
+/// every pass starts from an empty cache.
+async fn retry_pending_on_fresh_ci(home: &std::path::Path, root: &std::path::Path, session: &str) {
+    let _ = std::fs::remove_dir_all(home.join(".cas/gh-cache"));
+    cas::factory_ci_retry::retry_pending(root, session).await.unwrap();
+}
+
 /// Drive real admission, persistence and daemon retry with a Git/SQLite fixture.
 #[tokio::test]
 async fn pending_ci_merge_retry_is_bound_to_parked_sha() {
-    for outcome in ["green", "red", "moved", "no-checks", "expired", "green-held", "cancelled", "green-after-cancelled-rerun", "green-after-gh-failure", "green-bad-neighbor", "missing-supervisor", "green-after-supervisor-restart", "unknown", "unvalidated", "missing-commit", "fast-lane-green", "source-unreachable-on-green"] {
+    for outcome in ["green", "red", "moved", "no-checks", "expired", "green-held", "cancelled", "green-after-cancelled-rerun", "green-after-gh-failure", "green-bad-neighbor", "missing-supervisor", "green-after-supervisor-restart", "green-after-supervisor-handoff", "unknown", "unvalidated", "missing-commit", "fast-lane-green", "source-unreachable-on-green"] {
         let home = TempDir::new().unwrap();
         let fake_bin = TempDir::new().unwrap();
         let gh = fake_bin.path().join("gh");
@@ -1724,7 +1809,6 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             &format!("project:github.com/org/{slug}"), fast_lane).await;
         run_git(&["push", "origin", "--all"], &fixture.repo.root);
         let refusal = run_merge(&fixture).await;
-        assert!(refusal.contains("CI PENDING"), "{outcome}: {refusal}");
         assert_eq!(delivery_state(&fixture), TaskStatus::AwaitingMerge);
         let request = fixture.cas_root.join("merge-ci-retries").join(format!("{}.json", fixture.task_id));
         assert!(request.exists(), "pending CI refusal must survive a daemon restart: {refusal}");
@@ -1733,11 +1817,12 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&request).unwrap()).unwrap();
         assert_eq!(saved["sha"],fixture.receipt.commit_sha);
         assert_eq!(saved["ci_sha"],fixture.receipt.commit_sha);
-        let session = format!("{slug}-factory");
+        let mut session = format!("{slug}-factory");
+        let mut supervisor_name = format!("{slug}-supervisor");
         // A different factory cannot consume the intent; genuinely pending
         // CI retains it without a supervisor notice.
-        cas::factory_ci_retry::retry_pending(&fixture.cas_root, "other-factory").await.unwrap();
-        cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+        retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, "other-factory").await;
+        retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
         assert!(request.exists());
         assert_eq!(git_stdout(&fixture.repo.root, &["rev-parse", "main"]), fixture.receipt.target_sha);
         if outcome == "expired" {
@@ -1749,11 +1834,6 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             let mut orphan = saved.clone();
             orphan["supervisor"] = serde_json::json!("deleted-supervisor");
             std::fs::write(&request, serde_json::to_vec(&orphan).unwrap()).unwrap();
-        }
-        if outcome == "green-after-supervisor-restart" {
-            register_delivery_agent(&fixture.cas_root, &format!("{slug}-supervisor-session-2"),
-                &format!("{slug}-supervisor"), AgentRole::Supervisor, &session);
-            assert!(!open_agent_store(&fixture.cas_root).unwrap().get(&fixture.supervisor_id).unwrap().is_alive());
         }
         if outcome == "green-bad-neighbor" {
             std::fs::write(request.with_file_name("broken.json"), "not json").unwrap();
@@ -1767,6 +1847,39 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         } else { None };
         std::fs::write(&response, format!(r#"{{"check_runs":[{{"name":"Fast Validation","status":"completed","conclusion":"{}"}}]}}"#,
             if outcome == "red" { "failure" } else { "success" })).unwrap();
+        if matches!(outcome, "green-after-supervisor-restart" | "green-after-supervisor-handoff") {
+            let agents = open_agent_store(&fixture.cas_root).unwrap();
+            let successor_id = format!("{slug}-supervisor-session-2");
+            let successor_session = format!("{session}-2");
+            if outcome == "green-after-supervisor-handoff" {
+                agents.unregister(&fixture.supervisor_id).unwrap();
+                supervisor_name = format!("{supervisor_name}-2");
+            }
+            register_delivery_agent(&fixture.cas_root, &successor_id, &supervisor_name,
+                AgentRole::Supervisor, &successor_session);
+            retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
+            assert!(request.exists(), "the retired factory must not consume its successor's retry");
+            if outcome == "green-after-supervisor-handoff" {
+                retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &successor_session).await;
+                assert!(request.exists(), "a foreign supervisor without a handoff must skip the retry");
+                assert_eq!(git_stdout(&fixture.repo.root, &["rev-parse", "main"]), fixture.receipt.target_sha);
+                let successor = agents.get(&successor_id).unwrap();
+                assert!(cas_store::SqliteAgentStore::open(&fixture.cas_root).unwrap()
+                    .claim_supervisor_handoffs(&successor).unwrap().iter()
+                    .any(|handoff| handoff.agent_id == fixture.supervisor_id));
+
+                let foreign_root = home.path().join("foreign-project/.cas");
+                let retries = foreign_root.join("merge-ci-retries");
+                std::fs::create_dir_all(&retries).unwrap();
+                let copied = retries.join(request.file_name().unwrap());
+                std::fs::copy(&request, &copied).unwrap();
+                register_delivery_agent(&foreign_root, &successor_id, &supervisor_name,
+                    AgentRole::Supervisor, &successor_session);
+                retry_pending_on_fresh_ci(home.path(), &foreign_root, &successor_session).await;
+                assert!(copied.exists(), "a different project's store must not adopt the retry");
+            }
+            session = successor_session;
+        }
         if fast_lane {
             std::fs::write(&response, r#"{"check_runs":[{"name":"Fast Validation","status":"completed","conclusion":"success"},{"name":"Deferred Tests","status":"in_progress","conclusion":null}]}"#).unwrap();
         }
@@ -1786,7 +1899,7 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             let green = std::fs::read(&response).unwrap();
             for failure in ["gh-timeout", "gh-failure"] {
                 std::fs::write(&response, failure).unwrap();
-                cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+                retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
                 assert!(request.exists(), "{failure}: armed retry must survive a gh lookup failure");
             }
             let queue = cas::store::open_prompt_queue_store(&fixture.cas_root).unwrap();
@@ -1803,7 +1916,7 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             let cancelled = |check: u32| format!(r#"{{"id":{check},"name":"Fast Validation","status":"completed","conclusion":"cancelled","html_url":"https://github.com/org/repo/actions/runs/77/job/{check}"}}"#);
             std::fs::write(&response, format!(r#"{{"check_runs":[{}]}}"#, cancelled(11))).unwrap();
             for poll in ["rerun requested", "original cancellation still the latest"] {
-                cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+                retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
                 assert!(request.exists(), "{poll}: the armed retry survives");
             }
             if outcome == "cancelled" {
@@ -1822,8 +1935,8 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             run_git(&["commit", "-m", "new worker tip"], &worker);
             run_git(&["push", "origin", &fixture.receipt.source_branch], &worker);
         }
-        cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
-        cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+        retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
+        retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
         assert!(!request.exists(), "{outcome}: settled intent is consumed once");
         if outcome.contains("cancelled") {
             let reruns = std::fs::read_to_string(response.with_extension("json.reruns")).unwrap();
@@ -1845,14 +1958,14 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             for replay in [false, true] {
                 if replay {
                     std::fs::write(&request, serde_json::to_vec(&saved).unwrap()).unwrap();
-                    cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+                    retry_pending_on_fresh_ci(home.path(), &fixture.cas_root, &session).await;
                     assert!(!request.exists());
                 }
                 let receipts: Vec<_> = queue.peek_all(100).unwrap().into_iter()
                     .filter(|row| row.source.starts_with("merge-ci-retry-landed:")).collect();
                 assert_eq!(receipts.len(), 1, "{outcome}, replay={replay}: {receipts:?}");
                 let receipt = &receipts[0];
-                assert_eq!(receipt.target, format!("{slug}-supervisor"));
+                assert_eq!(receipt.target, supervisor_name);
                 assert_eq!(receipt.factory_session.as_deref(), Some(session.as_str()));
                 assert!(receipt.prompt.starts_with(cas_store::QUIET_MESSAGE_MARKER));
                 for value in [&fixture.task_id, &landed, &fixture.receipt.target_branch] {

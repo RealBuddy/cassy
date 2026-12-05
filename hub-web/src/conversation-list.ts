@@ -6,7 +6,7 @@ import { joinSpoken } from "./spoken-names";
 import { machineAccentClass, machineMonogram } from "./machine-accent";
 import { plainTextMarkdown } from "./markdown-renderer";
 import { providerAvatarMarkup } from "./provider-mark";
-import { cassyLoaded, cassyLoadedBadge, supervisorBuildWarning, supervisorVersion } from "./machine-version";
+import { cassyLoaded, cassyLoadedBadge, supervisorBuildNotice, supervisorBuildWarning, supervisorVersion } from "./machine-version";
 import { CODEX_RELOAD_CONFIRM, reloadWaitNode, type CommandReceipt } from "./supervisor-commands";
 import type { ProjectStatusLine } from "./progress-model";
 
@@ -321,9 +321,11 @@ export function conversationRowMarkup(row: ConversationRow): string {
   // pill shows the version alone so it never ellipsises, and its title carries the Eastern load time.
   const build = canShowBuild(row) ? row.supervisor_build : undefined;
   const warning = supervisorBuildWarning(build);
+  const notice = supervisorBuildNotice(build);
   const running = build?.version ?? row.mcp_version;
   const loaded = (build ? build.state === "current" : version && !version.update) ? cassyLoaded(running, row.mcp_loaded_at) : undefined;
   const badge = standby + (warning ? `<span class="supervisor-version update-available runtime-warning" data-testid="supervisor-version" title="${escapeHtml(warning)}">${escapeHtml(warning)}</span>`
+    : notice ? `<span class="supervisor-version updating" data-testid="supervisor-version" title="${escapeHtml(notice)}">${escapeHtml(notice)}</span>`
     : version?.update && !build ? `<span class="supervisor-version update-available" data-testid="supervisor-version" title="${escapeHtml(version.description)}">${escapeHtml(version.version)} <span aria-hidden="true">↑</span><span class="sr-only"> Update available</span></span>`
     : loaded ? `<span class="supervisor-version loaded" data-testid="supervisor-version" title="${escapeHtml(cassyLoadedBadge(running, row.mcp_loaded_at)!)}">${escapeHtml(loaded.version)}</span>` : "");
   // Two sessions of one project on one machine read apart by their codename.

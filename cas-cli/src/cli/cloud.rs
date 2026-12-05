@@ -488,7 +488,7 @@ pub fn execute(cmd: &CloudCommands, cli: &Cli, cas_root: &Path) -> anyhow::Resul
         CloudCommands::Queue(args) => execute_queue(args, cli, cas_root),
         CloudCommands::Conflicts(args) => execute_conflicts(args, cli, cas_root),
         CloudCommands::Push(args) => execute_push(args, cli, cas_root).map(|_| ()),
-        CloudCommands::Pull(args) => execute_pull(args, cli, cas_root).map(|_| ()),
+        CloudCommands::Pull(args) => require_complete_pull(&execute_pull(args, cli, cas_root)?),
         CloudCommands::Sync(args) => execute_sync(args, cli, cas_root),
         CloudCommands::Team(cmd) => execute_team(cmd, cli, cas_root),
         CloudCommands::Project(args) => {
@@ -4255,6 +4255,14 @@ fn execute_pull(args: &CloudPullArgs, cli: &Cli, cas_root: &Path) -> anyhow::Res
     execute_pull_with_output(args, cli, cas_root, true)
 }
 
+/// A pull that printed "Pull incomplete" must not exit 0: callers read the
+/// exit code as "caught up" (cas-581f).
+fn require_complete_pull(summary: &SyncSummary) -> anyhow::Result<()> {
+    let errors = summary.errors.len() + summary.team_errors.len();
+    anyhow::ensure!(errors == 0, "Pull incomplete: {errors} error(s)");
+    Ok(())
+}
+
 fn print_pull_summary(summary: &SyncSummary, verbose: bool) -> io::Result<()> {
     if summary.errors.is_empty() && summary.team_errors.is_empty() {
         let mut out = io::stdout();
@@ -4516,7 +4524,9 @@ pub(crate) fn execute_sync_with_summaries(
     cli: &Cli,
     cas_root: &Path,
 ) -> anyhow::Result<Vec<SyncSummary>> {
-    execute_sync_with_output(args, cli, cas_root, false)
+    crate::cloud::with_sync_project_aliases(cas_root, || {
+        execute_sync_with_output(args, cli, cas_root, false)
+    })
 }
 
 fn execute_sync_with_output(
@@ -8587,6 +8597,9 @@ mod team_cmd_tests {
 
         assert!(tf.output().contains("Pull incomplete · 1 errors"));
         assert!(!tf.output().contains("nothing newer"));
+        // cas-581f: the exit code agrees with the rendered verdict.
+        assert!(require_complete_pull(&summary).is_err());
+        assert!(require_complete_pull(&SyncSummary::pull(&Default::default(), true)).is_ok());
         assert!(tf.output().lines().all(|line| line.chars().count() <= 80));
         assert!(
             tf.output()

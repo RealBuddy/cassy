@@ -1275,7 +1275,7 @@ test("HUB-J12 explain a machine connection that cannot retry (cas-99d7)", journe
     }
     await expect(banner).toMatchAriaSnapshot(`- text: This browser can't connect to Atlas · Linux. ${recovery}`);
     await page.getByRole("button", { name: "Appearance & commands" }).click();
-    await page.getByRole("dialog", { name: "Commands" }).getByRole("button", { name: /^Paired machines/ }).click();
+    await page.getByRole("dialog", { name: "Commands" }).getByRole("menuitem", { name: /^Paired machines/ }).click();
     // cas-97d58 F16: the browser is the cause, not an unreachable machine.
     await expect(page.getByRole("dialog", { name: "Paired machines" }).getByTestId("paired-machine-state")).toContainText(String(recovery));
   });

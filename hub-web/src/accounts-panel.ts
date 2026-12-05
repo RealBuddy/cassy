@@ -1,9 +1,12 @@
 import { AccountUsageChecks, type CheckAccountUsage } from "./account-usage-check";
-import { exclusionText, fillMeters, localReadLine, meterMarkup, pickReason, readings, type PickReason, type WindowReading } from "./account-meters";
+import { exclusionText, fillMeters, meterMarkup, NOT_ON_HUB, pickReason, readAge, readings, unreachableLine, type PickReason, type WindowReading } from "./account-meters";
 import "./accounts-panel.css";
 import { escapeHtml } from "./cloud-brand";
+import { bindForm, fieldFeedback, isComposingKey } from "./form-submit";
 import { accountLoginCommand } from "./launch-session";
-import { accountTime, type AccountChange, type AccountOperation, type AccountRow, type AccountsCatalog, type GatewayInventory } from "./accounts-model";
+import { menuButton, menuButtonAttributes, menuList, watchMenu } from "./menu";
+import { accountTime, type AccountChange, type AccountOperation, type AccountRow, type AccountsCatalog, type GatewayInventory, type HubAccount } from "./accounts-model";
+import { html, trustedHtml, type SafeHtml } from "./html";
 import { FACTORY_MANAGE_SCOPE, scopeGrantCommand } from "./pairing-scopes";
 import { HARNESS_NAME, providerAvatarMarkup } from "./provider-mark";
 import type { Scope } from "./types";
@@ -57,24 +60,28 @@ const HUB_STATE: Record<string, [string, string]> = { active: ["Active", "active
  * the hub's account list are independent: a machine with only the dashboard
  * keys says routing is off and still lists the hub's accounts read-only.
  */
-export function gatewaySection(machine: AccountsMachine, gateway: GatewayInventory | undefined): string {
-  if (!gateway || !["off", "ready", "unavailable"].includes(gateway.status) || !Array.isArray(gateway.accounts)) return "";
-  const name = escapeHtml(machine.label);
+export function gatewaySection(machine: AccountsMachine, gateway: GatewayInventory | undefined): SafeHtml {
+  if (!gateway || !["off", "ready", "unavailable"].includes(gateway.status) || !Array.isArray(gateway.accounts)) return html``;
+  const name = machine.label;
   const off = gateway.status === "off";
-  if (off && gateway.inventory === "off") return `<section class="accounts-gateway" data-testid="accounts-gateway" data-gateway-status="off" aria-label="Home gateway on ${name}"><div class="accounts-group-head"><h4 class="accounts-provider">Home gateway · Off</h4></div><p class="accounts-quiet">Gateway routing is off on ${name}. Workers run direct.</p></section>`;
+  if (off && gateway.inventory === "off") return html`<section class="accounts-gateway" data-testid="accounts-gateway" data-gateway-status="off" aria-label="Home gateway on ${name}"><div class="accounts-group-head"><h4 class="accounts-provider">Home gateway · Off</h4></div><p class="accounts-quiet">Gateway routing is off on ${name}. Workers run direct.</p></section>`;
   const ready = gateway.status === "ready";
   const where = gateway.host === "loopback" ? "on this machine" : gateway.host === "tailnet" ? "on the tailnet" : "";
-  const reason = gateway.reason ? `<p class="accounts-flag" data-testid="gateway-reason">${escapeHtml(gateway.reason)}. Gateway-routed workers start direct until the hub is ready.</p>` : "";
-  const team = gateway.team_accounts ? `<p class="accounts-quiet" data-testid="gateway-team">${gateway.team_accounts} Team account${gateway.team_accounts === 1 ? " is" : "s are"} on the hub and not listed; Cassy doesn't use Team.</p>` : "";
-  const rows = gateway.inventory === "off" ? `<p class="accounts-quiet">Hub accounts aren't listed: set <code>factory.gateway.dashboard</code> and <code>factory.gateway.dashboard_key_file</code> on ${name}.</p>`
-    : gateway.inventory === "unavailable" ? `<p class="accounts-flag" role="status">Couldn't read the hub's accounts${gateway.inventory_reason ? `: ${escapeHtml(gateway.inventory_reason)}` : ""}.</p>`
-    : gateway.accounts.length ? `<div class="accounts-cols" aria-hidden="true"><span>Hub account</span><span>State</span><span>Requests${gateway.accounts[0]?.recent_minutes ? ` · last ${gateway.accounts[0].recent_minutes >= 120 ? `${Math.round(gateway.accounts[0].recent_minutes / 60)} h` : `${gateway.accounts[0].recent_minutes} min`}` : ""}</span></div><ul class="accounts-ledger">${gateway.accounts.map(account => {
-      const [label, tone] = HUB_STATE[account.state] ?? ["State unknown", "open"];
-      const provider = HARNESS_NAME[account.provider as keyof typeof HARNESS_NAME] ?? account.provider;
-      return `<li class="accounts-row accounts-hub-row" data-testid="gateway-row" data-hub-state="${escapeHtml(account.state)}"><div class="accounts-who">${providerAvatarMarkup({ harness: account.provider, fallback: account.provider.slice(0, 2).toUpperCase(), size: "row" })}<div class="accounts-name"><strong title="${escapeHtml(account.label)}">${escapeHtml(account.label)}</strong><span class="accounts-sub">${escapeHtml(provider)}</span></div></div><div class="accounts-cell"><span class="status-chip status-chip--${tone}">${label}</span></div><div class="accounts-cell accounts-num"><span>${account.recent_requests} request${account.recent_requests === 1 ? "" : "s"}</span>${account.recent_failed ? `<span class="accounts-flag"> · ${account.recent_failed} failed</span>` : ""}</div></li>`;
-    }).join("")}</ul><p class="accounts-quiet" data-testid="gateway-attribution">Which hub account served each worker is shown in the hub's own dashboard.</p>` : `<p class="accounts-quiet">No accounts on the hub.</p>`;
-  const routing = off ? `<p class="accounts-quiet" data-testid="gateway-routing-off">Gateway routing is off on ${name}; its workers run direct. The hub's accounts are listed read-only.</p>` : "";
-  return `<section class="accounts-gateway" data-testid="accounts-gateway" data-gateway-status="${gateway.status}" aria-label="Home gateway on ${name}"><div class="accounts-group-head"><h4 class="accounts-provider" title="${escapeHtml(off ? "read-only hub inventory" : `${where ? `${where} · ` : ""}gateway-routed workers draw on these; the hub picks per request`)}">Home gateway · ${off ? "Routing off" : ready ? "Ready" : "Not ready"}</h4></div>${routing}${reason}${rows}${team}</section>`;
+  const reason = gateway.reason ? html`<p class="accounts-flag" data-testid="gateway-reason">${gateway.reason}. Gateway-routed workers start direct until the hub is ready.</p>` : "";
+  const team = gateway.team_accounts ? html`<p class="accounts-quiet" data-testid="gateway-team">${gateway.team_accounts} Team account${gateway.team_accounts === 1 ? " is" : "s are"} on the hub and not listed; Cassy doesn't use Team.</p>` : "";
+  const minutes = gateway.accounts[0]?.recent_minutes;
+  const recent = minutes ? ` · last ${minutes >= 120 ? `${Math.round(minutes / 60)} h` : `${minutes} min`}` : "";
+  const hubRow = (account: HubAccount) => {
+    const [label, tone] = HUB_STATE[account.state] ?? ["State unknown", "open"];
+    const provider = HARNESS_NAME[account.provider as keyof typeof HARNESS_NAME] ?? account.provider;
+    return html`<li class="accounts-row accounts-hub-row" data-testid="gateway-row" data-hub-state="${account.state}"><div class="accounts-who">${trustedHtml(providerAvatarMarkup({ harness: account.provider, fallback: account.provider.slice(0, 2).toUpperCase(), size: "row" }))}<div class="accounts-name"><strong title="${account.label}">${account.label}</strong><span class="accounts-sub">${provider}</span></div></div><div class="accounts-cell"><span class="status-chip status-chip--${tone}">${label}</span></div><div class="accounts-cell accounts-num"><span>${account.recent_requests} request${account.recent_requests === 1 ? "" : "s"}</span>${account.recent_failed ? html`<span class="accounts-flag"> · ${account.recent_failed} failed</span>` : ""}</div></li>`;
+  };
+  const rows = gateway.inventory === "off" ? html`<p class="accounts-quiet">Hub accounts aren't listed: set <code>factory.gateway.dashboard</code> and <code>factory.gateway.dashboard_key_file</code> on ${name}.</p>`
+    : gateway.inventory === "unavailable" ? html`<p class="accounts-flag" role="status">Couldn't read the hub's accounts${gateway.inventory_reason ? `: ${gateway.inventory_reason}` : ""}.</p>`
+    : gateway.accounts.length ? html`<div class="accounts-cols" aria-hidden="true"><span>Hub account</span><span>State</span><span>Requests${recent}</span></div><ul class="accounts-ledger">${gateway.accounts.map(hubRow)}</ul><p class="accounts-quiet" data-testid="gateway-attribution">Which hub account served each worker is shown in the hub's own dashboard.</p>` : html`<p class="accounts-quiet">No accounts on the hub.</p>`;
+  const routing = off ? html`<p class="accounts-quiet" data-testid="gateway-routing-off">Gateway routing is off on ${name}; its workers run direct. The hub's accounts are listed read-only.</p>` : "";
+  const title = off ? "read-only hub inventory" : `${where ? `${where} · ` : ""}gateway-routed workers draw on these; the hub picks per request`;
+  return html`<section class="accounts-gateway" data-testid="accounts-gateway" data-gateway-status="${gateway.status}" aria-label="Home gateway on ${name}"><div class="accounts-group-head"><h4 class="accounts-provider" title="${title}">Home gateway · ${off ? "Routing off" : ready ? "Ready" : "Not ready"}</h4></div>${routing}${reason}${rows}${team}</section>`;
 }
 
 /** Body-mounted modal: shell redraws do not destroy edits or confirmations. */
@@ -88,7 +95,7 @@ export class AccountsSheet {
   /** One editor, moved into the card (or cleanup banner) it acts on. */
   private form!: HTMLFormElement;
   private generation = 0;
-  private focusTarget?: { machine: string; account: string; operation: string };
+  private focusTarget?: { machine: string; account: string };
   private readonly usageChecks: AccountUsageChecks;
   constructor(private readonly host: AccountsHost, private readonly doc: Document = document) {
     this.usageChecks = new AccountUsageChecks((...args) => host.checkUsage(...args), () => this.dialog, () => {
@@ -136,11 +143,13 @@ export class AccountsSheet {
         void this.host.copy(accountLoginCommand(account.provider, account.name)).then(() => this.notice("Login command copied. Run it on the named machine."), () => this.notice("Could not copy. Select the displayed command to copy it."));
       }
     });
-    this.form.addEventListener("submit", event => { event.preventDefault(); void this.submit(); });
-    this.form.addEventListener("input", () => this.syncConfirm());
+    this.input().required = true;
+    this.input().autocapitalize = "none";
+    fieldFeedback(this.input());
+    bindForm(this.form, () => { void this.submit(); });
     // Escape cancels the confirmation, not the whole sheet.
     this.form.addEventListener("keydown", event => {
-      if (event.key !== "Escape" || !this.edit || this.pending) return;
+      if (event.key !== "Escape" || isComposingKey(event) || !this.edit || this.pending) return;
       event.preventDefault(); event.stopPropagation();
       this.clearEditor(); this.focusRow();
     });
@@ -154,20 +163,11 @@ export class AccountsSheet {
     this.edit = undefined;
     const form = this.editor(); form.hidden = true;
     this.input().value = "";
+    fieldFeedback(this.input()).clear();
     form.querySelector("h3")!.textContent = "";
     form.querySelector(".accounts-explanation")!.textContent = "";
     form.querySelector(".accounts-field span")!.textContent = "";
     this.placeEditor();
-  }
-  /** The typed confirmation a removal or disable needs; rename needs any new alias. */
-  private confirmationMatches(): boolean {
-    const value = this.input().value;
-    if (!this.edit) return false;
-    if ("cleanup" in this.edit) return value === CLEANUP_WORD;
-    return this.edit.operation === "rename" ? Boolean(value.trim()) : value === this.edit.account.key;
-  }
-  private syncConfirm(): void {
-    this.form.querySelector<HTMLButtonElement>("[data-accounts-confirm]")!.disabled = this.pending || !this.confirmationMatches();
   }
   /** Keep the editor inside the card, or right under the cleanup banner, it acts on, across redraws. */
   private placeEditor(): void {
@@ -191,6 +191,27 @@ export class AccountsSheet {
   }
   private render(machine: AccountsMachine, body: HTMLElement, catalog: AccountsCatalog): void {
     body.innerHTML = this.rows(machine, catalog); fillMeters(body); this.placeEditor();
+    for (const row of body.querySelectorAll<HTMLElement>(".accounts-more")) {
+      const trigger = row.querySelector<HTMLButtonElement>(".accounts-more-toggle")!;
+      const popup = row.querySelector<HTMLElement>(".accounts-menu-popup")!;
+      const list = menuList(popup.querySelector<HTMLElement>(".accounts-menu")!);
+      let stopWatching: (() => void) | undefined;
+      const close = (restore: boolean) => {
+        stopWatching?.();
+        popup.hidden = true;
+        if (restore) trigger.focus({ preventScroll: true });
+      };
+      menuButton(trigger, false, (enter, forceOpen) => {
+        if (!popup.hidden) { if (forceOpen) list.focus(enter); else close(true); return; }
+        popup.hidden = false;
+        list.refresh();
+        stopWatching = watchMenu(popup, trigger, close);
+        if (enter) list.focus(enter);
+      });
+      popup.addEventListener("click", (event) => {
+        if ((event.target as Element).closest("button:not(:disabled)")) close(true);
+      }, { capture: true });
+    }
   }
   private notice(text: string): void { this.$(".accounts-notice").textContent = text; }
   private machineBody(id: string): HTMLElement | undefined {
@@ -236,7 +257,8 @@ export class AccountsSheet {
     const source = catalog.quota_source;
     const from = source?.state === "hub" ? " · from the hub" : "";
     // Said once, above the ledger; each cell is a muted dash. The transport error stays on the machine.
-    const unreachable = source?.state === "unreachable" ? `<p class="accounts-flag" data-testid="accounts-hub-unreachable" role="status">Hub unreachable. Usage is hidden until it answers.</p>` : "";
+    const lastRead = source?.last_read_at ? readAge(source.last_read_at) : undefined;
+    const unreachable = source?.state === "unreachable" ? `<p class="accounts-flag" data-testid="accounts-hub-unreachable" role="status">Hub unreachable${lastRead ? ` · last ${escapeHtml(lastRead)}` : ""}. Usage is hidden until it answers.</p>` : "";
     const banner = cleanup.length ? `<div class="accounts-cleanup-banner" data-testid="accounts-cleanup-banner" role="note"><p><strong>${cleanup.length} to clean up</strong> · stale logins and duplicates</p><button type="button" data-cleanup data-machine="${escapeHtml(machine.id)}"${why ? ` disabled title="${escapeHtml(why)}"` : ""}>Clean up</button></div>` : "";
     const summary = `<div class="accounts-summary" data-quota-source="${escapeHtml(source?.state ?? "off")}"><p class="accounts-quiet">${catalog.accounts.length} account${catalog.accounts.length === 1 ? "" : "s"}${from}${observed && source?.state !== "unreachable" ? ` · <span class="accounts-nowrap">read ${escapeHtml(readTime(observed))}</span>` : ""}</p>${banner}${unreachable}</div>`;
     const groups = PROVIDERS.map(([provider, label]) => {
@@ -260,11 +282,11 @@ export class AccountsSheet {
     return `<div class="accounts-grant" data-testid="accounts-grant" role="note"><p><strong>Read-only on ${escapeHtml(machine.label)}.</strong> Removing, disabling, renaming and choosing the default need manage access. Run this on ${escapeHtml(machine.label)}, then open the link it prints here:</p><div class="accounts-login"><code>${escapeHtml(command)}</code><button type="button" data-grant-command="${escapeHtml(command)}">Copy command</button></div></div>`;
   }
 
-  /** The readings a row draws: an explicit check's, else the listed ones. */
+  /** The readings a row draws: an explicit check's, else the listed ones. Both come from the same reader. */
   private shown(machine: AccountsMachine, account: AccountRow): WindowReading[] {
     const checked = this.usageChecks.result(machine.id, account.key);
-    // With a hub configured, this machine's own check isn't the shared number: it draws muted, named.
-    return readings(checked?.windows ?? account.windows, checked ? checked.observed_at : account.usage_observed_at, Date.now(), checked ? undefined : account.usage_source, checked && account.usage_source ? machine.label : undefined);
+    return checked ? readings(checked.windows, checked.observed_at, Date.now(), checked.usage_source, checked.usage_last_read_at)
+      : readings(account.windows, account.usage_observed_at, Date.now(), account.usage_source, this.catalogs.get(machine.id)?.quota_source?.last_read_at);
   }
 
   /** Other paired machines holding the same login, by provider and login name. */
@@ -286,7 +308,6 @@ export class AccountsSheet {
     const lowTag = !reason ? "" : reason.low ? `<span class="accounts-flag accounts-why" data-testid="account-low-pick">${escapeHtml(reason.text)}</span>` : `<span class="accounts-sub accounts-why" data-testid="account-pick-reason">${escapeHtml(reason.text)}</span>`;
     const others = this.elsewhere(machine, account);
     const lives = others.length ? `<span class="accounts-sub" data-testid="account-elsewhere">also on ${escapeHtml(others.join(", "))}</span>` : "";
-    // With a hub configured, a number that isn't the hub's says whose it is.
     // The profile, not its folder: the folder repeats the email; the whole path is the tooltip.
     const profile = account.name !== account.display_name && account.provider !== "grok" ? `<code class="accounts-sub" title="${escapeHtml(account.location ?? account.key)} on ${escapeHtml(machine.label)}">${escapeHtml(account.name)}</code>` : "";
     // Why the recommender skips this login, in the same words New session uses.
@@ -299,20 +320,23 @@ export class AccountsSheet {
       return `<button type="button" ${attrs} data-operation="${op}"${this.pending || reason !== null ? ` disabled title="${escapeHtml(reason ?? "Unavailable")}"` : ""}>${ACTIONS[op]}</button>`;
     };
     const reasons = [...new Set([account.capabilities.remove, account.capabilities.rename].filter(Boolean))].join(" · ");
-    const actions = grok ? "" : `<div class="accounts-actions" role="group" aria-label="Actions for ${escapeHtml(account.display_name)}">${this.usageChecks.markup(machine.id, account.key)}<details class="accounts-more" data-testid="account-actions"><summary aria-label="More actions for ${escapeHtml(account.display_name)}" title="More actions">⋯</summary><div class="accounts-menu">${this.usageChecks.markup(machine.id, account.key, "menu")}${operations.map(button).join("")}${reasons ? `<p class="accounts-quiet" data-testid="accounts-readonly">${escapeHtml(reasons)}</p>` : ""}</div></details></div>`;
+    const label = `More actions for ${escapeHtml(account.display_name)}`;
+    const menuTriggerId = `accounts-more:${encodeURIComponent(machine.id)}:${encodeURIComponent(account.key)}`;
+    const actions = grok ? "" : `<div class="accounts-actions" role="group" aria-label="Actions for ${escapeHtml(account.display_name)}">${this.usageChecks.markup(machine.id, account.key)}<div class="accounts-more" data-testid="account-actions"><button type="button" id="${menuTriggerId}" class="accounts-more-toggle" ${menuButtonAttributes} aria-label="${label}" title="More actions">⋯</button><div class="accounts-menu-popup" hidden><div class="accounts-menu" aria-labelledby="${menuTriggerId}">${this.usageChecks.markup(machine.id, account.key, "menu")}${operations.map(button).join("")}</div>${reasons ? `<p class="accounts-quiet" data-testid="accounts-readonly">${escapeHtml(reasons)}</p>` : ""}</div></div></div>`;
     const loggedIn = account.login_state === "logged_in";
     const cells = grok ? `<div class="accounts-cell accounts-span"><p class="accounts-quiet" data-testid="accounts-readonly">Grok uses one account and doesn't report usage.</p></div>`
       : !loggedIn && !checked ? `<div class="accounts-cell accounts-span"><p class="accounts-quiet">Not read · ${account.login_state === "stale_login" ? "stale login" : "logged out"}</p><div class="accounts-login"><code>${escapeHtml(accountLoginCommand(account.provider, account.name))}</code><button type="button" ${attrs} data-login aria-label="Copy login command for ${escapeHtml(account.display_name)}">Copy</button></div></div>`
       // A duplicate is the same login twice: say so and offer the fix, rather than repeat its twin's meters.
       : account.duplicate_of ? `<div class="accounts-cell accounts-span accounts-duplicate"><p class="accounts-quiet" data-duplicate-of>Same login as ${duplicateName(account.duplicate_of, accounts)}</p>${grok ? "" : button("remove")}</div>`
-      : !checked && account.usage_source === "local" ? `<div class="accounts-cell accounts-span" data-testid="account-local-read"><p class="accounts-quiet">${escapeHtml(localReadLine(shown, account.usage_observed_at))}</p></div>`
+      : shown.every(reading => reading.kind === "off_hub") ? `<div class="accounts-cell accounts-span" data-testid="account-not-on-hub"><p class="accounts-quiet">${NOT_ON_HUB}</p></div>`
+      : checked && shown.every(reading => reading.kind === "unreachable") ? `<div class="accounts-cell accounts-span" data-testid="account-hub-unreachable"><p class="accounts-quiet accounts-flag">${escapeHtml(unreachableLine(shown))}</p></div>`
       : shown.map(reading => `<div class="accounts-cell" data-col="${reading.slot}">${meterMarkup(reading, { labelled: true })}</div>`).join("");
     return `<li class="accounts-row${needsCleanup(account) ? " needs-cleanup" : ""}${next ? " is-next" : ""}" data-testid="account-row" data-account-key="${escapeHtml(account.key)}" data-login-state="${escapeHtml(account.login_state)}"><div class="accounts-who">${providerAvatarMarkup({ harness: account.provider, fallback: account.provider.slice(0, 2).toUpperCase(), size: "row" })}<div class="accounts-name"><strong title="${escapeHtml(account.location ? `${account.location} on ${machine.label}` : account.key)}">${escapeHtml(account.display_name)}</strong><span class="sr-only"> (${escapeHtml(account.key)})${lookalike}</span><span class="accounts-subline">${sub}</span></div>${actions}</div>${cells}</li>`;
   }
 
   private begin(machine: AccountsMachine, account: AccountRow, operation: AccountOperation): void {
     if (!machine.scopes.includes("factory-manage") || account.capabilities[operation] !== null) return;
-    this.focusTarget = { machine: machine.id, account: account.key, operation };
+    this.focusTarget = { machine: machine.id, account: account.key };
     if (operation === "enable" || operation === "set_default") { void this.mutate(machine, [{ operation, account: account.key }]); return; }
     this.edit = { machine, account, operation };
     const form = this.editor(); form.hidden = false;
@@ -322,7 +346,7 @@ export class AccountsSheet {
     form.querySelector(".accounts-field span")!.textContent = rename ? "New account alias" : `Type ${account.key} to ${CONFIRM_VERB[operation] ?? "confirm"} it`;
     const input = this.input();
     input.value = rename ? account.name : "";
-    this.placeEditor(); this.syncConfirm();
+    this.placeEditor(); fieldFeedback(input).clear();
     input.focus(); input.select();
   }
 
@@ -337,13 +361,18 @@ export class AccountsSheet {
     form.querySelector(".accounts-explanation")!.textContent = `Permanently remove ${cleanup.map(row => row.display_name).join(", ")}. The accounts they duplicate stay; shared base items stay intact.`;
     form.querySelector(".accounts-field span")!.textContent = `Type ${CLEANUP_WORD} to remove them`;
     this.input().value = "";
-    this.placeEditor(); this.syncConfirm();
+    this.placeEditor(); fieldFeedback(this.input()).clear();
     this.input().focus();
   }
 
   private async submit(): Promise<void> {
-    if (!this.edit || this.pending || !this.confirmationMatches()) return;
+    if (!this.edit || this.pending) return;
     const input = this.input();
+    const expected = "cleanup" in this.edit ? CLEANUP_WORD : this.edit.operation === "rename" ? undefined : this.edit.account.key;
+    if (expected === undefined ? !input.value.trim() : input.value !== expected) {
+      fieldFeedback(input).show(expected === undefined ? "Enter a new account alias." : `Type ${expected} exactly.`);
+      return;
+    }
     if ("cleanup" in this.edit) {
       await this.mutate(this.edit.machine, this.edit.cleanup.map(row => ({ operation: "remove" as const, account: row.key, confirmation: row.key })));
       return;
@@ -378,9 +407,7 @@ export class AccountsSheet {
     await this.load(machine); this.focusRow();
   }
   private focusRow(): void {
-    const target = [...this.dialog!.querySelectorAll<HTMLButtonElement>("[data-operation]")].find(button => !button.disabled && button.dataset.machine === this.focusTarget?.machine && button.dataset.account === this.focusTarget?.account && button.dataset.operation === this.focusTarget?.operation);
-    const menu = target?.closest("details");
-    if (menu) menu.open = true;
-    (target ?? this.$<HTMLButtonElement>("[data-accounts-close]")).focus();
+    const target = [...this.dialog!.querySelectorAll<HTMLElement>("[data-account-key]")].find(row => row.closest("section[data-machine]")?.getAttribute("data-machine") === this.focusTarget?.machine && row.dataset.accountKey === this.focusTarget?.account);
+    (target?.querySelector<HTMLButtonElement>(".accounts-more-toggle") ?? this.$<HTMLButtonElement>("[data-accounts-close]")).focus();
   }
 }

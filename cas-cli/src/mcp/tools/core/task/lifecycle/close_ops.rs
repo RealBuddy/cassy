@@ -303,11 +303,6 @@ mod verification_dispatch_tests {
 /// the same 5-minute window used by task-claim reclaim.
 const ASSIGNEE_STALE_SECS: i64 = 300;
 
-/// Marker prefix used on the dispatch-request verification row (see
-/// lines ~255-272 below). Used to distinguish a stale dispatch from a real
-/// verifier-written Error verdict during auto-escalation.
-const DISPATCH_SUMMARY_PREFIX: &str = "Dispatch requested";
-
 tokio::task_local! {
     /// cas-eda0: present while Cassy itself closes a delivery it merged.
     static CASSY_MERGE_CLOSE: ();
@@ -1128,15 +1123,10 @@ fn has_platform_command(lower: &str) -> bool {
 
 fn has_platform_marker(lower: &str, required_platform: &str) -> bool {
     if required_platform == "Linux" {
-        return lower
-            .split_once("] ")
-            .and_then(|(_, note)| note.strip_prefix("🧪 platform_proof "))
-            .is_some_and(|receipt| {
-                let mut platforms = receipt
-                    .split([';', ',', '|'])
-                    .filter_map(|field| field.trim().strip_prefix("platform="));
-                platforms.next() == Some("linux") && platforms.next().is_none()
-            });
+        let mut platforms = lower
+            .split([';', ',', '|'])
+            .filter_map(|field| field.trim().strip_prefix("platform="));
+        return platforms.next() == Some("linux") && platforms.next().is_none();
     }
     contains_word(lower, "macos")
 }
@@ -1237,18 +1227,14 @@ fn has_at_least_three_runs(lower: &str) -> bool {
     })
 }
 
-fn platform_proof_missing_evidence(notes: &str, required_platform: &str) -> Option<Vec<&'static str>> {
+fn platform_proof_missing_evidence(proofs: &[String], required_platform: &str) -> Option<Vec<&'static str>> {
     let (mut has_note, mut has_platform, mut has_command, mut has_result) =
         (false, false, false, false);
-    for line in notes
-        .lines()
-        .map(str::to_ascii_lowercase)
-        .filter(|line| line.contains("platform_proof"))
-    {
+    for receipt in proofs.iter().map(|receipt| receipt.to_ascii_lowercase().replace('\n', ";")) {
         has_note = true;
-        let platform = has_platform_marker(&line, required_platform);
-        let command = has_platform_command(&line);
-        let result = has_passing_result(&line);
+        let platform = has_platform_marker(&receipt, required_platform);
+        let command = has_platform_command(&receipt);
+        let result = has_passing_result(&receipt);
         if platform && command && result {
             return None;
         }
@@ -2458,7 +2444,7 @@ fn declared_risk_close_gaps(
 ) -> Vec<String> {
     let mut gaps = Vec::new();
     if task.risk.contains(&TaskRisk::Platform)
-        && let Some(missing) = platform_proof_missing_evidence(&task.notes, required_platform)
+        && let Some(missing) = platform_proof_missing_evidence(&task.deliverables.platform_proofs, required_platform)
     {
         gaps.push(format!(
             "platform_proof missing evidence: {}",
@@ -3013,7 +2999,7 @@ fn validate_risk_close_proofs_with_base_and_target_and_cache(
     }
     // gate[G-78 park as-of]: Platform proof and platform-risk plausibility
     if task.risk.contains(&TaskRisk::Platform)
-        && let Some(missing) = platform_proof_missing_evidence(&task.notes, required_platform)
+        && let Some(missing) = platform_proof_missing_evidence(&task.deliverables.platform_proofs, required_platform)
     {
         let missing = missing.join(", ");
         let marker = if required_platform == "Linux" { "platform=linux" } else { "macOS" };
@@ -3562,7 +3548,8 @@ mod risk_proof_tests {
         task.risk = vec![TaskRisk::Platform, TaskRisk::Concurrency];
         assert!(validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).is_err());
 
-        task.notes = "[2026-09-10] 🧪 PLATFORM_PROOF macOS command: cargo test -p cas --lib; result: PASS\n[2026-09-10] 🧪 LOADED_PROOF whole target under -j16, 3 loops; result: PASS".into();
+        task.deliverables.platform_proofs = vec!["macOS command: cargo test -p cas --lib; result: PASS".into()];
+        task.notes = "[2026-09-10] 🧪 LOADED_PROOF whole target under -j16, 3 loops; result: PASS".into();
         validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
             .expect("complete proof notes should pass");
     }
@@ -3593,7 +3580,7 @@ mod risk_proof_tests {
         assert_eq!(task.risk, vec![TaskRisk::Platform], "the declared risk is never downgraded");
 
         // A satisfied platform proof still closes; the warning is advisory.
-        task.notes = "[2026-09-10] 🧪 PLATFORM_PROOF macOS command: cargo test -p cas --lib; result: PASS".into();
+        task.deliverables.platform_proofs = vec!["macOS command: cargo test -p cas --lib; result: PASS".into()];
         validate_risk_close_proofs(&task, &web, std::path::Path::new("."))
             .expect("a complete receipt still satisfies the declared risk");
     }
@@ -3630,8 +3617,7 @@ mod risk_proof_tests {
     fn platform_proof_accepts_typed_xcodebuild_pass_receipt() {
         let mut task = Task::new("cas-xcodebuild-proof".into(), "xcodebuild proof".into());
         task.risk = vec![TaskRisk::Platform];
-        task.notes =
-            "[2026-09-14] 🧪 PLATFORM_PROOF macOS xcodebuild -scheme App test; PASS".into();
+        task.deliverables.platform_proofs = vec!["macOS xcodebuild -scheme App test; PASS".into()];
 
         validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
             .expect("a typed xcodebuild PASS receipt should satisfy platform risk");
@@ -3645,17 +3631,16 @@ mod risk_proof_tests {
             "running_hub_without_public_origin_preserves_transport_failure_cause",
             "running_hub_fail_branch",
         ] {
-            task.notes = format!(
-                "[2026-09-23] 🧪 PLATFORM_PROOF macOS command: cargo test {test}; result: PASS; exit 0"
-            );
+            task.deliverables.platform_proofs =
+                vec![format!("macOS command: cargo test {test}; result: PASS; exit 0")];
             validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
                 .expect("failure words in test names must not veto a passing result");
         }
 
         for result in ["result: FAIL; exit 0", "result: PASS; exit 1"] {
-            task.notes = format!(
-                "[2026-09-23] 🧪 PLATFORM_PROOF macOS command: cargo test running_hub_without_public_origin_preserves_transport_failure_cause; {result}"
-            );
+            task.deliverables.platform_proofs = vec![format!(
+                "macOS command: cargo test running_hub_without_public_origin_preserves_transport_failure_cause; {result}"
+            )];
             assert!(
                 validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).is_err(),
                 "a failed result must still be rejected: {result}"
@@ -3678,7 +3663,7 @@ mod risk_proof_tests {
     fn incomplete_typed_receipts_name_the_missing_evidence() {
         let mut task = Task::new("cas-incomplete-platform-proof".into(), "proof diagnostics".into());
         task.risk = vec![TaskRisk::Platform];
-        task.notes = "[2026-09-14] 🧪 PLATFORM_PROOF macOS result: PASS".into();
+        task.deliverables.platform_proofs = vec!["macOS result: PASS".into()];
         let error = validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
             .expect_err("a platform receipt without a command must remain rejected");
 
@@ -3721,7 +3706,7 @@ mod risk_proof_tests {
         for receipt in platform_negatives {
             let mut task = Task::new("cas-platform-negative".into(), "platform proof".into());
             task.risk = vec![TaskRisk::Platform];
-            task.notes = format!("[2026-09-14] 🧪 PLATFORM_PROOF {receipt}");
+            task.deliverables.platform_proofs = vec![receipt.to_string()];
             assert!(
                 validate_risk_close_proofs(&task, &[], std::path::Path::new(".")).is_err(),
                 "contradictory platform receipt must be rejected: {receipt}"
@@ -3747,7 +3732,7 @@ mod risk_proof_tests {
         for receipt in platform_positives {
             let mut task = Task::new("cas-platform-positive".into(), "platform proof".into());
             task.risk = vec![TaskRisk::Platform];
-            task.notes = format!("[2026-09-14] 🧪 PLATFORM_PROOF {receipt}");
+            task.deliverables.platform_proofs = vec![receipt.to_string()];
             validate_risk_close_proofs(&task, &[], std::path::Path::new("."))
                 .expect("valid coded-zero platform receipt should pass");
         }
@@ -7219,13 +7204,14 @@ impl CasCore {
                         return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, crate::gates::tag("G-34", gate_text::verification_timeout_message(
                             &req.id,
                             required_verification_type(task.task_type),
-                            gate_text::VerificationTimeout::Dispatch {
+                            gate_text::VerificationTimeout {
                                 dispatch_id: &timed_out.id,
                                 waited_mins: None,
                                 recovery_action: None,
                             },
                             crate::mcp::tools::core::guidance::supervisor_prefix(),
                             crate::mcp::tools::core::guidance::caller_prefix(),
+                            crate::harness_policy::is_worker_from_env(),
                         )))));
                     }
                     // cas-5c33: a dispatch whose bound proof no longer holds
@@ -7291,13 +7277,14 @@ impl CasCore {
                     return Ok(Self::tool_error(gate_preflight::refusal_reply(gate_refusals, crate::gates::tag("G-34", gate_text::verification_timeout_message(
                         &req.id,
                         required_verification_type(task.task_type),
-                        gate_text::VerificationTimeout::Dispatch {
+                        gate_text::VerificationTimeout {
                             dispatch_id: &dispatch.id,
                             waited_mins: None,
                             recovery_action: None,
                         },
                         crate::mcp::tools::core::guidance::supervisor_prefix(),
                         crate::mcp::tools::core::guidance::caller_prefix(),
+                        crate::harness_policy::is_worker_from_env(),
                     )))));
                 }
                 Ok(_) => {}
@@ -8448,9 +8435,10 @@ impl CasCore {
             // GH #2401: judged at every park; a parked or merged delivery keeps its checklist.
             if task.status != TaskStatus::AwaitingMerge
                 && task.deliverables.green_merge_commit.is_none()
-                && let Err(message) = ac_checklist::at_park(&self.cas_root, &task)
+                && let Err(message) = ac_checklist::coverage(&self.cas_root, &task)
             {
-                close_notes.record(&mut task, &message);
+                use cas_store::task_note_markers::{GateKind, gate_snapshot_body};
+                close_notes.record(&mut task, &gate_snapshot_body(GateKind::AcChecklist, &message));
                 registry_upkeep_notices.push(message);
             }
             let fast_lane_qa = match &fast_lane_stage {
@@ -9357,13 +9345,14 @@ impl CasCore {
                     return Ok(Self::tool_error(crate::gates::tag("G-68", gate_text::verification_timeout_message(
                         &req.id,
                         required_verification_type(task.task_type),
-                        gate_text::VerificationTimeout::Dispatch {
+                        gate_text::VerificationTimeout {
                             dispatch_id: &timed_out.id,
                             waited_mins: Some(elapsed_mins),
                             recovery_action: Some(&recovery_action),
                         },
                         crate::mcp::tools::core::guidance::supervisor_prefix(),
                         crate::mcp::tools::core::guidance::caller_prefix(),
+                        crate::harness_policy::is_worker_from_env(),
                     ))));
                 }
 
@@ -9480,89 +9469,14 @@ impl CasCore {
                             }
                         ))));
                     }
-                    Ok(Some(ref v))
-                        if matches!(
-                            v.status,
-                            VerificationStatus::Error | VerificationStatus::Pending
-                        )
-                            && v.summary.starts_with(DISPATCH_SUMMARY_PREFIX)
-                            && typed_dispatch.is_none()
-                            && (chrono::Utc::now() - v.created_at).num_seconds()
-                                > VERIFICATION_DISPATCH_TIMEOUT_SECS =>
-                    {
-                        // Stale dispatch-request row: the task-verifier subagent was
-                        // supposed to write a verdict but never did. This is the
-                        // within-task verification deadlock from cas-c29a. Auto-escalate
-                        // so the supervisor sees a clean failure instead of an infinite
-                        // VERIFICATION REQUIRED loop.
-                        let elapsed_mins = (chrono::Utc::now() - v.created_at).num_seconds() / 60;
-
-                        // Clear pending_verification so the jail releases.
-                        if let Err(e) = persist_close_flags(task_store.as_ref(), &task, |task| {
-                            task.pending_verification = false;
-                        }) {
-                            tracing::warn!(task_id = %req.id, error = %e, "failed to clear pending_verification on task");
-                        }
-
-                        // Release any lease so the supervisor can reclaim the task.
-                        if let Ok(agent_store) = self.open_agent_store() {
-                            let _ = agent_store.release_lease_for_task(
-                                &req.id,
-                                "Verification timed out: supervisor escalation",
-                            );
-                        }
-
-                        // Replace the stale dispatch row with a timeout diagnostic so
-                        // the audit trail shows escalation instead of a dangling
-                        // "Dispatch requested" row.
-                        let mut timeout_row = v.clone();
-                        timeout_row.status = VerificationStatus::Error;
-                        timeout_row.summary = format!(
-                            "Verification timed out after {elapsed_mins} minutes — \
-                             task-verifier subagent never recorded a verdict. \
-                             Auto-escalated by cas_task_close: pending_verification cleared, \
-                             lease released. A registered supervisor retries the close to start \
-                             Cassy's daemon-owned verifier, or records the verdict directly."
-                        );
-                        timeout_row.created_at = chrono::Utc::now();
-                        if let Err(e) =
-                            cas_store::update_system_verification(&self.cas_root, &timeout_row)
-                        {
-                            tracing::warn!(task_id = %req.id, error = %e, "failed to update verification timeout row");
-                        }
-
-                        // Surface an activity event so the TUI shows the escalation.
-                        if let Ok(agent_id) = self.get_agent_id() {
-                            let event = crate::mcp::socket::DaemonEvent::WorkerActivity {
-                                session_id: agent_id,
-                                event_type: "verification_timeout_escalated".to_string(),
-                                description: format!(
-                                    "Verification timed out ({elapsed_mins}m): {}",
-                                    req.id
-                                ),
-                                entity_id: Some(req.id.clone()),
-                            };
-                            let _ = crate::mcp::socket::send_event(&self.cas_root, &event);
-                        }
-
-                        // cas-7998: the manual-verdict fallback runs in the
-                        // supervisor's harness (the supervisor is the one who
-                        // re-dispatches or records the verdict), so the direct
-                        // verification alias must track the supervisor CLI —
-                        // hardcoding mcp__cas__verification hands a Codex
-                        // supervisor an alias they cannot call.
-                        return Ok(Self::tool_error(crate::gates::tag("G-68", gate_text::verification_timeout_message(
-                            &req.id,
-                            required_verification_type(task.task_type),
-                            gate_text::VerificationTimeout::Legacy {
-                                waited_mins: elapsed_mins,
-                            },
-                            crate::mcp::tools::core::guidance::supervisor_prefix(),
-                            crate::mcp::tools::core::guidance::caller_prefix(),
-                        ))));
-                    }
                     Ok(None) | Ok(Some(_)) => {
                         // No verification or pending/error status.
+                        //
+                        // GH #1712: an untyped "Dispatch requested" marker is audit
+                        // only. The typed dispatch is the one wait this attempt can
+                        // hold, so a marker left by an earlier attempt neither
+                        // blocks nor times out here; this close mints its own
+                        // dispatch below and names it to the caller.
                         //
                         // No worker-supplied review envelope is accepted; use the standard verification jail.
                         // Capture the repository boundary before mutating the task
@@ -11603,6 +11517,7 @@ impl CasCore {
         crate::mcp::tools::service::mutation_receipt::task_disposition_committed(
             &req.id, &format!("task `{}` closed", req.id),
         );
+        crate::fixy::after_task_change(&self.cas_root, &req.id);
 
         let epic_override_note_pending = deferred_epic_override_note.is_some();
         if let Some(note) = deferred_epic_override_note {
@@ -20574,10 +20489,12 @@ impl<'a> CloseNoteTracker<'a> {
 /// cas-7c35 (GH #2322): a park replaces its earlier evidence-sync summary, so
 /// a superseded summary counts as retained once a newer one is present.
 fn preserves_close_note_history(before: &str, after: &str) -> bool {
-    use cas_store::task_note_markers::{is_evidence_sync_block, note_blocks};
-    let resynced = note_blocks(after).into_iter().any(is_evidence_sync_block);
-    note_blocks(before).iter().all(|block| {
-        (resynced && is_evidence_sync_block(block)) || std::iter::once(0)
+    use cas_store::task_note_markers::{compact_gate_notes, is_evidence_sync_block, is_gate_snapshot, note_blocks};
+    let before = compact_gate_notes(before);
+    let after = compact_gate_notes(after);
+    let resynced = note_blocks(&after).into_iter().any(is_evidence_sync_block);
+    note_blocks(&before).iter().all(|block| {
+        is_gate_snapshot(block) || (resynced && is_evidence_sync_block(block)) || std::iter::once(0)
             .chain(after.match_indices('\n').map(|(offset, _)| offset + 1))
             .any(|start| after[start..].strip_prefix(*block)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n')))
@@ -20641,6 +20558,9 @@ fn update_close_snapshot_preserving_notes(
         match task_store.update_if_current(task, &baseline) {
             Ok(stamp) => {
                 task.updated_at = stamp;
+                if let std::borrow::Cow::Owned(notes) = cas_store::task_note_markers::compact_gate_notes(&task.notes) {
+                    task.notes = notes;
+                }
                 return Ok(stamp);
             }
             Err(error @ cas_store::StoreError::Other(_)) if attempt < 2 => {
@@ -28738,6 +28658,7 @@ mod merge_state_gate_tests {
         let scope = "Do not add comments in source or tests";
         let mut rule = Rule::new("rule-198".into(), scope.into());
         rule.stakeholder = Some(cas_types::StakeholderAttribution {
+            approval: None,
             name: "Operator".into(),
             quote: scope.into(),
             scope: scope.into(),
@@ -28791,28 +28712,40 @@ mod merge_state_gate_tests {
         let rules = crate::store::open_rule_store(&root.join(".cas")).unwrap();
         rules.init().unwrap();
         rules.add(&Rule::new("rule-176".into(), "Release flow: one cycle".into())).unwrap();
-        let mut rule = Rule::new("rule-177".into(), "Only the SMS send path".into());
-        rule.stakeholder = Some(cas_types::StakeholderAttribution {
-            name: "Ben".into(), quote: "Only the SMS send path".into(), scope: "Only the SMS send path".into(),
-        });
-        rules.add(&rule).unwrap();
+        for (id, scope, paths) in [
+            ("rule-177", "Only the SMS send path", ""),
+            ("rule-178", "Open the PR to develop", ""),
+            ("rule-179", "Only the SMS send path", "**/*.rs"),
+        ] {
+            let mut rule = Rule::new(id.into(), scope.into());
+            rule.paths = paths.into();
+            rule.stakeholder = Some(cas_types::StakeholderAttribution {
+                approval: None,
+                name: "Ben".into(), quote: scope.into(), scope: scope.into(),
+            });
+            rules.add(&rule).unwrap();
+        }
         std::fs::write(root.join("delivery_test.rs"), "fn test_send() {}\n").unwrap();
         git(root, &["add", "delivery_test.rs"]);
         git(root, &["commit", "-q", "-m", "fix(cas-anchor): rule-driven sites"]);
         git(root, &["push", "-q", "origin", &fixture.branch]);
         let bulleted = concat!(
-            "- Rule-driven sites: [",
+            "Apply rule-177.\n- Rule-driven sites: [",
             "{\"rule_id\":\"rule-177\",\"path\":\"delivery_test.rs\",\"anchor\":\"fn stale_test() {}\",\"scope\":\"Only the SMS send path\"}]"
         );
         // A refused close stays open, so the parking process-rule case runs last.
-        for (description, brief) in [("Apply rule-177.", bulleted), ("Repair the queue (one cycle, rule-176).", "")] {
+        for (description, brief, refused) in [
+            ("Apply rule-177.", bulleted, true),
+            ("Repair the queue.", "Apply rule-179 to the SMS send path.", true),
+            ("Repair the queue (one cycle, rule-176).", "Open the PR to develop (rule-178).", false),
+        ] {
             let mut task = fixture.store.get(&fixture.task_id).unwrap();
             task.description = description.into();
-            task.notes = format!("[2026-11-03 12:00] 📌 SPAWN BRIEF {description}\n{brief}");
+            task.notes = format!("[2026-11-03 12:00] 📌 SPAWN BRIEF {brief}");
             fixture.store.update(&task).unwrap();
             let (_, text) = close_text(&fixture).await;
-            assert_eq!(crate::gates::codes_in(&text).contains(&"G-48"), !brief.is_empty(), "{text}");
-            let expected = if brief.is_empty() { TaskStatus::AwaitingMerge } else { TaskStatus::InProgress };
+            assert_eq!(crate::gates::codes_in(&text).contains(&"G-48"), refused, "{text}");
+            let expected = if refused { TaskStatus::InProgress } else { TaskStatus::AwaitingMerge };
             assert_eq!(fixture.store.get(&fixture.task_id).unwrap().status, expected, "{text}");
         }
     }
@@ -30281,7 +30214,7 @@ mod merge_state_gate_tests {
     async fn queue_landed_premerge_candidate_closes_cas_192b0() {
         use crate::store::{open_agent_store, open_rule_store, open_skill_store, open_store, open_task_store, open_worktree_store};
         use cas_types::{Agent, AgentRole, VerificationProofBoundary, WorkTarget, Worktree};
-        for row in ["queue-landed", "methodology-cleared", "released-train", "queue-target-progress", "same-line-evolved", "batch-target-proof", "release-inventory-target", "source-absent", "partial-patch", "foreign-candidate", "corrected-after-park"] {
+        for row in ["queue-landed", "methodology-cleared", "released-train", "queue-target-progress", "same-line-evolved", "batch-target-proof", "release-inventory-target", "source-absent", "partial-patch", "foreign-candidate", "corrected-after-park", "moved-base", "moved-base-partial"] {
             let mut env = TestEnvGuard::temp_home();
             let (dir, _bare) = handoff_repo();
             let p = dir.path();
@@ -30293,6 +30226,14 @@ mod merge_state_gate_tests {
             git(p, &["checkout", "-q", "main"]);
             std::fs::write(p.join("seed.txt"), "old\nmiddle\nbase\n").unwrap();
             git(p, &["commit", "-qam", "shared context before delivery"]);
+            // cas-f822: generated output the delivery and the moved target both rewrite.
+            let bundle = p.join("hub-web/dist/app.js");
+            if row.starts_with("moved-base") {
+                std::fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+                std::fs::write(&bundle, "a\nb\nc\nd\ne\nf\n").unwrap();
+                git(p, &["add", "hub-web/dist/app.js"]);
+                git(p, &["commit", "-qm", "build bundle"]);
+            }
             if row == "release-inventory-target" {
                 let skill = p.join("cas-cli/src/builtins/skills/codemap/SKILL.md");
                 std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
@@ -30326,6 +30267,10 @@ mod merge_state_gate_tests {
             git(p, &["add", "seed.txt"]);
             std::fs::write(p.join(".gitignore"), ".cas/\n").unwrap();
             std::fs::write(p.join("second.rs"), "// second half of reviewed patch\n").unwrap();
+            if row.starts_with("moved-base") {
+                std::fs::write(&bundle, "A\nb\nc\nd\ne\nf\n").unwrap();
+                git(p, &["add", "hub-web/dist/app.js"]);
+            }
             if matches!(row, "same-line-evolved" | "batch-target-proof" | "release-inventory-target") {
                 let hook = p.join("cas-cli/src/hooks/probe.rs");
                 std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
@@ -30412,6 +30357,12 @@ mod merge_state_gate_tests {
                 git(p, &["add", "target-progress.txt"]);
                 git(p, &["commit", "-qm", "advance target after candidate review"]);
             }
+            if row.starts_with("moved-base") {
+                // The target rebuilds the bundle near the delivered line after review: the
+                // landing is merge(B2, S) and the generated patch no longer matches.
+                std::fs::write(&bundle, "a\nb\nc\nD\ne\nf\n").unwrap();
+                git(p, &["commit", "-qam", "rebuild bundle after candidate review"]);
+            }
             if row == "source-absent" {
                 // Identical patch content without the bound source identity is insufficient.
                 std::fs::write(p.join("delivery.rs"), "// task delivery\n").unwrap();
@@ -30421,7 +30372,7 @@ mod merge_state_gate_tests {
                 git(p, &["add", ".gitignore", "delivery.rs", "second.rs", "seed.txt"]);
             } else {
                 git(p, &["merge", "-q", "--no-ff", "--no-commit", "factory/worker"]);
-                if row == "partial-patch" { git(p, &["rm", "-q", "-f", "second.rs"]); }
+                if matches!(row, "partial-patch" | "moved-base-partial") { git(p, &["rm", "-q", "-f", "second.rs"]); }
             }
             git(p, &["commit", "-q", "-m", "Merge pull request #1527: queue owns this commit"]);
             let landed = head_sha(p);
@@ -30513,7 +30464,7 @@ mod merge_state_gate_tests {
                     }
                     assert_eq!(
                         reviewed.merge_refusal(p, &task, "main", Some(&landed)).is_none(),
-                        matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park"), "containment guard: {row}",
+                        matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park" | "moved-base"), "containment guard: {row}",
                     );
                 },
                 _ => panic!("missing task-bound review: {row}"),
@@ -30590,7 +30541,7 @@ mod merge_state_gate_tests {
             req.supervisor_override = Some(true); req.reason = Some("Reviewed queue delivery; scoped proof deferred to fixture assembly".into());
             let result = core.cas_task_close(Parameters(req)).await;
             let closed = tasks.get(&task.id).unwrap();
-            assert_eq!(closed.status == TaskStatus::Closed, matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park"), "{row}: {result:?}");
+            assert_eq!(closed.status == TaskStatus::Closed, matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park" | "moved-base"), "{row}: {result:?}");
             assert_eq!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap().id, dispatch.id,
                 "close cannot silently replace the reviewed dispatch: {row}");
         }

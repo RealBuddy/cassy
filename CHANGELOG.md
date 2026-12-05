@@ -7,6 +7,216 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.76.0] - 2026-12-05
+
+### Fixed — Factory
+
+- **Reload running factories sooner after a macOS update** — `cas update` reloads sessions with current stores before refreshing projects. Re-exec from a pinned provisioner selects the installed Cassy executable, and queued verifier starts can finish while delivery reads run.
+- **A context respawn no longer floods the supervisor while a detached run owns the build** — the checkpoint recycle waits until the worker's detached run exits, then queues once, instead of re-queuing and being refused about every 10s.
+- **A refused merge after an approved review now wakes the supervisor** — When a pre-merge verifier approves and the automatic merge is then refused (production batch QA, a project hold or any other refusal), the supervisor gets the same "Merge refused" notice a manual merge sends, with the refusal first. The original verification hold also says up front when the merge will need production batch QA, so the browser walk can run during the review.
+- **Branch adoption accepts a worker already at the delivery** — Was: `task transfer adopt_branch` refused "receiver HEAD diverges" when the receiver sat at the delivery tip of a retargeted task, and the refusal named neither commit. Now: that receiver is adopted, and a real divergence names the receiver HEAD and the delivery tip.
+- **Identify the holder of a busy receipt lane** — Retrying a supervisor test receipt now identifies an in-progress receipt write or capped worker run when holder details are available. Concurrent writes still share the worktree's exclusive lane lock.
+
+### Fixed — Commander
+
+- **Appearance on first paint** — Commander follows your saved Appearance before the main app loads, or uses your device’s scheme when Appearance is set to System.
+- **Hub text stays text in Accounts and Quality** — Was: a hub that sent markup where a number belongs (Accounts' Home gateway counts, Quality's delivery counts) had it drawn as an image or bold text. Now: it shows as plain characters.
+- **Forms tell you what to fix** — On phone or desktop, a confirmation that differs in capitalization, an out-of-range worker count, or a missing required value gets an error beside the field. Focus goes to the field, assistive technology can read the error, and editing clears it. Pressing Enter to finish composing a character no longer runs a palette command.
+- **Supervisors settle faster after an install** — Was: each running supervisor waited for the host-wide project discovery and every earlier project's refresh before its factory daemon reloaded, so cards sat at "Build unverified" for minutes. Now: the update migrates each running session's own store and reloads it first, and the project sweep reuses that work.
+- **Cards say "Updating to <version>" during an install** — Was: supervisors still on the old build read "Build unverified" and the project's blocked count turned red while an install ran. Now: the card reads "Updating to <version>", the blocked count stays neutral, and both clear on their own when the new MCP registers. "Build unverified" appears only when no update is running.
+- **Resizing keeps your place** — Was: crossing between phone and desktop widths rebuilt the page, closing the emoji picker and dropping keyboard focus from an open Bestow confirmation. Now: the header's More actions switch between menu and buttons in place, and open popups keep focus.
+
+### Fixed — Task close
+
+- **Reassigned tasks no longer inherit an old verification wait** — Was: a worker closing a reassigned task found an earlier attempt's untyped verification marker, got a "timed out" refusal that released its lease, and was told to retry close or record its own verdict. Now: the stale marker is ignored, the close opens a fresh verification dispatch for the new attempt and names it, and a timed-out dispatch tells a worker only that the supervisor recovers it.
+
+### Added — Fixy
+
+- **Work with any Fixy ticket from Cassy** — Was: `cas fixy` could only pull assigned tickets, write back status and a close note, and attach a SOW PDF. Now: `cas fixy item` lists, shows, creates, edits, moves and deletes tickets; `cas fixy note`, `attachment`, `asset` and `chat` list, show, create, edit and delete a ticket's records; attachments also upload any file, download, replace and rename. A ticket created for a task is linked to it, so sync updates that task; edits carry the version last read and a 409 says the ticket changed since you read it; deletes ask unless `--yes`. Every command takes `--json`.
+
+### Fixed — Commander menus
+
+- **Navigate menus without a pointer** — Commander’s command palette, header actions, fleet and account menus support arrow keys, Home and End. Escape closes the active surface and returns focus to the opener. Moving focus outside a popup dismisses it without interrupting the next control.
+
+### Fixed — Accounts
+
+- **One usage source when the home gateway is on** — With the user-level `factory.gateway.dashboard` configured, every account usage reading comes from the gateway: worker spawn account selection and its evidence line (`usage source=gateway observed_at=…`), Commander's Accounts panel and ↻ check, New session meters, `cas accounts list`, `cas limits`, worker usage-limit and reset lines. A login the gateway doesn't hold reads "not on the gateway" with no number. An unreachable gateway reads as unreachable with when it last answered. Local statusline and session readings are used only when the gateway is off.
+
+### Fixed — Fixy
+
+- **Attachment downloads preserve local files** — Was: downloads silently overwrote an existing destination. Now: they refuse unless you pass `--force`.
+- **Retry an unreadable create response without a duplicate ticket** — Was: an unreadable create response discarded recovery information. Now: repeating the create first looks for and links the ticket Fixy already made.
+
+### Fixed — Factory merge
+
+- **Reuse the receipt for a slow merge** — Identical in-flight tracked merge requests share a receipt. Confirmed publication appears in the receipt before close follow-up, so supervisors can check the landed commit without resubmitting the merge.
+
+### Changed — Commander
+
+- **Commander requires newer browsers** — Use Chrome or Edge 122+, Firefox 125+, Safari 17.4+ on macOS, or Safari 18.3+ on iOS and iPadOS. Commander relies on native menus, focus indicators, and dialog scrims.
+
+### Fixed — Search
+
+- **Atomic BM25 reindex** — Rebuilding the search index batches entries, tasks, rules, skills, and artifacts into one commit. The previous commit stays searchable during the rebuild. The MCP tool returns a confirmed document count or a deadline error with publication status.
+
+### Changed — CI
+
+- **Reuse proven PR checks after a fix push** — On scoped pull requests, Commander web and Slack bridge can reuse a trusted pass when their declared inputs match. Merge admission still requires the selected checks on the current run.
+
+### Fixed — Production batch QA
+
+- **A walked UI delivery survives main moving underneath it** — Was: a browser walk was valid only for the exact production base it ran against, so any other merge to the production branch made the receipt stale and the walk had to be redone before the delivery could merge. Now: a receipt for the same source stays valid when no rendered path differs between the walked base and the current one, and the landed merge still counts as that walk at close; when a rendered path did change, the refusal lists it as `drifted_paths`.
+
+## [4.75.0] - 2026-12-05
+
+### Fixed — Factory delivery
+
+- **A supervisor reply clears only the request it answers** — Was: when a worker had two requests waiting, any untyped supervisor message to that worker, even an unrelated status or a reply linked to the other request, cleared the delivery alarm on both, so an unanswered request lost its escalation. Now: a reply clears the request it links with `in_reply_to`; an unlinked reply clears only the worker's newest open request, and the others keep their alarms.
+- **Messages sent to the supervisor by name are watched** — Was: a message addressed to the supervisor by name, rather than as `supervisor`, got no delivery watchdog, and a supervisor that never took a delivered turn was dropped from the watchdog after its nudges ran out. Now: both get the same bounded nudges, read the supervisor's own transcript for turn evidence, and end in one restart request that the daemon carries out only if the supervisor is still idle with an empty composer; a busy supervisor or an unsent draft drops it.
+- **An approved delivery parked on another machine goes to the crown holder** — Was: when pre-merge verification approved a delivery on a machine that does not hold the project crown, the merge continuation tried to merge to the default branch there, stopped on the lead-only crown gate, and the crown holder was never told, so the approved delivery sat unmerged until someone noticed. Now: that supervisor sends the crown holder one ready message naming the task, branch and tip, and does not attempt the merge; the holder's own approvals merge as before.
+
+### Fixed — Factory
+
+- **Delivery wakes reach the crown holder on another machine** — Cassy relays green merge readiness to the crown holder and arms CI and landing watches on its host when the parked delivery syncs.
+- **Supervisors stop getting wakes for work they cannot act on** — A delivery to the default branch now wakes only the crown holder that merges it (READY TO MERGE, CI completion and landed-on-target), instead of every supervisor. A refused close that finishes in the background wakes the supervisor once, not twice. Supervisor-stall alerts drop out of the per-turn state line once the next re-fire window passes, so hours-old alerts no longer repeat every turn.
+- **Short Linux memory pressure bursts stop holding up healthy workers** — Build admission uses the one-minute PSI average when available. It still refuses sustained pressure or low available memory and reports both PSI averages and available memory on a PSI refusal. (GH #2194)
+- **Claude connector manifest warnings** — `spawn_workers` reports the missing or invalid manifest path and the CAS-only fallback when queuing Claude workers for a selected account.
+- **Workers can print or search text that names a production Neon host** — Was: the worker production-database guard treated every `NAME=value` word in a command as a variable assignment. `echo DATABASE_URL=postgresql://…@ep-…/db`, `printf '…DATABASE_URL=…' >> fixtures/neon.txt` and `grep -r 'PGHOST=ep-…' docs/` were refused as reaching production [H-17], although none of them connects to anything. Now: a `NAME=value` word counts only where the shell assigns it. That is before the command (leading assignments, `env` and `sudo` operands) or as an operand of `export`, `declare`, `typeset`, `local` or `readonly`. `env PGHOST=…`, `(export PGHOST=…; psql)` and `sh -c 'DATABASE_URL=… psql'` stay refused. Each command is also scanned once rather than twice.
+- **Temporary files in macOS worker scripts** — Release and CI scripts use the configured temporary directory so pre-push checks can create their fixtures inside the worker sandbox.
+- **Parked-delivery CI notices follow the live delivery** — A CI watch armed for a delivery tip that a re-park or reopen has replaced now ends instead of firing a stale notice, and manual reminders for that commit keep working. A CI lookup refused by GitHub's rate limit or Cassy's backoff is reported as throttled rather than as missing CI, and a park notice that waited in the outbox carries the waiting stage and its cause.
+- **Ready work skips epic targets that need a manual move** — When staffing cannot move an epic or a task with a recorded delivery to trunk automatically, the task appears under “Needs a target” and stays out of ready counts.
+- **Tasks pinned to a dead epic lane no longer clog the ready list** — A spawn moves a task to trunk, with one decision note, when its epic lane is deleted or when trunk already holds all of the lane's work and the lane is retired or stale. A lane that still holds work trunk lacks refuses the spawn as before. Those tasks now appear under "Needs a target" in `task action=ready`, and the idle-worker and idle-factory prompts no longer count them.
+- **Armed CI merge retries survive factory restarts** — A successor supervisor resumes authorized retries for the same project, preserving the original commit and merge checks. Other factories cannot take over the retry.
+- **Merge candidates can commit regenerated assets** — The detached regeneration checkout uses a candidate identity, so worker identity no longer blocks preparation of the reviewed tree.
+- **A Codex worker whose client never lists its tools resumes instead of staying held** — Was: a worker whose Cassy MCP client never answered `tools/list` kept every wake, resume and spawn handoff gated as "tools not listed" with no further attempts. Now: the hold ends five minutes after the worker launched, and the held row says so. A worker that listed and then lost every MCP front is still held. (GH #2564)
+- **Landed deliveries resume close after a worker reset** — When an Open task has a recorded start and its delivery has already landed on the target branch, Cassy records the delivery and resumes the normal verification and close flow.
+- **The deterministic-red hold can no longer be slipped** — Was: any note line `CI HOLD OVERRIDE: <reason>` on the diagnose task lifted the hold [G-179], whoever wrote it; a delivery touching a failing file lifted the hold as soon as it was admitted, before CI or a later merge gate could still refuse it; detection read only `ci_completed` wakes, so two identical red runs on `main` never held it; and the push guard matched only a branch name typed in the command, so `git push origin` from a `main` checkout went through. Now: only a decision note a live registered supervisor recorded overrides the hold; a touching delivery releases it only once its merge lands, whether published directly, seen merged through its PR, or found on the target; detection reads the completed runs the CI watcher already lists each poll, so identical consecutive reds on the default branch, the configured integration branch or an `epic/` branch hold it, with no added GitHub read and each red's failed log read once; and while a hold is active the push guard asks Git where each shell `git push` lands: the same command, with its `-C`/`-c` options, `NAME=value` prefixes and directory (after `cd`, `pushd` or a subshell), runs as a dry run that skips hooks, and a write to a held branch of the CI-watched repository is refused; a push it cannot judge (a shell expansion, an unknown directory, a dry run that fails or takes over 10 seconds) is refused too, while `--tags` alone, an up-to-date ref or another remote goes through, and a redirection such as `2>&1` is never read as a ref.
+- **JavaScript worker-check lane labels** — A busy lane shows the holder’s Vitest, Jest, Playwright, or Node test command.
+- **Displaced heavy-slot CI job no longer cancels a green lane** — When GitHub cancels only a lane run's pending heavy-slot archive job and every other check passes, the delivery wake reports success and the armed merge lands without a rerun. A cancelled required check still waits for a rerun.
+- **Parked deliveries remain mergeable after a peer worker shuts down** — The project lead can merge the recorded branch from origin without the peer worker's checkout, assignment or lease. The origin tip must match the parked commit.
+- **GitHub merge command detection** — The QA guard recognizes GraphQL merge requests with API options before the endpoint and no longer mistakes heredoc examples inside multiline quoted text for commands.
+- **A running review's verdict now records after a supervisor restart** — Was: after a supervisor restart, an automatic pre-merge verifier still reviewing in the factory daemon kept its claim, but its verdict, including a rejection, was still refused: the check required the supervisor that issued the claim to be live, and that supervisor had shut down. A second restart also revoked the still-running review, because the new supervisor looked for the verifier under the previous successor rather than the supervisor that launched it. Now: the live supervisor that took over the review vouches for the claim, so the verdict records and still names the original issuer, and the claim survives repeated restarts. A claim whose issuer shut down with no supervisor taking it over is still refused.
+- **The same CI failure twice stops the push-and-rerun loop** — Was: when a gate run on a shared branch (an epic, main) failed, then failed again identically on the next head, the factory treated each red as a possible flake, kept merging more work into the branch and rerunning, and nobody was told the failure was deterministic (GH #2834: about 70 minutes and seven runs before the cause was found). Now: each failed run surfaced by a `ci_completed` wake gets a signature, the failing test files plus the first error line from its failed log. When it matches the previous failed run on the same branch and workflow, Cassy wakes the supervisor once with the signature, opens one high-priority diagnose task, and holds the branch [G-179]: factory merges (including verification auto-merges), shell `git push` into it and `gh run rerun` of its identical runs are refused. The hold lifts when a delivery that touches a failing test file, or the diagnose task's own delivery, merges; when the branch goes green; when the diagnose task closes or is cancelled; or when the supervisor adds a decision note `CI HOLD OVERRIDE: <reason>` to the diagnose task. No rerun, poll or GitHub read is added beyond one failed-log read per new red run. Workers' own `factory/` lanes are not held.
+- **Merges no longer cancel a branch's in-flight PR gate run** — Was: with GitHub's `cancel-in-progress` concurrency, a `worktree_merge`, an approval auto-merge or a main sync into a branch with an open main-bound PR pushed at once and cancelled that PR's gate run, even 15 minutes in, staling any QA walk bound to its head. Nothing warned. Now: while the PR's head has a gate run pending or a QA walk open, the merge is refused with G-178 (`gate_hold_queued`) and queued. When the run finishes, the daemon lands every queued merge for that branch back-to-back, each through its own gates. A supervisor passes `supervisor_override=true` with a `reason` to merge at once. An unreadable forge never holds. Raw shell `git push` syncs are not queued.
+- **Close a blocked no-code task with its existing approval** — If an attempt to resume a blocked no-code task hits the proof scope lock, Cassy shows the supervisor close command when the proof is current. Changes to the reviewed scope still require a fresh review.
+- **Reserve GitHub capacity for priority calls** — Cassy now throttles background polls across processes on each machine. Merge admission, release and issue filing can use the remaining capacity. When GitHub returns a rate-limit error, Cassy pauses quota-consuming calls across all priorities.
+- **A rate limit the CI watch trips no longer blocks merge admission or bug filing** — Was: one rate-limit response to a background poll (the CI watch, the history sync, a standing check-run read) held every `gh` call on the machine for 120 s, including the merge lookup and `report_cas_bug`. Now: it holds background polls only. Admission, release and bug filing still ask GitHub, and GitHub's own refusal to one of them holds every call as before. (GH #2376)
+- **Stakeholder rule citations on no-code tasks** — Artifact-only tasks with portable proof can close with `Rule-driven sites: []` when the task delivered no file changes.
+- **Worker status filters** — Look up one worker by name or ID. Fleet status hides workers dead for over an hour unless `full=true`.
+- **Acceptance checklist in self-review** — Incomplete acceptance criteria appear as an advisory when a worker requests or reads self-review.
+- **Shell write guard** — The guard recognizes executable variables with known values and allows read-only input process substitution while checking the commands it runs.
+- **Task completion reminders** — `task_closed` registers the same reminder as `task_completed`.
+- **Selected-test logs from a macOS terminal** — Worker checks launched from a macOS terminal now save selected-test logs beside the check receipt so the terminal device directory no longer causes a write failure.
+- **First close no longer times out on journey selection** — A delivery with no hub-web change skips the hub-web import graph, and a hub-web delivery parses each module once, so close finishes inside its budget.
+- **Older supervisor handoff receipts survive a compacted startup** — Was: when SessionStart was over budget, the one-line pointers to earlier unread handoff receipts were dropped with the row bodies, so an older handoff disappeared. Now: those pointers stay in the compact summary.
+- **A new supervisor starts from the latest exit, not an older one** — When several earlier supervisors left handoff receipts, the successor's startup message showed the oldest. It now shows the newest predecessor's exit state in full and lists each earlier unread receipt by path. (GH #2519)
+
+### Added — Tasks
+
+- **Acceptance proof timing warning** — Creating, updating or starting a task warns when acceptance criteria appear to require evidence from after merge or production deployment. The warning asks for the expected outcome and one observable proof available before merge.
+
+### Fixed — Commander
+
+- **Replies to asks approve hard rules** — Was: a rule approval that cited an operator's reply to a Commander ask was refused, because the stored message carried an acknowledgement prefix that never matched the operator's words. Now: the approval compares the operator's own words and still requires the verified device.
+- **Accurate status for suppressed transcript mirrors** — Message status shows `suppressed` in the headline when Cassy retires an expired Commander transcript mirror without a device receipt. The JSON report still carries the legacy queue status for existing clients.
+- **Local image attachments preview in their conversation** — A PNG, JPEG, WebP or GIF published from the project's task artifacts directory can preview on paired devices while the source machine is reachable, even when Cloud has no copy.
+
+### Fixed — Rules
+
+- **Tracked rule deletions require a decision** — Rule drift and sync show when a tracked file was deleted while its store rule remains active. The operator can keep the rule and regenerate its file or retire it with history. A supervisor relaying an attributed hard-rule approval must cite a verified Commander message. (GH #1513)
+
+### Fixed — CI
+
+- **Release merges stop timing out Commander journeys** — Was: a push or merge-queue entry that changed the release version ran the Commander journeys on prowl's Background-priority CI slots while prowl's Interactive-priority release runner compiled the macOS release, so both release merges of 2026-12-04 lost four journeys each to a one-minute stall that began in the compile's last 30 seconds (runs 47433817480 and 47449496124). Now: `scripts/mac-ci-route.sh` routes that run's journeys hosted without probing the Mac; every other run routes as before.
+- **Test-shape flags JavaScript prose assertions that repeat a fixture literal** — An unrelated error assertion could pass when its expected text appeared earlier as a controller input. Tests that check payload preservation can reuse the value they passed in.
+- **Test-shape distinguishes JavaScript machine state from prose** — Assertions on `data-*` state and caller payloads reused by reference can check behavior while generated text remains subject to prose checks. (GH #1679)
+- **Rust validation for embedded documentation** — CI still skips Rust for ordinary documentation edits, but changes to docs consumed by Rust macros or build scripts now trigger a build and tests.
+
+### Fixed — Cassy
+
+- **Reload Cassy detects an older MCP front** — Was: after a backend hot update, Reload Cassy could report “Already current” while the front still ran the previous version. Now: the loaded badge names both versions when they differ, and Reload Cassy no longer skips the reconnect.
+- **Task notes retain the latest gate reports** — Repeated starts and closes replace prior QA-impact and checklist reports instead of growing task history. Older duplicate reports compact on the next write without changing decisions, blockers, or operator notes.
+
+### Fixed — Releases
+
+- **Release draft discovery** — A release branch accepts a newly written draft at the path printed by the release script. When cutting from main, the missing-draft error tells you to pass the draft with `--notes`.
+- **A release cut no longer chases main** — Was: rerunning `scripts/release.sh` on a prepared release branch merged the newest `main` in whenever `main` had moved, so the release PR's base became that newer commit and Fast Validation refused it until that commit's own main CI finished (about 25 minutes); with merges still landing during the cut, every rerun started the wait again (PR #2835). Now: a rerun keeps the release on the `main` commit it was cut from, which is what release PR admission checks, and merges a newer `main` only when the two conflict (for example, another release landed) or when `--merge-main` is passed.
+
+### Added — Factory
+
+- **Final-only epic QA walks** — Set an epic's walk cadence with `cas task qa-walk <epic-id> final_only`. Supervisors and peers inherit the selection from the epic, so interim discretionary walks can be skipped while required validation still runs.
+- **Measured finish times and CI receipts** — Estimates pair active GitHub Actions runs and QA walks with recorded durations. Supervisor replies get an advisory when a clock, ETA or CI-cost claim lacks a current receipt.
+- **Cancelled CI run-minutes** — The merge batching notice shows measured elapsed time for cancelled GitHub Actions runs on the target branch and flags incomplete timing evidence.
+- **Supervisor checks while work is active** — Was: only a 45-minute stall wake chased open work, and a delivery with no completion wake got one notice and nothing after. Now: `factory.active_check_secs` (off by default, minimum 60) has the daemon keep one supervisor check pending while work is open and retire it when the last ends; an unwatched delivery gets a ten-minute fallback check even when the setting is off. (GH #1513, GH #2376)
+
+### Fixed — Verification
+
+- **Keep legacy review findings** — A theoretical blocker without an impact tag
+  stays eligible for follow-up without counting as a merge blocker. Reproduced
+  blockers still reject the verdict, and untagged warnings remain warnings.
+- **Review follow-up tasks stop flooding the backlog** — Was: every theoretical finding and every improvement became its own P4 task, so 288 landed in six days and about one in six described a real defect. Now: Cassy files one follow-up task per delivery, and only for a correctness, missing-edge-case or missing-validation finding in a production source file; comment, test, doc and ledger findings stay in the verdict.
+
+### Fixed — Cloud sync
+
+- **Team pull no longer hides teammates' tasks** — Was: a task id left in the local quarantine list by an old cleanup hid every later task that reused the short id, so a peer's parked delivery never arrived and `cas cloud pull` said "nothing newer". Now: a task this project owns that was created after the quarantine entry is pulled, and a host that skipped rows this way re-pulls once automatically.
+- **Team pull survives a busy database** — Was: one locked write failed the whole team pull with "database is locked". Now: the pull retries after a short wait and only fails if the database stays locked.
+- **`cas cloud pull` exit code** — Was: a pull that printed "Pull incomplete" still exited 0. Now: it exits non-zero.
+
+### Fixed — Fixy
+
+- **Merged tasks mark their Fixy ticket done** — Was: only a task tool call wrote a linked task's status back to Fixy, so a task closed by a factory merge or a merge verdict left its Fixy ticket open until someone ran `cas fixy sync`. Now: every close of a linked task, whichever way it happens, writes the done status and close note to Fixy in the background.
+- **A ticket reopened in Fixy is reported** — Was: `cas fixy sync` skipped closed tasks, so a ticket the client reopened in Fixy after its task closed was counted as unchanged and nobody was told. Now: sync lists those tasks under "Reopened in Fixy after closing" and leaves one note on each task saying so; the task stays closed until someone reopens it, and write-back does not move the ticket back to done.
+
+### Fixed — Factory Verification
+
+- **Approved deliveries stop looping through re-review on a busy target** — Was: any merge to main that touched a file in an approved delivery voided the approval, so a delivery in a hot file could be approved again and again and never merge. Now: the approval carries when the merge is clean and the moved hunks stay outside the delivery's own changed lines and their three lines of context. An overlapping hunk or a conflict still needs a fresh review.
+
+### Fixed — Task notes
+
+- **A proof note is stored once after sync** — Was: when an artifact proof note had a legacy untimestamped paragraph after it on this machine, the next Cloud pull added a second copy of the same proof note. Now: the pull keeps the one note that already holds the receipt.
+
+### Fixed — Release reports
+
+- **Count issues closed with a release version comment** — `cas release report` now includes issues closed shortly after publication when the close comment names the version, even if it has no release link. Each issue counts once.
+
+### Fixed — Close gate
+
+- **Platform proof no longer depends on how a note renders** — Was: the close gate recognised a Linux `platform_proof` by splitting the rendered note line and matching its emoji prefix, so changing how notes render would silently reject valid proof. Now: each `platform_proof` note's receipt is stored on the task when the note is written and the gate reads that record; a progress note that quotes a receipt does not count. Proof notes written before this change must be added again before close.
+
+### Fixed — Factory supervisor
+
+- **An idle supervisor on standby or under its own due reminder is no longer told it stalled every ten minutes** — Was: a supervisor with no workers and a ready backlog got a `supervisor_stalled` wake every ten minutes even on standby, and even with its own reminder due within the stall interval. Now: standby and a due reminder silence the wake, as an open operator question and a project hold already did. With none of these, a silent supervisor alone with startable ready work is still woken.
+
+### Added — Skills
+
+- **Local web platform guides** — Frontend Engineering includes 15 pinned Modern Web Guidance references for native UI, forms, accessibility, dark mode, image priorities, and HTML sanitization.
+
+### Fixed — Epic close
+
+- **Epic close no longer chases main's moving tip for CI** — Was: in a repository without a merge queue, closing a landed epic required finished green CI on the exact newest `main` commit, so while the factory merged every ~10 minutes and `main` CI took ~25 minutes, every retry found a newer tip still running and the epic could never close (three refusals in a row on 2026-12-04). Now: the close accepts green CI, or an `ASSEMBLY_PROOF`, on the `main` commit where every epic delivery (for a retired epic branch, every child's delivery) landed, or on any later `main` commit; a refusal names that landing commit.
+
+### Fixed — Sync
+
+- **A re-park still replaces a close after a refused pull copied its note** — Was: when an earlier pull had refused a re-park but merged its park note into the closed task's notes, every later pull treated that park as already seen and kept refusing it. Now: a park dated after the close replaces the close even when its note is already in the local notes; parks and reopens dated before the close stay ignored.
+- **A re-parked task replaces a close the other machine never applied** — Was: a task closed on one machine stayed Closed there when the other machine started and parked it again, and every later update from that machine was refused as an unproven reopen. Now: the second machine's park after the close replaces it and keeps its own branch anchor, and an older close can no longer end that park.
+
+### Fixed — Factory CI watch
+
+- **A pending-CI merge retry no longer re-reads its commit's checks every 30 seconds** — Was: each armed retry asked GitHub for its commit's check runs on every watch pass, and a commit with unfinished checks was shared for only a minute across the other polls. At the Dec 4 evening peak that was 750 of the 1,560 core calls an hour for retries and another 500 for the shared misses. Now: a retry asks the commit's shared check-runs answer whether CI is still running, so every poll on the machine spends one read per commit, an unfinished answer is shared for three minutes (the CI watch still drops it the moment a commit's runs change), and a retry reads the checks fresh before it merges, stops or reruns.
+
+### Security — Factory
+
+- **Workers no longer inherit the supervisor's database login** — Was: every worker launch (Claude, Codex, Grok, OpenCode; first spawn, respawn and recycle) passed the supervisor's `DATABASE_URL`, `DIRECT_URL` and `PG*` variables straight through, so one exported production URL bypassed the worker database guard and the read-only role. Now: worker launches remove those variables; a worker's database login comes only from the task's `.env.cas-db` or `.env.cas-prod-ro` file.
+
+### Fixed — Deterministic-red push guard
+
+- **The guard's probe push stays a dry run when the user's push ends in an option that takes a value** — Was: the guard appended `--dry-run` after the user's words, so `git push origin HEAD:<held branch> --repo` read it as the option's value and the probe really pushed. Now: the probe flags also come right after `push`, so the probe is always a dry run and the push is judged and refused.
+
+### Fixed — QA
+
+- **Screenshot asks follow the delivery's own rendered files** — The pre-merge verifier and the batch park gate ask for visual evidence only when the delivery diff touches a style or template file or a `qa.user_facing_paths` file outside `qa.api_paths`. Backend code that a journey reaches, and no-code deliveries, no longer get a screenshot or waiver ask. Committed image artifacts that a task note cites beside the exact delivered SHA now count as visual evidence. A per-task delivery that reaches a journey only through backend code owes the evidence ledger instead of the browser bundle.
+- **Reused walk captures are refused** — `cas qa ledger check` now rejects a schema-2 ledger whose graded steps cite the same screenshot bytes, even from different file paths, so one frame can no longer grade two steps.
+
 ## [4.74.1] - 2026-12-04
 
 ### Fixed — Merge guards

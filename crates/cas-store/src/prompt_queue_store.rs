@@ -2893,6 +2893,12 @@ pub trait PromptQueueStore: Send + Sync {
     /// `prompt` is the original button label, not the rendered acknowledgement.
     fn verified_operator_replies_to(&self, ask_id: i64) -> Result<Vec<QueuedPrompt>>;
 
+    /// The operator's own words in one queued row. A row bound to an ask by the
+    /// daemon keeps them in the structured `reply_text`; its `prompt` carries a
+    /// rendered acknowledgement prefix. Any other row's words are its `prompt`.
+    /// The caller still owns operator/device verification.
+    fn operator_message_words(&self, id: i64) -> Result<Option<String>>;
+
     /// Queue one Commander message with its hub-authenticated operator stamp
     /// (cas-e8df). The origin is derived from the stamp — `PairedDevice` when
     /// verified, `Unattributed` otherwise — never from `source` or the
@@ -10155,6 +10161,25 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         )?;
         let rows = stmt.query_map(params![ask_id], Self::prompt_from_row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    fn operator_message_words(&self, id: i64) -> Result<Option<String>> {
+        let conn = crate::shared_db::lock_connection(&self.conn)?;
+        let Some((prompt, attribution)) = conn
+            .query_row(
+                "SELECT prompt, attribution_json FROM prompt_queue WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let bound = attribution
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .filter(|value| value["in_reply_to"].is_i64())
+            .and_then(|value| value["reply_text"].as_str().map(str::to_owned));
+        Ok(Some(bound.unwrap_or(prompt)))
     }
 
     fn latest_verified_operator_message(

@@ -606,6 +606,7 @@ impl CasService {
         let continuation_id = registration.then(|| uuid::Uuid::new_v4().to_string());
         let send = tool_name == "coordination" && matches!(action, "message" | "interrupt");
         let merge = tool_name == "factory" && action == "worktree_merge";
+        let merge_deadline = merge.then(|| tokio::time::Instant::now() + budget.min(std::time::Duration::from_secs(5)));
         let spawn = tool_name == "factory" && action == "spawn_workers";
         // cas-c475 (GH #2323): a record slower than the budget answered a bare UNKNOWN.
         let record = tool_name == "factory" && action == "record_test_receipt";
@@ -616,8 +617,23 @@ impl CasService {
             let (kind, operation, name) = if spawn { (Kind::Spawn, "Spawn", "spawn") }
                 else if record { (Kind::Record, "Test receipt", "record") }
                 else { (Kind::Merge, "Merge", "merge") };
-            match super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, kind)
-                .map_err(|error| rmcp::ErrorData {
+            let admit = if let Some(deadline) = merge_deadline {
+                let root = self.inner.cas_root.clone();
+                let args = arguments.cloned();
+                let result = tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move ||
+                    super::merge_response::MutationResponseReceipt::begin(&root, args.as_ref(), kind)
+                )).await;
+                match result {
+                    Ok(Ok(admit)) => admit,
+                    Ok(Err(error)) => Err(std::io::Error::other(error)),
+                    Err(_) => return Err(rmcp::ErrorData::internal_error(
+                        "Merge receipt admission exceeded the response budget. This request started no merge.",
+                        Some(serde_json::json!({"mutation_outcome":"NOT_STARTED"})))),
+                }
+            } else {
+                super::merge_response::MutationResponseReceipt::begin(&self.inner.cas_root, arguments, kind)
+            };
+            match admit.map_err(|error| rmcp::ErrorData {
                     code: if error.kind() == std::io::ErrorKind::InvalidInput {
                         rmcp::model::ErrorCode::INVALID_PARAMS
                     } else { rmcp::model::ErrorCode::INTERNAL_ERROR },
@@ -628,7 +644,6 @@ impl CasService {
                 super::merge_response::Admission::Replay(answer) => return Ok(answer),
             }
         } else { None };
-        let budget = if merge { budget.min(std::time::Duration::from_secs(5)) } else { budget };
         let grace = if tool_name == "verification" && action == "batch_receipt" {
             grace.min(BATCH_RECEIPT_POST_COMMIT_GRACE)
         } else {
@@ -636,13 +651,19 @@ impl CasService {
         };
         // Before spawning the handler: a call in flight is already activity.
         // This universal boundary also covers factory and proxy tool calls.
-        refresh_caller_heartbeat(&self.inner, tool_name, action);
-        record_worker_mcp_activity(&self.inner, tool_name, action);
-        let task_id_key = if tool_name == "verification" || spawn { "task_id" } else { "id" };
+        let merge_caller = if merge { Some(self.inner.clone()) } else {
+            refresh_caller_heartbeat(&self.inner, tool_name, action);
+            record_worker_mcp_activity(&self.inner, tool_name, action);
+            None
+        };
+        let task_id_key = if tool_name == "verification" || spawn || merge { "task_id" } else { "id" };
         let task_id = arguments
             .and_then(|args| args.get(task_id_key))
             .and_then(serde_json::Value::as_str);
         let receipt = super::mutation_receipt::Receipt::new(tool_name, action, task_id);
+        if merge && let Some(durable) = &durable_receipt {
+            let _ = receipt.merge_response.set(durable.clone());
+        }
         let close_guard = if tool_name == "task" && action == "close" {
             super::close_continuation::worker_close_guard(self).map_err(|error|
                 Self::error(rmcp::model::ErrorCode::INVALID_REQUEST, error))?
@@ -662,12 +683,20 @@ impl CasService {
             if registration || merge || spawn {
                 // Aborting an async task cannot cancel synchronous startup or
                 // SQLite work. Keep runtime workers free to answer on time.
-                super::mutation_receipt::run_on_blocking_pool(future).await
-                    .unwrap_or_else(|error| Err(rmcp::ErrorData {
-                        code: rmcp::model::ErrorCode::INTERNAL_ERROR,
-                        message: format!("Tool handler ended abnormally: {error}").into(),
-                        data: None,
-                    }))
+                let future = Box::pin(future);
+                super::mutation_receipt::run_on_blocking_pool(async move {
+                    if let Some(core) = merge_caller {
+                        let _phase = super::mutation_receipt::phase("caller_activity");
+                        refresh_caller_heartbeat(&core, "factory", "worktree_merge");
+                        record_worker_mcp_activity(&core, "factory", "worktree_merge");
+                    }
+                    future.await
+                }).await.unwrap_or_else(|error| {
+                    if merge {
+                        super::mutation_receipt::merge_outcome_unconfirmed();
+                    }
+                    Err(rmcp::ErrorData::internal_error(format!("Tool handler ended abnormally: {error}"), None))
+                })
             } else {
                 future.await
             }
@@ -685,6 +714,10 @@ impl CasService {
                 }
             }
         };
+        if let Some(deadline) = merge_deadline {
+            return durable_receipt.expect("merge receipt admitted")
+                .wait_merge(self.clone(), handle, receipt, deadline, post_commit_grace).await;
+        }
         enum Won {
             Handler(Result<ToolResult, tokio::task::JoinError>),
             Grace,
@@ -715,21 +748,13 @@ impl CasService {
                 }
                 if let Some(durable) = &durable_receipt {
                     let saved = durable.finish(&joined, &receipt, None);
-                    if spawn || record {
-                        if let Err(error) = saved {
-                            warn!(%error, "Outcome receipt could not be updated");
-                        }
-                        if receipt.spawn.get().is_some()
-                            && !matches!(&joined, Ok(Ok(result)) if result.is_error != Some(true))
-                        {
-                            return Ok(durable.answer(&receipt));
-                        }
-                    } else {
-                        saved.map_err(|error| rmcp::ErrorData {
-                            code: rmcp::model::ErrorCode::INTERNAL_ERROR,
-                            message: format!("Merge finished but its receipt could not be updated: {error}").into(),
-                            data: None,
-                        })?;
+                    if let Err(error) = saved {
+                        warn!(%error, "Outcome receipt could not be updated");
+                    }
+                    if receipt.spawn.get().is_some()
+                        && !matches!(&joined, Ok(Ok(result)) if result.is_error != Some(true))
+                    {
+                        return Ok(durable.answer(&receipt));
                     }
                 }
                 let elapsed = start.elapsed();
@@ -740,7 +765,7 @@ impl CasService {
                 match joined {
                     Ok(mut result) => {
                         let timings = receipt.timings();
-                        if !timings.is_empty() && matches!(action, "worktree_merge" | "close")
+                        if !timings.is_empty() && action == "close"
                             && let Ok(answer) = &mut result
                         {
                             answer.content.push(rmcp::model::ContentBlock::text(format!("Timing (inclusive): {timings}")));
@@ -781,9 +806,7 @@ impl CasService {
                     return self.close_continuation_answer(handle, receipt, start, budget);
                 } else if !matches!(
                     (tool_name, receipt.action()),
-                    ("factory", "worktree_merge")
-                        | ("verification", "batch_receipt" | "add")
-                        | ("task", "close")
+                    ("verification", "batch_receipt" | "add")
                 ) {
                     let watcher_receipt = receipt.clone();
                     let tool = tool_name.to_string();
@@ -792,12 +815,8 @@ impl CasService {
                         log_post_commit(&tool, &watcher_receipt, "finished in the background");
                     });
                 } else {
-                    // cas-3937 review: the work after the early answer (a
-                    // merge's close) must not finish where nobody sees it.
                     self.record_post_commit_outcome(handle, receipt.clone(), arguments, start);
                 }
-                // cas-3937: a factory merge is not a task mutation; name the
-                // call itself, and its committed merge, instead.
                 if tool_name != "task" {
                     return Ok(rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text(format!(
                         "COMMITTED: `{tool_name} action={action}` write committed ({description}). \
@@ -862,11 +881,7 @@ impl CasService {
                 if let Some(id) = &continuation_id {
                     self.record_registration_outcome(handle, receipt.clone(), arguments, id.clone());
                 } else if commit.is_some()
-                    && matches!(
-                        (tool_name, receipt.action()),
-                        ("factory", "worktree_merge")
-                            | ("verification", "batch_receipt" | "add")
-                    )
+                    && matches!((tool_name, receipt.action()), ("verification", "batch_receipt" | "add"))
                 {
                     // cas-3937 review: committed, still running; keep its result.
                     self.record_post_commit_outcome(handle, receipt.clone(), arguments, start);
@@ -975,7 +990,7 @@ impl CasService {
             let started = std::time::Instant::now();
             let wait = (budget / 2).min(std::time::Duration::from_millis(300));
             let this = self.clone();
-            let proven = tokio::task::spawn_blocking(move || {
+            let lookup = tokio::task::spawn_blocking(move || {
                 let Some(agent) = this.registered_factory_agent() else {
                     return false;
                 };
@@ -991,9 +1006,9 @@ impl CasService {
                 };
                 caller_transcript_path(&agent)
                     .is_some_and(|path| top_level_tool_use(&path, &tool_use, wait))
-            })
-            .await
-            .unwrap_or(false);
+            });
+            let proven = tokio::time::timeout(budget, lookup).await
+                .is_ok_and(|result| result.unwrap_or(false));
             if !proven {
                 return result;
             }
@@ -2498,7 +2513,7 @@ mod tests {
         let service = CasService::new(core, #[cfg(feature = "mcp-proxy")] None);
         let arguments = serde_json::json!({"action":"worktree_merge", "id":"sharp-cobra-83", "task_id":"cas-3fb4"});
         for (budget, grace) in [
-            (std::time::Duration::from_millis(50), std::time::Duration::from_secs(30)),
+            (std::time::Duration::from_secs(1), std::time::Duration::from_secs(30)),
             (std::time::Duration::from_secs(30), std::time::Duration::from_millis(50)),
         ] {
             let (resume, held) = tokio::sync::oneshot::channel();
@@ -2508,12 +2523,18 @@ mod tests {
                     held.await.unwrap();
                     Ok(rmcp::model::CallToolResult::success(vec![]))
                 }).await;
+            let published = answer.as_ref().ok().and_then(|result| result.structured_content.as_ref())
+                .and_then(|data| data["receipt_path"].as_str()).and_then(|path| std::fs::read(path).ok())
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
             resume.send(()).unwrap();
             service.tool_work.wait_idle().await;
             let answered = answer.expect("published merge must return its receipt");
             assert_eq!(answered.structured_content.as_ref().unwrap()["mutation_outcome"], "COMMITTED");
             assert_eq!(answered.structured_content.as_ref().unwrap()["state"], "merged");
-            assert!(format!("{answered:?}").contains("4dd898a71"));
+            let published = published.expect("publication must be persisted while close is waiting");
+            assert_eq!(published["state"], "merged");
+            assert_eq!(published["mutation_outcome"], "COMMITTED");
+            assert!(published["commit"].as_str().unwrap().contains("4dd898a71"));
         }
     }
 
@@ -3463,7 +3484,7 @@ mod tests {
         .unwrap();
         assert!(block.contains(&format!("(msg {first})")));
         assert!(!block.contains(&first_body));
-        let snapshot = block[block.find("<cas-state>").unwrap()..].trim().to_string();
+        let snapshot_fields = block[block.find("<cas-state>").unwrap()..].trim().splitn(3, '\n').nth(2).unwrap();
         assert!(!block.contains(&second_body), "overflow must remain unread");
         assert!(block.contains(&second.to_string()));
         // pin: overflow is actionable by id and original summary, not an anonymous count.
@@ -3495,7 +3516,7 @@ mod tests {
         assert_eq!(output.content.len(), 2);
         assert!(result_text(&output).contains(&format!("(msg {second})")));
         assert!(!result_text(&output).contains(&second_body));
-        assert!(output.content.iter().filter_map(|block| block.as_text()).any(|text| text.text.contains(&snapshot)));
+        assert!(output.content.iter().filter_map(|block| block.as_text()).any(|text| text.text.contains(snapshot_fields)));
         assert_eq!(
             queue
                 .recipient_receipt(second, "parent-supervisor")

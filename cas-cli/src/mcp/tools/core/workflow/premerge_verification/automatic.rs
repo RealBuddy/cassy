@@ -87,15 +87,13 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
             crate::qa_evidence::delivery_range(repo, head, &candidate.target_sha, None)?
         };
         let paths = crate::qa_evidence::range_paths(repo, &base, &tip)?;
-        let journeys = crate::qa_pass::catalog_journeys_for(repo, Some(head), &paths);
-        let reasons = crate::qa_pass::user_facing_reasons(task, &qa, Some(&paths), &journeys).reasons;
-        Some((evidence_gate::evidence_tier(&reasons, false) == crate::qa_evidence::EvidenceTier::Bundle, base, candidate, paths))
+        Some((crate::qa_pass::owes_visual_evidence(task, &qa, &paths), base, candidate, paths))
     });
     let rendered_surface = scope.as_ref().map(|(rendered, ..)| *rendered);
     let (visual_evidence_present, visual_waiver) = match scope {
         Some((true, base, candidate, paths)) => {
             let (repo, head) = (&candidate.repository, &candidate.source_sha);
-            let present = evidence_gate::check_batch_visual_evidence(task, &evidence_dir, repo, head, Some(&base)).is_ok();
+            let present = evidence_gate::check_batch_visual_evidence(&core.cas_root, task, &evidence_dir, repo, head, Some(&base)).is_ok();
             let waiver = (!present)
                 .then(|| crate::qa_pass::tip_visual_waiver(&core.cas_root, repo, task, &qa, &paths, head))
                 .flatten()
@@ -142,7 +140,7 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
         input = serde_json::json!({"review_input_file": path}).to_string();
     }
     let body = format!(
-        "{}\n\n{}\n\nDaemon-owned task-verifier invocation. The task and parent below include acceptance criteria, receipts and supervisor adversarial notes. Review the bound candidate using read-only filesystem commands. When review.mode=delta, review only prior_blocking_findings, the supplied diff since prior_reviewed_sha, and its direct consumers. Resolve consumer_candidates and consumer_symbols to actual callers, including private or re-exported changed symbols found in the diff, then read those callers; candidate matches alone are not proof of a call. Do not repeat the original full review or reload task/parent history. Full review is selected when criteria or module scope changes. Apply this scope before the general full-file/plan-discovery instructions above. Do not edit, register, close, spawn agents, or call MCP. Return exactly one JSON object containing the arguments to verification action=add: status (approved, rejected, supervisor_call, or error), summary, confidence, files_reviewed (comma-separated), issues (JSON-encoded array). Omit task_id, dispatch_id and verifier_capability: the daemon supplies the immutable dispatch identity and records your verdict through the existing sealed handoff. This daemon-owned transport replaces the MCP identity check and recording steps above; the daemon authenticates your distinct child and exact dispatch. Use qa.mode in the structured review context below. In batch mode, only the NOT EXERCISED journey walk may be assigned solely to release batch QA. Before approving, verify every other criterion and record each deferred row and its owner. In batch mode with qa.evidence_gate enabled, a rendered delivery requires qa.visual_evidence_present or an existing logged supervisor waiver for the delivery. A non-null qa.visual_waiver is that waiver for this exact tip (carried from an earlier tip when the delivery changes no rendered-surface path of its own); accept it and do not ask the supervisor again. A null qa.rendered_surface means scope was not measured, not that the delivery is non-rendered. Other missing evidence, per_task unexercised journeys and any question beyond that policy still require supervisor_call. Test results and lane CI status are never missing evidence: worktree_merge's green-tip gate alone judges execution, so judge the code against the acceptance criteria, approve when they are met, and never call the supervisor for pending, absent or unread test receipts. Never waive rejection conditions or treat a deferred walk as PASS.\nAn inherited supervisor call is present only when inherited_supervisor_call is not null. It carries a prior answer for an unchanged delivery and must be applied only to that exact NOT EXERCISED row/question. Cite that inherited answer in your verdict; if the current question is different, make a new supervisor_call.\nTask evidence directory (LEDGER.md, logs and captures; read this exact path instead of deriving <project-key>): {}. If evidence is absent there, name this absolute path in the verdict.\nReview inputs:\n{}\nIf review_input_file is set, read that exact JSON file before reviewing; it contains the complete task, parent, dispatch, inherited answer and review context. Read large histories in sections as needed. The file replaces inline context, without dropping criteria or proof.\n",
+        "{}\n\n{}\n\nDaemon-owned task-verifier invocation. The task and parent below include acceptance criteria, receipts and supervisor adversarial notes. Review the bound candidate using read-only filesystem commands. When review.mode=delta, review only prior_blocking_findings, the supplied diff since prior_reviewed_sha, and its direct consumers. Resolve consumer_candidates and consumer_symbols to actual callers, including private or re-exported changed symbols found in the diff, then read those callers; candidate matches alone are not proof of a call. Do not repeat the original full review or reload task/parent history. Full review is selected when criteria or module scope changes. Apply this scope before the general full-file/plan-discovery instructions above. Do not edit, register, close, spawn agents, or call MCP. Return exactly one JSON object containing the arguments to verification action=add: status (approved, rejected, supervisor_call, or error), summary, confidence, files_reviewed (comma-separated), issues (JSON-encoded array). Omit task_id, dispatch_id and verifier_capability: the daemon supplies the immutable dispatch identity and records your verdict through the existing sealed handoff. This daemon-owned transport replaces the MCP identity check and recording steps above; the daemon authenticates your distinct child and exact dispatch. Use qa.mode in the structured review context below. In batch mode, only the NOT EXERCISED journey walk may be assigned solely to release batch QA. Before approving, verify every other criterion and record each deferred row and its owner. In batch mode with qa.evidence_gate enabled, a delivery with qa.rendered_surface=true requires qa.visual_evidence_present (a strict sweep, or published images cited beside this exact tip) or an existing logged supervisor waiver for the delivery. A non-null qa.visual_waiver is that waiver for this exact tip (carried from an earlier tip when the delivery changes no rendered-surface path of its own); accept it and do not ask the supervisor again. A false or null qa.rendered_surface owes no visual evidence; never ask for screenshots or a waiver then. Other missing evidence, per_task unexercised journeys and any question beyond that policy still require supervisor_call. Test results and lane CI status are never missing evidence: worktree_merge's green-tip gate alone judges execution, so judge the code against the acceptance criteria, approve when they are met, and never call the supervisor for pending, absent or unread test receipts. Never waive rejection conditions or treat a deferred walk as PASS.\nAn inherited supervisor call is present only when inherited_supervisor_call is not null. It carries a prior answer for an unchanged delivery and must be applied only to that exact NOT EXERCISED row/question. Cite that inherited answer in your verdict; if the current question is different, make a new supervisor_call.\nTask evidence directory (LEDGER.md, logs and captures; read this exact path instead of deriving <project-key>): {}. If evidence is absent there, name this absolute path in the verdict.\nReview inputs:\n{}\nIf review_input_file is set, read that exact JSON file before reviewing; it contains the complete task, parent, dispatch, inherited answer and review context. Read large histories in sections as needed. The file replaces inline context, without dropping criteria or proof.\n",
         include_str!("../../../../../builtins/agents/task-verifier.body.md"),
         include_str!(
             "../../../../../builtins/skills/cas-qa-craft/references/verifier-evidence-gate.md"
@@ -1112,6 +1110,43 @@ fn notice(
     .map_err(|e| e.to_string())
 }
 
+/// Only the crown holder merges to the default branch (G-177). An approval that
+/// completes on another supervisor's machine asks the holder instead of
+/// attempting the merge: one durable peer message per dispatch. `None` when the
+/// merge is this supervisor's to make. `Ok` names the holder asked.
+fn hand_to_crown_holder(
+    core: &CasCore,
+    dispatch: &VerificationDispatch,
+    candidate: &Candidate,
+) -> Option<Result<String, String>> {
+    use crate::cloud::peer_mailbox::{PeerScope, PeerSend, attach_message_intent, enqueue_feedback};
+    let default = crate::worktree::GitOperations::new(candidate.repository.clone()).detect_default_branch();
+    if candidate.target_branch != default {
+        return None;
+    }
+    let holder = crate::cloud::crown::other_holder(&core.cas_root, &dispatch.owner_agent_id)?;
+    let label = format!("{}@{}", holder.name, holder.machine);
+    let ask = || -> Result<(), String> {
+        let body = format!(
+            "Pre-merge verification approved task {task} on {machine}. Merge branch {branch} at {tip} into {target}: factory action=worktree_merge id={branch} task_id={task}.",
+            task = dispatch.task_id, machine = holder.machine, branch = candidate.source_branch,
+            tip = candidate.source_sha, target = candidate.target_branch,
+        );
+        enqueue_feedback(&core.cas_root, PeerSend {
+            project_id: crate::cloud::resolve_canonical_id(&core.cas_root).ok_or("project has no canonical id")?,
+            sender_agent_id: dispatch.owner_agent_id.clone(),
+            recipient_agent_id: holder.agent_id.clone(),
+            body: attach_message_intent(&body, Some("ready"), false)?,
+            summary: Some(format!("Approved delivery ready to merge: {}", dispatch.task_id)),
+            in_reply_to: None,
+            dedupe_key: format!("merge-ready:{}:{}", dispatch.task_id, dispatch.id),
+            scope: PeerScope::Project,
+            recipient_project_id: None,
+        }, &label).map(|_| ()).map_err(|error| error.to_string())
+    };
+    Some(ask().map(|()| label.clone()).map_err(|error| format!("{label}: {error}")))
+}
+
 pub(super) async fn approved(
     core: &CasCore,
     dispatch: &VerificationDispatch,
@@ -1119,6 +1154,17 @@ pub(super) async fn approved(
     let candidate = candidate_for_dispatch(&core.cas_root, dispatch)
         .map_err(fail)?
         .ok_or_else(|| fail("approved candidate missing"))?;
+    if let Some(handed) = hand_to_crown_holder(core, dispatch, &candidate) {
+        return match handed {
+            Ok(holder) => approval_receipt(core, dispatch,
+                format!("Approved; {holder} holds the project crown and was asked to merge it.")),
+            Err(error) => {
+                let detail = format!("Approved; the crown holder could not be asked to merge it: {error}");
+                attention(core, dispatch, &detail).map_err(fail)?;
+                Ok(detail)
+            }
+        };
+    }
     let owner = CasCore::with_daemon(core.cas_root.clone(), None, core.daemon.clone());
     owner.bind_agent_identity(
         dispatch.owner_agent_id.clone(),
@@ -1149,12 +1195,28 @@ pub(super) async fn approved(
             let detail = format!("Approved; automatic merge held: {other:?}");
             let reason = other.as_ref().err().and_then(|error| error.data.as_ref())
                 .and_then(|data| data["reason"].as_str());
-            let sent = match reason {
-                Some(reason @ (cas_types::CI_PENDING_RETRY_ARMED | super::super::gate_hold::GATE_HOLD_QUEUED | "candidate_preparation_pending" | "automatic_verifier_scheduled")) =>
-                    notice(core, dispatch, &detail, &format!("{}:approved", dispatch.id), "approved", Some(reason)),
-                _ => attention(core, dispatch, &detail),
+            if let Some(reason @ (cas_types::CI_PENDING_RETRY_ARMED | super::super::gate_hold::GATE_HOLD_QUEUED | "candidate_preparation_pending" | "automatic_verifier_scheduled")) = reason {
+                notice(core, dispatch, &detail, &format!("{}:approved", dispatch.id), "approved", Some(reason)).map_err(fail)?;
+                return Ok(detail);
+            }
+            // GH #2837: any other outcome refused the merge. A Debug dump in an
+            // "Approved" verification notice read as success for 45 minutes;
+            // report it as the manual merge does, refusal first.
+            let refusal = match &other {
+                Err(error) => error.message.to_string(),
+                Ok(result) => result.content.iter().filter_map(|block| block.as_text())
+                    .map(|text| text.text.as_str()).collect::<Vec<_>>().join("\n"),
             };
-            sent.map_err(fail)?;
+            let status = core.open_task_store().ok().and_then(|tasks| tasks.get(&dispatch.task_id).ok())
+                .map_or_else(|| "unknown".to_string(), |task| task.status.to_string());
+            let detail = format!("Merge refused for {branch} after dispatch {} approved it; task status now `{status}`. \
+                Refusal: {refusal}. The approval stands: resolve the refusal, then retry {}factory action=worktree_merge id={branch} task_id={}.",
+                dispatch.id, crate::mcp::tools::core::guidance::supervisor_prefix(), dispatch.task_id,
+                branch = candidate.source_branch);
+            crate::supervisor_notices::publish_merge_outcome(&core.cas_root, Some(&dispatch.owner_agent_id), &detail,
+                &format!("automatic-approval:{}:{refusal}", dispatch.id),
+                serde_json::json!({"task_id":dispatch.task_id, "dispatch_id":dispatch.id, "task_status":status, "refusal":refusal}))
+                .map_err(fail)?;
             return Ok(detail);
         }
     };
@@ -1166,19 +1228,19 @@ pub(super) async fn approved(
         let status = current.as_ref().map_or_else(|| "unknown".to_string(), |task| task.status.to_string());
         let occurrence = current.as_ref().and_then(crate::supervisor_notices::merge_outcome_occurrence)
             .unwrap_or_else(|| format!("automatic-approval:{}", dispatch.id));
-        let woke = (|| -> Result<(), String> {
-            let rows = core.open_agent_store().map_err(|e| e.to_string())?.list(None).map_err(|e| e.to_string())?;
-            let recipient = crate::supervisor_notices::resolve(&rows, Some(&dispatch.owner_agent_id), None);
-            crate::supervisor_notices::enqueue_once(&core.cas_root, &recipient, "merge_outcome",
-                &format!("Task {} dispatch {}: approved; the merge landed automatically and the task status is now `{status}`.",
-                    dispatch.task_id, dispatch.id),
-                &occurrence, None).map_err(|e| e.to_string())
-        })();
+        let woke = crate::supervisor_notices::publish_merge_outcome(&core.cas_root, Some(&dispatch.owner_agent_id),
+            &format!("Task {} dispatch {}: approved; the merge landed automatically and the task status is now `{status}`.",
+                dispatch.task_id, dispatch.id),
+            &occurrence, serde_json::json!({"task_id":dispatch.task_id, "dispatch_id":dispatch.id, "task_status":status}));
         if let Err(error) = woke {
             tracing::warn!(task = %dispatch.task_id, %error, "automatic merge landed; supervisor wake not recorded");
         }
     }
-    // A readable receipt without a prompt; a landed merge already woke the supervisor above.
+    approval_receipt(core, dispatch, detail)
+}
+
+/// A readable receipt without a prompt; a landed merge already woke the supervisor.
+fn approval_receipt(core: &CasCore, dispatch: &VerificationDispatch, detail: String) -> Result<String, McpError> {
     let queue = crate::store::open_supervisor_queue_store(&core.cas_root).map_err(fail)?;
     let notification = queue.notify_idempotent(&dispatch.owner_agent_id, "verification_approved",
         &serde_json::json!({"task_id":dispatch.task_id,"dispatch_id":dispatch.id,"detail":detail}).to_string(),

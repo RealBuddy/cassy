@@ -4952,7 +4952,7 @@ impl FactoryDaemon {
         });
         // cas-5f88: launches whose requesting MCP exited; off the writer.
         let (launch_dir, launch_session) = (self.app.cas_dir().to_path_buf(), self.session_name.clone());
-        self.relay_jobs.submit_blocking_write(&mut self.queue_jobs, "verifier-launch-retry", move || {
+        self.relay_jobs.submit_verifier_launch_retry(&mut self.queue_jobs, move || {
             let _budget = cas_store::wait_budget::bound_waits_for(
                 crate::mcp::tools::core::workflow::premerge_verification::VERIFIER_FACTORY_STORE_BUDGET,
             );
@@ -10896,7 +10896,10 @@ impl FactoryDaemon {
                         &queued.target,
                         super::prompt_queue_jobs::QueueStamp::PendingReason {
                             reason: cas_store::PendingReason::GatedNotReady,
-                            detail: Some("the worker's Cassy tools are not listed yet; if this persists, check the worker's MCP configuration with `cas factory doctor`".into()),
+                            detail: Some(format!(
+                                "the worker's Cassy tools are not listed yet; a launch that never lists is released {} minutes after it started, while a worker that listed and then lost its MCP connection stays held until MCP recovers. Check the worker's MCP configuration with `cas factory doctor`",
+                                crate::factory_tools_ready::LISTING_DEADLINE.as_secs() / 60,
+                            )),
                         },
                     );
                     continue;
@@ -13650,14 +13653,23 @@ pub(super) fn ci_completed_candidates(
     session_name: &str,
 ) -> Vec<(cas_store::Reminder, super::ci_watch::CiCompleted)> {
     let event = super::ci_watch::EXTERNAL_CI_COMPLETED_EVENT;
-    let reminders = crate::store::open_reminder_store(cas_dir)
-        .ok()
+    let store = crate::store::open_reminder_store(cas_dir).ok();
+    let tasks = crate::store::open_task_store_local(cas_dir).ok();
+    let reminders = store
+        .as_ref()
         .and_then(|store| store.get_event_reminders(event).ok())
         .unwrap_or_default();
     reminders
         .into_iter()
         .filter(|r| {
             reminder_matches_factory_session(r.session_id.as_deref(), r.cross_session, session_name)
+        })
+        .filter(|r| {
+            let replaced = tasks.as_deref().is_some_and(|tasks| crate::factory_delivery_wake::replaced(tasks, r));
+            if replaced && let Some(store) = &store {
+                let _ = store.cancel(r.id, &r.owner_id);
+            }
+            !replaced
         })
         .filter_map(|r| {
             let condition = super::ci_watch::parse_ci_completed(r.trigger_filter.as_ref()?).ok()?;
@@ -16491,7 +16503,9 @@ mod tests {
         });
         // cas-d8295: only a stakeholder rule's citation asks for markers.
         let mut rule = cas_types::Rule::new("rule-177".into(), "Only SMS sends".into());
+        rule.paths = "**/*.rs".into();
         rule.stakeholder = Some(cas_types::StakeholderAttribution {
+            approval: None,
             name: "Ben".into(), quote: "Only SMS sends".into(), scope: "Only SMS sends".into(),
         });
         crate::store::open_rule_store(&cas_dir).unwrap().add(&rule).unwrap();

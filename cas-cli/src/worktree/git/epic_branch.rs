@@ -178,11 +178,15 @@ impl GitOperations {
         let mut result = super::ReconcileCommits { count: 0, total: 0 };
         for row in metadata.lines() {
             result.total += 1;
-            let fields: Vec<_> = row.split('\0').collect();
-            if fields.len() == 3 && fields[0] == "Cassy" && fields[1] == "cassy@localhost"
-                && (fields[2] == super::MANAGED_RECONCILE_SUBJECT
-                    || fields[2].strip_prefix("chore(cas): sync managed files to v")
-                        .is_some_and(|version| semver::Version::parse(version).is_ok()))
+            let mut fields = row.splitn(3, '\0');
+            let (Some(author), Some(email), Some(subject)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if super::is_managed_sync_commit(author, email, subject)
+                || (author == "Cassy" && email == "cassy@localhost"
+                    && subject == super::MANAGED_RECONCILE_SUBJECT)
             {
                 result.count += 1;
             }

@@ -2,8 +2,7 @@ use super::{ancestor, commit};
 use crate::config::Config;
 use crate::git_evidence::git_text;
 use crate::mcp::tools::core::task::lifecycle::close_ops::{resolve_task_commit_receipt_window, task_attribution, task_commit_identity};
-use crate::mcp::tools::core::task::{lifecycle::qa_evidence_gate::evidence_tier, repo_context};
-use crate::qa_evidence::EvidenceTier;
+use crate::mcp::tools::core::task::repo_context;
 use crate::qa_ledger::{Report, Verdict, evidence_cell_path};
 use crate::store::open_task_store;
 use cas_store::ProductionCandidate;
@@ -30,15 +29,11 @@ pub(super) fn rendered_journeys(
         Some(paths) => paths,
         None => crate::qa_evidence::content_paths(repo, &format!("{anchor}^1"), anchor)?,
     };
-    // Rendered scope is the project's own `qa.user_facing_paths` (a trailing `!glob` drops a
-    // generated bundle dir); backend and tooling paths outside it need no browser receipt.
-    let rendered_paths = crate::qa_pass::rendered_surface_paths(&qa, &paths);
-    if rendered_paths.is_empty() {
+    if !crate::qa_pass::owes_visual_evidence(task, &qa, &paths) {
         return Ok(None);
     }
-    let journeys = crate::qa_evidence::journeys::journeys_for_paths_at(repo, assembled, &rendered_paths)?;
-    let reasons = crate::qa_pass::user_facing_reasons(task, &qa, Some(&paths), &journeys).reasons;
-    Ok((evidence_tier(&reasons, false) == EvidenceTier::Bundle).then_some(journeys))
+    let rendered_paths = crate::qa_pass::rendered_surface_paths(&qa, &paths);
+    crate::qa_evidence::journeys::journeys_for_paths_at(repo, assembled, &rendered_paths).map(Some)
 }
 
 pub(super) fn recording_candidate(
@@ -136,12 +131,23 @@ pub(crate) fn admit(
     let named = candidate_sha.unwrap_or(&candidate.source_sha);
     let scope = affected(root, repo, target, &candidate.base_sha, &candidate.source_sha)
         .map_err(|error| format!("PRODUCTION_BATCH_QA_SCOPE_UNRESOLVED candidate_sha={named}: {error}"))?;
-    admit_scoped(root, candidate, candidate_sha, waiver_task, &scope)
+    admit_scoped(root, repo, candidate, candidate_sha, waiver_task, &scope)
+}
+
+/// Rendered paths that differ between the base a receipt walked and `current`: a walk of the
+/// same source stands only while this is empty. `rendered_surface_paths` is the same
+/// classification that decides a delivery owes a browser walk.
+fn rendered_drift(root: &Path, repo: &Path, walked: &str, current: &str) -> Result<Vec<String>, String> {
+    let qa = Config::load(root).map_err(|error| error.to_string())?.qa();
+    let diff = git_text(repo, &["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", walked, current, "--"])
+        .ok_or_else(|| format!("cannot diff {walked} against {current}"))?;
+    let paths: Vec<String> = diff.lines().map(str::to_owned).collect();
+    Ok(crate::qa_pass::rendered_surface_paths(&qa, &paths))
 }
 
 // gate-audit[has_production_waiver]: selector Revalidates the G-94 waiver already issued and logged for this exact source, base and tree; does not issue a new waiver.
 pub(crate) fn admit_scoped(
-    root: &Path, candidate: &ProductionCandidate, candidate_sha: Option<&str>, waiver_task: Option<&str>,
+    root: &Path, repo: &Path, candidate: &ProductionCandidate, candidate_sha: Option<&str>, waiver_task: Option<&str>,
     scope: &[(String, String)],
 ) -> Result<(), String> {
     if scope.is_empty() {
@@ -153,22 +159,31 @@ pub(crate) fn admit_scoped(
         return Ok(());
     }
     let project = crate::cloud::resolve_canonical_id(root).ok_or("project identity unavailable")?;
-    if cas_store::list_qa_batch_receipts(root, &project).map_err(|error| error.to_string())?
-        .iter().any(|receipt| {
+    let mut drift = None;
+    for receipt in cas_store::list_qa_batch_receipts(root, &project).map_err(|error| error.to_string())? {
+        let Some(walked) = receipt.production_candidate.as_ref().filter(|_| {
             receipt.schema_version == cas_store::QA_BATCH_RECEIPT_SCHEMA
-                && receipt.production_candidate.as_ref() == Some(candidate)
-                && candidate_sha.is_none_or(|sha| receipt.staging_sha == sha)
                 && scope.iter().all(|(task, anchor)| receipt.task_heads.get(task) == Some(anchor))
-        })
-    {
-        return Ok(());
+        }) else { continue };
+        if walked == candidate && candidate_sha.is_none_or(|sha| receipt.staging_sha == sha) {
+            return Ok(());
+        }
+        // Main moved after the walk: the same source stays walked while no rendered path changed.
+        if walked.source_sha == candidate.source_sha && walked.base_sha != candidate.base_sha {
+            let paths = match rendered_drift(root, repo, &walked.base_sha, &candidate.base_sha) {
+                Ok(paths) if paths.is_empty() => return Ok(()),
+                Ok(paths) => format!("drifted_paths={}", paths.join(",")),
+                Err(_) => "drift_unresolved=true".into(),
+            };
+            drift.get_or_insert(format!(" walked_base_sha={} {paths}", walked.base_sha));
+        }
     }
     let named = candidate_sha.unwrap_or(&candidate.source_sha);
-    Err(format!("PRODUCTION_BATCH_QA_REQUIRED candidate_sha={named} source_sha={} base_sha={} tree={} — \
+    Err(format!("PRODUCTION_BATCH_QA_REQUIRED candidate_sha={named} source_sha={} base_sha={} tree={}{} — \
         record the browser walk of this candidate (a published PASS ledger with `build: {named}`): \
         `verification action=batch_receipt task_ids=<the walk's no-code QA task> staging_sha={named} \
         ledger_artifact_id=<ledger artifact> ledger_path=<ledger path> ledger_author=<who walked it>`",
-        candidate.source_sha, candidate.base_sha, candidate.tree))
+        candidate.source_sha, candidate.base_sha, candidate.tree, drift.unwrap_or_default()))
 }
 
 /// GH #2831: a release walk is its own no-code task. Naming that task in a batch receipt
@@ -194,7 +209,7 @@ pub(crate) fn admit_tip(
         .map_err(|error| format!("PRODUCTION_BATCH_QA_SCOPE_UNRESOLVED candidate_sha={source}: {error}"))?;
     if scope.is_empty() { return Ok(()); }
     let candidate = merge_tree_candidate(repo, base, source)?;
-    admit_scoped(root, &candidate, Some(source), waiver_task, &scope)
+    admit_scoped(root, repo, &candidate, Some(source), waiver_task, &scope)
 }
 
 pub(crate) fn merge_tree_candidate(repo: &Path, base: &str, source: &str) -> Result<ProductionCandidate, String> {
@@ -242,13 +257,17 @@ pub(crate) fn validate_landing(
     Err(format!("PRODUCTION_BATCH_QA_REQUIRED candidate_sha={candidate_sha} base_sha={base} landing_sha={landed}"))
 }
 
-pub(super) fn integrated_candidate(repo: &Path, target: &str, receipt: &cas_store::QaBatchReceipt) -> Option<String> {
+pub(super) fn integrated_candidate(root: &Path, repo: &Path, target: &str, receipt: &cas_store::QaBatchReceipt) -> Option<String> {
     let candidate = receipt.production_candidate.as_ref()?;
     if receipt.schema_version != cas_store::QA_BATCH_RECEIPT_SCHEMA || receipt.staging_sha == candidate.source_sha {
         return None;
     }
     let range = format!("{}..{}", candidate.base_sha, target);
     let history = git_text(repo, &["log", "--first-parent", "--reverse", "--format=%H %T %P", &range])?;
+    exact_landing(candidate, &history).or_else(|| drifted_landing(root, repo, candidate, &history))
+}
+
+fn exact_landing(candidate: &ProductionCandidate, history: &str) -> Option<String> {
     let mut commits = history.lines();
     let mut first = commits.next()?.split_ascii_whitespace();
     let merge = first.next()?;
@@ -269,4 +288,24 @@ pub(super) fn integrated_candidate(repo: &Path, target: &str, receipt: &cas_stor
         parent = landed;
     }
     None
+}
+
+/// The walked source landed as a clean merge onto a base that moved without drifting a rendered path.
+fn drifted_landing(root: &Path, repo: &Path, candidate: &ProductionCandidate, history: &str) -> Option<String> {
+    history.lines().find_map(|line| clean_landing(repo, line, &candidate.source_sha, |base|
+        rendered_drift(root, repo, &candidate.base_sha, base).is_ok_and(|paths| paths.is_empty())))
+}
+
+/// `line` (`%H %T %P`) merged `source` as its second parent onto a base `accepts`, and its tree is
+/// exactly the clean merge of the two: the merge, or `None`. A base that moved since review is
+/// judged by the caller.
+pub(crate) fn clean_landing(
+    repo: &Path, line: &str, source: &str, accepts: impl FnOnce(&str) -> bool,
+) -> Option<String> {
+    let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+    let &[merge, tree, base, parent] = fields.as_slice() else { return None };
+    (parent == source
+        && accepts(base)
+        && merge_tree_candidate(repo, base, source).is_ok_and(|merged| merged.tree == tree))
+        .then(|| merge.to_owned())
 }

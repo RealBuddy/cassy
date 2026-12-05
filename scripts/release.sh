@@ -180,7 +180,7 @@ sync_with_base() {
         return 0
     fi
     merge_base_version="$(version_at "$merge_base")"
-    scratch="$(mktemp -d)"
+    scratch="$(mktemp -d "${TMPDIR:-/tmp}/release.XXXXXX")"
     git show HEAD:CHANGELOG.md >"$scratch/ours-changelog.md"
     say "merging $remote/$base into $branch"
     if git -c core.hooksPath=/dev/null merge --no-edit --no-ff "$remote/$base" >"$scratch/merge.log" 2>&1; then
@@ -411,7 +411,7 @@ admit_production() {
 open_or_update_pr() {
     local version="$1" title body candidate_sha base_sha
     title="Release v$version: $branch"
-    body="$(mktemp)"
+    body="$(mktemp "${TMPDIR:-/tmp}/release.XXXXXX")"
     {
         printf 'Release v%s, prepared by `scripts/release.sh`.\n\n' "$version"
         printf 'The version bump, CHANGELOG promotion and release-notes draft ride in this PR. Landing on %s triggers the Release workflow.\n\n' "$base"

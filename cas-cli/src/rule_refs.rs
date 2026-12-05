@@ -169,9 +169,6 @@ pub(crate) fn task_brief(task: &cas_types::Task) -> &str {
         .unwrap_or_default()
 }
 
-/// Stakeholder rules the task cites. A citation of a process rule (one
-/// without stakeholder provenance) explains the work; it does not make code
-/// rule-driven.
 pub(crate) fn task_rule_ids(task: &cas_types::Task, rules: &[cas_types::Rule]) -> BTreeSet<String> {
     let text = task_context(task);
     let words: BTreeSet<_> = text
@@ -179,7 +176,11 @@ pub(crate) fn task_rule_ids(task: &cas_types::Task, rules: &[cas_types::Rule]) -
         .collect();
     rules
         .iter()
-        .filter(|rule| rule.stakeholder.is_some() && words.contains(rule.id.as_str()))
+        .filter(|rule| {
+            rule.stakeholder.is_some()
+                && !rule.paths.trim().is_empty()
+                && words.contains(rule.id.as_str())
+        })
         .map(|rule| rule.id.clone())
         .collect()
 }
@@ -357,6 +358,7 @@ mod tests {
     fn stakeholder_scope_is_verbatim_and_optional_cas_4f87() {
         let mut provenance = cas_types::Rule::new("rule-177".into(), "SMS send constraint".into());
         provenance.stakeholder = Some(cas_types::StakeholderAttribution {
+            approval: None,
             name: "Ben".into(),
             quote: "Please limit SMS sending".into(),
             scope: "Only SMS sends".into(),

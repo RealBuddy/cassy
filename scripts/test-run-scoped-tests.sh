@@ -28,7 +28,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GUARD="${SCRIPT_DIR}/run-scoped-tests.sh"
 
-tmpdir="$(mktemp -d)"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/test-run-scoped-tests.XXXXXX")"
 trap 'rm -rf "${tmpdir}"' EXIT
 
 pass_count=0

@@ -237,7 +237,7 @@ verification action=add task_id=<id> dispatch_id=<dispatch-id> status=<approved|
 ```
 
 - Each issue declares `impact`: `correctness`, `safety`, `signal`, `user_experience` (blocking), or `improvement` (warning). Legacy issues without impact retain their severity. Cassy records improvements as one follow-up per original task.
-- A blocking issue blocks only with `triage.repro` and `triage.reach` `main` or `secondary`. Without a reproduction it is theoretical: Cassy approves the merge and files one follow-up task per theoretical finding.
+- A blocking issue blocks only with `triage.repro` and `triage.reach` `main` or `secondary`. Without a reproduction it is theoretical: Cassy approves the merge and files one follow-up task per delivery, only for a `correctness`, `missing_edge_case` or `missing_validation` finding in a production source file; every other finding stays in the verdict.
 - Categories describe the defect, not whether it blocks: `correctness`, `todo_comment`, `temporal_shortcut`, `placeholder`, `stub`, `dead_code`, `incomplete_close_reason`, `code_duplication`, `error_handling`, `performance`, `security`, `naming`, `pattern_inconsistency`, `missing_edge_case`, `readability`, `unnecessary_complexity`, `missing_validation`, `resource_leak`. Issue severity stays `blocking` or `warning`; put the impact rating in the problem text.
 
 ## Delivery checkout

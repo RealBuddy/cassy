@@ -131,8 +131,8 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     let pinned = format!("gh pr merge 7 --squash --match-head-commit {source}");
     configure("[qa]\napi_paths=['src/index.html']\n");
     admit().unwrap();
-    // cas-ab22: a delivery outside qa.user_facing_paths, or under a `!` exclusion, is not rendered work.
-    configure("[qa]\nuser_facing_paths=['web/**']\n");
+    // cas-ab22: a delivery under a `!` exclusion is not rendered work.
+    configure("[qa]\nuser_facing_paths=['web/**', '!src/**']\n");
     admit().unwrap();
     configure("[qa]\nuser_facing_paths=['**/*.html', '!src/**']\n");
     admit().unwrap();
@@ -150,6 +150,8 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     };
     refused();
     configure("[qa]\nuser_facing_paths=['src/**']\n");
+    refused();
+    configure("[qa]\nuser_facing_paths=['web/**']\n");
     refused();
     configure("");
     for role in ["supervisor", "worker"] {
@@ -206,15 +208,38 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     receive(&synthetic, &synthetic, Some(&walked)).unwrap();
     production::admit(&root, repo, "main", &candidate, Some(&synthetic), None).unwrap();
     assert!(ensure_deferred_close(&root, &task, Some(&source), None).is_err());
+    let set_main = |to: &str| for reference in ["refs/heads/main", "refs/remotes/origin/main"] {
+        git(repo, &["update-ref", reference, to]);
+    };
+    let admit_at = |base_sha: &str| production::admit(
+        &root, repo, "main", &cas_store::ProductionCandidate { base_sha: base_sha.into(), ..candidate.clone() }, None, None,
+    );
+    // cas-fda31: main moves after the walk. A change with no rendered path keeps the walk of
+    // the same source valid, at admission and when the clean merge lands on the moved base.
     let moved = git(repo, &["commit-tree", &format!("{base}^{{tree}}"), "-p", &base, "-m", "advance production"]);
-    git(repo, &["update-ref", "refs/heads/main", &moved, &base]);
-    git(repo, &["update-ref", "refs/remotes/origin/main", &moved, &base]);
-    let moved_candidate = cas_store::ProductionCandidate { base_sha: moved.clone(), ..candidate.clone() };
-    let error = production::admit(&root, repo, "main", &moved_candidate, None, None).unwrap_err();
+    set_main(&moved);
+    admit_at(&moved).unwrap();
+    assert_eq!(raw_merge("supervisor", "main", &moved, &pinned), None);
+    let merged = production::merge_tree_candidate(repo, &moved, &source).unwrap().tree;
+    let landing = git(repo, &["commit-tree", &merged, "-p", &moved, "-p", &source, "-m", "land onto the moved base"]);
+    set_main(&landing);
+    let walked = cas_store::list_qa_batch_receipts(&root, "candidate-fixture").unwrap()
+        .into_iter().find(|receipt| receipt.staging_sha == synthetic).unwrap();
+    assert_eq!(production::integrated_candidate(&root, repo, "main", &walked), Some(landing));
+    // A rendered path changed under the walk: refused, and the refusal names it.
+    let (ignore, page) = (git(repo, &["rev-parse", &format!("{base}:.gitignore")]), git(repo, &["hash-object", "-w", "unrelated.png"]));
+    let mut mktree = Command::new("git").arg("-C").arg(repo).arg("mktree")
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut mktree.stdin.take().unwrap(),
+        format!("100644 blob {ignore}\t.gitignore\n100644 blob {page}\trestyle.html\n").as_bytes()).unwrap();
+    let styled = String::from_utf8(mktree.wait_with_output().unwrap().stdout).unwrap();
+    let restyled = git(repo, &["commit-tree", styled.trim(), "-p", &base, "-m", "restyle production"]);
+    set_main(&restyled);
+    let error = admit_at(&restyled).unwrap_err();
+    assert!(error.split_ascii_whitespace().any(|field| field == "drifted_paths=restyle.html"), "{error}");
     assert_eq!(code(error), "PRODUCTION_BATCH_QA_REQUIRED");
-    assert_eq!(raw_merge("supervisor", "main", &moved, &pinned).as_deref(), Some("PRODUCTION_BATCH_QA_REQUIRED"));
-    git(repo, &["update-ref", "refs/heads/main", &base, &moved]);
-    git(repo, &["update-ref", "refs/remotes/origin/main", &base, &moved]);
+    assert_eq!(raw_merge("supervisor", "main", &restyled, &pinned).as_deref(), Some("PRODUCTION_BATCH_QA_REQUIRED"));
+    set_main(&base);
     git(repo, &["checkout", "-q", "main"]);
     git(repo, &["merge", "--no-ff", "-m", "land the checked tree", "factory/worker"]);
     let landed = git(repo, &["rev-parse", "HEAD"]);

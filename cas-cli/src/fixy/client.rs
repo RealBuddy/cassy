@@ -4,6 +4,7 @@
 //! `Uncertain` and is never resent: the caller reconciles first. Upload
 //! bytes go to the signed storage URL Fixy hands out, never with the key.
 use std::collections::VecDeque;
+use std::io::Read;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const WINDOW: Duration = Duration::from_secs(60);
 const WINDOW_REQUESTS: usize = 190;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_DOWNLOAD: u64 = 100 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FixyError {
@@ -90,11 +92,10 @@ pub struct Item {
     pub version: Option<u64>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Page {
-    data: Vec<Item>,
-    next_offset: Option<u64>,
+#[derive(Debug)]
+pub enum Download {
+    File(Vec<u8>),
+    Link(String),
 }
 
 pub struct FixyClient {
@@ -132,38 +133,34 @@ impl FixyClient {
 
     /// Every item matching `query`, following `nextOffset` until it is null.
     pub fn items(&self, workspace: &str, query: &[(&str, String)]) -> Result<Vec<Item>, FixyError> {
-        let mut items = Vec::new();
-        let mut offset = 0;
-        loop {
-            let mut params = query.to_vec();
-            params.extend([("limit", "100".to_owned()), ("offset", offset.to_string())]);
-            let page: Page = decode(self.send("GET", &["workspaces", workspace, "items"], &params, None)?)?;
-            items.extend(page.data);
-            match page.next_offset {
-                None => return Ok(items),
-                Some(next) if next > offset => offset = next,
-                Some(next) => return Err(FixyError::Decode(format!("nextOffset {next} does not advance past {offset}"))),
-            }
-        }
+        let mut query = query.to_vec();
+        query.push(("limit", "100".to_owned()));
+        self.list(&["workspaces", workspace, "items"], &query)?
+            .into_iter()
+            .map(|item| serde_json::from_value(item).map_err(|error| FixyError::Decode(error.to_string())))
+            .collect()
     }
 
     pub fn item(&self, workspace: &str, item: &str) -> Result<Item, FixyError> {
-        let value: Value = decode(self.send("GET", &["workspaces", workspace, "items", item], &[], None)?)?;
-        // The guide does not say whether the full ticket is wrapped in `data`.
-        let value = match value.get("data") {
-            Some(data) if value.get("id").is_none() => data.clone(),
-            _ => value,
-        };
-        serde_json::from_value(value).map_err(|error| FixyError::Decode(error.to_string()))
+        serde_json::from_value(self.get(&["workspaces", workspace, "items", item])?).map_err(|error| FixyError::Decode(error.to_string()))
     }
 
-    /// Every record of a child collection (`notes`, `attachments`, ...) of an
-    /// item, as a bare array or a page whose `nextOffset` is followed.
-    pub fn list(&self, segments: &[&str]) -> Result<Vec<Value>, FixyError> {
+    /// One record at `segments`: a full item or a child record.
+    pub fn get(&self, segments: &[&str]) -> Result<Value, FixyError> {
+        decode(self.send("GET", segments, &[], None)?).map(unwrap_data)
+    }
+
+    /// Every record of a collection (items, or an item's `notes`,
+    /// `attachments`, ...), as a bare array or a page whose `nextOffset` is
+    /// followed.
+    pub fn list(&self, segments: &[&str], query: &[(&str, String)]) -> Result<Vec<Value>, FixyError> {
         let mut rows = Vec::new();
         let mut offset = 0;
         loop {
-            let params = if offset == 0 { vec![] } else { vec![("offset", offset.to_string())] };
+            let mut params = query.to_vec();
+            if offset > 0 {
+                params.push(("offset", offset.to_string()));
+            }
             let (page, next) = match decode::<Value>(self.send("GET", segments, &params, None)?)? {
                 Value::Array(page) => (page, None),
                 Value::Object(mut page) => match page.remove("data") {
@@ -179,6 +176,24 @@ impl FixyClient {
                 Some(next) => return Err(FixyError::Decode(format!("nextOffset {next} does not advance past {offset}"))),
             }
         }
+    }
+
+    /// An attachment's contents (`.../attachments/R/download`): the bytes of
+    /// a file Fixy stores, or the URL of an external link, which is fetched
+    /// separately and never with the Fixy key.
+    pub fn download(&self, segments: &[&str]) -> Result<Download, FixyError> {
+        let response = self.send("GET", segments, &[], None)?;
+        let file = response.header("Content-Disposition").is_some_and(|value| value.trim_start().starts_with("attachment"));
+        if !file && response.content_type() == "application/json" {
+            let link: Value = decode(response)?;
+            return link["url"].as_str().map(|url| Download::Link(url.to_owned())).ok_or_else(|| FixyError::Decode("download sent neither a file nor a url".to_owned()));
+        }
+        let mut bytes = Vec::new();
+        response.into_reader().take(MAX_DOWNLOAD + 1).read_to_end(&mut bytes).map_err(|error| FixyError::Transport(error.to_string()))?;
+        if bytes.len() as u64 > MAX_DOWNLOAD {
+            return Err(FixyError::Decode(format!("the file is over {} MiB", MAX_DOWNLOAD >> 20)));
+        }
+        Ok(Download::File(bytes))
     }
 
     /// PUT `bytes` to the signed storage URL Fixy issued for an upload. The
@@ -199,6 +214,11 @@ impl FixyClient {
         }
     }
 
+    /// Delete the record at `segments`. Like any write, it is not resent.
+    pub fn delete(&self, segments: &[&str]) -> Result<(), FixyError> {
+        self.send("DELETE", segments, &[], None).map(drop)
+    }
+
     /// One write (`POST`, `PATCH`, `PUT`, `DELETE`) to `segments` under the
     /// base URL. Send `expectedVersion` in `body` on updates; a stale one is
     /// `Conflict`. Returns the response JSON, `Null` when there is none.
@@ -207,7 +227,7 @@ impl FixyClient {
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text).map_err(|error| FixyError::Decode(error.to_string()))
+        serde_json::from_str(&text).map(unwrap_data).map_err(|error| FixyError::Decode(error.to_string()))
     }
 
     fn send(&self, method: &str, segments: &[&str], query: &[(&str, String)], body: Option<&Value>) -> Result<ureq::Response, FixyError> {
@@ -275,6 +295,16 @@ fn secure(url: &url::Url) -> bool {
 
 fn uncertain(method: &str, path: &str, reason: String) -> FixyError {
     FixyError::Uncertain { method: method.to_owned(), path: path.to_owned(), reason }
+}
+
+/// A record, whether or not Fixy wraps it in `data`.
+fn unwrap_data(value: Value) -> Value {
+    match value {
+        Value::Object(mut fields) if !fields.contains_key("id") && matches!(fields.get("data"), Some(Value::Object(_))) => {
+            fields.remove("data").unwrap_or_default()
+        }
+        value => value,
+    }
 }
 
 fn decode<T: DeserializeOwned>(response: ureq::Response) -> Result<T, FixyError> {

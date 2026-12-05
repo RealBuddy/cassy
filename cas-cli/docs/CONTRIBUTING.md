@@ -2424,7 +2424,18 @@ requested session and final mutation outcome. Do not retry while it is running.
 Factory merge and task-close handlers run synchronous Git/store work on the
 blocking pool. Once publication or the checked Closed/AwaitingMerge disposition
 commits, the response adds no post-commit grace: it names that outcome while
-close follow-up, dispatch and notes finish in the background. A committed park
+close follow-up, dispatch and notes finish in the background. A merge with
+`task_id` shares one receipt across identical requests while the attempt is
+active, including across local MCP backends. The early reply gives
+`receipt_id` and `receipt_path` within the merge's five-second response
+budget. Read that JSON file for the outcome. Confirmed publication records
+the commit and push state before task close. The receipt later includes the
+handler result, close outcome, and phase timings. If the backend disappears
+before it saves an outcome, the next identical request marks the abandoned
+receipt `interrupted` without starting another merge. If the outcome is
+`UNKNOWN`, check the current target and task before retrying.
+
+A committed park
 is still awaiting merge. Gate/audit writes alone do not certify a close, and a
 close still evaluating gates reports `IN_PROGRESS` at its deadline. Retained
 closes return a normal, non-error MCP result with structured `mutation_outcome`,
@@ -3552,6 +3563,16 @@ workflow/actions and runner inputs. Missing, failed, expired or mismatched proof
 executes normally. Archive consumers require the original producer artifact.
 The full-set collector still requires every selected job and repair publication;
 a per-job receipt alone never authorizes release publication.
+
+Scoped PR jobs can opt in to `.github/actions/full-gate-job` reuse with
+`pr-inputs`, a JSON array of literal paths covering every repository input.
+Bind any other effective inputs through `binding`. Use it for hosted jobs on
+same-repository PRs whose inputs can be compared and whose consumers only need
+the check result. The receipt also binds the PR base, workflow and action bytes,
+and runner image. CI verifies the prior run's successful job and receipt against
+that job's checkout and the new tip.
+The Commander web and Slack bridge jobs use this path. The current scoped
+validation check still requires success from each selected job.
 
 Workers run capped compile checks and named tests; missing local receipts warn at
 park. The full suite runs once on the landing tree in the merge queue. Ordinary
@@ -5022,6 +5043,13 @@ argument arrays can be asserted on their immutable parsed fields, including
 let-else command routing. Unrelated fields, generated values and substring or
 inequality prose checks retain the ordinary rejection rules.
 
+In JavaScript and TypeScript tests, `data-*` projections such as
+`el.dataset.retrievalState` are machine state. Define caller payload text once
+and reuse that value in the input and the assertion. For example, pass
+`cachedPayload` as the detail field and assert
+`expect(detail(0).textContent).toContain(cachedPayload)`. Repeated literals in
+error or detail assertions remain subject to prose checks.
+
 For recorded Python CLI calls, compare argument vectors rather than command
 sentences. The lint recognizes literal string lists compared directly with
 `shlex.split(calls.read_text())` using equality (either operand order), or list
@@ -5387,10 +5415,25 @@ missing or different `[cloud]` sync settings. Capture time is shown; an imported
 snapshot does not prove the peer's current state. No rule is retired, synced or
 otherwise changed by this check. Absence of a peer snapshot is reported explicitly.
 
+Drift and sync report pending tracked deletions with the repository path and
+Git evidence. The store rule stays active while sync leaves its projection alone.
+Use `rule action=reconcile id=<rule-id> decision=keep` to regenerate the file or
+`decision=retire` to retire the store rule with history. A supervisor can relay
+the operator's decision with `approval_notification_id` from a verified
+Commander message sent to this project with the body `keep <rule-id> <revision>`
+or `retire <rule-id> <revision>`. Use the full Git revision from the report or
+`worktree` for an unstaged deletion. Untracked generated files still regenerate
+on ordinary sync.
+
 When an instruction is attributed to a stakeholder, supply `stakeholder`,
 `stakeholder_quote` and `stakeholder_scope` on `rule action=create` or `update`.
 The quote is stored exactly as provided, separately from the interpreted rule
 content. Attributed hard rules also require a future RFC3339 `review_after`.
+When a supervisor relays an attributed hard-rule approval, set
+`approval_notification_id` to the original verified Commander message in this
+project. The stakeholder name and exact quote must match the message's verified
+sender and stored body. Cassy records the message's machine, ID and send time
+with the attribution and in version history for review.
 `rule action=show` displays the evidence and deadline. Existing rules remain
 unattributed until someone supplies evidence; migration never guesses or backfills
 someone's words. Optional provenance travels with normal rule/cloud serialization.

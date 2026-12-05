@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 
-const QUIET_SECS: i64 = 45 * 60;
+pub(crate) const QUIET_SECS: i64 = 45 * 60;
 
 /// Per-session episode: the last fingerprint, when it was first seen, and
 /// the last wake cadence and whether this episode paged the operator.
@@ -29,6 +29,10 @@ pub(crate) struct Observation {
     fingerprint: String,
     waiting: Vec<String>,
     supervisor: crate::supervisor_notices::Recipient,
+    /// The session's newest supervisor, who owns the active-work check.
+    supervisor_agent: Option<cas_types::Agent>,
+    /// `factory.active_check_secs`; 0 arms no check.
+    check_secs: u64,
     close_held: CloseHeld,
     /// A parked delivery is among the waiting work.
     parked: bool,
@@ -47,9 +51,9 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
     use cas_types::{AgentRole, TaskStatus};
     let agents: Vec<_> = crate::store::open_agent_store(cas_dir).ok()?.list(None).ok()?
         .into_iter().filter(|agent| agent.factory_session.as_deref() == Some(session)).collect();
-    let supervisor = agents.iter().filter(|agent| agent.role == AgentRole::Supervisor)
-        .max_by_key(|agent| agent.registered_at)
-        .map(crate::supervisor_notices::Recipient::agent)
+    let supervisor_agent = agents.iter().filter(|agent| agent.role == AgentRole::Supervisor)
+        .max_by_key(|agent| agent.registered_at).cloned();
+    let supervisor = supervisor_agent.as_ref().map(crate::supervisor_notices::Recipient::agent)
         .unwrap_or_else(|| crate::supervisor_notices::Recipient::operator(session));
     let names: Vec<String> = agents.iter().map(|agent| agent.name.clone()).collect();
     let store = crate::store::open_task_store_local(cas_dir).ok()?;
@@ -195,8 +199,9 @@ pub(crate) fn observe(cas_dir: &Path, session: &str, now: DateTime<Utc>) -> Opti
         fingerprint.push(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     Some(Observation {
-        fingerprint: fingerprint.join("\n"), waiting, supervisor, close_held,
-        held, unwatched,
+        fingerprint: fingerprint.join("\n"), waiting, supervisor, supervisor_agent,
+        check_secs: crate::config::Config::load(cas_dir).map_or(0, |config| config.factory().active_check_secs),
+        close_held, held, unwatched,
         parked: tasks.iter().any(|task| task.status == TaskStatus::AwaitingMerge),
     })
 }
@@ -260,7 +265,7 @@ pub(crate) fn sweep(cas_dir: &Path, session: &str, now: DateTime<Utc>) {
 
 /// The sample's writes, on the store writer: wake edges, notices and pages.
 pub(crate) fn apply(cas_dir: &Path, session: &str, now: DateTime<Utc>, observation: Observation) {
-    let Observation { fingerprint, waiting, supervisor, close_held, parked, held, unwatched } = observation;
+    let Observation { fingerprint, waiting, supervisor, supervisor_agent, check_secs, close_held, parked, held, unwatched } = observation;
     // Preserve held deliveries' own notices, and leave durable completion
     // edges ready for the hold's lift.
     for plan in &held {
@@ -273,10 +278,20 @@ pub(crate) fn apply(cas_dir: &Path, session: &str, now: DateTime<Utc>, observati
         return;
     }
     report_close_held(cas_dir, close_held);
+    // A project hold is the operator's own stop, not a stall.
+    let project_held = cas_store::project_hold::is_held(cas_dir);
+    // An unwatched delivery is not "waiting" (a plumbing defect, not idle
+    // work), but it still has no wake: it gets the check even unconfigured.
+    let interval = match (project_held, check_secs, waiting.is_empty(), unwatched.is_empty()) {
+        (true, ..) | (_, _, true, true) => None,
+        (_, 0, ..) if unwatched.is_empty() => None,
+        (_, 0, ..) => Some(crate::ui::factory::director::SUPERVISOR_STALL_REFIRE_SECS),
+        (_, secs, ..) => Some(secs.max(60) as i64),
+    };
+    sync_active_check(cas_dir, session, supervisor_agent.as_ref(), interval, now);
     let mut episodes = EPISODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let episodes = episodes.get_or_insert_with(HashMap::new);
-    // A project hold is the operator's own stop, not a stall.
-    let open = !waiting.is_empty() && !cas_store::project_hold::is_held(cas_dir);
+    let open = !waiting.is_empty() && !project_held;
     let episode = episodes.entry(session.to_string()).or_insert_with(|| (fingerprint.clone(), now, None, false));
     if !open || episode.0 != fingerprint {
         *episode = (fingerprint, now, None, false);
@@ -311,6 +326,39 @@ pub(crate) fn apply(cas_dir: &Path, session: &str, now: DateTime<Utc>, observati
         episode.3 = super::lifecycle::record_operator_page(cas_dir, "progress-watchdog",
             &format!("Factory {session}: nothing moved for {minutes} min"), message,
             &format!("progress-stall-page:{session}:{start}"));
+    }
+}
+
+/// Marks the daemon-armed active-work check among a session's reminders.
+const CHECK_MARKER: &str = "ACTIVE-WORK CHECK";
+
+/// Keeps exactly one pending check for the session while `interval` is set,
+/// and none once the last relevant work ends. A fired check is re-armed by
+/// the next sample, so no loop or timer is added.
+fn sync_active_check(
+    cas_dir: &Path, session: &str, supervisor: Option<&cas_types::Agent>, interval: Option<i64>, now: DateTime<Utc>,
+) {
+    use cas_store::ReminderTriggerType;
+    let result = (|| -> anyhow::Result<()> {
+        let reminders = crate::store::open_reminder_store(cas_dir)?;
+        let pending: Vec<_> = reminders.list_all_pending()?.into_iter()
+            .filter(|row| row.session_id.as_deref() == Some(session) && row.message.starts_with(CHECK_MARKER)).collect();
+        let Some((secs, supervisor)) = interval.zip(supervisor) else {
+            for row in &pending { reminders.cancel(row.id, &row.owner_id)?; }
+            return Ok(());
+        };
+        if pending.is_empty() {
+            reminders.create_with_scope(
+                &supervisor.id, None,
+                &format!("{CHECK_MARKER}: read worker, delivery and CI state once and chase whoever owes the next step; a delivery with no completion wake needs its watch re-armed."),
+                ReminderTriggerType::Time, Some(now + chrono::Duration::seconds(secs)), None, None,
+                2 * secs, Some(session), None, false, None,
+            )?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        tracing::warn!(%error, "active-work check unavailable");
     }
 }
 
@@ -376,8 +424,8 @@ mod tests {
         assert!(waiting[0].contains("cas-actionable"));
     }
 
-    #[test]
-    fn missing_delivery_wake_is_a_one_cycle_defect_cas_f16b() {
+    #[tokio::test]
+    async fn missing_delivery_wake_is_a_one_cycle_defect_cas_f16b() {
         const SESSION: &str = "unarmed-delivery-f16b";
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         env.set("CAS_FACTORY_SESSION", SESSION);
@@ -401,12 +449,21 @@ mod tests {
         crate::store::open_task_store_local(&root).unwrap().add(&task).unwrap();
         crate::factory_delivery_wake::arm_event(&root, &other, &task.id, "ci_completed", &serde_json::json!({"sha": sha, "workflow":"CI"}), false).unwrap();
         let queue = crate::store::open_prompt_queue_store(&root).unwrap();
+        let checks = || pending_checks(&root);
         let now = chrono::Utc::now();
         // Inside the delivery's own arming grace nothing is reported yet.
         super::sweep(&root, SESSION, now);
         assert!(queue.peek_all(20).unwrap().is_empty());
+        assert!(checks().is_empty());
         let now = now + super::ARMING_GRACE;
         super::sweep(&root, SESSION, now);
+        // With no completion wake and no configured cadence, a timely
+        // fallback check is armed for the supervisor, once.
+        let armed = checks();
+        assert_eq!(armed.len(), 1);
+        assert_eq!(armed[0].owner_id, owner.id);
+        assert_eq!(armed[0].trigger_at.map(|at| at.timestamp()),
+            Some((now + chrono::Duration::seconds(crate::ui::factory::director::SUPERVISOR_STALL_REFIRE_SECS)).timestamp()));
         let rows = queue.peek_all(20).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].target, owner.name);
@@ -415,10 +472,107 @@ mod tests {
             super::sweep(&root, SESSION, now + chrono::Duration::minutes(minutes));
         }
         assert_eq!(queue.peek_all(20).unwrap().len(), 1);
+        assert_eq!(checks().len(), 1);
         crate::factory_delivery_wake::arm_task(&root, &task, &owner.id).unwrap();
         assert!(crate::factory_delivery_wake::watched(&root, &task, &owner).unwrap());
         super::sweep(&root, SESSION, now + chrono::Duration::minutes(91));
         assert_eq!(queue.peek_all(20).unwrap().len(), 1);
+        // The wake now exists, so the fallback retires.
+        assert!(checks().is_empty());
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&project)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        let now = chrono::Utc::now();
+        let crown = |root: &std::path::Path, agent_id: &str| crate::cloud::crown::record(root, "fixture", &crate::cloud::crown::Holder {
+            agent_id: agent_id.into(), name: agent_id.into(), machine: "soundwave".into(), renewed_at: now,
+            expires_at: now + chrono::Duration::minutes(5), epoch: 1, renewal_count: 0,
+        }, now).unwrap();
+        let owner_of = || crate::factory_delivery_wake::owner(&root, &task, "").unwrap().map(|agent| agent.id);
+        crown(&root, &other.id);
+        assert_eq!(owner_of(), Some(other.id.clone()));
+
+        let peer = env.home().join("peer");
+        git(&["clone", "-q", project.to_str().unwrap(), peer.to_str().unwrap()]);
+        let peer_root = crate::store::init_cas_dir(&peer).unwrap();
+        std::fs::write(peer_root.join("config.toml"), "[project]\ncanonical_id = 'fixture'\n").unwrap();
+        std::fs::create_dir_all(peer.join(".github/workflows")).unwrap();
+        std::fs::write(peer.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+        let mut holder = Agent::new_with_role("remote-holder".into(), "remote-holder".into(), AgentRole::Supervisor);
+        holder.factory_session = Some("remote-factory".into());
+        crate::store::open_agent_store(&peer_root).unwrap().register(&holder).unwrap();
+        crown(&root, &holder.id);
+        crown(&peer_root, &holder.id);
+
+        let peer_tasks = crate::store::open_task_store_local(&peer_root).unwrap();
+        let mut delivery = task.clone();
+        delivery.id = "cas-peer-trunk".into();
+        delivery.origin_project = Some("fixture".into());
+        crate::store::open_task_store_local(&root).unwrap().add(&delivery).unwrap();
+        peer_tasks.add(&delivery).unwrap();
+        let mut topic = delivery.clone();
+        topic.id = "cas-peer-topic".into();
+        topic.deliverables.work_target.as_mut().unwrap().target_branch = "topic".into();
+        peer_tasks.add(&topic).unwrap();
+
+        crate::factory_delivery_wake::arm_task(&root, &delivery, &owner.id).unwrap();
+        for _ in 0..2 {
+            crate::factory_delivery_wake::reconcile_contained(&peer_root, "remote-factory").await.unwrap();
+        }
+        let source_watches = crate::store::open_reminder_store(&root).unwrap();
+        let peer_watches = crate::store::open_reminder_store(&peer_root).unwrap();
+        assert!(source_watches.list_for_task(&delivery.id).unwrap().is_empty());
+        assert!(peer_watches.list_for_task(&topic.id).unwrap().is_empty());
+        let watches = peer_watches.list_for_task(&delivery.id).unwrap();
+        assert_eq!(watches.len(), 2);
+        assert!(watches.iter().all(|row| row.target_id == holder.id && row.owner_id == holder.id));
+        assert!(watches.iter().any(|row| row.trigger_event.as_deref() == Some("ci_completed")
+            && row.trigger_filter.as_ref().unwrap()["sha"] == sha));
+        assert!(watches.iter().any(|row| row.trigger_event.as_deref() == Some("branch_contained_in")
+            && row.trigger_filter.as_ref().unwrap()["commit"] == sha
+            && row.trigger_filter.as_ref().unwrap()["target_branch"] == "main"));
+    }
+
+    /// The daemon-armed active-work checks still pending in `root`.
+    fn pending_checks(root: &std::path::Path) -> Vec<cas_store::Reminder> {
+        crate::store::open_reminder_store(root).unwrap().list_all_pending().unwrap().into_iter()
+            .filter(|row| row.message.starts_with(super::CHECK_MARKER)).collect()
+    }
+
+    #[test]
+    fn configured_active_work_check_is_armed_then_retired_cas_4ba5() {
+        const SESSION: &str = "active-check-4ba5";
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_FACTORY_SESSION", SESSION);
+        let project = env.home().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let root = crate::store::init_cas_dir(&project).unwrap();
+        std::fs::write(root.join("config.toml"), "[factory]\nactive_check_secs = 120\n").unwrap();
+        let agents = crate::store::open_agent_store(&root).unwrap();
+        let mut supervisor = Agent::new_with_role("supervisor-4ba5".into(), "supervisor".into(), AgentRole::Supervisor);
+        supervisor.factory_session = Some(SESSION.into());
+        agents.register(&supervisor).unwrap();
+        let mut worker = Agent::new_with_role("worker-4ba5".into(), "worker".into(), AgentRole::Worker);
+        worker.factory_session = Some(SESSION.into());
+        agents.register(&worker).unwrap();
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        let mut task = Task::new("cas-4ba5-work".into(), "Active work".into());
+        (task.status, task.assignee) = (TaskStatus::InProgress, Some(worker.name.clone()));
+        tasks.add(&task).unwrap();
+        let now = chrono::Utc::now();
+        // Repeated samples keep one check at the configured interval.
+        for seconds in [0, 30] {
+            super::sweep(&root, SESSION, now + chrono::Duration::seconds(seconds));
+        }
+        let armed = pending_checks(&root);
+        assert_eq!(armed.len(), 1);
+        assert_eq!(armed[0].owner_id, supervisor.id);
+        assert_eq!(armed[0].trigger_at.map(|at| at.timestamp()), Some((now + chrono::Duration::seconds(120)).timestamp()));
+        // The last relevant work ends, so the check retires.
+        task.status = TaskStatus::Closed;
+        tasks.update(&task).unwrap();
+        super::sweep(&root, SESSION, now + chrono::Duration::seconds(60));
+        assert!(pending_checks(&root).is_empty());
     }
 
     #[test]

@@ -1259,6 +1259,29 @@ fn cas_9efb_missing_ci_has_one_bounded_unknown_decision() {
     assert!(no_code.relay().is_empty(), "declared no-code work has no missing-CI decision");
 }
 
+#[test]
+fn cas_33fb_throttled_ci_lookup_is_distinct_from_missing_ci() {
+    let f = Fixture::new();
+    crate::test_paths::warm_stub(
+        &f.app.cas_dir.join("gh-fixture"),
+        "#!/bin/sh\nif [ \"$1 $2\" = 'repo view' ]; then printf '%s\\n' '{\"nameWithOwner\":\"acme/cas\"}'; elif [ -e .cas/throttled ]; then echo 'GitHub rate-limit backoff: not sent; Cassy retries GitHub in 90s' >&2; exit 75; else cat .cas/ci.json; fi\n",
+    );
+    let read = || merge_alert::read_delivery(
+        &std::sync::Arc::new(merge_alert::Probes::default()),
+        &f.event, &f.app.director_data, f.repo.path(), Utc::now(), "test-supervisor",
+    ).0.expect("unknown CI is still a delivery read");
+    let throttle = f.app.cas_dir.join("throttled");
+    std::fs::write(&throttle, "").unwrap();
+    let throttled = read();
+    assert_eq!(throttled.ci, "unknown");
+    assert!(throttled.lookup_throttled());
+    std::fs::remove_file(&throttle).unwrap();
+    std::fs::write(f.app.cas_dir.join("ci.json"), "{\"check_runs\":[]}").unwrap();
+    let missing = read();
+    assert_eq!(missing.ci, "unknown");
+    assert!(!missing.lookup_throttled());
+}
+
 /// cas-2421 (GH #2051): replay of gabber-studio tip 498b2dae at its alert
 /// time. Every test job had been skipped beside a green Vercel preview, so CI
 /// was unknown. The decision must name the query it read and what it saw.
@@ -1670,6 +1693,37 @@ fn project_hold_generates_no_ready_backlog_and_next_event_alerts_once() {
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].is_merge_ready());
     assert!(f.relay().is_empty(), "the decision is delivered only once");
+}
+
+#[test]
+fn remote_crown_gets_one_ready_wake_for_the_green_delivery() {
+    let mut f = Fixture::new();
+    git(f.repo.path(), &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/epic/test"]);
+    let root = f.app.cas_dir.clone();
+    let sender = cas_types::Agent::new_with_role("local-supervisor".into(), f.app.supervisor_name.clone(), cas_types::AgentRole::Supervisor);
+    crate::store::open_agent_store(&root).unwrap().register(&sender).unwrap();
+    let now = Utc::now();
+    let holder = crate::cloud::crown::Holder {
+        agent_id: "remote-holder".into(), name: "remote-holder".into(), machine: "peer".into(),
+        renewed_at: now, expires_at: now + chrono::Duration::minutes(5), epoch: 1, renewal_count: 0,
+    };
+    let project = crate::cloud::resolve_canonical_id(&root).unwrap();
+    crate::cloud::crown::record(&root, &project, &holder, now).unwrap();
+    let db = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+    let count = || db.query_row("SELECT count(*) FROM peer_message_outbox", [], |row| row.get::<_, i64>(0)).unwrap();
+    f.ci(None);
+    assert!(f.relay().is_empty());
+    assert_eq!(count(), 0);
+    f.ci(Some("success"));
+    assert!(f.relay().is_empty());
+    assert!(f.relay().is_empty());
+    assert_eq!(count(), 1);
+    let payload: String = db.query_row("SELECT payload FROM peer_message_outbox", [], |row| row.get(0)).unwrap();
+    let message: crate::cloud::peer_mailbox::PeerSend = serde_json::from_str(&payload).unwrap();
+    assert_eq!(message.recipient_agent_id, holder.agent_id);
+    assert_eq!(message.sender_agent_id, sender.id);
+    assert_eq!(message.project_id, project);
+    assert_eq!(crate::cloud::peer_mailbox::split_message_intent(&message.body).0, Some(crate::cloud::peer_mailbox::PeerMessageKind::Ready));
 }
 
 /// cas-d49a: a merged delivery whose detached job exited woke the supervisor

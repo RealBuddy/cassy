@@ -1427,6 +1427,7 @@ impl GitOperations {
             }
             Err(e) => {
                 let reason = if e.kind() == std::io::ErrorKind::TimedOut {
+                    crate::mcp::tools::service::mutation_receipt::merge_outcome_unconfirmed();
                     format!(
                         "git push origin {branch} timed out after {timeout:?} — remote unreachable?"
                     )

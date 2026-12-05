@@ -575,7 +575,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
         # `cancelled()` key marks a run cancelled before the job was evaluated.
         results = [value for key, value in context.items() if re.fullmatch(r'needs\.[\w-]+\.result', key)]
         body = body.replace('needs.*.result', repr(results))
-        body = re.sub(r'\b(?:github|needs|steps|vars|inputs|env|runner)\.[\w.-]+', lambda m: repr(context.get(m.group(0), '')), body)
+        body = re.sub(r'\b(?:github|needs|steps|vars|inputs|env|runner|matrix)\.[\w.-]+', lambda m: repr(context.get(m.group(0), '')), body)
         body = body.replace('always()', 'True').replace('cancelled()', repr(bool(context.get('cancelled()')))).replace('success()', 'True').replace('&&', ' and ').replace('||', ' or ')
         body = re.sub(r'!(?!=)', ' not ', body)
         return eval(body, {'__builtins__': {}, 'true': True, 'false': False, 'startsWith': lambda a, b: str(a).startswith(b), 'fromJSON': json.loads,
@@ -735,6 +735,7 @@ shutil.copyfile(os.environ['PRODUCER_CLI'], out/'cas')
             context = {'needs.ci-diff.outputs.class': diff_class, 'github.event_name': event, 'github.ref': ref,
                        'needs.ci-diff.outputs.script-tests-needed': 'false',
                        'needs.ci-diff.outputs.rust-unaffected': 'false', 'inputs.full-set': False,
+                       'needs.ci-diff.result': 'success',
                        'github.base_ref': 'epic/x', 'github.event.repository.default_branch': 'main'}
             step = next(s for s in jobs[job]['steps'] if s.get('name') == name)
             return self.gh_expr(jobs[job]['if'], context) and self.gh_expr(step.get('if', 'true'), context)
@@ -1533,6 +1534,36 @@ done
                 self.assertEqual(mode, expected)
                 # A probe that never started is cancelled so it cannot hold the runner later.
                 self.assertEqual('actions/runs/42/cancel' in calls, expected == 'hosted' and not dispatch_fails)
+
+    def test_mac_release_prebuild_and_journey_shards_wait_for_the_same_runner_group(self):
+        journeys = self.ci()['jobs']['fast-validation-journeys']
+        release = policy.load(self.root / '.github/workflows/release-prebuild.yml')['jobs']['build-macos']
+        for job in (journeys, release):
+            self.assertEqual(job['concurrency']['queue'], 'max')
+            self.assertIs(job['concurrency'].get('cancel-in-progress', False), False)
+
+        local_groups, hosted_groups = set(), set()
+        shards = journeys['strategy']['matrix']['shard']
+        for shard in shards:
+            for local, groups, runner in (
+                ('true', local_groups, ['self-hosted', 'macOS', 'ARM64', 'cas-mac-runner']),
+                ('false', hosted_groups, 'ubuntu-latest'),
+            ):
+                context = {'needs.ci-diff.outputs.mac-runner': local, 'matrix.shard': shard, 'github.run_id': 47511646935}
+                self.assertEqual(self.gh_value(journeys['runs-on'], context), runner)
+                groups.add(self.gh_value(journeys['concurrency']['group'], context))
+        self.assertEqual(len(local_groups), 1)
+        self.assertNotIn('', local_groups)
+        self.assertEqual(len(hosted_groups), len(shards))
+        self.assertFalse(local_groups & hosted_groups)
+
+        for event, platform in [('push', ''), ('merge_group', ''), ('push', 'macos'), ('workflow_dispatch', 'macos')]:
+            for mode in ('self-hosted', 'hosted'):
+                with self.subTest(event=event, platform=platform, mode=mode):
+                    context = {'needs.macos-route.outputs.mode': mode, 'github.event_name': event,
+                               'inputs.platform': platform, 'github.run_id': 47511646930}
+                    group = self.gh_value(release['concurrency']['group'], context)
+                    self.assertEqual(group in local_groups, mode == 'self-hosted')
 
 
     def test_mac_route_runs_the_base_revision_script_whatever_the_pr_head_holds_cas_4bfa(self):

@@ -669,6 +669,7 @@ mod tests {
             store.add(&rule).unwrap();
             assert!(store.get(&rule.id).unwrap().stakeholder.is_none());
             rule.stakeholder = Some(cas_types::StakeholderAttribution {
+                approval: None,
                 name: "Ben".into(), quote: "  Review PROMPT changes via PR.\nKeep shipping.  ".into(), scope: "Prompt changes only".into(),
             });
             store.update(&rule).unwrap();

@@ -281,7 +281,7 @@ pub struct SystemRequest {
 
     /// Search query for config_search action
     #[schemars(
-        description = "Config search; estimate: pipeline:<stage>:<sha>, task:<id>, epic:<id> or release:<version>"
+        description = "Config search; estimate accepts clock, run:<id>, pipeline:<stage>:<sha>, walk:<id>, task:<id>, epic:<id> or release:<version>"
     )]
     #[serde(default)]
     pub query: Option<String>,

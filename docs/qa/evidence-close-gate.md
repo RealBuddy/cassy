@@ -45,10 +45,16 @@ user-facing change they never ran.
 ### Batch park: rendered surfaces (G-171)
 
 In `qa.mode=batch`, a rendered change, including a rendered fast-lane delivery,
-needs a strict worker sweep before park. Only the journey walk is deferred.
-API-only and demo-only changes do not owe this sweep. An explicit project
-`qa.evidence_gate=false` opts out. Otherwise only a logged supervisor waiver
-can waive the check for the exact delivery.
+needs visual evidence before park. Only the journey walk is deferred. A change
+is rendered when its own diff touches a style or template file (CSS, HTML,
+Vue, Svelte, email or view templates) or a `qa.user_facing_paths` file outside
+`qa.api_paths`, unless a configured `!glob` excludes it; backend code that a catalog journey reaches, API-only and
+demo-only changes owe none. The pre-merge verifier reads the same
+classification as `qa.rendered_surface`. A strict worker sweep satisfies it, as
+do committed image artifacts that a task note cites beside the exact delivered
+SHA, published after that commit. An explicit project `qa.evidence_gate=false`
+opts out. Otherwise only a logged supervisor waiver can waive the check for the
+exact delivery.
 
 Serve the exact build, including its `RECEIPT.json`, from one local HTTP
 origin. For Cassy, the exact-revision candidate builder packages the receipt
@@ -153,8 +159,8 @@ This gate adds one refinement, because the bundle is a Playwright artifact:
 
 | Reason the delivery is user-facing | Evidence required |
 | --- | --- |
-| Journey, or `user_facing_paths` match (a web surface) | The cas-c3b8 bundle (§2) |
-| `demo_statement` only, with no web surface in the diff (for example a CLI change) | `<task>/LEDGER.md`: non-empty, fresher than the delivered head, with ≥1 row whose verdict is `PASS` and label is `real-build`. The contract says CLI-only cells produce no Playwright bundle (§2 of the contract). |
+| The diff renders a surface: a style or template file or a `user_facing_paths` match, outside `api_paths` (`qa_pass::owes_visual_evidence`) | The cas-c3b8 bundle (§2) |
+| A journey reached only through non-rendered code, or `demo_statement`, with no rendered surface in the diff (for example a CLI change) | `<task>/LEDGER.md`: non-empty, fresher than the delivered head, with ≥1 row whose verdict is `PASS` and label is `real-build`. The contract says CLI-only cells produce no Playwright bundle (§2 of the contract). |
 | …and the diff touches `qa.terminal_render_paths` outside interactive surfaces | Also a cas-cli-craft terminal-qa receipt: a `report.md` under `<task>/terminal-qa/` whose first line starts `terminal-qa: PASS` and which is fresher than the delivered head. |
 | Interactive surfaces in `qa.terminal_interaction_paths` | The fresh real-build PASS ledger exercises the live TUI/PTY interaction; a command stdout capture is not required. Defaults cover factory UI, cas-pty and cas-mux input/PTY plumbing; mux pane rendering still requires a terminal receipt. |
 

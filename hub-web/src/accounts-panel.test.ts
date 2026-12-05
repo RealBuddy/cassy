@@ -55,16 +55,15 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
     const input = document.querySelector<HTMLInputElement>(".accounts-editor input")!;
     const confirm = document.querySelector<HTMLButtonElement>("[data-accounts-confirm]")!;
     if (operation === "remove") {
-      // cas-b2e9: the confirmation sits in the acting card, and Confirm waits for the exact text.
       expect(input.closest(".accounts-row")!.querySelector(`[data-account="${row.key}"]`)).not.toBeNull();
-      expect(input.required).toBe(false);
-      expect(confirm.disabled).toBe(true);
+      expect(input.required).toBe(true);
+      expect(confirm.disabled).toBe(false);
       input.value = "cancelled confirmation";
       click("[data-accounts-cancel]");
       expect(input.value).toBe("");
       expect(document.querySelector(".accounts-editor h3")!.textContent).toBe("");
       expect(document.querySelector(".accounts-explanation")!.textContent).toBe("");
-      expect(document.activeElement).toBe(document.querySelector('[data-operation="remove"]'));
+      expect(document.activeElement).toBe(document.querySelector('[data-testid="account-actions"] > button'));
       expect(host.change).not.toHaveBeenCalled();
       click('[data-operation="remove"]');
       input.value = "closed confirmation";
@@ -74,9 +73,10 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
       click('[data-operation="remove"]');
     }
     if (operation !== "rename") {
-      input.value = "other";
-      document.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      input.value = row.key.toUpperCase();
+      confirm.click();
       expect(host.change).not.toHaveBeenCalled();
+      expect(input.getAttribute("aria-invalid")).toBe("true");
     }
     input.value = operation === "rename" ? "renamed" : row.key;
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -208,6 +208,21 @@ it("lists hub accounts apart from native profiles, read-only, and only when the 
   }
 });
 
+it("shows markup a hub sends where a number belongs as text, not elements", async () => {
+  const markup = '<img src=x onerror="alert(1)"><b>bold</b>';
+  const hostile = { status: "ready", host: "loopback", inventory: "ok", team_accounts: markup,
+    accounts: [{ provider: "claude", label: "hub@example.test", state: "active", recent_requests: markup, recent_failed: markup, recent_minutes: markup }] } as unknown as GatewayInventory;
+  setup(true, row, undefined, async () => hostile);
+  await settle();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const section = document.querySelector<HTMLElement>('[data-testid="accounts-gateway"]')!;
+  for (const selector of ['[data-testid="gateway-team"]', ".accounts-cols", ".accounts-num"]) {
+    const node = section.querySelector(selector)!;
+    expect(node.querySelector("img, b"), selector).toBeNull();
+    expect(node.textContent, selector).toContain(markup);
+  }
+});
+
 it("an unreachable hub shows no capacity number, and a recommended account under 20% left says why on its row", async () => {
   const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
   const low: AccountRow = { ...row, key: "codex:pippenz", provider: "codex", name: "pippenz", login_state: "logged_in", recommendation: "resets Wed 9:12 AM, 14% left", usage_source: "hub", usage_observed_at: at(-5), windows: [{ name: "weekly", used_percent: 86, resets_at: at(2 * 1440) }] };
@@ -228,17 +243,23 @@ it("an unreachable hub shows no capacity number, and a recommended account under
   expect(meters.some(meter => meter.hasAttribute("data-left"))).toBe(false);
 });
 
-it("draws a ↻ check taken while a hub is configured as this machine's own, muted and named, never as the shared number", async () => {
+it("with the home gateway on, a login it doesn't hold shows no number, and a ↻ check draws the gateway's reading", async () => {
   const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
-  const shared: AccountRow = { ...row, key: "claude:work", name: "work", login_state: "logged_in", usage_source: "hub", usage_observed_at: at(-5), windows: [{ name: "weekly", used_percent: 20, resets_at: at(2 * 1440) }] };
-  const { host } = setup(false, shared);
-  const check = vi.fn().mockResolvedValue({ checked_at: at(0), observed_at: at(-2), source: "native snapshot", reason: null, windows: [{ name: "weekly", used_percent: 30, resets_at: at(2 * 1440) }] });
+  const offHub: AccountRow = { ...row, key: "claude:work", name: "work", login_state: "logged_in", usage_source: "not_on_hub", usage_observed_at: null, windows: [] };
+  const { host } = setup(false, offHub, async () => ({ accounts: [offHub], quota_source: { state: "hub" } }));
+  const check = vi.fn().mockResolvedValue({ checked_at: at(0), observed_at: at(-2), source: "home gateway", reason: null, usage_source: "hub", windows: [{ name: "weekly", used_percent: 30, resets_at: at(2 * 1440) }] });
   Object.assign(host, { checkUsage: check });
   await settle();
-  expect(document.querySelector('[data-testid="account-meter"][data-window="week"]')!.getAttribute("data-state")).toBe("live");
+  expect(document.querySelector('[data-testid="account-not-on-hub"]')).not.toBeNull();
+  expect(document.querySelector('[data-testid="account-meter"][data-left]')).toBeNull();
   document.querySelector<HTMLButtonElement>('[data-testid="account-refresh"]')!.click();
-  await vi.waitFor(() => expect(document.querySelector('[data-testid="account-meter"][data-window="week"]')!.getAttribute("data-state")).toBe("local"));
-  const meter = document.querySelector<HTMLElement>('[data-testid="account-meter"][data-window="week"]')!;
-  expect(meter.dataset.left).toBe("70");
-  expect(meter.getAttribute("aria-label")).toContain("Soundwave");
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="account-meter"][data-window="week"]')?.getAttribute("data-state")).toBe("live"));
+  expect(document.querySelector<HTMLElement>('[data-testid="account-meter"][data-window="week"]')!.dataset.left).toBe("70");
+  expect(document.querySelector('[data-testid="account-not-on-hub"]')).toBeNull();
+
+  check.mockResolvedValueOnce({ checked_at: at(0), observed_at: null, source: "home gateway", reason: "Home gateway unreachable (ConnectionFailed)", usage_source: "hub_unreachable", usage_last_read_at: at(-30), windows: [] });
+  document.querySelector<HTMLButtonElement>('[data-testid="account-refresh"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="account-hub-unreachable"]')).not.toBeNull());
+  expect(document.querySelector('[data-testid="account-hub-unreachable"]')!.textContent).toMatch(/\b30\b/);
+  expect(document.querySelector('[data-testid="account-meter"][data-left]')).toBeNull();
 });

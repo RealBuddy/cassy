@@ -117,7 +117,7 @@ pub(super) fn requirement(cas_root: &Path, task: &Task) -> Option<String> {
 }
 
 // gate[G-166 park as-of]: Advisory acceptance-criterion checklist
-pub(super) fn at_park(cas_root: &Path, task: &Task) -> Result<(), String> {
+pub(crate) fn coverage(cas_root: &Path, task: &Task) -> Result<(), String> {
     if std::env::var_os("CAS_FACTORY_MODE").is_none() {
         return Ok(());
     }

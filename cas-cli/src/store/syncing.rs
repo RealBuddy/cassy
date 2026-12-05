@@ -16,8 +16,8 @@ use crate::store::share_policy::{
     eligible_for_team_rule, origin_is_foreign_or_unknown, resolve_team_id,
 };
 use crate::store::{Result, RuleStore};
+use crate::sync::Syncer;
 use crate::types::{Rule, RuleStatus};
-use cas_core::Syncer;
 use cas_store::RuleVersion;
 
 /// A rule store wrapper that syncs rules to Claude Code and cloud
@@ -94,6 +94,7 @@ impl SyncingRuleStore {
     /// queued for personal or team push (cas-42ee).
     #[must_use]
     pub fn with_project_root(mut self, project_root: PathBuf) -> Self {
+        self.syncer = self.syncer.with_project_root(&project_root);
         self.project_root = Some(project_root);
         self
     }
@@ -200,11 +201,6 @@ impl SyncingRuleStore {
             return Ok(rule);
         }
         if receipt.as_deref() != Some("held") {
-            // A missing projection is generated output gone missing (stash,
-            // checkout, rm), never an operator decision: the store is the
-            // source, so re-project and leave the rule's status alone. That
-            // holds for rules from before receipts existed too. Projection
-            // must not re-enqueue pull, so no upsert is queued here.
             if receipt.is_none() {
                 self.record_projection(&rule.id, "unprojected")?;
             }

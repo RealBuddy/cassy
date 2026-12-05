@@ -778,6 +778,7 @@ fn rule_update_without_stakeholder_preserves_recorded_provenance() {
     store.init().unwrap();
     let mut rule = Rule::new("rule-provenance-preservation".into(), "Review prompts via PR".into());
     rule.stakeholder = Some(cas_types::StakeholderAttribution {
+        approval: None,
         name: "Ben".into(), quote: "  Review prompts via PR.  ".into(), scope: "Prompt review only".into(),
     });
     store.add(&rule).unwrap();
