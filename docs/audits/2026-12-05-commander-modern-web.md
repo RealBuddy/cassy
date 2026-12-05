@@ -180,6 +180,8 @@ A tagged template that escapes every interpolation by default, used at every HTM
 - **Retires (1):** SAN-11
 - **Also covers, no visible effect (5):** SAN-15, SAN-16, SAN-19, SAN-20, SAN-21
 
+Outcome (December 5, 2026, cas-492e): `hub-web/src/html.ts` adds `html` (escapes every interpolation), `trustedHtml` (the marked exception) and `setHtml` (the one way to put `html` into an element). Closed by it: SAN-11 (the Accounts Home gateway section is built with `html`, so a string in `team_accounts`, `recent_requests`, `recent_failed` or `recent_minutes` shows as text), SAN-15 and SAN-16 (every builder and sink in `quality-panel.ts`), SAN-19 and SAN-20 (the footer refresh moves the parsed nodes with `replaceChildren`), SAN-21 (`main.ts` uses the `escapeHtml` that `cloud-brand.ts` re-exports from `html.ts`; its two local copies are deleted). Not migrated: the other raw `innerHTML`, `outerHTML` and `insertAdjacentHTML` sinks, 72 in 14 files, still escape by hand and were not retired as a class; `src/html.test.ts` holds each file at its current count, so no file can gain one and a migrated file lowers its own.
+
 ### 13. Print stylesheet forces the light roles
 
 In `@media print`, reset to the light colour roles and `color-scheme: light`.

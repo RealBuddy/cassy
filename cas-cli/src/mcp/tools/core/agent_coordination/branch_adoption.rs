@@ -373,13 +373,17 @@ fn adopt_into(
     } else {
         tip.clone()
     };
-    if !on_source && !git.ancestor("HEAD", &receiver_tip)? {
+    // GH #2073: a replay puts the new branch on a commit that does not
+    // contain the delivery, so a receiver at (or behind) the delivery tip is
+    // not an ancestor of it; everything such a receiver holds is in the
+    // delivery, so it has no work of its own to protect.
+    if !on_source && !git.ancestor("HEAD", &receiver_tip)? && !git.ancestor("HEAD", &source_tip)? {
         // cas-ea31 (takeover case 4): a receiver already inside the
         // integration target holds no work of its own; its task branch is
         // cut at the delivery and HEAD's work stays on the target.
         let head = git.run(&["rev-parse", "HEAD"])?;
         if git.require_integrated(cas_root, &repo_root, task, &head, "receiver HEAD").is_err() {
-            return Err("receiver HEAD diverges from the task delivery; reconcile the branches first".into());
+            return Err(format!("receiver HEAD {head} diverges from the task delivery {source_tip}; reconcile the branches first"));
         }
     }
     let mut branch = worker_task_branch(receiver, &task.id);

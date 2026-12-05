@@ -41,3 +41,14 @@ it("opens a release's merged deliveries and friction, with recorded links, from 
   document.querySelector<HTMLButtonElement>('.quality-rubric [data-quality-release="0"]')!.click();
   expect(records.querySelectorAll("[data-task]")).toHaveLength(0);
 });
+
+it("shows markup a ledger sends where a number belongs as text, not elements", async () => {
+  const markup = '<img src=x onerror="alert(1)"><b>bold</b>';
+  const sheet = new QualitySheet({ load: async () => ({ releases: [release("unreleased", null, { deliveries: markup as unknown as number })] }), returnFocus: vi.fn() });
+  sheet.open("cas-src");
+  await vi.waitFor(() => expect(document.querySelector("[data-quality-release]")).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('.quality-rubric [data-quality-release="0"]')!.click();
+  const records = document.querySelector<HTMLElement>(".quality-records")!;
+  expect(records.querySelector("img, b")).toBeNull();
+  expect(records.textContent).toContain(markup);
+});

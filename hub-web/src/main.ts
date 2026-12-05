@@ -16,7 +16,7 @@ import { presentFleetSheet } from "./fleet-sheet";
 import { menuButton, menuList, watchMenu } from "./menu";
 import { CAUSE_COPY } from "./connection-diagnostics";
 import { withRequestDeadline } from "./request-deadline";
-import { projectTitle } from "./cloud-brand";
+import { escapeHtml, projectTitle } from "./cloud-brand";
 import { cassyLoaded, cassyLoadedBadge, LatestRelease, RELEASE_CHECK_INTERVAL, supervisorBuildNotice, supervisorBuildWarning } from "./machine-version";
 import { CANT_REACH_RETRYING, machineFooterMarkup, orderPairedMachines, pairedMachinesDialogMarkup, renderPairedMachines, type PairedMachineRow } from "./paired-machines";
 import { pendingSessionLabel, reconcileCatalog, sessionReachable, sessionRunning, sessionStopped, visibleCatalog } from "./worker-visibility";
@@ -4886,7 +4886,7 @@ function conversationRegions(preservedGrid: HTMLElement | undefined, threadKey: 
     template.innerHTML = markup;
     return template.content.firstElementChild as HTMLElement;
   };
-  const grid = preservedGrid ?? build(`<section id="conversation-stage" class="conversation-stage" data-testid="conversation-stage"${threadKey ? ` data-session-key="${escapeAttr(threadKey)}"` : ""}><div class="empty"></div></section>`);
+  const grid = preservedGrid ?? build(`<section id="conversation-stage" class="conversation-stage" data-testid="conversation-stage"${threadKey ? ` data-session-key="${escapeHtml(threadKey)}"` : ""}><div class="empty"></div></section>`);
   return {
     grid,
     composer: build(composerMarkup(supervisor)),
@@ -5988,7 +5988,7 @@ function renderStatus(status?: Record<string, unknown>): void {
     const row = document.createElement("article");
     row.className = "status-row session-summary-status";
     row.title = summary.description;
-    row.innerHTML = `<span class="session-summary-title">${escapeHtml(summary.title)}</span><span class="phase-chip phase-${escapeAttr(summary.phase)}">${escapeHtml(summary.phase)}</span><small class="session-summary-description">${escapeHtml(summary.description)}</small>`;
+    row.innerHTML = `<span class="session-summary-title">${escapeHtml(summary.title)}</span><span class="phase-chip phase-${escapeHtml(summary.phase)}">${escapeHtml(summary.phase)}</span><small class="session-summary-description">${escapeHtml(summary.description)}</small>`;
     container.append(row);
   }
   const agents = statusAgents;
@@ -6593,9 +6593,6 @@ function bindEvents(): void {
   if (document.querySelector<HTMLButtonElement>("#message-send")) document.querySelector<HTMLButtonElement>("#message-send")!.onclick = () => { void submitSupervisorMessage(); };
 }
 
-function escapeHtml(value: string): string { const span = document.createElement("span"); span.textContent = value; return span.innerHTML; }
-function escapeAttr(value: string): string { return escapeHtml(value).replaceAll('"', "&quot;"); }
-
 // A rebuild deferred while the operator was mid-sentence runs once the field is
 // left AND the pointer gesture that left it has delivered its click. Rebuilding
 // on focusout alone deleted the button under the finger before the browser
@@ -6781,10 +6778,10 @@ function renderMachineRegister(): void {
     else {
       const template = document.createElement('template'); template.innerHTML = markup;
       const nextButton = template.content.querySelector('button')!;
-      if (button.innerHTML !== nextButton.innerHTML) button.innerHTML = nextButton.innerHTML;
+      if (button.innerHTML !== nextButton.innerHTML) button.replaceChildren(...nextButton.childNodes);
       const meta = footer.querySelector('.hub-footer-meta')!;
       const nextMeta = template.content.querySelector('.hub-footer-meta')!;
-      if (meta.innerHTML !== nextMeta.innerHTML) meta.innerHTML = nextMeta.innerHTML;
+      if (meta.innerHTML !== nextMeta.innerHTML) meta.replaceChildren(...nextMeta.childNodes);
     }
   }
   const dialog = document.querySelector<HTMLDialogElement>('#paired-machines-dialog');
