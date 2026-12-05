@@ -14,7 +14,7 @@ const headingTitle = (page: Page) => heading(page).getByRole("heading", { level:
 // The header's host line is titled "<machine> · <codename>".
 const hostLine = (page: Page, title: string) => heading(page).getByTitle(title, { exact: true });
 const commandPalette = (page: Page) => page.getByRole("dialog", { name: "Commands" });
-const jumpCommands = (page: Page) => commandPalette(page).getByRole("button", { name: /^Jump to / });
+const jumpCommands = (page: Page) => commandPalette(page).getByRole("menuitem", { name: /^Jump to / });
 
 /**
  * cas-9772: wait for `ready` bounded by protocol events, not wall time. It

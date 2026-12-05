@@ -171,23 +171,34 @@ test("HUB-J9 on a phone: from the list to a reply and back", async ({ page, jour
   });
 
   await journey.stage("Jump from the palette with a tap", async () => {
-    await page.getByRole("button", { name: "Appearance & commands" }).tap();
+    const opener = page.getByRole("button", { name: "Appearance & commands" });
+    await opener.press("Enter");
+    const filter = palette(page).getByRole("searchbox");
+    const choices = palette(page).getByRole("menuitem").or(palette(page).getByRole("menuitemradio"));
+    await filter.press("ArrowDown");
+    await page.keyboard.press("End");
+    await expect(choices.last()).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(choices.nth(0)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(opener).toBeFocused();
+    await opener.tap();
     // On a phone every command name reads in full: the description drops under
     // it instead of squeezing it (cas-cfcb, cas-5478).
-    const commands = palette(page).getByRole("button").filter({ visible: true });
+    const commands = choices.filter({ visible: true });
     await expect(commands).not.toHaveCount(0);
     // Advanced too: its long plain names are the ones that used to clip first.
     const shown = await commands.count();
     await palette(page).getByText("Advanced", { exact: true }).tap();
     await expect.poll(() => commands.count(), { message: "Advanced shows its commands" }).toBeGreaterThan(shown);
     // No command leads out of the conversations to a terminal (cas-0546).
-    await expect(palette(page).getByRole("button", { name: /terminal/i })).toHaveCount(0);
+    await expect(palette(page).getByRole("menuitem", { name: /terminal/i })).toHaveCount(0);
     const clipped = await commands.evaluateAll((buttons) => buttons
       .map((button) => button.querySelector<HTMLElement>(":scope > span"))
       .filter((span): span is HTMLElement => span !== null && span.scrollWidth > span.clientWidth + 1)
       .map((span) => span.textContent));
     expect(clipped, "command names cut off at 390 px").toEqual([]);
-    const jump = palette(page).getByRole("button", { name: /Jump to gabber-studio/ });
+    const jump = palette(page).getByRole("menuitem", { name: /Jump to gabber-studio/ });
     await expect(jump.getByText(OTTER)).toBeVisible();
     await jump.tap();
     await expect(palette(page)).toBeHidden();

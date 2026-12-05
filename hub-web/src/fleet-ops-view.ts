@@ -27,6 +27,7 @@ import {
 } from "./fleet-ops";
 import { epicTitle, focusEpicChoices, type ReleaseEpic } from "./progress-model";
 import { fleetControlGate, type FleetControlGate } from "./fleet-permissions";
+import { menuButton, menuList } from "./menu";
 import { labelled, writeAccessPanel, type WriteAccessContext } from "./write-grant-view";
 import type { Scope } from "./types";
 
@@ -49,16 +50,18 @@ export interface FleetOpsViewContext {
   readonly writeAccess?: WriteAccessContext;
 }
 
+type EnterMenu = "first" | "last";
+
 export interface FleetOpsHandlers {
-  toggleMenu(rowKey: string): void;
+  toggleMenu(rowKey: string, enter?: EnterMenu, forceOpen?: boolean): void;
   choose(rowKey: string, action: FleetAction): void;
   confirm(): void;
   cancelConfirm(): void;
   openPreview(rowKey: string, task: FleetTask): void;
   sendMerge(rowKey: string, task: FleetTask): void;
   closePanels(): void;
-  toggleAssign(rowKey: string): void;
-  toggleHeader(panel: FleetHeaderPanel): void;
+  toggleAssign(rowKey: string, enter?: EnterMenu, forceOpen?: boolean): void;
+  toggleHeader(panel: FleetHeaderPanel, enter?: EnterMenu, forceOpen?: boolean): void;
   undo(): void;
   dismissNotice?(): void;
 }
@@ -69,13 +72,13 @@ export type FleetHeaderPanel = "add" | "focus" | "grant";
 export const agentRowKey = (agent: FleetAgent): string => `agent:${agent.name}`;
 export const taskRowKey = (task: FleetTask): string => `task:${task.id}`;
 
-function button(document: Document, label: string, className: string, focusKey: string, onclick: (event: MouseEvent) => void): HTMLButtonElement {
+function button(document: Document, label: string, className: string, focusKey: string, onclick?: (event: MouseEvent) => void): HTMLButtonElement {
   const node = document.createElement("button");
   node.type = "button";
   node.className = className;
   node.textContent = label;
   node.dataset.fleetFocus = focusKey;
-  node.onclick = onclick;
+  if (onclick) node.onclick = onclick;
   return node;
 }
 
@@ -166,11 +169,14 @@ function confirmation(document: Document, context: FleetOpsViewContext, rowKey: 
   return box;
 }
 
-function menu(document: Document, context: FleetOpsViewContext, rowKey: string, actions: readonly FleetAction[], label: string): HTMLElement {
+function menu(document: Document, context: FleetOpsViewContext, rowKey: string, actions: readonly FleetAction[], label: string) {
+  const popup = document.createElement("div");
+  popup.className = "fleet-ops-menu";
+  popup.setAttribute("aria-label", label);
   const list = document.createElement("div");
-  list.className = "fleet-ops-menu";
-  list.setAttribute("role", "menu");
+  list.className = "fleet-ops-menu-items";
   list.setAttribute("aria-label", label);
+  popup.append(list);
   const items = gatedItems(actions, context.scopes, context.origin);
   // Destructive items come last, after a separator.
   let separated = false;
@@ -178,10 +184,9 @@ function menu(document: Document, context: FleetOpsViewContext, rowKey: string, 
   const reasons = new Map<string, { gate: FleetControlGate; names: string[]; id: string }>();
   for (const [index, { action, gate }] of items.entries()) {
     if (action.destructive && !separated && index > 0) {
-      const rule = document.createElement("div"); rule.setAttribute("role", "separator"); rule.className = "fleet-ops-separator"; list.append(rule); separated = true;
+      const rule = document.createElement("hr"); rule.className = "fleet-ops-separator"; list.append(rule); separated = true;
     }
     const item = button(document, action.label, `fleet-ops-item${action.destructive ? " danger" : ""}`, `${rowKey}:item:${action.id}`, () => context.on.choose(rowKey, action));
-    item.setAttribute("role", "menuitem");
     if (!gate.allowed) {
       const shared = reasons.get(gate.scope) ?? { gate, names: [], id: `fleet-reason-${safeId(rowKey)}-${safeId(gate.scope)}` };
       shared.names.push(action.label.replace(/…$/, ""));
@@ -192,26 +197,19 @@ function menu(document: Document, context: FleetOpsViewContext, rowKey: string, 
   }
   for (const { gate, names, id } of reasons.values()) {
     const reason = reasonLine(document, gate, id, names.join(" and "));
-    if (reason) list.append(reason);
+    if (reason) popup.append(reason);
   }
-  list.onkeydown = (event) => {
-    if ((event.target as HTMLElement).tagName === "INPUT") return;
-    const entries = [...list.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].filter((entry) => !entry.hidden);
-    const at = entries.indexOf(document.activeElement as HTMLButtonElement);
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      if (!entries.length) return;
-      const next = entries[(at + (event.key === "ArrowDown" ? 1 : entries.length - 1)) % entries.length];
-      next?.focus();
-    }
-  };
-  return list;
+  return { list, popup };
 }
 
 /** Form state belongs to the controller; filtering never refetches or sends an operation. */
 function picker(document: Document, context: FleetOpsViewContext, rowKey: string, actions: readonly FleetAction[], label: string, subject?: string): HTMLElement {
-  const list = menu(document, context, rowKey, actions, label);
-  if (!context.phone) return list;
+  const { list, popup } = menu(document, context, rowKey, actions, label);
+  if (!context.phone) {
+    popup.dataset.fleetMenuTrigger = rowKey === "header" ? "header:focus" : `${rowKey}:assign`;
+    menuList(list);
+    return popup;
+  }
   const panel = document.createElement("div");
   panel.className = "fleet-ops-picker";
   panel.setAttribute("aria-label", label);
@@ -230,21 +228,19 @@ function picker(document: Document, context: FleetOpsViewContext, rowKey: string
   const empty = document.createElement("p");
   empty.className = "fleet-ops-no-match";
   empty.setAttribute("role", "status");
+  list.setAttribute("role", "group");
+  const navigation = menuList(list, { semantic: false, entry: search, enterAction: "focus" });
   const filter = () => {
     const query = search.value.trim().toLocaleLowerCase();
     context.state.pickerQuery = search.value;
-    const entries = [...list.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const entries = [...list.querySelectorAll<HTMLButtonElement>("button")];
     for (const entry of entries) entry.hidden = !entry.textContent?.toLocaleLowerCase().includes(query);
     empty.hidden = entries.some((entry) => !entry.hidden);
     empty.textContent = actions.length ? `No matches for “${search.value.trim()}”.` : "Nothing to choose yet.";
+    navigation.refresh();
   };
   search.oninput = filter;
-  search.onkeydown = (event) => {
-    if (event.key !== "ArrowDown" && event.key !== "Enter") return;
-    event.preventDefault();
-    list.querySelector<HTMLButtonElement>('[role="menuitem"]:not([hidden])')?.focus();
-  };
-  panel.append(search, list, empty); filter();
+  panel.append(search, popup, empty); filter();
   return panel;
 }
 
@@ -254,12 +250,16 @@ export function agentControls(document: Document, context: FleetOpsViewContext, 
   const wrap = document.createElement("div");
   wrap.className = "fleet-ops";
   const open = context.state.menuFor === rowKey;
-  const trigger = button(document, "⋯", "fleet-ops-trigger", `${rowKey}:trigger`, () => context.on.toggleMenu(rowKey));
-  trigger.setAttribute("aria-haspopup", context.phone ? "dialog" : "menu");
-  trigger.setAttribute("aria-expanded", String(open));
+  const trigger = button(document, "⋯", "fleet-ops-trigger", `${rowKey}:trigger`);
+  menuButton(trigger, open, (enter, forceOpen) => context.on.toggleMenu(rowKey, enter, forceOpen), context.phone ? "dialog" : "menu");
   trigger.setAttribute("aria-label", `Actions for ${agent.name}`);
   wrap.append(trigger);
-  if (open) wrap.append(menu(document, context, rowKey, agentMenu(agent), `Actions for ${agent.name}`));
+  if (open) {
+    const { list, popup } = menu(document, context, rowKey, agentMenu(agent), `Actions for ${agent.name}`);
+    menuList(list);
+    if (!context.phone) popup.dataset.fleetMenuTrigger = `${rowKey}:trigger`;
+    wrap.append(popup);
+  }
   if (context.state.confirm?.rowKey === rowKey) wrap.append(confirmation(document, context, rowKey, context.state.confirm.action));
   const note = noteLine(document, context, rowKey);
   if (note) wrap.append(note);
@@ -273,17 +273,15 @@ export function taskControls(document: Document, context: FleetOpsViewContext, t
   wrap.className = "fleet-ops";
   if (context.phone && (awaitingMerge(task) || readyTask(task))) {
     const open = context.state.menuFor === rowKey;
-    const trigger = button(document, "⋯", "fleet-ops-trigger", `${rowKey}:trigger`, () => context.on.toggleMenu(rowKey));
+    const trigger = button(document, "⋯", "fleet-ops-trigger", `${rowKey}:trigger`);
+    menuButton(trigger, open, (enter, forceOpen) => context.on.toggleMenu(rowKey, enter, forceOpen), "dialog");
     trigger.setAttribute("aria-label", `Actions for ${task.id}`);
-    trigger.setAttribute("aria-haspopup", "dialog");
-    trigger.setAttribute("aria-expanded", String(open));
     wrap.append(trigger);
     if (open) {
-      const list = document.createElement("div"); list.className = "fleet-ops-menu";
-      list.setAttribute("role", "menu"); list.setAttribute("aria-label", `Actions for ${task.id}`);
+      const list = document.createElement("div"); list.className = "fleet-ops-panel fleet-ops-task-action";
+      list.setAttribute("aria-label", `Actions for ${task.id}`);
       const parked = awaitingMerge(task);
       const item = button(document, parked ? "Ask supervisor to merge" : "Assign…", "fleet-ops-item", `${rowKey}:item:task`, () => parked ? context.on.openPreview(rowKey, task) : context.on.toggleAssign(rowKey));
-      item.setAttribute("role", "menuitem");
       const gate = fleetControlGate(context.scopes, parked ? "ask-merge" : "assign-task", context.origin);
       const reasonId = `fleet-reason-${safeId(rowKey)}-task`;
       gateDisabled(item, gate, reasonId); list.append(item);
@@ -326,9 +324,8 @@ export function taskControls(document: Document, context: FleetOpsViewContext, t
   } else if (readyTask(task)) {
     const gate = fleetControlGate(context.scopes, "assign-task", context.origin);
     const open = context.state.assignFor === rowKey;
-    const assign = button(document, "Assign…", "fleet-ops-assign", `${rowKey}:assign`, () => context.on.toggleAssign(rowKey));
-    assign.setAttribute("aria-haspopup", "menu");
-    assign.setAttribute("aria-expanded", String(open));
+    const assign = button(document, "Assign…", "fleet-ops-assign", `${rowKey}:assign`);
+    menuButton(assign, open, (enter, forceOpen) => context.on.toggleAssign(rowKey, enter, forceOpen));
     assign.setAttribute("aria-label", `Assign ${task.id}`);
     const reasonId = `fleet-reason-${safeId(rowKey)}-assign`;
     gateDisabled(assign, gate, reasonId);
@@ -339,11 +336,12 @@ export function taskControls(document: Document, context: FleetOpsViewContext, t
       const idle = idleWorkers(context.agents);
       const actions = idle.map((agent) => assignAction(task, agent.name));
       // cas-2796a F01: the task by its title too, as Focus names the current epic.
-      if (actions.length || context.phone) wrap.append(picker(document, context, rowKey, actions, `Assign ${task.id} to`, task.title ? `Task: ${String(task.title)}` : undefined));
-      else {
+      const choices = picker(document, context, rowKey, actions, `Assign ${task.id} to`, task.title ? `Task: ${String(task.title)}` : undefined);
+      if (!actions.length && !context.phone) {
         const none = document.createElement("p"); none.className = "fleet-ops-note"; none.textContent = "No idle worker. Add worker… starts one on this task.";
-        wrap.append(none);
+        choices.append(none);
       }
+      wrap.append(choices);
     }
   } else {
     return undefined;
@@ -381,8 +379,8 @@ export function headerControls(document: Document, context: FleetOpsViewContext,
   add.setAttribute("aria-expanded", String(panel === "add"));
   const addGate = fleetControlGate(context.scopes, "add-workers", context.origin);
   gateDisabled(add, addGate, headerReasonId(addGate));
-  const focus = button(document, "Focus epic…", "fleet-ops-focus", "header:focus", () => context.on.toggleHeader("focus"));
-  focus.setAttribute("aria-expanded", String(panel === "focus"));
+  const focus = button(document, "Focus epic…", "fleet-ops-focus", "header:focus");
+  menuButton(focus, panel === "focus", (enter, forceOpen) => context.on.toggleHeader("focus", enter, forceOpen), context.phone ? "dialog" : "menu");
   const focusGate = fleetControlGate(context.scopes, "focus-epic", context.origin);
   gateDisabled(focus, focusGate, headerReasonId(focusGate));
   // cas-ab04 (GH #1169): grant or revoke a task's write access outside its

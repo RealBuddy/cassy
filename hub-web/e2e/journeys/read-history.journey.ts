@@ -888,7 +888,7 @@ for (const [name, viewport] of [["phone", { width: 390, height: 844 }]] as const
       await expect(inside.locator("body")).not.toHaveCSS("background-color", "rgb(21, 23, 29)");
       await showConversationList(tab);
       await tab.getByRole("button", { name: "Appearance & commands", exact: true }).click();
-      await tab.getByRole("button", { name: /^Appearance · Dark/ }).click();
+      await tab.getByRole("menuitemradio", { name: /^Appearance · Dark/ }).click();
       await expect(tab.locator("html")).toHaveAttribute("data-scheme", "dark");
       await openConversation(tab, "cas-src");
       // Re-entry recreates lazy page cards; scroll the card before its iframe exists.
@@ -904,7 +904,7 @@ for (const [name, viewport] of [["phone", { width: 390, height: 844 }]] as const
       // own input, including the plain page's light fallback.
       await showConversationList(tab);
       await tab.getByRole("button", { name: "Appearance & commands", exact: true }).click();
-      await tab.getByRole("button", { name: /^Appearance · System/ }).click();
+      await tab.getByRole("menuitemradio", { name: /^Appearance · System/ }).click();
       await expect(tab.locator("html")).toHaveAttribute("data-scheme", "light");
       await openConversation(tab, "cas-src");
       // cas-2326: the frame chrome follows Commander's scheme and hands it to

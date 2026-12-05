@@ -115,10 +115,10 @@ for (const width of [390, 1280]) for (const colorScheme of ["light", "dark"] as 
         const task = taskRow(page, "cas-2001");
         if (width === 390) {
           await task.getByRole("button", { name: "Actions for cas-2001" }).click();
-          await actionSheet(page).getByRole("menuitem", { name: "Assign…" }).click();
+          await actionSheet(page).getByRole("button", { name: "Assign…" }).click();
         } else await task.getByRole("button", { name: "Assign cas-2001" }).click();
         const menu = width === 390 ? actionSheet(page) : task;
-        await menu.getByRole("menuitem", { name: "Assign to quiet-owl-7" }).click();
+        await menu.getByRole(width === 390 ? "button" : "menuitem", { name: "Assign to quiet-owl-7" }).click();
         const text = "Could not assign cas-2001 to quiet-owl-7: the machine returned an error. Try again.";
         await expect(result).toHaveText(text);
         await expect(task.getByTestId("fleet-ops-note")).toHaveText(text);
@@ -217,20 +217,22 @@ for (const colorScheme of ["light", "dark"] as const) {
       });
       await journey.stage("Choose an assignee while seeing the task being assigned", async () => {
         await taskRow(page, "cas-2001").getByRole("button", { name: "Actions for cas-2001" }).click();
-        await sheet.getByRole("menuitem", { name: "Assign…" }).click();
+        await sheet.getByRole("button", { name: "Assign…" }).click();
         await expect(sheet.getByRole("heading", { name: "Assign cas-2001 to", exact: true })).toBeVisible();
         await expect(sheet.getByRole("searchbox")).toBeFocused();
         await sheet.getByRole("searchbox").fill("absent");
         await expect(sheet.getByRole("status")).toBeVisible();
         await expect(sheet.getByRole("heading")).toBeVisible();
         await page.keyboard.press("Escape");
+        await expect(sheet).toHaveCount(0);
+        await expect(taskRow(page, "cas-2001").getByRole("button", { name: "Actions for cas-2001" })).toBeFocused();
       });
       await journey.stage("Choose a new focus while seeing the current epic", async () => {
         await statusRail(page).getByRole("button", { name: "Focus epic…" }).click();
         await expect(sheet.getByRole("heading", { name: "Focus epic", exact: true })).toBeVisible();
         await expect(sheet.getByTestId("fleet-picker-context")).toContainText(world.epics[0]!.title!);
         await expect(sheet.getByRole("searchbox")).toBeFocused();
-        const items = sheet.getByRole("menuitem");
+        const items = sheet.getByRole("group", { name: "Focus epic", exact: true }).getByRole("button");
         await expect(items).toHaveCount(2);
         expect(await items.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.fleetFocus))).toEqual(["header:item:focus:train", "header:item:focus:cas-c4d3"]);
         await expect(items.nth(0)).toContainText(world.epics.find(epic => epic.id === "train")!.title!);
@@ -245,10 +247,17 @@ for (const colorScheme of ["light", "dark"] as const) {
       });
       await journey.stage("cas-b200: desktop offers the same named live choices", async () => {
         const rail = statusRail(page);
-        await rail.getByRole("button", { name: "Focus epic…", exact: true }).click();
+        const trigger = rail.getByRole("button", { name: "Focus epic…", exact: true });
+        await trigger.press("ArrowDown");
         const menu = rail.getByRole("menu", { name: "Focus epic", exact: true });
         const items = menu.getByRole("menuitem");
         await expect(items).toHaveCount(2);
+        await expect(items.nth(0)).toBeFocused();
+        await page.keyboard.press("End");
+        await expect(items.nth(1)).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        await trigger.press("Enter");
         await expect(items.first()).toContainText(world.epics.find(epic => epic.id === "train")!.title!);
         const box = (await menu.boundingBox())!;
         expect(box.height).toBeLessThanOrEqual(400);
@@ -300,7 +309,18 @@ test("HUB-J17 run the fleet from a conversation", async ({ page, journey }) => {
     await expect(menu.getByRole("menuitem").nth(0)).toHaveAttribute("data-fleet-focus", /:item:pause:/);
     await expect(menu.getByRole("menuitem").nth(1)).toHaveAttribute("data-fleet-focus", /:item:restart:/);
     await expect(menu.getByRole("menuitem").nth(2)).toHaveAttribute("data-fleet-focus", /:item:stop:/);
-    await expect(menu.getByRole("menuitem", { name: "Pause" })).toBeFocused();
+    await expect(trigger).toBeFocused();
+    await trigger.press("ArrowDown");
+    await expect(menu.getByRole("menuitem").nth(0)).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(menu.getByRole("menuitem").nth(2)).toBeFocused();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitem").nth(1)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await trigger.press("Enter");
     await menu.getByRole("menuitem", { name: "Pause" }).click();
     await expect(announcer).toContainText("swift-lark-3");
     await expect(row("swift-lark-3").getByTestId("status-chip")).toBeVisible();
@@ -312,10 +332,15 @@ test("HUB-J17 run the fleet from a conversation", async ({ page, journey }) => {
   });
 
   await journey.stage("Assign a ready task to an idle worker", async () => {
-    await task("cas-2001").getByRole("button", { name: "Assign cas-2001" }).click();
+    const trigger = task("cas-2001").getByRole("button", { name: "Assign cas-2001" });
+    await trigger.press("ArrowDown");
     const menu = task("cas-2001").getByRole("menu", { name: "Assign cas-2001 to" });
     await expect(menu.getByRole("menuitem")).toHaveText([/quiet-owl-7/]);
-    await menu.getByRole("menuitem", { name: "Assign to quiet-owl-7" }).click();
+    await expect(menu.getByRole("menuitem")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await trigger.press("Enter");
+    await page.keyboard.press("Enter");
     await expect(announcer).toContainText(new RegExp("(?=[\\s\\S]*cas\\-2001)(?=[\\s\\S]*quiet\\-owl\\-7)"));
     // cas-943b: the card shows the task title and keeps the id in its title attribute.
     await expect(row("quiet-owl-7").getByTitle("cas-2001", { exact: true })).toBeVisible();
@@ -435,13 +460,13 @@ test("HUB-J17 a merge request stays on its machine and permissions explain refus
     const header = statusRail(page).getByTestId("fleet-ops-header");
     await expect(header.getByRole("button")).toHaveCount(0);
     const permissions = header.getByTestId("fleet-permissions");
-    await expect(permissions.getByTestId("fleet-permissions-summary")).toBeVisible();
-    await permissions.getByTestId("fleet-permissions-summary").click();
-    await expect(permissions).toBeVisible();
     const before = hub.operations.length;
     await stop.click({ force: true });
     expect(hub.operations.length, "a disabled item sends nothing").toBe(before);
-    await page.keyboard.press("Escape");
+    await expect(permissions.getByTestId("fleet-permissions-summary")).toBeVisible();
+    await permissions.getByTestId("fleet-permissions-summary").click();
+    await expect(permissions).toBeVisible();
+    await expect(stop).toHaveCount(0);
     // The footer opener reads "<n> paired machines <state>" with two machines paired.
     await page.getByRole("complementary", { name: "Supervisor conversations" }).getByRole("button", { name: /^2 paired machines\b/ }).click();
     const paired = page.getByRole("dialog", { name: "Paired machines", exact: true });
@@ -466,7 +491,7 @@ async function openPhoneFleet(page: Page, journey: Journey) {
   await journey.stage("Open the first machine's Tasks & progress sheet", async () => {
     await journey.open();
     await conversationRow(page, "cas-src").click();
-    await openConversationActions(page); await target(page.getByRole("button", { name: "Tasks & progress", exact: true })); await openFleet();
+    await openConversationActions(page); await target(page.getByRole("menuitem", { name: "Tasks & progress", exact: true })); await openFleet();
     await expect(page.getByRole("dialog", { name: "Tasks & progress", exact: true })).toBeVisible();
     // cas-d043 G01: the sheet covers the header, so it names whose tasks these are.
     await expect(sheetWhere(page)).toBeVisible();
@@ -497,7 +522,17 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
         await page.getByRole("button", { name: "‹ Conversations" }).click();
         await conversationRow(page, "gabber-studio").click(); await openFleet();
         await expect(sheetWhere(page)).toBeVisible();
-        await agent("brisk-wren-9").getByRole("button", { name: "Actions for brisk-wren-9" }).click();
+        const trigger = agent("brisk-wren-9").getByRole("button", { name: "Actions for brisk-wren-9" });
+        await trigger.press("Enter");
+        const entries = actions().getByRole("menuitem");
+        await expect(entries.nth(0)).toBeFocused();
+        await page.keyboard.press("End");
+        await expect(entries.last()).toBeFocused();
+        await page.keyboard.press("Home");
+        await expect(entries.nth(0)).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        await trigger.press("Enter");
         // cas-5d53: the phone sheet names the worker it acts on.
         await expect(actions().getByRole("heading", { name: "Actions for brisk-wren-9" })).toBeVisible();
         await actions().getByRole("menuitem", { name: "Stop…" }).click();
@@ -542,13 +577,18 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
       });
       await journey.stage("Search the full-height Assign and Focus pickers", async () => {
         await task("cas-2001").getByRole("button", { name: "Actions for cas-2001" }).click();
-        await actions().getByRole("menuitem", { name: "Assign…" }).click();
+        await actions().getByRole("button", { name: "Assign…" }).click();
         const search = actions().getByRole("searchbox", { name: "Search assign cas-2001 to" });
         // cas-2796a F01: the picker names the task by its title, not its id alone.
         await expect(actions().getByText("Footer copy", { exact: false })).toBeVisible();
         await expect(search).toBeFocused(); await search.fill("absent"); await expect(actions().getByRole("status")).toBeVisible();
-        await search.fill("quiet"); await expect(actions().getByRole("menuitem")).toHaveCount(1);
-        await actions().getByRole("menuitem", { name: "Assign to quiet-owl-7" }).click(); await expect(result).toContainText(new RegExp("(?=[\\s\\S]*cas\\-2001)(?=[\\s\\S]*quiet\\-owl\\-7)"));
+        await search.fill("quiet");
+        const choice = actions().getByRole("button", { name: "Assign to quiet-owl-7" });
+        await search.press("ArrowDown");
+        await expect(choice).toBeFocused();
+        await page.keyboard.press("ArrowUp");
+        await expect(search).toBeFocused();
+        await choice.click(); await expect(result).toContainText(new RegExp("(?=[\\s\\S]*cas\\-2001)(?=[\\s\\S]*quiet\\-owl\\-7)"));
         await rail.getByRole("button", { name: "Focus epic…" }).click();
         await expect(actions().getByRole("searchbox", { name: "Search focus epic" })).toBeFocused();
         await page.keyboard.press("Escape"); await expect(rail.getByRole("button", { name: "Focus epic…" })).toBeFocused();

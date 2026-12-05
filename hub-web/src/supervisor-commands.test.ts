@@ -316,7 +316,7 @@ describe("supervisor slash commands", () => {
     const confirmFromHeader = () => {
       palette.show(anchor);
       document.querySelector<HTMLButtonElement>('[data-supervisor-command="mcp"]')!.click();
-      expect(document.querySelector("body > #supervisor-command-palette [role=alertdialog]")).not.toBeNull();
+      expect(anchor.nextElementSibling?.querySelector("[role=alertdialog]")).not.toBeNull();
     };
     confirmFromHeader();
     palette.show(anchor);
