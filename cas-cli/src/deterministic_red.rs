@@ -434,29 +434,14 @@ fn pushed<'a>(cas_dir: &Path, cwd: &Path, command: &str, holds: &'a [Hold]) -> O
 
 /// The hold `push` writes, judged by Git: the same invocation as a dry run in
 /// each directory it may run in, hitting a ref line that is not up to date,
-/// targets a held branch and is under a watched URL. A push the user already
-/// made a dry run writes nothing. `Err` says why Git could not judge it.
+/// targets a held branch and is under a watched URL. `Err` says why Git could
+/// not judge it.
 fn push_writes<'a>(
     push: &crate::hooks::handlers::handlers_events::ShellGitPush,
     holds: &'a [Hold],
     watched: &[String],
 ) -> Result<Option<&'a Hold>, &'static str> {
     let end = push.args.iter().position(|word| word == "--").unwrap_or(push.args.len());
-    let mut dry_run = false;
-    for word in &push.args[..end] {
-        match word.as_str() {
-            "--dry-run" => dry_run = true,
-            "--no-dry-run" => dry_run = false,
-            // `-o` takes the rest of its word as a value.
-            flags if flags.starts_with('-') && !flags.starts_with("--") => {
-                dry_run |= flags[1..].split('o').next().is_some_and(|flags| flags.contains('n'));
-            }
-            _ => {}
-        }
-    }
-    if dry_run {
-        return Ok(None);
-    }
     if push.assignments.iter().chain(&push.options).chain(&push.args).any(|word| word.contains(['$', '`'])) {
         return Err("This push has a shell expansion the guard cannot resolve; spell its words out.");
     }

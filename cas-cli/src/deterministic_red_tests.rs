@@ -189,6 +189,7 @@ fn a_push_that_writes_the_held_branch_of_the_watched_repo_is_refused() {
         "git push -q origin HEAD".into(),
         format!("git push --tags origin HEAD:{BRANCH}"),
         format!("git -c remote.origin.push=HEAD:refs/heads/{BRANCH} push"),
+        format!("git push --repo -n origin HEAD:{BRANCH}"),
         "gh run rerun 47425740975 --failed".into(),
     ] {
         assert_eq!(refusal_codes(&root, repo, &command), ["G-179"], "{command}");
@@ -209,9 +210,9 @@ fn a_push_that_writes_no_held_branch_of_the_watched_repo_is_allowed() {
 
     for command in [
         "git push --tags origin".to_string(),
+        "git push --tags origin 2>&1".into(),
         format!("git push fork HEAD:{BRANCH}"),
         format!("git push origin HEAD:origin/{BRANCH}"),
-        format!("git push --dry-run origin HEAD:{BRANCH}"),
     ] {
         assert!(refusal_codes(&root, repo, &command).is_empty(), "{command}");
     }

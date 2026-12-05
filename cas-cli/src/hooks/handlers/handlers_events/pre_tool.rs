@@ -2861,7 +2861,6 @@ pub(crate) fn git_subcommand_index(git_words: &[String]) -> Option<usize> {
     git_words.get(operation_index).map(|_| operation_index)
 }
 
-/// cas-5d47: one `git push` a shell line runs.
 pub(crate) struct ShellGitPush {
     /// Where it may run; `None` where the projection lost the directory.
     pub directories: Vec<Option<std::path::PathBuf>>,
@@ -2883,7 +2882,7 @@ pub(crate) fn shell_git_pushes(command: &str, cwd: &std::path::Path) -> Option<V
         let directories: Vec<Option<std::path::PathBuf>> = context.directories.iter()
             .map(|directory| directory.clone().filter(|directory| !directory.components().any(|part| part.as_os_str() == unknown)))
             .collect();
-        for words in shell_statement_words(&context.command) {
+        for words in shell_statement_arguments(&context.command) {
             let Some(index) = unwrapped_command_index(&words) else { continue };
             let git = &words[index + 1..];
             let Some(at) = git_subcommand_index(git).filter(|&at| git[at] == "push") else { continue };
