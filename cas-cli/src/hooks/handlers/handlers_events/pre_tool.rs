@@ -2895,7 +2895,7 @@ fn collect_git_write_targets(
         let directories: Vec<Option<std::path::PathBuf>> = context.directories.iter()
             .map(|directory| directory.clone().filter(|directory| !directory.components().any(|part| part.as_os_str() == unknown)))
             .collect();
-        let lexed = factory_shell_lex(&shell_command_without_heredoc_bodies(&context.command), false, 0);
+        let lexed = factory_shell_lex(&shell_command_without_heredoc_bodies(&context.command), ShellProjection::Words, 0);
         let mut literal_words = std::collections::HashMap::<String, bool>::new();
         for (token, literal) in lexed.tokens.iter().zip(&lexed.literals) {
             if let ShellToken::Word(word) = token {
@@ -3619,7 +3619,13 @@ fn factory_shell_tokens(command: &str) -> Vec<ShellToken> {
 /// Single-quoted words are literal; numeric status/PID parameters cannot inject
 /// shell syntax. The effect collector still checks their use as commands/paths.
 fn factory_shell_tokens_with_literals(command: &str) -> (Vec<ShellToken>, Vec<bool>) {
-    factory_shell_tokens_for_projection(command, false)
+    factory_shell_tokens_for_projection(command, ShellProjection::Words)
+}
+
+enum ShellProjection {
+    Words,
+    Arguments,
+    FilesystemEffects,
 }
 
 // Argument-only consumers omit attached IO numbers. Security/effect consumers
@@ -3636,9 +3642,9 @@ struct ShellLexed {
 
 fn factory_shell_tokens_for_projection(
     command: &str,
-    arguments_only: bool,
+    projection: ShellProjection,
 ) -> (Vec<ShellToken>, Vec<bool>) {
-    let lexed = factory_shell_lex(command, arguments_only, 0);
+    let lexed = factory_shell_lex(command, projection, 0);
     (lexed.tokens, lexed.literals)
 }
 
@@ -3692,7 +3698,9 @@ fn shell_ansi_c_word(command: &str, start: usize) -> Option<(String, usize)> {
 
 /// The same lexer backs ordinary commands and substitution boundaries. Source
 /// positions avoid recovering syntax from cooked words or quoted/comment text.
-fn factory_shell_lex(command: &str, arguments_only: bool, depth: usize) -> ShellLexed {
+fn factory_shell_lex(command: &str, projection: ShellProjection, depth: usize) -> ShellLexed {
+    let arguments_only = matches!(projection, ShellProjection::Arguments);
+    let project_process_inputs = matches!(projection, ShellProjection::FilesystemEffects);
     let mut tokens = Vec::new();
     let mut literals = Vec::new();
     let mut ends = Vec::new();
@@ -3835,7 +3843,8 @@ fn factory_shell_lex(command: &str, arguments_only: bool, depth: usize) -> Shell
         // Preserve its source for the recursive effect collector, which still
         // judges both the commands it runs and how its output is used.
         let opens_substitution = chars.peek().is_some_and(|(_, next)| *next == '(');
-        let process_input = ch == '<' && quote.is_none() && expansions.is_empty();
+        let process_input = project_process_inputs
+            && ch == '<' && quote.is_none() && expansions.is_empty();
         let quoted_command_substitution = ch == '$' && active_quote != Some('\'')
             && (quote == Some('"') || !expansions.is_empty());
         if opens_substitution && (process_input || quoted_command_substitution) {
@@ -4010,7 +4019,7 @@ pub(super) fn shell_statement_arguments(command: &str) -> Vec<Vec<String>> {
 /// `shell_statement_arguments` plus, per statement, whether a pipe feeds it.
 pub(super) fn shell_statement_arguments_with_pipes(command: &str) -> (Vec<Vec<String>>, Vec<bool>) {
     let command = shell_command_without_heredoc_bodies(command);
-    let (tokens, _) = factory_shell_tokens_for_projection(&command, true);
+    let (tokens, _) = factory_shell_tokens_for_projection(&command, ShellProjection::Arguments);
     let mut tokens = tokens.into_iter().peekable();
     let mut arguments = Vec::new();
     while let Some(token) = tokens.next() {
@@ -10963,6 +10972,32 @@ EOF
     }
 
     #[test]
+    fn process_substitution_is_visible_to_each_pre_tool_guard() {
+        let mut env = TestEnvGuard::temp_home();
+        let worktree = env.home().join("project");
+        let root = crate::store::init_cas_dir(&worktree).unwrap();
+        env.set("CAS_FACTORY_MODE", "1");
+        env.set("CAS_AGENT_ROLE", "worker");
+        env.set("CAS_CLONE_PATH", &worktree);
+
+        let decide = |command| {
+            let input = HookInput {
+                hook_event_name: "PreToolUse".into(),
+                agent_role: Some("worker".into()),
+                ..bash_input(command, &worktree)
+            };
+            let output = handle_pre_tool_use(&input, Some(&root)).unwrap();
+            serde_json::to_value(output).unwrap()["hookSpecificOutput"].clone()
+        };
+        let comparison = decide("cmp - file < <(git show HEAD:file)");
+        assert_ne!(comparison["permissionDecision"], "deny");
+        let signal = decide("xargs kill < <(pgrep -f x)");
+        assert_eq!(signal["permissionDecision"], "deny");
+        let reason = signal["permissionDecisionReason"].as_str().unwrap();
+        assert_eq!(crate::gates::codes_in(reason), ["H-16"]);
+    }
+
+    #[test]
     fn cas_e460_real_pre_tool_resolves_effective_cwd_and_nested_shell_writes() {
         let mut env = TestEnvGuard::temp_home();
         env.set("CAS_H29_PSQL", "/usr/bin/psql");
@@ -11033,7 +11068,6 @@ EOF
             ("PSQL=/usr/bin/psql; \"$PSQL\" --version", false),
             ("\"${CAS_H29_PSQL}\" --version", false),
             ("CAS_H29_PSQL=touch; \"$CAS_H29_PSQL\" ../../config.toml", true),
-            ("cmp - file < <(git show HEAD:file)", false),
             ("cmp file <(git show HEAD:file)", false),
             ("cmp - file < <(printf x > ../../ordinary-data.txt)", true),
             ("sh -c '$UNKNOWN/tool src/new.rs'", true),

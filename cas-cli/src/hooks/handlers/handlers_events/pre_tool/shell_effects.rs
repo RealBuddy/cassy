@@ -28,7 +28,7 @@ pub(super) fn project_generated_artifact_preview(
         return None;
     }
     let closing = substitution_end(substitution.as_bytes(), 0, 0)?;
-    let body = factory_shell_lex(&substitution[..closing], false, 0);
+    let body = factory_shell_lex(&substitution[..closing], ShellProjection::Words, 0);
     if body.unresolved_at.is_some() || !body.literals.iter().all(|literal| *literal) {
         return None;
     }
@@ -74,7 +74,7 @@ pub(super) fn project_generated_artifact_preview(
             break &inner[cd.len() + 2..=end];
         }
         let (extract, rest) = tail.split_once("&&")?;
-        let lexed = factory_shell_lex(extract, false, 0);
+        let lexed = factory_shell_lex(extract, ShellProjection::Words, 0);
         let [ShellToken::Word(git), ShellToken::Word(show), ShellToken::Word(spec), ShellToken::Operator('>'), ShellToken::Word(_)] = lexed.tokens.as_slice() else {
             return None;
         };
@@ -743,7 +743,7 @@ pub(super) fn substitution_end(bytes: &[u8], index: usize, depth: usize) -> Opti
     if depth > 8 { return None; }
     let source = std::str::from_utf8(bytes.get(index..)?).ok()?;
     let projected = shell_command_projection(source, true);
-    let lexed = factory_shell_lex(&projected, false, depth);
+    let lexed = factory_shell_lex(&projected, ShellProjection::FilesystemEffects, depth);
     enum Phase {
         Word,
         In,
@@ -1163,7 +1163,7 @@ fn is_positional(name: &str) -> bool {
 /// it. After `shift` each parameter may be any argument. Functions take their
 /// own parameters and `set` operands replace them, so either leaves all unknown.
 fn positional_values(payload: &str, arguments: &[Vec<String>]) -> HashMap<String, Vec<String>> {
-    let tokens = factory_shell_lex(&shell_command_without_heredoc_bodies(payload), false, 0).tokens;
+    let tokens = factory_shell_tokens(&shell_command_without_heredoc_bodies(payload));
     if tokens.windows(2).any(|pair| pair == [ShellToken::Operator('('), ShellToken::Operator(')')])
         || tokens.iter().any(|token| matches!(token, ShellToken::Word(word) if word == "function"))
     {
@@ -1275,7 +1275,7 @@ fn collect_script(
     }
     check_heredoc_boundaries(script)?;
     let projected = shell_command_without_heredoc_bodies(script);
-    let mut lexed = factory_shell_lex(&projected, false, 0);
+    let mut lexed = factory_shell_lex(&projected, ShellProjection::FilesystemEffects, 0);
     if lexed.unresolved_at.is_some() {
         return Err("an unresolved shell payload");
     }
