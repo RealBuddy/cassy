@@ -6,13 +6,34 @@ use std::path::{Path, PathBuf};
 
 use cas_types::factory_worker_policy::FactoryWorkerPolicy;
 
-pub(crate) const CLAUDE_CONNECTOR_NOTICE_ENV: &str = "CAS_FACTORY_CLAUDE_CONNECTOR_NOTICE";
 const CLAUDE_CONNECTOR_MANIFEST: &str = "cassy-worker-connectors.json";
 const MAX_CONNECTOR_MANIFEST_BYTES: u64 = 64 * 1024;
 
 pub(crate) struct ClaudeAccountConnectors {
     pub servers: serde_json::Map<String, serde_json::Value>,
     pub notice: Option<String>,
+}
+
+pub fn claude_connector_notices(cas_root: &Path, specs: &[crate::WorkerSpec]) -> Vec<String> {
+    let accounts: BTreeSet<_> = specs
+        .iter()
+        .filter(|spec| spec.cli == crate::SupervisorCli::Claude)
+        .filter_map(|spec| spec.config_dir.as_deref())
+        .map(cas_pty::expand_claude_selector)
+        .collect();
+    if accounts.is_empty()
+        || !load_claude_config(Some(cas_root))
+            .is_ok_and(|config| config.worker_mcp == cas_types::factory_claude::WorkerMcp::CasOnly)
+    {
+        return Vec::new();
+    }
+    let Ok(policy) = load_worker_policy(Some(cas_root)) else {
+        return Vec::new();
+    };
+    accounts
+        .iter()
+        .filter_map(|account| claude_account_connectors(Path::new(account), &policy).notice)
+        .collect()
 }
 
 /// Only an operator-provisioned manifest in the explicitly selected account
@@ -41,11 +62,11 @@ pub(crate) fn claude_account_connectors(
         #[serde(rename = "mcpServers")]
         servers: BTreeMap<String, Descriptor>,
     }
+    let path = account_dir.join(CLAUDE_CONNECTOR_MANIFEST);
     let read = || -> Result<_, &'static str> {
         if !account_dir.is_absolute() {
             return Err("requires an absolute account directory");
         }
-        let path = account_dir.join(CLAUDE_CONNECTOR_MANIFEST);
         let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound { "missing" } else { "unreadable" }
         })?;
@@ -53,7 +74,7 @@ pub(crate) fn claude_account_connectors(
             return Err("must be a regular file of at most 64 KiB");
         }
         let mut bytes = Vec::new();
-        std::fs::File::open(path).map_err(|_| "unreadable")?
+        std::fs::File::open(&path).map_err(|_| "unreadable")?
             .take(MAX_CONNECTOR_MANIFEST_BYTES + 1).read_to_end(&mut bytes).map_err(|_| "unreadable")?;
         if bytes.len() as u64 > MAX_CONNECTOR_MANIFEST_BYTES {
             return Err("exceeds 64 KiB");
@@ -97,14 +118,20 @@ pub(crate) fn claude_account_connectors(
     match read() {
         Ok((servers, denied)) => ClaudeAccountConnectors {
             servers,
-            notice: denied.then(|| "cassy-worker-connectors.json: denied connectors omitted; strict MCP retained".into()),
+            notice: denied.then(|| {
+                format!("Denied Claude account connectors from {path:?} were omitted.")
+            }),
         },
         Err(reason) => {
             // Never include parse errors or file contents: a malformed input
             // might contain a credential despite the manifest's narrow schema.
             ClaudeAccountConnectors {
                 servers: Default::default(),
-                notice: Some(format!("{CLAUDE_CONNECTOR_MANIFEST}: {reason}; continuing with strict CAS-only MCP")),
+                notice: Some(format!(
+                    "Cannot load Claude account connectors from {path:?} ({reason}). \
+                     The worker will launch with strict CAS-only MCP. \
+                     Provide a valid manifest to enable this account's claude.ai connectors."
+                )),
             }
         }
     }

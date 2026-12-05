@@ -1,0 +1,3 @@
+### Fixed — Factory
+
+- **Merges no longer cancel a branch's in-flight PR gate run** — Was: with GitHub's `cancel-in-progress` concurrency, a `worktree_merge`, an approval auto-merge or a main sync into a branch with an open main-bound PR pushed at once and cancelled that PR's gate run, even 15 minutes in, staling any QA walk bound to its head. Nothing warned. Now: while the PR's head has a gate run pending or a QA walk open, the merge is refused with G-178 (`gate_hold_queued`) and queued. When the run finishes, the daemon lands every queued merge for that branch back-to-back, each through its own gates. A supervisor passes `supervisor_override=true` with a `reason` to merge at once. An unreadable forge never holds. Raw shell `git push` syncs are not queued.

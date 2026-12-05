@@ -719,7 +719,7 @@ impl CasService {
                         if let Err(error) = saved {
                             warn!(%error, "Outcome receipt could not be updated");
                         }
-                        if receipt.spawn_request_id.get().is_some()
+                        if receipt.spawn.get().is_some()
                             && !matches!(&joined, Ok(Ok(result)) if result.is_error != Some(true))
                         {
                             return Ok(durable.answer(&receipt));

@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = Path(os.environ.get('JOURNEYS_SELECTOR_SCRIPT', REPO / 'scripts/journeys-for-diff.py'))
@@ -304,6 +305,13 @@ class SelectionTests(unittest.TestCase):
 
     def test_catalog_change_is_not_generic_documentation(self):
         self.assertEqual(self.ids('docs/qa/journeys.md'), {'HUB-J1', 'HUB-J2', 'HUB-J3'})
+
+    def test_non_hub_delivery_reads_no_hub_web_source(self):
+        # cas-d78a: a Rust-only close spent 30-50 s building a hub-web import graph it never used.
+        trace = self.root / 'git.trace'
+        with mock.patch.dict(os.environ, {'GIT_TRACE': str(trace)}):
+            self.assertEqual(self.ids('cas-cli/src/lib.rs', 'scripts/release.sh', head=self.base), set())
+        self.assertNotIn(':hub-web/', trace.read_text())
 
     def test_property_names_do_not_create_function_call_edges(self):
         self.write('hub-web/src/main.ts', 'import { reply } from "./reply";\nimport { fleet } from "./fleet";\nfunction action() { return reply; }\nfunction signature() { return fleet.confirm.action; }\nfunction renderFleet() { return signature(); }\n')
