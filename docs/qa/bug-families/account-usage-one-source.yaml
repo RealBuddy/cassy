@@ -1,5 +1,0 @@
-title: Account usage read from local files while the home gateway was on
-statement: With the user-level gateway dashboard configured, spawn account selection, Commander Accounts and its check, New session meters and the account CLIs read each login's usage only from the gateway. A login the gateway does not hold, or an unreachable gateway, shows no number rather than this machine's statusline or session read.
-tasks: [cas-571f]
-fixed_by: [cas-571f]
-journeys: [HUB-J13]

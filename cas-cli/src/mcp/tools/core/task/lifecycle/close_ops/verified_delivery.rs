@@ -280,6 +280,21 @@ impl ReviewedDelivery {
         {
             return true;
         }
+        // The target moved from the reviewed base to the landing's and rebuilt generated output
+        // the delivery also carries, so tree and full patch differ. The landing still is the
+        // clean merge of this source when its source effect, generated output aside, is the
+        // reviewed one.
+        if git_stdout_lines(repo, &["show", "-s", "--format=%H %T %P", &landing])
+            .ok()
+            .and_then(|lines| lines.into_iter().next())
+            .is_some_and(|line| crate::qa_batch::production::clean_landing(
+                repo, &line, &candidate.source_sha,
+                |base| crate::qa_pass::source_patch_id(repo, &self.repository.head_commit, &candidate.target_sha)
+                    .is_some_and(|reviewed| crate::qa_pass::source_patch_id(repo, &landing, base) == Some(reviewed)),
+            ).is_some())
+        {
+            return true;
+        }
         // Prove the complete reviewed patch at that immutable landing. Later
         // ordinary edits to the same lines do not undo a legitimate delivery.
         // A private index keeps HEAD, the worktree and the real index untouched.

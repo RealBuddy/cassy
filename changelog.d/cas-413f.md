@@ -1,3 +1,0 @@
-### Added — Fixy
-
-- **Work with any Fixy ticket from Cassy** — Was: `cas fixy` could only pull assigned tickets, write back status and a close note, and attach a SOW PDF. Now: `cas fixy item` lists, shows, creates, edits, moves and deletes tickets; `cas fixy note`, `attachment`, `asset` and `chat` list, show, create, edit and delete a ticket's records; attachments also upload any file, download, replace and rename. A ticket created for a task is linked to it, so sync updates that task; edits carry the version last read and a 409 says the ticket changed since you read it; deletes ask unless `--yes`. Every command takes `--json`.

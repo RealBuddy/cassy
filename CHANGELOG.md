@@ -7,6 +7,66 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.76.0] - 2026-12-05
+
+### Fixed — Factory
+
+- **Reload running factories sooner after a macOS update** — `cas update` reloads sessions with current stores before refreshing projects. Re-exec from a pinned provisioner selects the installed Cassy executable, and queued verifier starts can finish while delivery reads run.
+- **A context respawn no longer floods the supervisor while a detached run owns the build** — the checkpoint recycle waits until the worker's detached run exits, then queues once, instead of re-queuing and being refused about every 10s.
+- **A refused merge after an approved review now wakes the supervisor** — When a pre-merge verifier approves and the automatic merge is then refused (production batch QA, a project hold or any other refusal), the supervisor gets the same "Merge refused" notice a manual merge sends, with the refusal first. The original verification hold also says up front when the merge will need production batch QA, so the browser walk can run during the review.
+- **Branch adoption accepts a worker already at the delivery** — Was: `task transfer adopt_branch` refused "receiver HEAD diverges" when the receiver sat at the delivery tip of a retargeted task, and the refusal named neither commit. Now: that receiver is adopted, and a real divergence names the receiver HEAD and the delivery tip.
+- **Identify the holder of a busy receipt lane** — Retrying a supervisor test receipt now identifies an in-progress receipt write or capped worker run when holder details are available. Concurrent writes still share the worktree's exclusive lane lock.
+
+### Fixed — Commander
+
+- **Appearance on first paint** — Commander follows your saved Appearance before the main app loads, or uses your device’s scheme when Appearance is set to System.
+- **Hub text stays text in Accounts and Quality** — Was: a hub that sent markup where a number belongs (Accounts' Home gateway counts, Quality's delivery counts) had it drawn as an image or bold text. Now: it shows as plain characters.
+- **Forms tell you what to fix** — On phone or desktop, a confirmation that differs in capitalization, an out-of-range worker count, or a missing required value gets an error beside the field. Focus goes to the field, assistive technology can read the error, and editing clears it. Pressing Enter to finish composing a character no longer runs a palette command.
+- **Supervisors settle faster after an install** — Was: each running supervisor waited for the host-wide project discovery and every earlier project's refresh before its factory daemon reloaded, so cards sat at "Build unverified" for minutes. Now: the update migrates each running session's own store and reloads it first, and the project sweep reuses that work.
+- **Cards say "Updating to <version>" during an install** — Was: supervisors still on the old build read "Build unverified" and the project's blocked count turned red while an install ran. Now: the card reads "Updating to <version>", the blocked count stays neutral, and both clear on their own when the new MCP registers. "Build unverified" appears only when no update is running.
+- **Resizing keeps your place** — Was: crossing between phone and desktop widths rebuilt the page, closing the emoji picker and dropping keyboard focus from an open Bestow confirmation. Now: the header's More actions switch between menu and buttons in place, and open popups keep focus.
+
+### Fixed — Task close
+
+- **Reassigned tasks no longer inherit an old verification wait** — Was: a worker closing a reassigned task found an earlier attempt's untyped verification marker, got a "timed out" refusal that released its lease, and was told to retry close or record its own verdict. Now: the stale marker is ignored, the close opens a fresh verification dispatch for the new attempt and names it, and a timed-out dispatch tells a worker only that the supervisor recovers it.
+
+### Added — Fixy
+
+- **Work with any Fixy ticket from Cassy** — Was: `cas fixy` could only pull assigned tickets, write back status and a close note, and attach a SOW PDF. Now: `cas fixy item` lists, shows, creates, edits, moves and deletes tickets; `cas fixy note`, `attachment`, `asset` and `chat` list, show, create, edit and delete a ticket's records; attachments also upload any file, download, replace and rename. A ticket created for a task is linked to it, so sync updates that task; edits carry the version last read and a 409 says the ticket changed since you read it; deletes ask unless `--yes`. Every command takes `--json`.
+
+### Fixed — Commander menus
+
+- **Navigate menus without a pointer** — Commander’s command palette, header actions, fleet and account menus support arrow keys, Home and End. Escape closes the active surface and returns focus to the opener. Moving focus outside a popup dismisses it without interrupting the next control.
+
+### Fixed — Accounts
+
+- **One usage source when the home gateway is on** — With the user-level `factory.gateway.dashboard` configured, every account usage reading comes from the gateway: worker spawn account selection and its evidence line (`usage source=gateway observed_at=…`), Commander's Accounts panel and ↻ check, New session meters, `cas accounts list`, `cas limits`, worker usage-limit and reset lines. A login the gateway doesn't hold reads "not on the gateway" with no number. An unreachable gateway reads as unreachable with when it last answered. Local statusline and session readings are used only when the gateway is off.
+
+### Fixed — Fixy
+
+- **Attachment downloads preserve local files** — Was: downloads silently overwrote an existing destination. Now: they refuse unless you pass `--force`.
+- **Retry an unreadable create response without a duplicate ticket** — Was: an unreadable create response discarded recovery information. Now: repeating the create first looks for and links the ticket Fixy already made.
+
+### Fixed — Factory merge
+
+- **Reuse the receipt for a slow merge** — Identical in-flight tracked merge requests share a receipt. Confirmed publication appears in the receipt before close follow-up, so supervisors can check the landed commit without resubmitting the merge.
+
+### Changed — Commander
+
+- **Commander requires newer browsers** — Use Chrome or Edge 122+, Firefox 125+, Safari 17.4+ on macOS, or Safari 18.3+ on iOS and iPadOS. Commander relies on native menus, focus indicators, and dialog scrims.
+
+### Fixed — Search
+
+- **Atomic BM25 reindex** — Rebuilding the search index batches entries, tasks, rules, skills, and artifacts into one commit. The previous commit stays searchable during the rebuild. The MCP tool returns a confirmed document count or a deadline error with publication status.
+
+### Changed — CI
+
+- **Reuse proven PR checks after a fix push** — On scoped pull requests, Commander web and Slack bridge can reuse a trusted pass when their declared inputs match. Merge admission still requires the selected checks on the current run.
+
+### Fixed — Production batch QA
+
+- **A walked UI delivery survives main moving underneath it** — Was: a browser walk was valid only for the exact production base it ran against, so any other merge to the production branch made the receipt stale and the walk had to be redone before the delivery could merge. Now: a receipt for the same source stays valid when no rendered path differs between the walked base and the current one, and the landed merge still counts as that walk at close; when a rendered path did change, the refusal lists it as `drifted_paths`.
+
 ## [4.75.0] - 2026-12-05
 
 ### Fixed — Factory delivery

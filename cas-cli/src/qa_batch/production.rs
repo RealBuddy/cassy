@@ -292,12 +292,20 @@ fn exact_landing(candidate: &ProductionCandidate, history: &str) -> Option<Strin
 
 /// The walked source landed as a clean merge onto a base that moved without drifting a rendered path.
 fn drifted_landing(root: &Path, repo: &Path, candidate: &ProductionCandidate, history: &str) -> Option<String> {
-    history.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
-        let &[merge, tree, base, source] = fields.as_slice() else { return None };
-        (source == candidate.source_sha
-            && rendered_drift(root, repo, &candidate.base_sha, base).is_ok_and(|paths| paths.is_empty())
-            && merge_tree_candidate(repo, base, source).is_ok_and(|merged| merged.tree == tree))
-            .then(|| merge.to_owned())
-    })
+    history.lines().find_map(|line| clean_landing(repo, line, &candidate.source_sha, |base|
+        rendered_drift(root, repo, &candidate.base_sha, base).is_ok_and(|paths| paths.is_empty())))
+}
+
+/// `line` (`%H %T %P`) merged `source` as its second parent onto a base `accepts`, and its tree is
+/// exactly the clean merge of the two: the merge, or `None`. A base that moved since review is
+/// judged by the caller.
+pub(crate) fn clean_landing(
+    repo: &Path, line: &str, source: &str, accepts: impl FnOnce(&str) -> bool,
+) -> Option<String> {
+    let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+    let &[merge, tree, base, parent] = fields.as_slice() else { return None };
+    (parent == source
+        && accepts(base)
+        && merge_tree_candidate(repo, base, source).is_ok_and(|merged| merged.tree == tree))
+        .then(|| merge.to_owned())
 }
