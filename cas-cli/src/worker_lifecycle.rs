@@ -621,6 +621,10 @@ mod tests {
         let handoff = crate::config::factory_task_artifact_dirs(&root, &artifacts, &task.id)[0].join("HANDOFF.md");
         std::fs::create_dir_all(handoff.parent().unwrap()).unwrap();
         std::fs::write(&handoff, "Checkpoint saved; resume the same task.").unwrap();
+        // The request time has nanoseconds; a file mtime can be a clock tick
+        // behind it, so a handoff written right after the request reads stale.
+        std::fs::File::options().write(true).open(&handoff).unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
 
         let run = crate::factory_worker_runs::attend(&root, project, None, std::process::id(), chrono::Utc::now())
             .unwrap().expect("the run belongs to the worker");
