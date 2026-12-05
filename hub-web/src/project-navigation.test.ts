@@ -100,7 +100,7 @@ describe("project-first navigation", () => {
   });
   it("keeps a project's blocked count calm while its supervisor updates (cas-bacf)", () => {
     const nav = setup();
-    const status = { train: { open: 3, in_progress: 1, merged: 1, total: 5 }, blocked: 2 };
+    const status = { train: { open: 3, in_progress: 1, merged: 1, total: 5 }, blocked: ["cas-1", "cas-2"] };
     for (const [build, alarm] of [[{ state: "updating", version: "4.75.0" }, false], [{ state: "unverified" }, true]] as const) {
       new ProjectNavigation().render(nav, [row("lead", { machine_online: true, workerCount: 1, statusLine: status, supervisor_build: build })], vi.fn());
       expect(nav.querySelector(".project-card-summary")?.textContent).toContain("2 blocked");
@@ -109,7 +109,7 @@ describe("project-first navigation", () => {
   });
   it("contains supervisors across machines in one project and renders only supplied identity", () => {
     const nav = setup();
-    new ProjectNavigation().render(nav, [row("nimble-fox-66", { project: "cassy", harness: "codex", account_email: "operator@example.test", supervisorState: "working", machine_online: true, workerCount: 2, activityAt: 2, statusLine: { train: { open: 3, in_progress: 1, merged: 1, total: 5 }, blocked: 1 } }), row("mighty-eagle-86", { machineId: "prowl", host: "prowl · macOS", projectDir: "/other/cassy", machine_online: false, activityAt: 1 }), row("solo", { projectDir: "/projects/pulse-card", machine_online: true, workerCount: 0 }), row("ended", { projectDir: "/projects/pulse-card", machine_online: false, workerCount: 0, ended: { at: "2026-10-29T10:00:00Z", reason: "prompt_input_exit", workers_stopped: [], orphans: [] } })], vi.fn(), undefined, { machines: [{ id: "soundwave", label: "soundwave · Linux", online: true, runtime: "4.3.0", installed: "4.3.0" }, { id: "prowl", label: "prowl · macOS", online: false, runtime: "4.2.0", installed: "4.3.0" }] });
+    new ProjectNavigation().render(nav, [row("nimble-fox-66", { project: "cassy", harness: "codex", account_email: "operator@example.test", supervisorState: "working", machine_online: true, workerCount: 2, activityAt: 2, statusLine: { train: { open: 3, in_progress: 1, merged: 1, total: 5 }, blocked: ["cas-1", "cas-2"] } }), row("mighty-eagle-86", { machineId: "prowl", host: "prowl · macOS", projectDir: "/other/cassy", machine_online: false, activityAt: 1, statusLine: { blocked: ["cas-2", "cas-3"] } }), row("solo", { projectDir: "/projects/pulse-card", machine_online: true, workerCount: 0 }), row("ended", { projectDir: "/projects/pulse-card", machine_online: false, workerCount: 0, ended: { at: "2026-10-29T10:00:00Z", reason: "prompt_input_exit", workers_stopped: [], orphans: [] } })], vi.fn(), undefined, { machines: [{ id: "soundwave", label: "soundwave · Linux", online: true, runtime: "4.3.0", installed: "4.3.0" }, { id: "prowl", label: "prowl · macOS", online: false, runtime: "4.2.0", installed: "4.3.0" }] });
     const cards = nav.querySelectorAll(".project-card");
     expect(cards).toHaveLength(2);
     expect(cards[0]!.querySelectorAll(".conversation-row")).toHaveLength(2);
@@ -118,7 +118,8 @@ describe("project-first navigation", () => {
     // cas-da546: one status line — the train, workers and blocked — and a version only on skew.
     expect(cards[0]!.querySelector(".project-card-summary")?.textContent).toContain("1/5");
     expect(cards[0]!.querySelector(".project-card-summary .split-bar")).not.toBeNull();
-    expect(cards[0]!.querySelector(".project-card-blocked")).not.toBeNull();
+    // cas-c071: two supervisors' copies of one board count each blocked task once.
+    expect(parseInt(cards[0]!.querySelector(".project-card-blocked")!.textContent!, 10)).toBe(3);
     expect([...cards[0]!.querySelectorAll(".project-machine-chip")].map(chip => chip.querySelector(".machine-version") !== null)).toEqual([false, true]);
     expect(cards[0]!.classList.contains("is-quiet")).toBe(false);
     // DESIGN.md Avatars: the provider's drawn mark, never a tiny glyph.
