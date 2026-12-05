@@ -1,3 +1,0 @@
-### Fixed — Epic close
-
-- **Epic close no longer chases main's moving tip for CI** — Was: in a repository without a merge queue, closing a landed epic required finished green CI on the exact newest `main` commit, so while the factory merged every ~10 minutes and `main` CI took ~25 minutes, every retry found a newer tip still running and the epic could never close (three refusals in a row on 2026-12-04). Now: the close accepts green CI, or an `ASSEMBLY_PROOF`, on the `main` commit where every epic delivery (for a retired epic branch, every child's delivery) landed, or on any later `main` commit; a refusal names that landing commit.

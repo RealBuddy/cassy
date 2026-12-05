@@ -1,5 +1,0 @@
-title: An idle-factory stall wake waits while the operator holds the next move
-statement: With no worker live and a startable ready task, a silent supervisor gets a supervisor_stalled wake only when it has no open operator ask, is not on standby and has no reminder due within the stall interval.
-tasks: [cas-47d4, cas-bff7]
-invariants: [FACTORY-SCOPED-IDLE-STAFFING]
-journeys: [FACTORY-SUPERVISE]

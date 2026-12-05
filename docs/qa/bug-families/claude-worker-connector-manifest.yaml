@@ -1,6 +1,0 @@
-title: Claude worker connector manifest warning
-statement: A spawn receipt names an unavailable connector manifest and reports the CAS-only fallback once per affected account, including when multiple workers share it.
-found: The launcher wrote the notice to a worker environment variable that the spawn response never read.
-tasks: [cas-14ef9]
-fixed_by: [cas-14ef9]
-journeys: [FACTORY-SPAWN]

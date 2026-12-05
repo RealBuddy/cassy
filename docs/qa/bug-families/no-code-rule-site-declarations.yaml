@@ -1,6 +1,0 @@
-title: No-code close accepts an explicit empty site declaration
-statement: An artifact-only task citing a stakeholder rule closes with a portable proof and an explicit empty site list. The same list is refused when the task delivered source changes.
-found: 'GH #2430 reported that the rule-reference gate demanded a site for a read-only artifact delivery with an empty site list.'
-tasks: [cas-c080]
-fixed_by: [cas-c080]
-journeys: [FACTORY-CLOSE]
