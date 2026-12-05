@@ -152,8 +152,6 @@ pub(crate) fn observe(cas_dir: &Path, session_name: &str, transport: &dyn CiTran
         .filter(|run| matches!(run.conclusion.as_deref(), Some("success" | "failure")))
         .collect();
     runs.sort_by_key(|run| (run.id, run.run_attempt));
-    // Only the newest two runs since the newest green one can decide a hold,
-    // so a backlog of old reds fetches no logs.
     let decisive = |run: &CiRun| {
         let later: Vec<&&CiRun> = runs.iter()
             .filter(|other| other.head_branch == run.head_branch && other.name == run.name
@@ -394,10 +392,11 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
 /// What a `git push` run from `cwd` writes, resolved as Git resolves it
 /// (builtin/push.c): each refspec's destination (`HEAD` is the current branch,
 /// `:` every branch, a typed branch name mapped through the remote's `push`
-/// refspecs); with none, the remote's `mirror` or `push` configuration, else
-/// `push.default`; every local branch for `--all`/`--mirror`. A pattern
-/// destination such as `refs/heads/*` is kept whole for [`writes`]. `None`
-/// when `args` are not a push; a destination Git cannot resolve is left out.
+/// refspecs); `--tags` alone selects no branch; with none, the remote's
+/// `mirror` or `push` configuration, else `push.default`; every local branch
+/// for `--all`/`--mirror`. A pattern destination such as `refs/heads/*` is
+/// kept whole for [`writes`]. `None` when `args` are not a push; a destination
+/// Git cannot resolve is left out.
 fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
     // Git's own options come before its subcommand; some take a value.
     let mut index = 0;
@@ -416,11 +415,13 @@ fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
     };
     let mut positional = Vec::new();
     let mut repo = None;
+    let mut tags = false;
     let mut words = args[index + 1..].iter().copied();
     while let Some(word) = words.next() {
         match word {
             "--all" | "--branches" | "--mirror" => return Some(branches()),
             "--repo" => repo = words.next(),
+            "--tags" => tags = true,
             "-o" | "--push-option" | "--receive-pack" | "--exec" => { words.next(); }
             "--" => positional.extend(words.by_ref()),
             _ if word.starts_with("--repo=") => repo = word.strip_prefix("--repo="),
@@ -431,9 +432,11 @@ fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
     // Git takes the first positional word as the repository even after
     // `--repo`, so only the rest are refspecs.
     let remote = positional.first().copied().or(repo).map(str::to_string).or_else(|| {
-        let branch = current()?;
-        [format!("branch.{branch}.pushRemote"), "remote.pushDefault".to_string(), format!("branch.{branch}.remote")]
+        let branch = current();
+        let key = |name: &str| branch.as_ref().map(|branch| format!("branch.{branch}.{name}"));
+        [key("pushRemote"), Some("remote.pushDefault".to_string()), key("remote")]
             .iter()
+            .flatten()
             .find_map(|key| config(key.as_str()))
     }).unwrap_or_else(|| "origin".to_string());
     if git(&["config", "--type=bool", "--get", format!("remote.{remote}.mirror").as_str()]).as_deref() == Some("true") {
@@ -459,6 +462,8 @@ fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
             let mapped = configured.iter().find_map(|refspec| map_ref(refspec, &full)).or_else(|| upstream(branch));
             mapped.map_or_else(|| spec.to_string(), |destination| format!("{spec}:{destination}"))
         }).collect()
+    } else if tags {
+        Vec::new()
     } else if !configured.is_empty() {
         configured.iter().map(|spec| spec.to_string()).collect()
     } else {

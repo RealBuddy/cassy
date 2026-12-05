@@ -177,12 +177,13 @@ fn a_push_whose_destination_is_the_held_branch_is_refused() {
         "git push --all origin".into(),
         "git push origin :".into(),
         "git push origin refs/heads/*:refs/heads/*".into(),
+        format!("git push --tags origin HEAD:{BRANCH}"),
         "gh run rerun 47425740975 --failed".into(),
     ] {
         assert_eq!(shell(repo, command.as_str()), ["G-179"], "{command}");
     }
     assert_eq!(shell(Path::new("/"), format!("git -C {} push", repo.display()).as_str()), ["G-179"]);
-    for push in ["git push origin factory/quiet-heron-97", "git push origin refs/heads/factory/*:refs/heads/factory/*"] {
+    for push in ["git push origin factory/quiet-heron-97", "git push origin refs/heads/factory/*:refs/heads/factory/*", "git push --tags origin"] {
         assert!(shell(repo, push).is_empty(), "{push}");
     }
 }
@@ -210,6 +211,9 @@ fn a_push_follows_the_remote_push_configuration() {
     ] {
         assert_eq!(shell(command.as_str()), ["G-179"], "{command}");
     }
+    git(repo, &["checkout", "-q", "--detach"]);
+    let detached = format!("git -c remote.pushDefault=fork -c remote.fork.push=HEAD:refs/heads/{BRANCH} push");
+    assert_eq!(shell(detached.as_str()), ["G-179"], "{detached}");
 }
 
 #[test]
