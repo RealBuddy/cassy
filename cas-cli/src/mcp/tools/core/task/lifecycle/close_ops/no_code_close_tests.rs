@@ -300,7 +300,7 @@ async fn retired_assignee_keeps_required_verification_cas_8826() {
     use cas_types::{Verification, VerificationProvenance, VerificationStatus};
     let mut env = TestEnvGuard::temp_home();
     for identity in ["unregistered", "inactive", "unassigned", "active"] {
-        for (prior, override_requested) in [("none", false), ("none", true), ("pending", true), ("error", true), ("legacy-error", true)] {
+        for (prior, override_requested) in [("none", false), ("none", true), ("pending", true), ("error", true), ("legacy-error", true), ("legacy-wait", false)] {
             let f = fixture(&mut env, "main");
             let mut config = crate::config::Config::load(&f.cas_dir()).unwrap();
             config.set("verification.enabled", "true").unwrap();
@@ -313,11 +313,18 @@ async fn retired_assignee_keeps_required_verification_cas_8826() {
             task.external_ref = Some(PROOF.into());
             f.put(&task);
             let verifications = cas_store::SqliteVerificationStore::open(&f.cas_dir()).unwrap();
-            if prior == "legacy-error" {
+            if prior == "legacy-error" || prior == "legacy-wait" {
                 let mut error = Verification::new("ver-prior-error".into(), id.into());
-                error.status = VerificationStatus::Error;
-                error.summary = "Legacy verifier requires supervisor recovery".into();
                 error.provenance = VerificationProvenance::System;
+                if prior == "legacy-wait" {
+                    // GH #1712: an earlier attempt's untyped wait, days old, with no typed dispatch.
+                    error.status = VerificationStatus::Pending;
+                    error.summary = "Dispatch requested - task-verifier subagent must be spawned".into();
+                    error.created_at = chrono::Utc::now() - chrono::Duration::minutes(5946);
+                } else {
+                    error.status = VerificationStatus::Error;
+                    error.summary = "Legacy verifier requires supervisor recovery".into();
+                }
                 cas_store::add_system_verification(&f.cas_dir(), &error).unwrap();
             } else if prior != "none" {
                 let dispatch = cas_store::create_verification_dispatch_bound(
