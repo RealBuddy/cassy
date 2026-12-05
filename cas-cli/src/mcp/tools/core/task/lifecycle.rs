@@ -2114,7 +2114,7 @@ impl CasCore {
         };
         let predicted = qa_impact::predicted(self, &task);
         if !task.notes.is_empty() { task.notes.push_str("\n\n"); }
-        task.notes.push_str(&predicted);
+        task.notes.push_str(&qa_impact::prediction_note(&predicted));
 
         // Associate the creation event and dependency metadata with the
         // current session for the durable task audit trail.
@@ -4165,7 +4165,11 @@ impl CasCore {
         // merge 818665b8ec, which added it here; 9abfce90a2 was green). It is saved and shown, but in a brief start
         // it is clipped with the other context instead of pushing the close
         // checks past the response budget.
-        let predicted_impact = format!("\n\n{}", qa_impact::predicted(self, &task));
+        let prediction = qa_impact::predicted(self, &task);
+        task_store.append_trusted_note(&task.id, &qa_impact::prediction_note(&prediction))
+            .map_err(|error| Self::error(ErrorCode::INTERNAL_ERROR,
+                format!("Task {} started, but saving its current QA impact failed: {error}", task.id)))?;
+        let predicted_impact = format!("\n\n{prediction}");
         let related_context = self
             .related_recall_excluding(
                 &task_recall_query(&task.title, &task.labels, &task.description),
@@ -4241,7 +4245,7 @@ impl CasCore {
             let durable_recall = self.related_recall_context(
                 &task_recall_query(&task.title, &task.labels, &task.description), Some(&task.id), false,
             ).unwrap_or_default();
-            let context = format!("{peer_notes}{repair_brief}{advisory}{predicted_impact}{durable_recall}{cited_issues}");
+            let context = format!("{peer_notes}{repair_brief}{advisory}{durable_recall}{cited_issues}");
             let context = cas_store::task_note_markers::neutralize_new_markers(&context, None);
             let read_saved = || task_store.get(&task.id).map_err(|error| {
                 Self::error(

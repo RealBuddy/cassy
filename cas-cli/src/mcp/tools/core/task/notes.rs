@@ -49,6 +49,7 @@ pub(crate) fn compact_task_notes(
             Some(*index) != newest_evidence
                 && !block.lines().any(markers::is_reserved_line)
                 && !markers::is_compaction_note(block)
+                && !markers::is_gate_snapshot(block)
                 && !is_lifecycle_audit(block)
         })
         .map(|(_, block)| *block)
