@@ -2708,8 +2708,10 @@ async fn parked_for(env: &mut TestEnvGuard, target: &str) -> (Recovery, CasCore,
     let base = git(repo, &["rev-parse", "main"]);
     // The target starts before the delivery's merge of main, as gabber's
     // develop, staging and epic branches did.
-    git(repo, &["branch", target, &git(repo, &["rev-parse", "main~1"])]);
-    git(repo, &["update-ref", &format!("refs/remotes/origin/{target}"), target]);
+    if target != "main" {
+        git(repo, &["branch", target, &git(repo, &["rev-parse", "main~1"])]);
+        git(repo, &["update-ref", &format!("refs/remotes/origin/{target}"), target]);
+    }
     let tasks = open_task_store(&root).unwrap();
     let mut task = tasks.get(TASK).unwrap();
     let work_target = WorkTarget { repo_selector: "project:cas-c6e1-fixture-project".into(), target_branch: target.into() };
@@ -2798,6 +2800,36 @@ async fn pr_into_develop_reconciles_through_post_merge_verifier_gh2282() {
     merge_into(repo, "develop", BRANCH, "Merge pull request #41 from factory/recovered-worker");
     crate::factory_delivery_wake::reconcile_contained(&repo.join(".cas"), "reconcile-fixture").await.unwrap();
     approve_dispatched(&supervisor, tasks.as_ref(), &git(repo, &["rev-parse", "develop"])).await;
+}
+
+#[tokio::test]
+async fn reconcile_closes_landed_open_start_only_delivery() {
+    use crate::mcp::tools::core::task::list_ready_tasks;
+
+    let mut env = TestEnvGuard::temp_home();
+    let (f, supervisor, tasks) = parked_for(&mut env, "main").await;
+    let repo = f.dir.path();
+    let root = repo.join(".cas");
+    let mut task = start_on_lane(tasks.as_ref(), &git(repo, &["rev-parse", "main"]));
+    task.status = TaskStatus::Open;
+    tasks.update(&task).unwrap();
+    open_agent_store(&root).unwrap().release_lease_for_task(TASK, "fixture reset").unwrap();
+
+    assert!(list_ready_tasks(&root, tasks.as_ref()).unwrap().iter().any(|task| task.id == TASK));
+    crate::factory_delivery_wake::reconcile_contained(&root, "reconcile-fixture").await.unwrap();
+    assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::Open);
+    assert!(cas_store::get_latest_verification_dispatch(&root, TASK).unwrap().is_none());
+
+    merge_into(repo, "main", BRANCH, "Merge submitted worker delivery");
+    git(repo, &["worktree", "remove", "--force", f.worker_path.to_str().unwrap()]);
+    git(repo, &["branch", "-d", BRANCH]);
+    assert!(!list_ready_tasks(&root, tasks.as_ref()).unwrap().iter().any(|task| task.id == TASK));
+
+    crate::factory_delivery_wake::reconcile_contained(&root, "reconcile-fixture").await.unwrap();
+    let parked = tasks.get(TASK).unwrap();
+    assert_eq!(parked.deliverables.factory_branch_anchor.as_deref(), Some(f.final_tip.as_str()));
+    assert_eq!(parked.deliverables.parked_branch.as_deref(), Some(BRANCH));
+    approve_dispatched(&supervisor, tasks.as_ref(), &git(repo, &["rev-parse", "main"])).await;
 }
 
 #[tokio::test]

@@ -444,29 +444,39 @@ impl CasCore {
         {
             return Ok(());
         }
+        self.park_observed_delivery(store, &task, merge_commit, lane.branch, lane.tip)
+    }
+
+    pub(crate) fn park_observed_delivery(
+        &self,
+        store: &dyn cas_store::TaskStore,
+        task: &Task,
+        merge_commit: &str,
+        branch: &str,
+        tip: &str,
+    ) -> Result<(), String> {
+        let task_id = &task.id;
         let mut parked = task.clone();
         parked.status = TaskStatus::AwaitingMerge;
-        if parked.deliverables.factory_branch_anchor.as_deref() != Some(lane.tip) {
+        if parked.deliverables.factory_branch_anchor.as_deref() != Some(tip) {
             parked.deliverables.retain_factory_branch_anchor_as_history();
-            parked.deliverables.mint_or_append(lane.tip);
+            parked.deliverables.mint_or_append(tip);
         }
         parked.deliverables.parked_branch =
-            Some(lane.branch.strip_prefix("origin/").unwrap_or(lane.branch).to_string());
+            Some(branch.strip_prefix("origin/").unwrap_or(branch).to_string());
         parked.pending_verification = false;
         parked.pending_worktree_merge = false;
         let note = format!(
-            "[{}] Cassy parked this task at its delivery tip {} on {} (checked against cached origin refs) after merge {merge_commit}; no worker re-close is needed.",
+            "[{}] Cassy parked this task at its delivery tip {tip} on {branch} (checked against cached origin refs) after merge {merge_commit}; no worker re-close is needed.",
             chrono::Utc::now().format("%Y-%m-%d %H:%M"),
-            lane.tip,
-            lane.branch,
         );
         parked.notes = if parked.notes.is_empty() { note } else { format!("{}\n\n{note}", parked.notes) };
         parked.updated_at = chrono::Utc::now();
         store
-            .update_if_current(&parked, &task)
+            .update_if_current(&parked, task)
             .map_err(|error| format!("the merged lane could not be parked ({error}); retry task close."))?;
         if let Ok(agents) = self.open_agent_store()
-            && let Err(error) = agents.release_lease_for_task(task_id, "Merged by supervisor: parked by Cassy")
+            && let Err(error) = agents.release_lease_for_task(task_id, "Merged delivery parked by Cassy")
         {
             tracing::warn!(%task_id, %error, "lease release after Cassy lane park failed");
         }
@@ -474,7 +484,7 @@ impl CasCore {
         if let Err(error) = super::supervisor_push::queue_merged_lane_parked_notice(
             &self.cas_root,
             &parked,
-            lane.tip,
+            tip,
             merge_commit,
         ) {
             tracing::warn!(%task_id, %error, "merged-lane park notice not queued");
