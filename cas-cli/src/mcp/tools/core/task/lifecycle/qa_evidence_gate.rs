@@ -58,16 +58,15 @@ pub(crate) fn delivered_head(
         .or_else(|| rev("HEAD"))
 }
 
-/// Which evidence the shared user-facing reasons demand. `terminal_render`
-/// says the diff touches command output rather than only interactive surfaces.
-pub(crate) fn evidence_tier(reasons: &[String], terminal_render: bool) -> EvidenceTier {
-    if reasons.is_empty() {
-        EvidenceTier::None
-    } else if reasons
-        .iter()
-        .any(|reason| reason.starts_with("journeys:") || reason.starts_with("path:"))
-    {
+/// Which evidence a delivery owes: the bundle exactly when
+/// `qa_pass::owes_visual_evidence` says it renders a surface, else the
+/// ledger for any other user-facing reason. `terminal_render` says the diff
+/// touches command output rather than only interactive surfaces.
+pub(crate) fn evidence_tier(reasons: &[String], terminal_render: bool, owes_visual: bool) -> EvidenceTier {
+    if owes_visual {
         EvidenceTier::Bundle
+    } else if reasons.is_empty() {
+        EvidenceTier::None
     } else {
         EvidenceTier::Ledger {
             terminal_qa: terminal_render,
@@ -730,10 +729,10 @@ fn delivery_evidence_gate(
     let terminal_render = changed
         .as_deref()
         .is_some_and(|paths| requires_terminal_qa(paths, &qa));
-    let tier = evidence_tier(&reasons, terminal_render);
     let owes_visual = changed
         .as_deref()
         .is_some_and(|paths| crate::qa_pass::owes_visual_evidence(task, &qa, paths));
+    let tier = evidence_tier(&reasons, terminal_render, owes_visual);
     if fast_lane_visual_only && !owes_visual {
         return Ok(evidence);
     }
@@ -1229,6 +1228,28 @@ mod tests {
             batch_visual_ask(&root, repo, &tasks.get(id).unwrap(), &head, &base)
         };
         assert_eq!([asked_after_citing(&base), asked_after_citing(&head)], [true, false]);
+    }
+
+    #[test]
+    fn css_outside_a_custom_list_owes_visual_evidence_at_batch_and_fast_lane_park_cas_f28b() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        env.set_current_dir(repo);
+        git(repo, &["init", "-q", "-b", "main"]);
+        let base = commit_file(repo, "README.md", "base\n");
+        git(repo, &["switch", "-q", "-c", "factory/worker"]);
+        let head = commit_file(repo, "styles/app.css", "body { gap: 8px; }\n");
+        let root = crate::store::init_cas_dir(repo).unwrap();
+        std::fs::write(root.join("config.toml"), "[qa]\nmode='batch'\nuser_facing_paths=['web/**']\n").unwrap();
+        let task = Task::new("cas-f28b-custom-css".into(), "Spacing".into());
+        crate::store::open_task_store(&root).unwrap().add(&task).unwrap();
+        let fast_lane = fast_lane_visual_park_gate(&root, &task, repo, "main", Some(&head), None, Some(&base))
+            .unwrap_err();
+        assert_eq!(
+            (batch_visual_ask(&root, repo, &task, &head, &base), crate::gates::codes_in(&fast_lane).contains(&"G-171")),
+            (true, true),
+        );
     }
 
     #[test]
@@ -1869,7 +1890,7 @@ mod tests {
         .to_vec();
         let reasons = user_facing_reasons(&task, &qa, Some(&fixtures), &[]).reasons;
         assert_eq!(
-            evidence_tier(&reasons, false),
+            evidence_tier(&reasons, false, crate::qa_pass::owes_visual_evidence(&task, &qa, &fixtures)),
             EvidenceTier::None,
             "{reasons:?}"
         );
@@ -1878,7 +1899,7 @@ mod tests {
         mixed.push("hub-web/src/styles.css".into());
         let reasons = user_facing_reasons(&task, &qa, Some(&mixed), &[]).reasons;
         assert_eq!(
-            evidence_tier(&reasons, false),
+            evidence_tier(&reasons, false, crate::qa_pass::owes_visual_evidence(&task, &qa, &mixed)),
             EvidenceTier::Bundle,
             "{reasons:?}"
         );
@@ -1919,7 +1940,7 @@ mod tests {
         let mut paths = vec!["app/api/route.ts".into(), "lib/Server.tsx".into()];
         let reasons =
             user_facing_reasons(&task, &qa, Some(&paths), &["broad-app-catalog".into()]).reasons;
-        let tier = evidence_tier(&reasons, false);
+        let tier = evidence_tier(&reasons, false, crate::qa_pass::owes_visual_evidence(&task, &qa, &paths));
         assert_eq!(tier, EvidenceTier::Ledger { terminal_qa: false });
         assert!(
             !reasons.is_empty(),
@@ -1989,29 +2010,31 @@ mod tests {
         assert!(run_close_gate_with_write_dir(&ctx, tier, &reasons, &[], &artifacts).is_err());
         paths.push("app/page.tsx".into());
         let mixed = user_facing_reasons(&task, &qa, Some(&paths), &[]).reasons;
-        assert_eq!(evidence_tier(&mixed, false), EvidenceTier::Bundle);
+        assert_eq!(evidence_tier(&mixed, false, crate::qa_pass::owes_visual_evidence(&task, &qa, &paths)), EvidenceTier::Bundle);
     }
 
     #[test]
-    fn web_surface_reasons_need_the_bundle_and_demo_only_needs_the_ledger() {
-        assert_eq!(evidence_tier(&[], true), EvidenceTier::None);
+    fn rendered_surfaces_need_the_bundle_and_journey_or_demo_reasons_need_the_ledger() {
+        assert_eq!(evidence_tier(&[], true, false), EvidenceTier::None);
+        assert_eq!(evidence_tier(&[], false, true), EvidenceTier::Bundle);
         assert_eq!(
             evidence_tier(
                 &["path:web/a.css (**/*.css)".into(), "demo_statement".into()],
+                true,
                 true
             ),
             EvidenceTier::Bundle
         );
         assert_eq!(
-            evidence_tier(&["journeys:J03".into()], false),
-            EvidenceTier::Bundle
-        );
-        assert_eq!(
-            evidence_tier(&["demo_statement".into()], false),
+            evidence_tier(&["journeys:J03".into()], false, false),
             EvidenceTier::Ledger { terminal_qa: false }
         );
         assert_eq!(
-            evidence_tier(&["demo_statement".into()], true),
+            evidence_tier(&["demo_statement".into()], false, false),
+            EvidenceTier::Ledger { terminal_qa: false }
+        );
+        assert_eq!(
+            evidence_tier(&["demo_statement".into()], true, false),
             EvidenceTier::Ledger { terminal_qa: true }
         );
     }

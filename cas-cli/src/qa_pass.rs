@@ -685,40 +685,33 @@ fn record_carry(cas_root: &Path, task: &Task, from: &QaPass, head: &str, reason:
     Some(carried)
 }
 
-/// Changed paths the delivery renders itself: surface paths outside
-/// `qa.api_paths` that match `qa.user_facing_paths`. Backend code that a
-/// catalog journey happens to reach is not among them.
-pub(crate) fn rendered_surface_paths(qa: &QaConfig, paths: &[String]) -> Vec<String> {
-    paths.iter().filter(|path| {
-        let one = std::slice::from_ref(*path);
-        !is_non_surface_path(path)
-            && first_user_facing_path(one, &qa.api_paths).is_none()
-            && first_user_facing_path(one, &qa.user_facing_paths).is_some()
-    }).cloned().collect()
-}
-
 /// Style and template files render whatever `qa.user_facing_paths` lists.
 const RENDERED_STYLE_AND_TEMPLATE_GLOBS: &[&str] = &[
     "**/*.css", "**/*.scss", "**/*.sass", "**/*.less", "**/*.html", "**/*.vue", "**/*.svelte",
     "**/*.mjml", "**/*.hbs", "**/*.handlebars", "**/*.liquid", "**/*.mustache",
 ];
 
-/// Whether a delivery owes visual evidence: its own diff changes a rendered
-/// style or template file or a `qa.user_facing_paths` file outside
-/// `qa.api_paths`. A configured `!glob` still excludes a style file. Backend
-/// code that a journey reaches owes none.
-pub(crate) fn owes_visual_evidence(task: &Task, qa: &QaConfig, paths: &[String]) -> bool {
+/// Changed paths the delivery renders itself: style and template files and
+/// `qa.user_facing_paths` matches, outside `qa.api_paths` and test or fixture
+/// directories. A configured `!glob` still excludes a style file. Backend
+/// code that a catalog journey happens to reach is not among them.
+pub(crate) fn rendered_surface_paths(qa: &QaConfig, paths: &[String]) -> Vec<String> {
     let rendered: Vec<String> = RENDERED_STYLE_AND_TEMPLATE_GLOBS.iter().map(|glob| (*glob).to_owned())
         .chain(qa.user_facing_paths.iter().cloned())
         .collect();
+    paths.iter().filter(|path| {
+        let one = std::slice::from_ref(*path);
+        !is_non_surface_path(path)
+            && first_user_facing_path(one, &qa.api_paths).is_none()
+            && first_user_facing_path(one, &rendered).is_some()
+    }).cloned().collect()
+}
+
+/// The one decision whether a delivery owes visual evidence.
+pub(crate) fn owes_visual_evidence(task: &Task, qa: &QaConfig, paths: &[String]) -> bool {
     task.task_type != TaskType::Epic
         && !task.labels.iter().any(|label| label == QA_PASS_LABEL)
-        && paths.iter().any(|path| {
-            let one = std::slice::from_ref(path);
-            !is_non_surface_path(path)
-                && first_user_facing_path(one, &qa.api_paths).is_none()
-                && first_user_facing_path(one, &rendered).is_some()
-        })
+        && !rendered_surface_paths(qa, paths).is_empty()
 }
 
 fn logged_waiver(pass: &QaPass) -> bool {

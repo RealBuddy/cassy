@@ -159,8 +159,8 @@ This gate adds one refinement, because the bundle is a Playwright artifact:
 
 | Reason the delivery is user-facing | Evidence required |
 | --- | --- |
-| Journey, or `user_facing_paths` match (a web surface) | The cas-c3b8 bundle (§2) |
-| `demo_statement` only, with no web surface in the diff (for example a CLI change) | `<task>/LEDGER.md`: non-empty, fresher than the delivered head, with ≥1 row whose verdict is `PASS` and label is `real-build`. The contract says CLI-only cells produce no Playwright bundle (§2 of the contract). |
+| The diff renders a surface: a style or template file or a `user_facing_paths` match, outside `api_paths` (`qa_pass::owes_visual_evidence`) | The cas-c3b8 bundle (§2) |
+| A journey reached only through non-rendered code, or `demo_statement`, with no rendered surface in the diff (for example a CLI change) | `<task>/LEDGER.md`: non-empty, fresher than the delivered head, with ≥1 row whose verdict is `PASS` and label is `real-build`. The contract says CLI-only cells produce no Playwright bundle (§2 of the contract). |
 | …and the diff touches `qa.terminal_render_paths` outside interactive surfaces | Also a cas-cli-craft terminal-qa receipt: a `report.md` under `<task>/terminal-qa/` whose first line starts `terminal-qa: PASS` and which is fresher than the delivered head. |
 | Interactive surfaces in `qa.terminal_interaction_paths` | The fresh real-build PASS ledger exercises the live TUI/PTY interaction; a command stdout capture is not required. Defaults cover factory UI, cas-pty and cas-mux input/PTY plumbing; mux pane rendering still requires a terminal receipt. |
 
