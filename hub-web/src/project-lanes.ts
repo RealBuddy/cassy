@@ -10,7 +10,7 @@ import { machineName, type ConversationRow } from "./conversation-list";
 import { cassyLoaded, easternTime, hubRestartMarkup, isNewerRelease, type HubRestartState } from "./machine-version";
 
 /** How long after an install a machine's supervisors still count as settling into it. */
-export const UPDATE_WINDOW_MS = 15 * 60_000;
+const UPDATE_WINDOW_MS = 15 * 60_000;
 
 export interface LaneMachine { id: string; label: string; online?: boolean; runtime?: string; installed?: string; latestRelease?: string; offlineSince?: number }
 export interface MachineUpdate { version?: string; since?: number }
@@ -70,7 +70,7 @@ export function machineUpdate(rows: readonly ConversationRow[], now: number, mac
 }
 
 /** How many of these supervisors run the machine's current build, of those that can say. */
-export function updateProgress(rows: readonly ConversationRow[]): { current: number; total: number } {
+function updateProgress(rows: readonly ConversationRow[]): { current: number; total: number } {
   const states = rows.map(buildState).filter(state => state !== undefined);
   return { current: states.filter(state => state === "current").length, total: states.length };
 }
@@ -126,7 +126,7 @@ export function machineLane(host: ConversationRow, cardRows: readonly Conversati
 }
 
 /** What stands in for the restart button: its state, or why this pairing has none. */
-export type LaneRestart = { state: HubRestartState } | { denied: string };
+type LaneRestart = { state: HubRestartState } | { denied: string };
 
 export function laneMarkup(lane: Lane, restart: LaneRestart): string {
   const status = lane.online === undefined ? "" : lane.online ? ", online" : ", offline";
@@ -149,7 +149,7 @@ export function markLane(node: HTMLElement, lane: Lane | undefined): void {
   set("hubLag", lane?.hubLag);
 }
 
-export interface FleetUpdate { version?: string; projects: number; text: string }
+interface FleetUpdate { version?: string; projects: number; text: string }
 
 /**
  * The one line above the cards: shown only when an update spans more than one
