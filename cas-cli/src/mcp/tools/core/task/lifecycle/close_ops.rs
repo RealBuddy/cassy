@@ -8393,7 +8393,12 @@ impl CasCore {
                 &task, &evidence_repo, &resolved_parent_branch, qa_receipt,
             );
             if let Err(message) = self.check_rule_reference_delivery(
-                &task, &evidence_repo, rule_head.as_deref(), req.reason.as_deref().unwrap_or(""),
+                &task,
+                &evidence_repo,
+                rule_head.as_deref(),
+                req.reason.as_deref().unwrap_or(""),
+                &resolved_parent_branch,
+                TaskCommitAttribution { receipt: qa_receipt, window: commit_receipt_window.as_ref() },
             ) {
                 gate_refusals.push(message);
             }

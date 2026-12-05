@@ -1392,6 +1392,54 @@ async fn deploy_task_closes_on_no_code_proof_over_a_foreign_lane_gh1133() {
 }
 
 #[tokio::test]
+async fn rule_gate_accepts_explicit_empty_sites_only_for_no_code_gh2430() {
+    let mut env = TestEnvGuard::temp_home();
+    for (id, no_code, changes_source) in [
+        ("cas-c080", true, false),
+        ("cas-c081", false, true),
+        ("cas-c082", true, true),
+    ] {
+        let f = fixture(&mut env, "main");
+        let scope = "Review findings before delivery";
+        let mut rule = Rule::new("rule-197".into(), scope.into());
+        rule.stakeholder = Some(cas_types::StakeholderAttribution {
+            name: "Operator".into(),
+            quote: scope.into(),
+            scope: scope.into(),
+        });
+        open_rule_store(&f.cas_dir()).unwrap().add(&rule).unwrap();
+        let (checkout, lane) = issue_delivery(&f, id, "main");
+        let mut task = f.task(id);
+        task.description = "Follow rule-197 for this delivery".into();
+        task.execution_note = no_code.then(|| "no-code".into());
+        task.external_ref = no_code.then(|| PROOF.into());
+        f.put(&task);
+        if changes_source {
+            std::fs::write(checkout.join("own.rs"), "pub fn own() {}\n").unwrap();
+            git(&checkout, &["add", "own.rs"]);
+            git(&checkout, &["commit", "-qm", &format!("fix({id}): own delivery")]);
+            git(&checkout, &["push", "-q", "origin", &lane]);
+        } else {
+            let refused = call(&f.worker, serde_json::json!({
+                "action": "close", "id": id, "reason": "Findings recorded",
+            })).await;
+            assert!(crate::gates::codes_in(&refused).contains(&"G-48"), "{refused}");
+            assert_eq!(f.task(id).status, TaskStatus::InProgress, "{refused}");
+        }
+
+        let response = call(&f.worker, serde_json::json!({
+            "action": "close", "id": id, "reason": "Delivery recorded\nRule-driven sites: []",
+        })).await;
+        if changes_source {
+            assert!(crate::gates::codes_in(&response).contains(&"G-48"), "{response}");
+            assert_eq!(f.task(id).status, TaskStatus::InProgress, "{response}");
+        } else {
+            assert_eq!(f.task(id).status, TaskStatus::Closed, "{response}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn approved_host_only_close_validates_the_declared_linux_platform_gh2586() {
     use cas_store::VerificationStore;
 
