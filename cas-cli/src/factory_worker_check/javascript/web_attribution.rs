@@ -36,6 +36,7 @@ pub(super) fn attribute(
     let helper = evidence.join("ci-test-impact.py");
     std::fs::write(&helper, include_str!("../../../../scripts/ci-test-impact.py"))?;
     std::fs::write(evidence.join("ci_download.py"), include_str!("../../../../scripts/ci_download.py"))?;
+    std::fs::write(evidence.join("ci_rust_inputs.py"), include_str!("../../../../scripts/ci_rust_inputs.py"))?;
     let mut command = Command::new("python3");
     command.current_dir(repo).envs(environment.iter().copied())
         .arg(&helper).arg("web-attribute").args(["--base-sha", &base])

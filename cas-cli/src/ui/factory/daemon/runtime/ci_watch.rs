@@ -259,7 +259,7 @@ pub(crate) fn ci_completed_runs(
     transport: &impl CiTransport,
     condition: &CiCompleted,
 ) -> Result<Option<Vec<CiRun>>, CiWatchError> {
-    let runs: Vec<CiRun> = transport
+    let mut runs: Vec<CiRun> = transport
         .runs_for_sha(&condition.sha)?
         .into_iter()
         .filter(|run| match &condition.workflow {
@@ -281,17 +281,20 @@ pub(crate) fn ci_completed_runs(
     // Runs without a suite id keep run status.
     let suites: Option<Vec<u64>> = runs.iter().map(|run| run.check_suite_id).collect();
     if let (Some(suites), Some(checks)) = (suites, transport.check_runs_for_sha(&condition.sha)?) {
+        let suite_of = |check: &serde_json::Value| check.pointer("/check_suite/id").and_then(serde_json::Value::as_u64);
         let ours: Vec<serde_json::Value> = checks
             .into_iter()
-            .filter(|check| {
-                check
-                    .pointer("/check_suite/id")
-                    .and_then(serde_json::Value::as_u64)
-                    .is_some_and(|suite| suites.contains(&suite))
-            })
+            .filter(|check| suite_of(check).is_some_and(|suite| suites.contains(&suite)))
             .collect();
         if crate::mcp::tools::core::workflow::check_runs_still_running(&ours) {
             return Ok(None);
+        }
+        for run in runs.iter_mut().filter(|run| run.conclusion.as_deref() == Some("cancelled")) {
+            let own: Vec<serde_json::Value> =
+                ours.iter().filter(|check| suite_of(*check) == run.check_suite_id).cloned().collect();
+            if crate::mcp::tools::core::workflow::check_suite_passed(&own) {
+                run.conclusion = Some("success".to_string());
+            }
         }
     }
     Ok(Some(runs))
@@ -1848,6 +1851,7 @@ pub(crate) fn read_github(
     previously_held: &BTreeSet<u64>,
     lookups: &super::merge_queue_ejection::FailedRunLookups,
 ) -> Result<GithubPoll, CiWatchError> {
+    let _background = crate::gh_budget::background();
     let deliveries = super::merge_queue_ejection::awaiting_merge_deliveries(cas_dir);
     let supervisor_prs = super::merge_queue_ejection::supervisor_prs(cas_dir);
     let transport = GhCiTransport::from_project(project)?;
@@ -1913,7 +1917,9 @@ pub(crate) fn read_github(
     if !pending.is_empty() && let Some(runs)=transport.completed.get() {
         for run in runs.iter().filter(|run|run.conclusion.as_deref()==Some("success")) {
             let stage=match (run.name.as_str(),run.event.as_str()) {
+                ("CI","push") if run.head_branch.starts_with("factory/")=>"lane_ci",
                 ("CI","push") if run.head_branch.starts_with("epic/release-train-")=>"train_tip_suite",
+                ("CI","workflow_dispatch") if run.head_branch.starts_with("epic/release-train-")=>"train_tip_suite",
                 ("CI","merge_group")=>"merge_queue", ("Release","push")=>"release_publish", _=>continue,
             };
             if !pending.contains(&format!("{stage}:{}",run.head_sha)) { continue; }
@@ -2547,7 +2553,7 @@ mod tests {
                     task: task.id.clone(), worktree: "worker".into(), branch: "factory/worker".into(),
                     sha: FIXTURE_SHA.into(), ci_sha: FIXTURE_SHA.into(), target: "main".into(),
                     repo: project.clone(), supervisor: owner.id.clone(), session: "rerun-session".into(),
-                    force: false, allow_trunk: false, cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new(), fast_lane: false,
+                    force: false, allow_trunk: false, cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new(), fast_lane: false, gate_hold: None, unparked: None,
                 }).unwrap();
             }
             for _ in 0..2 {
@@ -2567,6 +2573,47 @@ mod tests {
         assert_eq!(fired.len(), 3);
         assert_eq!(fired.iter().map(|row| row.fired_event.as_ref().unwrap()["data"]["runs"][0]["attempt"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2, 3]);
         assert_eq!(prompts.peek_all(20).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn replaced_delivery_ci_watch_ends_but_explicit_reminder_stays_cas_33fb() {
+        use super::super::queue_and_events;
+        let env = crate::test_support::TestEnvGuard::temp_home();
+        let project = env.home().join("project");
+        std::fs::create_dir_all(project.join(".github/workflows")).unwrap();
+        std::fs::write(project.join(".github/workflows/ci.yml"), "name: CI\non: push\n").unwrap();
+        let root = crate::store::init_cas_dir(&project).unwrap();
+        let mut owner = cas_types::Agent::new_with_role("replaced-owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
+        owner.factory_session = Some("replaced-session".into());
+        crate::store::open_agent_store(&root).unwrap().register(&owner).unwrap();
+        let mut task = cas_types::Task::new("cas-33fb-replaced".into(), "Replaced delivery".into());
+        task.status = cas_types::TaskStatus::AwaitingMerge;
+        task.assignee = Some(owner.id.clone());
+        task.deliverables.factory_branch_anchor = Some(FIXTURE_SHA.into());
+        task.deliverables.work_target = Some(cas_types::WorkTarget { repo_selector: "project:fixture".into(), target_branch: "main".into() });
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        tasks.add(&task).unwrap();
+        crate::factory_delivery_wake::arm_task(&root, &task, &owner.id).unwrap();
+        let reminders = crate::store::open_reminder_store(&root).unwrap();
+        reminders.create_with_scope(&owner.id, None, "manual", cas_store::ReminderTriggerType::Event,
+            None, Some("ci_completed"), Some(&serde_json::json!({"sha": FIXTURE_SHA, "workflow": "CI"})),
+            0, Some("replaced-session"), None, true, Some(&task.id)).unwrap();
+        let candidates = || queue_and_events::ci_completed_candidates(&root, "replaced-session");
+        assert_eq!(candidates().len(), 2);
+
+        let replacement = "b".repeat(40);
+        task.deliverables.historical_factory_branch_anchors = vec![FIXTURE_SHA.into()];
+        task.deliverables.factory_branch_anchor = Some(replacement.clone());
+        tasks.update(&task).unwrap();
+        crate::factory_delivery_wake::arm_task(&root, &task, &owner.id).unwrap();
+
+        let mut live: Vec<_> = candidates().into_iter()
+            .map(|(row, condition)| (condition.sha, row.trigger_filter.unwrap()["delivery_wake"] == true))
+            .collect();
+        live.sort();
+        assert_eq!(live, [(replacement, true), (FIXTURE_SHA.to_string(), false)]);
+        assert!(reminders.list_for_task(&task.id).unwrap().iter().any(|row| row.status == cas_store::ReminderStatus::Cancelled
+            && row.trigger_filter.as_ref().is_some_and(|filter| filter["delivery_wake"] == true && filter["sha"] == FIXTURE_SHA)));
     }
 
     /// cas-be96: domdms has no workflow named CI and its parked deliveries
@@ -2769,7 +2816,32 @@ mod tests {
         };
         // A queued job of an unselected suite never holds the wake.
         let other_suite = check(90, "watchdog", 999, "queued", None);
-        let rows: [(&str, &str, Vec<serde_json::Value>, Option<&str>); 4] = [
+        let incident = |second_cancel: Option<&str>| -> Vec<serde_json::Value> {
+            let fixture: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../../tests/fixtures/ci_displaced_job/run-47460159236-check-runs.json"
+            )).unwrap();
+            let mut checks = fixture["check_runs"].as_array().unwrap().clone();
+            for check in &mut checks {
+                check["check_suite"]["id"] = 7.into();
+                if check["name"].as_str() == second_cancel {
+                    check["conclusion"] = "cancelled".into();
+                }
+            }
+            checks
+        };
+        let rows: [(&str, &str, Vec<serde_json::Value>, Option<&str>); 6] = [
+            (
+                "a run cancelled only by a displaced job wakes as success (cas-7dd2d)",
+                "cancelled",
+                incident(None),
+                Some("success"),
+            ),
+            (
+                "a second cancelled job keeps the run cancelled (cas-7dd2d)",
+                "cancelled",
+                incident(Some("Full lane / Scoped Validation (fast)")),
+                Some("cancelled"),
+            ),
             (
                 "a completed run with an in_progress job still waits (cas-e845)",
                 "success",

@@ -1019,23 +1019,20 @@ fn acquire_sources(
             && metadata.is_draft != Some(true)
             && let Some(published) = parse_utc(metadata.published_at.as_deref())
         {
-            match fetch_tagged_closures(project_root, repo, tag, published) {
-                Ok(tagged) => {
-                    let numbers: BTreeSet<_> = tagged.iter().map(|issue| issue.number).collect();
-                    closures
-                        .closed
-                        .retain(|issue| !numbers.contains(&issue.number));
-                    closures.still_open.retain(|number| !numbers.contains(number));
-                    closures
-                        .closed_outside
-                        .retain(|number| !numbers.contains(number));
-                    closures.missing.retain(|number| !numbers.contains(number));
-                    closures.closed.extend(tagged);
-                    closures.closed.sort_by_key(|issue| issue.number);
-                    closures.closed.dedup_by_key(|issue| issue.number);
-                }
-                Err(error) => warnings.push(format!("GitHub issues linking {tag}: {error}")),
-            }
+            let comment_closures =
+                fetch_release_comment_closures(project_root, repo, tag, published, &mut warnings);
+            let numbers: BTreeSet<_> = comment_closures.iter().map(|issue| issue.number).collect();
+            closures
+                .closed
+                .retain(|issue| !numbers.contains(&issue.number));
+            closures.still_open.retain(|number| !numbers.contains(number));
+            closures
+                .closed_outside
+                .retain(|number| !numbers.contains(number));
+            closures.missing.retain(|number| !numbers.contains(number));
+            closures.closed.extend(comment_closures);
+            closures.closed.sort_by_key(|issue| issue.number);
+            closures.closed.dedup_by_key(|issue| issue.number);
         }
         if !closures.missing.is_empty() {
             warnings.push(format!(
@@ -1688,17 +1685,71 @@ pub(crate) fn publication_epic_for_reports(cas_root: &Path, files: &[PathBuf]) -
     released.or(Some(focused))
 }
 
-fn fetch_tagged_closures(
+fn fetch_release_comment_closures(
     project_root: &Path,
     repo: &str,
     tag: &str,
     published: DateTime<Utc>,
-) -> anyhow::Result<Vec<GithubIssue>> {
+    warnings: &mut Vec<String>,
+) -> Vec<GithubIssue> {
     let release_url = format!("https://github.com/{repo}/releases/tag/{tag}");
-    let search = format!(
+    let url = Regex::new(r#"https://[^\s<>()\[\]"'`]+"#).expect("comment URL regex");
+    let link_search = format!(
         "\"{release_url}\" in:comments closed:>={}",
         published.date_naive()
     );
+    let linked = fetch_comment_closures(project_root, repo, &link_search, published.., |comment| {
+        comment.get("body").and_then(Value::as_str).is_some_and(|body| {
+            url.find_iter(body).any(|link| {
+                link.as_str()
+                    .trim_end_matches(['.', ',', ';', ':', '!'])
+                    .split(['?', '#'])
+                    .next()
+                    == Some(release_url.as_str())
+            })
+        })
+    });
+
+    let deadline = published + closure_window();
+    let window = published..=deadline;
+    let stamp = |time: DateTime<Utc>| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let date_search = format!("closed:{}..{}", stamp(published), stamp(deadline));
+    let version = Regex::new(&format!(
+        r"(?i)(?:^|[^\w.+-])v?{}(?:$|[^\w.+-]|\.+(?:$|[^\w.+-]))",
+        regex::escape(tag.trim_start_matches('v'))
+    ))
+    .expect("comment version regex");
+    let named = fetch_comment_closures(
+        project_root,
+        repo,
+        &date_search,
+        window.clone(),
+        |comment| {
+            parse_utc(comment.get("createdAt").and_then(Value::as_str))
+                .is_some_and(|created| window.contains(&created))
+                && comment.get("body").and_then(Value::as_str).is_some_and(|body| {
+                    url.split(body).any(|text| version.is_match(text))
+                })
+        },
+    );
+
+    let mut issues = Vec::new();
+    for (relation, result) in [("linking", linked), ("naming", named)] {
+        match result {
+            Ok(closed) => issues.extend(closed),
+            Err(error) => warnings.push(format!("GitHub issues {relation} {tag}: {error}")),
+        }
+    }
+    issues
+}
+
+fn fetch_comment_closures(
+    project_root: &Path,
+    repo: &str,
+    search: &str,
+    window: impl std::ops::RangeBounds<DateTime<Utc>>,
+    matches_comment: impl Fn(&Value) -> bool,
+) -> anyhow::Result<Vec<GithubIssue>> {
     let value = gh_json(
         project_root,
         &[
@@ -1709,35 +1760,26 @@ fn fetch_tagged_closures(
             "--state",
             "closed",
             "--search",
-            &search,
+            search,
             "--limit",
             "1000",
             "--json",
             "number,title,url,state,closedAt,labels,body,comments",
         ],
     )?;
-    let url = Regex::new(r#"https://[^\s<>()\[\]"'`]+"#).expect("comment URL regex");
     let numbers = value
         .as_array()
         .context("expected a GitHub issue list")?
         .iter()
         .filter_map(|issue| {
             let closed = parse_utc(issue.get("closedAt").and_then(Value::as_str))?;
-            if closed < published {
+            if !window.contains(&closed) {
                 return None;
             }
             let comments = issue.get("comments")?.as_array()?;
             comments
                 .iter()
-                .filter_map(|comment| comment.get("body")?.as_str())
-                .flat_map(|body| url.find_iter(body))
-                .any(|link| {
-                    link.as_str()
-                        .trim_end_matches(['.', ',', ';', ':', '!'])
-                        .split(['?', '#'])
-                        .next()
-                        == Some(release_url.as_str())
-                })
+                .any(&matches_comment)
                 .then_some(issue.get("number")?.as_u64()?)
         })
         .collect();
@@ -1948,7 +1990,7 @@ fn assemble_markdown(
         glance.push((
             "GitHub issues closed".to_string(),
             issue_count.to_string(),
-            "Referenced closures (within the release PR window when available) and closures at or after publication with a comment linking to this release".to_string(),
+            "Closures attributed by release references or issue comments".to_string(),
         ));
     } else {
         zero_notes.push("No GitHub issues are counted in this report's fixes ledger.".to_string());
@@ -2073,7 +2115,7 @@ fn assemble_markdown(
     if sources.release.as_ref().is_some_and(|release| {
         release.is_draft != Some(true) && parse_utc(release.published_at.as_deref()).is_some()
     }) {
-        method.push("An issue also counts once if it closed at or after publication and a comment links to this exact release, even outside the PR window.".to_string());
+        method.push(format!("An issue also counts if it closed at or after publication and a comment links to this release, even outside the PR window. A comment naming this version counts when both the comment and the closure fall within {CLOSURE_WINDOW_MINUTES} minutes after publication. Each issue counts once."));
     }
     method.extend(zero_notes);
     if !unavailable.is_empty() {

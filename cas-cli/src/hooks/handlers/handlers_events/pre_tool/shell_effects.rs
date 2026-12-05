@@ -28,7 +28,7 @@ pub(super) fn project_generated_artifact_preview(
         return None;
     }
     let closing = substitution_end(substitution.as_bytes(), 0, 0)?;
-    let body = factory_shell_lex(&substitution[..closing], false, 0);
+    let body = factory_shell_lex(&substitution[..closing], ShellProjection::Words, 0);
     if body.unresolved_at.is_some() || !body.literals.iter().all(|literal| *literal) {
         return None;
     }
@@ -74,7 +74,7 @@ pub(super) fn project_generated_artifact_preview(
             break &inner[cd.len() + 2..=end];
         }
         let (extract, rest) = tail.split_once("&&")?;
-        let lexed = factory_shell_lex(extract, false, 0);
+        let lexed = factory_shell_lex(extract, ShellProjection::Words, 0);
         let [ShellToken::Word(git), ShellToken::Word(show), ShellToken::Word(spec), ShellToken::Operator('>'), ShellToken::Word(_)] = lexed.tokens.as_slice() else {
             return None;
         };
@@ -563,7 +563,7 @@ fn substitution_bodies(
             // Other nested heredocs may execute expansions before cat (or an
             // interpreter) sees the body. Never discard those effects as data.
             if literal_heredoc.is_none()
-                && word[index + 2..end].lines().any(|line| !heredoc_delimiters(line).is_empty())
+                && !heredoc_delimiters(&word[index + 2..end]).is_empty()
             {
                 return Err("an unresolved shell payload");
             }
@@ -743,7 +743,7 @@ pub(super) fn substitution_end(bytes: &[u8], index: usize, depth: usize) -> Opti
     if depth > 8 { return None; }
     let source = std::str::from_utf8(bytes.get(index..)?).ok()?;
     let projected = shell_command_projection(source, true);
-    let lexed = factory_shell_lex(&projected, false, depth);
+    let lexed = factory_shell_lex(&projected, ShellProjection::FilesystemEffects, depth);
     enum Phase {
         Word,
         In,
@@ -1036,13 +1036,13 @@ fn pwd_values(dirs: &Directories) -> Vec<String> {
         .collect()
 }
 
-/// Resolve only command-position expansions using earlier finite bindings.
 /// Expanded words are operands, not new shell operators; wrappers are then
 /// unwrapped again and all known write commands use the existing recognizers.
 fn resolve_executable(
     tokens: &mut Vec<ShellToken>,
     literals: &mut Vec<bool>,
     values: &HashMap<String, Vec<String>>,
+    outer_shell: bool,
 ) -> Result<(), &'static str> {
     for _ in 0..16 {
         let redirects = redirect_words(tokens);
@@ -1064,7 +1064,18 @@ fn resolve_executable(
         {
             return Ok(());
         }
-        let expanded = expand_factory_shell_word(word, values);
+        let position = positions[index].0;
+        let mut expanded = expand_factory_shell_word(word, values);
+        if outer_shell && !literals[position] && expanded.as_slice() == [word.as_str()]
+            && let Some(name) = word.strip_prefix("${").and_then(|name| name.strip_suffix('}'))
+                .or_else(|| word.strip_prefix('$'))
+            && is_shell_variable_name(name) && !values.contains_key(name)
+            && let Ok(value) = cas_core::env_overlay::var(name)
+            && !value.is_empty() && !value.contains(char::is_whitespace)
+            && !value.contains(['$', '`', '*', '?', '['])
+        {
+            expanded = vec![value];
+        }
         if expanded.len() != 1 || expanded[0] == *word {
             return Err("an unresolved shell executable");
         }
@@ -1072,7 +1083,6 @@ fn resolve_executable(
             .split_whitespace()
             .map(|word| ShellToken::Word(word.into()))
             .collect();
-        let position = positions[index].0;
         literals.splice(
             position..position + 1,
             std::iter::repeat_n(true, replacement.len()),
@@ -1153,7 +1163,7 @@ fn is_positional(name: &str) -> bool {
 /// it. After `shift` each parameter may be any argument. Functions take their
 /// own parameters and `set` operands replace them, so either leaves all unknown.
 fn positional_values(payload: &str, arguments: &[Vec<String>]) -> HashMap<String, Vec<String>> {
-    let tokens = factory_shell_lex(&shell_command_without_heredoc_bodies(payload), false, 0).tokens;
+    let tokens = factory_shell_tokens(&shell_command_without_heredoc_bodies(payload));
     if tokens.windows(2).any(|pair| pair == [ShellToken::Operator('('), ShellToken::Operator(')')])
         || tokens.iter().any(|token| matches!(token, ShellToken::Word(word) if word == "function"))
     {
@@ -1199,7 +1209,7 @@ fn positional_values(payload: &str, arguments: &[Vec<String>]) -> HashMap<String
 fn check_heredoc_boundaries(script: &str) -> Result<(), &'static str> {
     let joined = script.replace("\\\n", "");
     let projected = shell_command_without_heredoc_bodies(&joined);
-    let delimiters: Vec<_> = projected.split('\n').flat_map(heredoc_delimiters).collect();
+    let delimiters = heredoc_delimiters(&projected);
     if !delimiters.is_empty()
         && script.chars().any(|ch| ch.is_whitespace() && !matches!(ch, ' ' | '\t' | '\n'))
     {
@@ -1265,7 +1275,7 @@ fn collect_script(
     }
     check_heredoc_boundaries(script)?;
     let projected = shell_command_without_heredoc_bodies(script);
-    let mut lexed = factory_shell_lex(&projected, false, 0);
+    let mut lexed = factory_shell_lex(&projected, ShellProjection::FilesystemEffects, 0);
     if lexed.unresolved_at.is_some() {
         return Err("an unresolved shell payload");
     }
@@ -1307,12 +1317,10 @@ fn collect_script(
     let mut alternatives = Vec::new();
     // Rendering quotes every word, including originally unquoted delimiters.
     // Keep the source's expansion provenance paired with the shared extractor.
-    let delimiters: Vec<_> = projected.lines().flat_map(heredoc_delimiters).collect();
-    let bodies = shell_heredoc_bodies(script);
-    if delimiters.len() != bodies.len() {
+    let mut heredocs = shell_heredocs(script).into_iter();
+    if heredocs.as_slice().iter().any(|body| !body.terminated) {
         return Err("an unresolved shell payload");
     }
-    let mut heredocs = delimiters.into_iter().zip(bodies);
     let mut scopes = Vec::new();
     let mut directory_stack = Vec::new();
     // Credential reads only. A function or coprocess body runs later or never,
@@ -1452,7 +1460,7 @@ fn collect_script(
             let mut statement_literals: Vec<bool> =
                 visible[skipped_keywords..].iter().map(|&index| literal_words[index]).collect();
             if !continuation {
-                resolve_executable(&mut statement, &mut statement_literals, &directory_values)?;
+                resolve_executable(&mut statement, &mut statement_literals, &directory_values, depth == 0)?;
             }
             let mut command = render(&statement);
             if continuation {
@@ -1465,20 +1473,21 @@ fn collect_script(
             // its receiving command, rather than interpreted as shell words.
             let mut expanding_bodies = Vec::new();
             for expected in heredoc_delimiters(&command) {
-                let (delimiter, body) = heredocs.next().ok_or("an unresolved shell payload")?;
+                let ShellHeredoc { delimiter, text: body, .. } =
+                    heredocs.next().ok_or("an unresolved shell payload")?;
                 if expected.value != delimiter.value || expected.strip_leading_tabs != delimiter.strip_leading_tabs {
                     return Err("an unresolved shell payload");
                 }
                 read_command.push('\n');
-                read_command.push_str(&body);
+                read_command.push_str(body);
                 read_command.push_str(&delimiter.value);
                 read_command.push('\n');
                 command.push('\n');
-                command.push_str(&body);
+                command.push_str(body);
                 command.push_str(&delimiter.value);
                 command.push('\n');
                 if !delimiter.literal_body {
-                    expanding_bodies.extend(heredoc_substitution_bodies(&body, &delimiter)?);
+                    expanding_bodies.extend(heredoc_substitution_bodies(body, &delimiter)?);
                 }
             }
             let redirects = redirect_words(&statement);

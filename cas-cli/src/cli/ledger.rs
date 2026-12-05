@@ -68,7 +68,7 @@ enum LedgerCommand {
     },
     /// Give a measured range and record who received it; use --preview for a read
     Estimate {
-        /// pipeline, task, epic or release
+        /// pipeline, walk, task, epic or release
         kind: String,
         /// Stage name, task id or release version
         subject: String,
@@ -669,7 +669,7 @@ fn check_cohort(check_id: &str, outcome: CheckOutcome, minutes: Option<f64>, lin
         MERGE_QUEUE_CHECK if outcome == CheckOutcome::Fail && link.is_none() => CheckCohort::QueueNotice,
         // Relay outcomes carry no duration; timed queue rows are pass-only run samples.
         MERGE_QUEUE_CHECK if minutes.is_some() => CheckCohort::DurationSample,
-        "release_total" | "release_publish" | "train_tip_suite" => CheckCohort::DurationSample,
+        "release_total" | "release_publish" | "train_tip_suite" | "lane_ci" => CheckCohort::DurationSample,
         id if id.starts_with("task_duration:") => CheckCohort::DurationSample,
         _ => CheckCohort::Result,
     }

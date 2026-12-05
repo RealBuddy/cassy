@@ -7,7 +7,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 script="$repo_root/scripts/heavy-suite-archive.sh"
 pass=0
 fail=0
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-heavy-suite-archive.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'EOF'
@@ -72,29 +72,6 @@ expect() {
     fi
 }
 
-expect 'adopts a successful heavy build that uploaded the archive' 'adopted=true' \
-    "$(run adopt 1 'queued - 10' 'in_progress - 60' 'completed success 200')"
-expect 'takes over when the heavy job succeeded without the archive' 'adopted=false' \
-    "$(run adopt 0 'completed success 280')"
-expect 'takes over when the heavy build failed' 'adopted=false' \
-    "$(run adopt 1 'completed failure 120')"
-expect 'takes over when the heavy job was skipped' 'adopted=false' \
-    "$(run adopt 0 'completed skipped 5')"
-expect 'waits for a slot inside the pickup grace' 'adopted=true' \
-    "$(run adopt 1 'queued - 10' 'completed success 400 5')"
-expect 'takes over at once from a busy or offline slot' 'adopted=false' \
-    "$(run adopt 1 'queued - 15')"
-expect 'takes over a job picked up after the grace (the slot skips it)' 'adopted=false' \
-    "$(run adopt 1 'in_progress - 40 20')"
-expect 'reads the heavy job under a merge-queue caller prefix' 'adopted=true' \
-    "$(FAKE_PREFIX='Merge queue proof / ' run adopt 1 'completed success 200 3')"
-expect 'takes over a job still running after the total budget' 'adopted=false' \
-    "$(run adopt 1 'in_progress - 600 3')"
-expect 'keeps polling through API errors, then takes over' 'adopted=false' \
-    "$(HEAVY_PICKUP_SECONDS=1 run adopt 1 error)"
-expect 'builds when picked up inside the grace' 'skip=false' "$(run late 0 'in_progress - 30 5')"
-expect 'skips a pickup after the grace' 'skip=true' "$(run late 0 'in_progress - 300 200')"
-expect 'skips when its own state is unreadable' 'skip=true' "$(run late 0 error)"
 expect 'routes to an idle slot (only its own and finished runs active)' 'archive-mode=self-hosted' \
     "$(FAKE_RUNS='5:completed 6:completed' run route 0)"
 expect 'routes hosted while another main push builds on the slot' 'archive-mode=hosted' \
@@ -112,9 +89,37 @@ expect 'a main push routes to a slot a factory build holds, with the yield grace
     $'archive-mode=self-hosted\nheavy-pickup-seconds=60' "$(FAKE_FACTORY_RUNS='6:in_progress' run route 0)"
 expect 'a factory push routes hosted while another factory build holds the slot' 'archive-mode=hosted' \
     "$(REF=refs/heads/factory/y FAKE_FACTORY_RUNS='6:in_progress' run route 0)"
-expect 'a factory build yields the slot to a waiting main heavy job' 'yielded=true' \
-    "$(REF=refs/heads/factory/y BUILD='sleep 47; true' HEAVY_POLL_SECONDS=1 FAKE_RUNS='6:queued' run build 0)"
 expect 'a main build runs to completion' '' "$(BUILD='true' FAKE_RUNS='6:queued' run build 0)"
+
+if [[ "$(uname -s)" == Linux ]]; then
+    expect 'adopts a successful heavy build that uploaded the archive' 'adopted=true' \
+        "$(run adopt 1 'queued - 10' 'in_progress - 60' 'completed success 200')"
+    expect 'takes over when the heavy job succeeded without the archive' 'adopted=false' \
+        "$(run adopt 0 'completed success 280')"
+    expect 'takes over when the heavy build failed' 'adopted=false' \
+        "$(run adopt 1 'completed failure 120')"
+    expect 'takes over when the heavy job was skipped' 'adopted=false' \
+        "$(run adopt 0 'completed skipped 5')"
+    expect 'waits for a slot inside the pickup grace' 'adopted=true' \
+        "$(run adopt 1 'queued - 10' 'completed success 400 5')"
+    expect 'takes over at once from a busy or offline slot' 'adopted=false' \
+        "$(run adopt 1 'queued - 15')"
+    expect 'takes over a job picked up after the grace (the slot skips it)' 'adopted=false' \
+        "$(run adopt 1 'in_progress - 40 20')"
+    expect 'reads the heavy job under a merge-queue caller prefix' 'adopted=true' \
+        "$(FAKE_PREFIX='Merge queue proof / ' run adopt 1 'completed success 200 3')"
+    expect 'takes over a job still running after the total budget' 'adopted=false' \
+        "$(run adopt 1 'in_progress - 600 3')"
+    expect 'keeps polling through API errors, then takes over' 'adopted=false' \
+        "$(HEAVY_PICKUP_SECONDS=1 run adopt 1 error)"
+    expect 'builds when picked up inside the grace' 'skip=false' "$(run late 0 'in_progress - 30 5')"
+    expect 'skips a pickup after the grace' 'skip=true' "$(run late 0 'in_progress - 300 200')"
+    expect 'skips when its own state is unreadable' 'skip=true' "$(run late 0 error)"
+    expect 'a factory build yields the slot to a waiting main heavy job' 'yielded=true' \
+        "$(REF=refs/heads/factory/y BUILD='sleep 47; true' HEAVY_POLL_SECONDS=1 FAKE_RUNS='6:queued' run build 0)"
+else
+    printf 'SKIP heavy archive adoption, pickup timing and yield: GNU date and setsid required\n'
+fi
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 (( fail == 0 ))

@@ -119,13 +119,23 @@ impl ProjectScope {
 pub(crate) fn list_ready_tasks(
     cas_root: &std::path::Path,
     store: &dyn cas_store::TaskStore,
-) -> cas_store::Result<Vec<cas_types::Task>> {
+) -> cas_store::Result<(Vec<cas_types::Task>, Vec<(cas_types::Task, String)>)> {
     let mut tasks = store.list_ready()?;
     tasks.retain(|task| {
         !crate::factory_delivery_wake::ready_delivery_contained(cas_root, store, task)
             && crate::pending_delivery::pending_branch(cas_root, store, task).is_none()
     });
-    Ok(tasks)
+    let mut unstaffable = crate::pinned_lane::unstaffable(cas_root, store, &tasks);
+    let (staffable, pinned): (Vec<_>, Vec<_>) =
+        tasks.into_iter().partition(|task| !unstaffable.contains_key(&task.id));
+    let pinned = pinned
+        .into_iter()
+        .filter_map(|task| {
+            let why = unstaffable.remove(&task.id)?;
+            Some((task, why))
+        })
+        .collect();
+    Ok((staffable, pinned))
 }
 
 /// Resolve one task assignee/caller token to the registered agent it names.

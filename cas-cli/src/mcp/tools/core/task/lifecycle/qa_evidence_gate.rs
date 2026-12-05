@@ -58,16 +58,11 @@ pub(crate) fn delivered_head(
         .or_else(|| rev("HEAD"))
 }
 
-/// Which evidence the shared user-facing reasons demand. `terminal_render`
-/// says the diff touches command output rather than only interactive surfaces.
-pub(crate) fn evidence_tier(reasons: &[String], terminal_render: bool) -> EvidenceTier {
-    if reasons.is_empty() {
-        EvidenceTier::None
-    } else if reasons
-        .iter()
-        .any(|reason| reason.starts_with("journeys:") || reason.starts_with("path:"))
-    {
+pub(crate) fn evidence_tier(reasons: &[String], terminal_render: bool, owes_visual: bool) -> EvidenceTier {
+    if owes_visual {
         EvidenceTier::Bundle
+    } else if reasons.is_empty() {
+        EvidenceTier::None
     } else {
         EvidenceTier::Ledger {
             terminal_qa: terminal_render,
@@ -182,6 +177,7 @@ pub(crate) fn task_evidence_dir(cas_root: &Path, task: &Task) -> Result<PathBuf,
 }
 
 pub(crate) fn check_batch_visual_evidence(
+    cas_root: &Path,
     task: &Task,
     dir: &Path,
     repo: &Path,
@@ -191,9 +187,35 @@ pub(crate) fn check_batch_visual_evidence(
     let not_before = crate::qa_evidence::committer_time(repo, head)
         .ok_or_else(|| format!("cannot measure the delivered commit time for {head}"))?;
     let base = base.and_then(|reference| resolve_branch_sha(repo, &format!("{reference}^{{commit}}")));
-    let (mut reports, screenshots) = crate::qa_evidence::batch_visual_evidence(dir, not_before, head, base.as_deref())?;
-    reports.extend(crate::qa_ledger::check_visual_capture(dir, task, &screenshots)?);
-    Ok(reports)
+    crate::qa_evidence::batch_visual_evidence(dir, not_before, head, base.as_deref())
+        .and_then(|(mut reports, screenshots)| {
+            reports.extend(crate::qa_ledger::check_visual_capture(dir, task, &screenshots)?);
+            Ok(reports)
+        })
+        .or_else(|problem| {
+            if has_tip_bound_images(cas_root, task, head, not_before) { Ok(Vec::new()) } else { Err(problem) }
+        })
+}
+
+fn has_tip_bound_images(cas_root: &Path, task: &Task, head: &str, not_before: i64) -> bool {
+    fn tokens(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+    }
+    let names_head = |token: &str| token.len() >= 7 && token.bytes().all(|b| b.is_ascii_hexdigit()) && head.starts_with(token);
+    let cited: std::collections::BTreeSet<&str> = cas_store::task_note_markers::note_blocks(&task.notes)
+        .into_iter()
+        .filter(|block| tokens(block).any(names_head))
+        .flat_map(tokens)
+        .collect();
+    crate::artifacts::proof::committed_task_artifacts(cas_root, &task.id)
+        .unwrap_or_default()
+        .iter()
+        .any(|artifact| {
+            artifact.mime.starts_with("image/")
+                && cited.contains(artifact.id.as_str())
+                && chrono::DateTime::parse_from_rfc3339(&artifact.created_at)
+                    .is_ok_and(|published| published.timestamp() >= not_before)
+        })
 }
 
 fn batch_visual_refusal(repo: &Path, dir: &Path, task: &Task, head: &str, problem: String) -> String {
@@ -699,8 +721,11 @@ fn delivery_evidence_gate(
     let terminal_render = changed
         .as_deref()
         .is_some_and(|paths| requires_terminal_qa(paths, &qa));
-    let tier = evidence_tier(&reasons, terminal_render);
-    if fast_lane_visual_only && tier != EvidenceTier::Bundle {
+    let owes_visual = changed
+        .as_deref()
+        .is_some_and(|paths| crate::qa_pass::owes_visual_evidence(task, &qa, paths));
+    let tier = evidence_tier(&reasons, terminal_render, owes_visual);
+    if fast_lane_visual_only && !owes_visual {
         return Ok(evidence);
     }
     let paths = crate::config::resolved_factory_artifact_paths(
@@ -714,7 +739,7 @@ fn delivery_evidence_gate(
         return Err("QA EVIDENCE REJECTED: task artifact directory aliases another project's namespace or escapes its configured base".into());
     }
     let visual_base = recorded_base.or_else(|| range.as_ref().map(|(base, _)| base.as_str()));
-    let require_visual = || check_batch_visual_evidence(task, &artifacts_dir, repo, &head, visual_base)
+    let require_visual = || check_batch_visual_evidence(cas_root, task, &artifacts_dir, repo, &head, visual_base)
         .map_err(|problem| batch_visual_refusal(repo, &artifacts_dir, task, &head, problem));
     if fast_lane_visual_only {
         if let Some(waiver) = exact_qa_waiver(cas_root, &task.id, &head)? {
@@ -848,7 +873,7 @@ fn delivery_evidence_gate(
                 refusal.problem, refusal.command
             )
         })?;
-        if batch_defer && tier == EvidenceTier::Bundle {
+        if batch_defer && owes_visual {
             match require_visual() {
                 Ok(files) => evidence.visual_files = files,
                 Err(warning) => evidence.notes.push(warning),
@@ -924,7 +949,7 @@ fn delivery_evidence_gate(
             EvidenceTier::None => "pair coverage",
         };
         let note = waiver_note(evidence, &waiver);
-        pass.notes.push(if batch_defer && tier == EvidenceTier::Bundle {
+        pass.notes.push(if batch_defer && owes_visual {
             crate::gates::override_tag("G-171", note)
         } else {
             note
@@ -1134,6 +1159,89 @@ mod tests {
         assert!(qa_evidence_close_gate_for_paths(&root, &api_task, repo, "main", Some(&api_head), None, Some(&base)).is_ok());
         assert_eq!((corrupt_codes, wrong_tip_codes, wrong_base_codes, stale_build_codes),
             (vec!["G-171"], vec!["G-171"], vec!["G-171"], vec!["G-171"]));
+    }
+
+    fn journey_mapped_batch_repo(env: &mut crate::test_support::TestEnvGuard) -> (tempfile::TempDir, PathBuf, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        env.set_current_dir(repo);
+        git(repo, &["init", "-q", "-b", "main"]);
+        commit_file(repo, "docs/qa/journeys.md", "### HUB-J27 · Supervisor commands\n");
+        let base = commit_file(repo, "scripts/journeys-for-diff.py", "print('{\"journeys\": [{\"id\": \"HUB-J27\"}]}')\n");
+        let root = crate::store::init_cas_dir(repo).unwrap();
+        std::fs::write(root.join("config.toml"), "[qa]\nmode='batch'\n").unwrap();
+        (temp, root, base)
+    }
+
+    fn batch_visual_ask(root: &Path, repo: &Path, task: &Task, head: &str, base: &str) -> bool {
+        let evidence = qa_evidence_close_gate_for_paths(root, task, repo, "main", Some(head), None, Some(base)).unwrap();
+        crate::gates::codes_in(&evidence.notes.join("\n")).contains(&"G-171")
+    }
+
+    #[test]
+    fn batch_visual_ask_follows_the_delivery_rendered_paths_cas_f28b() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let (temp, root, base) = journey_mapped_batch_repo(&mut env);
+        let repo = temp.path();
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let backend = "cas-cli/src/ui/factory/daemon/runtime/supervisor_commands.rs";
+        let style = "hub-web/src/app.css";
+        let asked = [("cas-260d-replay", backend), ("cas-f28b-style", style)].map(|(id, path)| {
+            git(repo, &["switch", "--detach", "-q", &base]);
+            let head = commit_file(repo, path, "changed\n");
+            let task = Task::new(id.into(), path.into());
+            tasks.add(&task).unwrap();
+            (path, batch_visual_ask(&root, repo, &task, &head, &base))
+        });
+        assert_eq!(asked, [(backend, false), (style, true)]);
+    }
+
+    #[test]
+    fn tip_bound_published_images_satisfy_the_batch_visual_ask_cas_f28b() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let (temp, root, base) = journey_mapped_batch_repo(&mut env);
+        let repo = temp.path();
+        git(repo, &["switch", "--detach", "-q", &base]);
+        let head = commit_file(repo, "hub-web/src/app.css", "changed\n");
+        let tasks = crate::store::open_task_store(&root).unwrap();
+        let id = "cas-4aaf-replay";
+        tasks.add(&Task::new(id.into(), "Header ellipsis".into())).unwrap();
+        let image = cas_store::PublishedArtifact {
+            id: "art-f28b0001".into(), task_id: id.into(), name: "after-390-dark.png".into(),
+            mime: "image/png".into(), size_bytes: 8, sha256: "a".repeat(64),
+            cloud_artifact_id: Some("cloud-f28b".into()), status: "committed".into(),
+            cloud_url: None, slack_permalink: None, created_at: chrono::Utc::now().to_rfc3339(),
+            revocation: None,
+        };
+        crate::artifacts::proof::record_published(&root, &image).unwrap();
+        let asked_after_citing = |commit: &str| {
+            let at = chrono::Utc::now().format("%Y-%m-%d %H:%M");
+            tasks.append_note(id, &format!("[{at}] 🧪 PLATFORM_PROOF capture at {commit}: {}", image.id)).unwrap();
+            batch_visual_ask(&root, repo, &tasks.get(id).unwrap(), &head, &base)
+        };
+        assert_eq!([asked_after_citing(&base), asked_after_citing(&head)], [true, false]);
+    }
+
+    #[test]
+    fn css_outside_a_custom_list_owes_visual_evidence_at_batch_and_fast_lane_park_cas_f28b() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        env.set_current_dir(repo);
+        git(repo, &["init", "-q", "-b", "main"]);
+        let base = commit_file(repo, "README.md", "base\n");
+        git(repo, &["switch", "-q", "-c", "factory/worker"]);
+        let head = commit_file(repo, "styles/app.css", "body { gap: 8px; }\n");
+        let root = crate::store::init_cas_dir(repo).unwrap();
+        std::fs::write(root.join("config.toml"), "[qa]\nmode='batch'\nuser_facing_paths=['web/**']\n").unwrap();
+        let task = Task::new("cas-f28b-custom-css".into(), "Spacing".into());
+        crate::store::open_task_store(&root).unwrap().add(&task).unwrap();
+        let fast_lane = fast_lane_visual_park_gate(&root, &task, repo, "main", Some(&head), None, Some(&base))
+            .unwrap_err();
+        assert_eq!(
+            (batch_visual_ask(&root, repo, &task, &head, &base), crate::gates::codes_in(&fast_lane).contains(&"G-171")),
+            (true, true),
+        );
     }
 
     #[test]
@@ -1774,7 +1882,7 @@ mod tests {
         .to_vec();
         let reasons = user_facing_reasons(&task, &qa, Some(&fixtures), &[]).reasons;
         assert_eq!(
-            evidence_tier(&reasons, false),
+            evidence_tier(&reasons, false, crate::qa_pass::owes_visual_evidence(&task, &qa, &fixtures)),
             EvidenceTier::None,
             "{reasons:?}"
         );
@@ -1783,7 +1891,7 @@ mod tests {
         mixed.push("hub-web/src/styles.css".into());
         let reasons = user_facing_reasons(&task, &qa, Some(&mixed), &[]).reasons;
         assert_eq!(
-            evidence_tier(&reasons, false),
+            evidence_tier(&reasons, false, crate::qa_pass::owes_visual_evidence(&task, &qa, &mixed)),
             EvidenceTier::Bundle,
             "{reasons:?}"
         );
@@ -1824,7 +1932,7 @@ mod tests {
         let mut paths = vec!["app/api/route.ts".into(), "lib/Server.tsx".into()];
         let reasons =
             user_facing_reasons(&task, &qa, Some(&paths), &["broad-app-catalog".into()]).reasons;
-        let tier = evidence_tier(&reasons, false);
+        let tier = evidence_tier(&reasons, false, crate::qa_pass::owes_visual_evidence(&task, &qa, &paths));
         assert_eq!(tier, EvidenceTier::Ledger { terminal_qa: false });
         assert!(
             !reasons.is_empty(),
@@ -1894,29 +2002,31 @@ mod tests {
         assert!(run_close_gate_with_write_dir(&ctx, tier, &reasons, &[], &artifacts).is_err());
         paths.push("app/page.tsx".into());
         let mixed = user_facing_reasons(&task, &qa, Some(&paths), &[]).reasons;
-        assert_eq!(evidence_tier(&mixed, false), EvidenceTier::Bundle);
+        assert_eq!(evidence_tier(&mixed, false, crate::qa_pass::owes_visual_evidence(&task, &qa, &paths)), EvidenceTier::Bundle);
     }
 
     #[test]
-    fn web_surface_reasons_need_the_bundle_and_demo_only_needs_the_ledger() {
-        assert_eq!(evidence_tier(&[], true), EvidenceTier::None);
+    fn rendered_surfaces_need_the_bundle_and_journey_or_demo_reasons_need_the_ledger() {
+        assert_eq!(evidence_tier(&[], true, false), EvidenceTier::None);
+        assert_eq!(evidence_tier(&[], false, true), EvidenceTier::Bundle);
         assert_eq!(
             evidence_tier(
                 &["path:web/a.css (**/*.css)".into(), "demo_statement".into()],
+                true,
                 true
             ),
             EvidenceTier::Bundle
         );
         assert_eq!(
-            evidence_tier(&["journeys:J03".into()], false),
-            EvidenceTier::Bundle
-        );
-        assert_eq!(
-            evidence_tier(&["demo_statement".into()], false),
+            evidence_tier(&["journeys:J03".into()], false, false),
             EvidenceTier::Ledger { terminal_qa: false }
         );
         assert_eq!(
-            evidence_tier(&["demo_statement".into()], true),
+            evidence_tier(&["demo_statement".into()], false, false),
+            EvidenceTier::Ledger { terminal_qa: false }
+        );
+        assert_eq!(
+            evidence_tier(&["demo_statement".into()], true, false),
             EvidenceTier::Ledger { terminal_qa: true }
         );
     }

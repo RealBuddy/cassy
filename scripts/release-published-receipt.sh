@@ -34,7 +34,7 @@ gh_bin="${GH_BIN:-gh}"
 repo="${RELEASE_REPO:-Richards-LLC/cassy}"
 linux_asset="cas-x86_64-unknown-linux-gnu.tar.gz"
 macos_asset="cas-aarch64-apple-darwin.tar.gz"
-workdir="$(mktemp -d)"
+workdir="$(mktemp -d "${TMPDIR:-/tmp}/release-published-receipt.XXXXXX")"
 trap 'rm -rf "$workdir"' EXIT
 
 release_json="$workdir/release.json"
@@ -76,7 +76,7 @@ macos_sha="$(release_portable_sha256sum "$workdir/$macos_asset" | awk '{print $1
 
 replace_draft_token() {
     local token="$1" value="$2" replacement
-    replacement="$(mktemp)"
+    replacement="$(mktemp "${TMPDIR:-/tmp}/release-published-receipt.XXXXXX")"
     if ! awk -v token="$token" -v value="$value" '
         BEGIN { replacements = 0 }
         {

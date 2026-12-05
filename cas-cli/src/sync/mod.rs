@@ -35,6 +35,7 @@
 
 // #![allow(dead_code)] // Check unused // API for sync functionality
 
+pub(crate) mod rule_projection;
 pub mod skill_suggest;
 pub mod skills;
 
@@ -63,6 +64,7 @@ pub struct Syncer {
     global_target_dir: Option<PathBuf>,
     /// Minimum helpful count for a rule to be synced
     min_helpful: i32,
+    project_root: Option<PathBuf>,
 }
 
 /// Report of sync operation
@@ -80,6 +82,7 @@ pub struct SyncReport {
     pub global_synced: usize,
     /// Number of global stale files removed
     pub global_removed: usize,
+    pub(crate) pending_deletions: Vec<(String, rule_projection::RuleFileDeletion)>,
 }
 
 impl Syncer {
@@ -89,6 +92,7 @@ impl Syncer {
             target_dir,
             global_target_dir: None,
             min_helpful,
+            project_root: None,
         }
     }
 
@@ -98,6 +102,7 @@ impl Syncer {
             target_dir: project_root.join(".claude/rules/cas"),
             global_target_dir: None,
             min_helpful: 1,
+            project_root: Some(project_root.to_path_buf()),
         }
     }
 
@@ -112,7 +117,13 @@ impl Syncer {
             global_target_dir: global_root
                 .map(|g| g.parent().unwrap_or(g).join(".claude/rules/cas-global")),
             min_helpful: 1,
+            project_root: Some(project_root.to_path_buf()),
         }
+    }
+
+    pub(crate) fn with_project_root(mut self, root: &Path) -> Self {
+        self.project_root = Some(root.to_path_buf());
+        self
     }
 
     /// Set the global target directory
@@ -134,11 +145,52 @@ impl Syncer {
 
     /// Sync a single rule to target directory
     ///
-    /// Returns true if the rule was synced, false if it wasn't proven
+    /// Returns true if the rule was synced.
     pub fn sync_rule(&self, rule: &Rule) -> Result<bool, CasError> {
+        if self.pending_deletion(rule)?.is_some() {
+            return Ok(false);
+        }
+        self.sync_rule_file(rule)
+    }
+
+    pub(crate) fn pending_deletion(
+        &self,
+        rule: &Rule,
+    ) -> Result<Option<rule_projection::RuleFileDeletion>, CasError> {
+        match self
+            .project_root
+            .as_deref()
+            .filter(|_| self.should_sync(rule))
+        {
+            Some(root) => Ok(rule_projection::pending_deletion(
+                root,
+                &self.rule_path(rule),
+                &rule.id,
+            )?),
+            None => Ok(None),
+        }
+    }
+
+    fn rule_path(&self, rule: &Rule) -> PathBuf {
+        self.target_dir.join(format!("{}.md", rule.id))
+    }
+
+    pub(crate) fn keep_rule_projection(
+        &self,
+        rule: &Rule,
+        decision: &serde_json::Value,
+    ) -> Result<(), CasError> {
+        if let Some(root) = &self.project_root {
+            rule_projection::record_keep(root, &rule.id, decision)?;
+        }
+        self.sync_rule_file(rule)?;
+        Ok(())
+    }
+
+    fn sync_rule_file(&self, rule: &Rule) -> Result<bool, CasError> {
+        let filepath = self.rule_path(rule);
         if !self.should_sync(rule) {
             // If rule exists but is no longer proven, remove it
-            let filepath = self.target_dir.join(format!("{}.md", rule.id));
             if filepath.exists() {
                 fs::remove_file(&filepath)?;
             }
@@ -146,8 +198,6 @@ impl Syncer {
         }
 
         fs::create_dir_all(&self.target_dir)?;
-
-        let filepath = self.target_dir.join(format!("{}.md", rule.id));
 
         let content = Self::render_rule(rule);
 
@@ -187,7 +237,12 @@ impl Syncer {
         proven_ids.extend(excluded.iter().cloned());
         // Sync proven rules
         for rule in rules {
-            if !excluded.contains(&rule.id) && self.sync_rule(rule)? {
+            if excluded.contains(&rule.id) {
+                continue;
+            }
+            if let Some(deletion) = self.pending_deletion(rule)? {
+                report.pending_deletions.push((rule.id.clone(), deletion));
+            } else if self.sync_rule_file(rule)? {
                 report.synced += 1;
                 report.synced_ids.push(rule.id.clone());
             }

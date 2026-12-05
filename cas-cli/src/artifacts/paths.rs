@@ -37,6 +37,16 @@ impl PublishRoots {
                 .unwrap_or_else(|| cas_root.to_path_buf()),
         }
     }
+
+    pub(crate) fn scoped_task_artifacts_dir(&self) -> Option<PathBuf> {
+        if !self.task_id_is_valid {
+            return None;
+        }
+        crate::config::canonical_factory_task_artifact_dir(
+            self.legacy_task_artifacts_dir.parent()?,
+            &self.task_artifacts_dir,
+        )
+    }
 }
 
 /// A nested checkout is an exception to its parent's `.cas` ban only when Git

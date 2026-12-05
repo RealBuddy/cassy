@@ -41,7 +41,7 @@ print(json.dumps({"path": str(inputs["path"]).replace("${{ matrix.shard }}", "3"
 PY
 )"
 
-work="$(mktemp -d)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/test-ci-journey-evidence-upload.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tree/hub-web/e2e/.results/reconnect.journey.ts-HUB-J11-journeys"
 printf 'PK' > "$work/tree/hub-web/e2e/.results/reconnect.journey.ts-HUB-J11-journeys/trace.zip"

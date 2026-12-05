@@ -33,6 +33,8 @@ pub struct EntryUpdateRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RuleUpdateRequest {
+    #[serde(default)]
+    pub approval_notification_id: Option<i64>,
     /// Name of the stakeholder whose instruction this rule represents.
     #[serde(default)]
     pub stakeholder: Option<String>,

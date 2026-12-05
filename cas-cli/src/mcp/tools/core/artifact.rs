@@ -297,6 +297,9 @@ fn render_publish(outcome: &PublishOutcome) -> String {
     if let StorageDisposition::CommittedMetadataUnavailable { reason } = outcome.disposition.storage_disposition() {
         out.push_str(&format!("\nCloud committed the bytes, but the task reference was not recorded.\n{reason}\n"));
     }
+    if let Some(warning) = outcome.commander_preview_warning() {
+        out.push_str(&format!("\n{warning}\n"));
+    }
     out
 }
 
@@ -449,6 +452,7 @@ mod tests {
             disposition: PublishDisposition::NotLoggedIn,
             source: PathBuf::from("/tmp/brief.pdf"),
             cloud_task_missing: false,
+            commander_preview_source_recorded: false,
         };
         let rendered = render_publish(&outcome);
         assert!(rendered.contains(&outcome.artifact.id), "{rendered}");
@@ -465,6 +469,7 @@ mod tests {
             },
             source: PathBuf::from("/tmp/brief.pdf"),
             cloud_task_missing: false,
+            commander_preview_source_recorded: false,
         };
         let rendered = render_publish(&outcome);
         assert!(rendered.contains("art-7f3a9c21"), "{rendered}");

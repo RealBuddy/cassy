@@ -14,6 +14,8 @@ This skill turns their intent into a maintainable, measurable implementation.
 
 ## Procedure
 
+Check the [web platform index](references/web-platform/index.md) before hand-rolling a browser pattern.
+
 1. **Map the component boundary.** Name components by domain role, give each one
    responsibility, and keep its public props/events/slots small. Keep data
    ownership in the nearest component that can make the decision; do not let a

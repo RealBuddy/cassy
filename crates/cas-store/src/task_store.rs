@@ -291,6 +291,7 @@ impl SqliteTaskStore {
         Ok(tasks)
     }
 
+    // gate-audit[from_sync]: selector Preserves the incoming clock and adds replica lifecycle checks to the guarded write.
     fn update_checked(
         &self,
         task: &Task,
@@ -381,6 +382,7 @@ impl SqliteTaskStore {
                 )
                 .optional()?;
             let mut persisted_deliverables = task.deliverables.clone();
+            let mut stored_anchor = None;
             // cas-faa9: every retarget keeps the target it left, whichever
             // writer moved it. A stale in-memory copy cannot drop entries.
             if let Some(stored) = tx
@@ -397,12 +399,20 @@ impl SqliteTaskStore {
                 {
                     persisted_deliverables.record_prior_work_target(Some(previous));
                 }
+                stored_anchor = stored.factory_branch_anchor;
             }
             let mut persisted_terminal_outcome = task.terminal_outcome.clone();
             let reopening_terminal = matches!(prev_status.as_deref(), Some("closed" | "cancelled"))
                 && !task.is_terminal();
             let resuming_merge_conflict = prev_status.as_deref() == Some("awaiting_merge")
                 && task.status == TaskStatus::InProgress;
+            // A park synced from a machine that went on past this close
+            // carries its own cycle's anchor; only an anchor this row already
+            // held belongs to the completed cycle.
+            let fresh_synced_park = from_sync
+                && task.status == TaskStatus::AwaitingMerge
+                && task.deliverables.factory_branch_anchor.is_some()
+                && task.deliverables.factory_branch_anchor != stored_anchor;
             if reopening_terminal || resuming_merge_conflict {
                 // cas-ed9a: a close-cycle anchor is evidence for that completed
                 // cycle only. Enforce invalidation at the persistence choke point
@@ -410,7 +420,9 @@ impl SqliteTaskStore {
                 // recovery, and future callers) gets the same protection.
                 // cas-5054 extends that invariant to conflict rework: the parked
                 // anchor must not satisfy or false-reject the eventual re-close.
-                persisted_deliverables.retain_factory_branch_anchor_as_history();
+                if !fresh_synced_park {
+                    persisted_deliverables.retain_factory_branch_anchor_as_history();
+                }
                 if reopening_terminal {
                     persisted_deliverables.negative_result = None;
                     persisted_deliverables.evidence_only = None;
@@ -432,7 +444,7 @@ impl SqliteTaskStore {
                     task.status,
                     TaskStatus::Closed | TaskStatus::Blocked | TaskStatus::AwaitingMerge
                 );
-            if reopening_terminal || leaving_park {
+            if (reopening_terminal && !fresh_synced_park) || leaving_park {
                 // cas-eda0: both describe one park/merge cycle; a new cycle
                 // must re-park and re-merge before Cassy may close for it.
                 persisted_deliverables.parked_close_reason = None;
@@ -481,6 +493,7 @@ impl SqliteTaskStore {
                 }
                 safe_notes = std::borrow::Cow::Owned(merged);
             }
+            let safe_notes = crate::task_note_markers::compact_gate_notes(&safe_notes);
             let rows = tx.execute(
             "UPDATE tasks SET title = ?1, description = ?2, design = ?3,
              acceptance_criteria = ?4, notes = ?5, status = ?6, priority = ?7,
@@ -664,6 +677,7 @@ impl SqliteTaskStore {
         task
     }
 
+    // gate-audit[trusted]: input Distinguishes internal artifact and compaction records from caller notes, whose reserved markers are neutralized.
     fn append_note_inner(
         &self,
         task_id: &str,
@@ -677,46 +691,44 @@ impl SqliteTaskStore {
             crate::task_note_markers::neutralize_new_markers(formatted_note, None)
         };
         crate::shared_db::with_immediate_write_txn_pooled(&self.conn, |tx| {
-            let mut replacement = None;
-            if trusted {
-                let current: Option<(String, String)> = tx.query_row(
-                    "SELECT notes, updated_at FROM tasks WHERE id = ?1",
-                    params![task_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                ).optional()?;
-                let Some((notes, updated_at)) = current else {
-                    return Err(StoreError::TaskNotFound(task_id.to_string()));
-                };
-                if formatted_note.starts_with("--- BEGIN SERVER-ATTESTED PROPOSAL PROVENANCE ---") {
-                    replacement = Some(crate::task_note_markers::replace_rendered_provenance(&notes, formatted_note));
-                } else {
-                    replacement = crate::task_note_markers::replace_raw_artifact_note(&notes, formatted_note)
-                        .or_else(|| crate::task_note_markers::replace_evidence_sync(&notes, formatted_note))
-                        .or_else(|| crate::task_note_markers::replace_compaction(&notes, formatted_note));
-                }
-                if replacement.as_deref() == Some(notes.as_str())
-                    || (replacement.is_none()
-                        && crate::task_note_markers::contains_complete_lines(&notes, formatted_note)) {
-                    if !receipt_id.is_empty() {
-                        Self::record_mutation_receipt_with_conn(tx, receipt_id, task_id)?;
-                    }
-                    return Self::parse_datetime(&updated_at)
-                        .ok_or_else(|| StoreError::Parse("invalid task updated_at".into()));
-                }
-            }
-            let now = Utc::now();
-            let rows = if let Some(next) = replacement {
-                tx.execute("UPDATE tasks SET notes = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![next, now.to_rfc3339(), task_id])?
-            } else {
-                tx.execute(
-                    "UPDATE tasks SET notes = CASE WHEN notes = '' THEN ?1 ELSE notes || char(10) || char(10) || ?1 END, updated_at = ?2 WHERE id = ?3",
-                    params![safe_note.as_ref(), now.to_rfc3339(), task_id],
-                )?
-            };
-            if rows == 0 {
+            use crate::task_note_markers as markers;
+            let current: Option<(String, String)> = tx.query_row(
+                "SELECT notes, updated_at FROM tasks WHERE id = ?1",
+                params![task_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?;
+            let Some((notes, updated_at)) = current else {
                 return Err(StoreError::TaskNotFound(task_id.to_string()));
-            }
+            };
+            let replacement = if trusted {
+                if formatted_note.starts_with("--- BEGIN SERVER-ATTESTED PROPOSAL PROVENANCE ---") {
+                    Some(markers::replace_rendered_provenance(&notes, formatted_note))
+                } else {
+                    markers::replace_raw_artifact_note(&notes, formatted_note)
+                        .or_else(|| markers::replace_evidence_sync(&notes, formatted_note))
+                        .or_else(|| markers::replace_compaction(&notes, formatted_note))
+                }
+            } else { None };
+            let next = if let Some(next) = replacement {
+                std::borrow::Cow::Owned(next)
+            } else if trusted && (markers::repeats_gate_snapshot(&notes, formatted_note)
+                || markers::contains_complete_lines(&notes, formatted_note)) {
+                std::borrow::Cow::Borrowed(notes.as_str())
+            } else if notes.is_empty() {
+                safe_note.clone()
+            } else {
+                std::borrow::Cow::Owned(format!("{notes}\n\n{safe_note}"))
+            };
+            let compacted = markers::compact_gate_notes(&next);
+            let now = if trusted && compacted == notes.as_str() {
+                Self::parse_datetime(&updated_at)
+                    .ok_or_else(|| StoreError::Parse("invalid task updated_at".into()))?
+            } else {
+                let now = Utc::now();
+                tx.execute("UPDATE tasks SET notes = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![compacted.as_ref(), now.to_rfc3339(), task_id])?;
+                now
+            };
             if !receipt_id.is_empty() {
                 Self::record_mutation_receipt_with_conn(tx, receipt_id, task_id)?;
             }
@@ -747,6 +759,7 @@ impl SqliteTaskStore {
             None
         };
         let safe_notes = crate::task_note_markers::neutralize_new_markers(&task.notes, prior_notes.as_deref());
+        let safe_notes = crate::task_note_markers::compact_gate_notes(&safe_notes);
         // cas-50b2: reopening a terminal task ends its delivery cycle.
         let mut deliverables = task.deliverables.clone();
         if matches!(expected_status, TaskStatus::Closed | TaskStatus::Cancelled) && !task.is_terminal() {

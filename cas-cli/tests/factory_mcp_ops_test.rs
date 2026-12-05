@@ -782,6 +782,19 @@ async fn remind_auto_binds_issuer_single_in_progress_task_and_close_quarantines_
         reminders.list_pending("test-agent-id").unwrap().is_empty(),
         "task close must quarantine the inferred reminder"
     );
+
+    let mut remind = coord_req("remind");
+    remind.remind_message = Some("inspect a peer delivery".into());
+    remind.remind_event = Some("task_closed".into());
+    let filter = serde_json::json!({"task_id": "cas-peer"});
+    remind.remind_filter = Some(filter.to_string());
+    env.service.coordination(Parameters(remind)).await.unwrap();
+
+    let pending = reminders.list_pending("test-agent-id").unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].trigger_event.as_deref(), Some("task_completed"));
+    assert_eq!(pending[0].trigger_filter.as_ref(), Some(&filter));
+    assert_eq!(pending[0].ttl_secs, 0);
 }
 
 /// GH #624: an external reminder is a durable cross-session event row, not a
@@ -4610,7 +4623,7 @@ async fn test_worker_status_reports_scope_for_empty_summary_and_owned_roster() {
         "summary must not imply ownership of a foreign worker: {summary}"
     );
 
-    env.register_worker_in_session("owned-a", "session-a");
+    let owned = env.register_worker_in_session("owned-a", "session-a");
     let full = get_text(
         &env.service
             .factory_request(Parameters(factory_req("worker_status")))
@@ -4656,6 +4669,33 @@ async fn test_worker_status_reports_scope_for_empty_summary_and_owned_roster() {
         !summary.contains("foreign-b"),
         "foreign worker must stay out of summary: {summary}"
     );
+
+    let dead = env.register_worker_in_session("dead-worker", "session-a");
+    env.backdate_worker_heartbeat("dead-worker", 7200);
+    env.agent_store().mark_stale(&dead).unwrap();
+    let recent = env.register_worker_in_session("recent-worker", "session-a");
+    env.backdate_worker_heartbeat("recent-worker", 120);
+    env.agent_store().mark_stale(&recent).unwrap();
+
+    for (id, summary_mode, full, expected) in [
+        (None, false, false, [true, true, false]),
+        (None, true, false, [true, true, false]),
+        (None, false, true, [true, true, true]),
+        (Some(owned.as_str()), false, false, [true, false, false]),
+        (Some("owned-a"), true, false, [true, false, false]),
+        (Some(dead.as_str()), true, true, [false, false, true]),
+    ] {
+        let mut request = coord_req("worker_status");
+        request.id = id.map(str::to_owned);
+        request.summary_mode = Some(summary_mode);
+        request.full = Some(full);
+        let reply = env.service.factory(Parameters(request)).await.unwrap();
+        let status = get_text(&reply);
+        for (name, present) in ["owned-a", "recent-worker", "dead-worker"].into_iter().zip(expected) {
+            assert_eq!(status.contains(name), present, "{status}");
+        }
+        assert!(!status.contains("foreign-b"), "{status}");
+    }
 }
 
 #[tokio::test]
@@ -10150,6 +10190,58 @@ async fn test_coordination_message_returned_notification_id_drives_status_query(
             .expect_err("corrupt local row must report a read error");
         assert_eq!(error.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
     }
+}
+
+#[tokio::test]
+async fn message_status_reports_an_expired_commander_mirror_as_suppressed() {
+    let env = FactoryTestEnv::new();
+    env.register_worker_with_id("test-agent-id", "swift-fox", Some("current-session"));
+    let now = chrono::Utc::now();
+    let id = env
+        .prompt_queue()
+        .mirror_supervisor_turn(
+            "old-session",
+            "commander-mirror:old-session:turn-1",
+            now,
+            now,
+            r#"{"message":"Prior supervisor status","kind":"status"}"#,
+            "Prior supervisor status",
+            "*",
+            "status",
+        )
+        .unwrap()
+        .unwrap();
+    let aged = now - chrono::Duration::seconds(cas_store::PROMPT_QUEUE_STALE_TTL_SECS + 60);
+    rusqlite::Connection::open(env.cas_root.join("cas.db"))
+        .unwrap()
+        .execute(
+            "UPDATE prompt_queue SET created_at = ?1 WHERE id = ?2",
+            rusqlite::params![aged.to_rfc3339(), id],
+        )
+        .unwrap();
+
+    let poll = serde_json::from_value(serde_json::json!({"action": "inbox_poll"})).unwrap();
+    env.service.coordination(Parameters(poll)).await.unwrap();
+    let status = serde_json::from_value(
+        serde_json::json!({"action": "message_status", "notification_id": id}),
+    )
+    .unwrap();
+    let text = get_text(&env.service.coordination(Parameters(status)).await.unwrap());
+    let headline_status = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().last());
+    assert_eq!(
+        headline_status,
+        Some(cas_store::DeliveryStage::Suppressed.as_str())
+    );
+
+    let json_start = text.find("\n{").unwrap() + 1;
+    let report: serde_json::Value = serde_json::from_str(&text[json_start..]).unwrap();
+    assert_eq!(report["stage"], "suppressed");
+    assert_eq!(report["pending_reason"], "superseded_stale");
+    assert_eq!(report["legacy_status"], "Delivered");
+    assert_eq!(report.get("delivered_at"), Some(&serde_json::Value::Null));
 }
 
 #[tokio::test]

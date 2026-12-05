@@ -161,11 +161,11 @@ fi
 if [[ -n "${SCOPED_TEST_LOG:-}" ]]; then
     log="${SCOPED_TEST_LOG}"
     : >"${log}"
-    clean_log="$(mktemp)"
+    clean_log="$(mktemp "${TMPDIR:-/tmp}/run-scoped-tests.XXXXXX")"
     trap 'rm -f "${clean_log}"' EXIT
 else
-    log="$(mktemp)"
-    clean_log="$(mktemp)"
+    log="$(mktemp "${TMPDIR:-/tmp}/run-scoped-tests.XXXXXX")"
+    clean_log="$(mktemp "${TMPDIR:-/tmp}/run-scoped-tests.XXXXXX")"
     trap 'rm -f "${log}" "${clean_log}"' EXIT
 fi
 

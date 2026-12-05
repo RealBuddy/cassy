@@ -10,7 +10,7 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/test-check-operator-launch.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 pass=0
 fail=0

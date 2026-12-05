@@ -96,12 +96,6 @@ impl SupervisorActionableState {
             ),
         }
     }
-
-    /// The supervisor's own reminder is a wait, and an idle factory is what
-    /// sleeps through one (cas-47d4), so it never covers this state.
-    fn ignores_covering_reminder(&self) -> bool {
-        matches!(self, Self::IdleFactoryReadyWork)
-    }
 }
 
 /// Evidence for a parked task whose recorded delivery anchor is already on
@@ -256,9 +250,7 @@ impl SupervisorStallTracker {
         let silent = last_supervisor_mcp_call_at
             .map(|last| (now - last).num_seconds() >= stall_after_secs as i64)
             .unwrap_or(false);
-        let condition_true = actionable
-            .as_ref()
-            .is_some_and(|state| state.ignores_covering_reminder() || !covering_reminder);
+        let condition_true = actionable.is_some() && !covering_reminder;
 
         if condition_true {
             self.actionable_idle_started_at.get_or_insert(now);
@@ -721,8 +713,10 @@ pub(crate) fn supervisor_actionable_state_with_classifiers(
 
 /// cas-47d4: no agent but the supervisor is live and a task `task action=start`
 /// would accept waits unassigned, focused epic or not. The wake is the
-/// supervisor's cue to staff it; the operator's open question or a project hold
-/// still silences it, and a full worker pool is checked at delivery.
+/// supervisor's cue to staff it. cas-bff7: like every stall state it stays
+/// silent while the operator holds the next move (open ask, standby, project
+/// hold) or a supervisor reminder falls due within the stall interval; a full
+/// worker pool is checked at delivery.
 fn idle_factory_ready_work_state(
     data: &DirectorData,
     supervisor_name: &str,

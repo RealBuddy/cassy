@@ -1,0 +1,3 @@
+title: Detached merge candidates commit regenerated output when launched by a worker
+tasks: [cas-43f7]
+journeys: [FACTORY-MERGE]

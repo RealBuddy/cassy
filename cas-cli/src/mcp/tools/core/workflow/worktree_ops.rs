@@ -756,6 +756,8 @@ pub(crate) fn standing_ci_reads<T>(read: impl FnOnce() -> T) -> T {
         }
     }
     let _restore = Restore(STANDING_CI_READS.with(|standing| standing.replace(true)));
+    // A standing poll is background for the GitHub budget too (cas-bd8f).
+    let _background = crate::gh_budget::background();
     read()
 }
 
@@ -1012,6 +1014,36 @@ pub(crate) fn check_runs_still_running(runs: &[serde_json::Value]) -> bool {
         && latest.into_iter().any(check_run_unfinished)
 }
 
+pub(crate) fn check_suite_passed(runs: &[serde_json::Value]) -> bool {
+    let (latest, superseded) = select_latest_check_runs(runs);
+    !superseded
+        && !latest.is_empty()
+        && latest.iter().all(|run| {
+            matches!(run.get("conclusion").and_then(serde_json::Value::as_str), Some("success" | "neutral" | "skipped"))
+        })
+}
+
+fn displaced_check_run(run: &serde_json::Value, runs: &[serde_json::Value]) -> bool {
+    let suite = |run: &serde_json::Value| run.pointer("/check_suite/id").and_then(serde_json::Value::as_u64);
+    let at = |run: &serde_json::Value, field: &str| {
+        run.get(field).and_then(serde_json::Value::as_str)
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+    };
+    let (Some(own), Some(cancelled_at)) = (suite(run), at(run, "completed_at")) else { return false };
+    let cancelled = |other: &serde_json::Value| {
+        other.get("conclusion").and_then(serde_json::Value::as_str) == Some("cancelled")
+    };
+    if runs.iter().filter(|other| suite(*other) == Some(own) && cancelled(*other)).count() != 1 {
+        return false;
+    }
+    runs.iter().any(|later| {
+        suite(later) == Some(own)
+            && later.get("conclusion").and_then(serde_json::Value::as_str) == Some("success")
+            && later.get("name").and_then(serde_json::Value::as_str).is_some_and(|name| is_test_check_run(later, name))
+            && at(later, "started_at").is_some_and(|started| started > cancelled_at)
+    })
+}
+
 /// The verdict-bearing run of each check: the newest completed non-cancelled
 /// run per name, falling back to its newest unfinished run. A queued duplicate
 /// at the same SHA cannot erase a completed verdict. Unnamed runs pass through.
@@ -1041,9 +1073,10 @@ fn select_latest_check_runs(runs: &[serde_json::Value]) -> (Vec<&serde_json::Val
         let same = runs
             .iter()
             .filter(|other| other.get("name").and_then(serde_json::Value::as_str) == Some(name));
-        match same.filter(|run| !cancelled(run))
+        match same.clone().filter(|run| !cancelled(run))
             .max_by_key(|run| (!check_run_unfinished(run), id(run))) {
             Some(run) => latest.push(run),
+            None if same.clone().all(|run| displaced_check_run(run, runs)) => {}
             None => superseded = true,
         }
     }
@@ -1989,6 +2022,43 @@ struct RemoteMergeSource {
     assignee: String,
     branch: String,
     anchor: String,
+    parked_recovery: bool,
+}
+
+fn recorded_pushed_source(task: &cas_types::Task) -> Option<(&str, &str)> {
+    if task.status != cas_types::TaskStatus::AwaitingMerge
+        || task.delivery_mode != cas_types::DeliveryMode::PushBranch
+        || task.deliverables.work_target.is_none()
+    {
+        return None;
+    }
+    let branch = task.deliverables.parked_branch.as_deref()?;
+    let anchor = task.deliverables.factory_branch_anchor.as_deref()?;
+    (branch.starts_with("factory/")
+        && anchor.len() == 40
+        && anchor.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some((branch, anchor))
+}
+
+fn parked_recovery_allowed(
+    task: &cas_types::Task,
+    agents: &dyn cas_store::AgentStore,
+) -> Result<bool, McpError> {
+    if let Some(assignee) = task.assignee.as_deref() {
+        let assignee = assignee.strip_prefix("factory/").unwrap_or(assignee);
+        let retired = crate::mcp::tools::core::task::resolve_agent_identity(agents, assignee)
+            .is_some_and(|agent| agent.status == cas_types::AgentStatus::Shutdown);
+        if !retired {
+            return Ok(false);
+        }
+    }
+    let lease = agents.get_lease(&task.id).map_err(|error| {
+        CasCore::error(
+            ErrorCode::INTERNAL_ERROR,
+            format!("Cannot inspect the lease for task {}: {error}", task.id),
+        )
+    })?;
+    Ok(!lease.is_some_and(|lease| lease.is_valid()))
 }
 
 /// Return the worktree owner and source ref for a System-B merge id.
@@ -2736,6 +2806,7 @@ fn resolve_system_b_merge_target(
     agent_store: &dyn cas_store::AgentStore,
     task_id: Option<&str>,
     assignee: &str,
+    parked_origin: Option<&RemoteMergeSource>,
     allow_trunk: bool,
     trunk: impl FnOnce() -> String,
 ) -> Result<ResolvedSystemBMergeTarget, McpError> {
@@ -2747,8 +2818,19 @@ fn resolve_system_b_merge_target(
             )),
             data: None,
         })?;
-        // cas-bd5f: bind explicit task context to the worker identity.
-        authorize_explicit_task_for_system_b_worker(&task, assignee, agent_store)?;
+        let source_authorization = if let Some(source) = parked_origin {
+            if recorded_pushed_source(&task) != Some((source.branch.as_str(), source.anchor.as_str()))
+                || !parked_recovery_allowed(&task, agent_store)?
+            {
+                return Err(CasCore::error(ErrorCode::INVALID_PARAMS, crate::gates::tag(
+                    "G-59", format!("The parked delivery for task {task_id} changed during merge preparation"),
+                )));
+            }
+            "authorized by the parked branch and anchor".to_string()
+        } else {
+            authorize_explicit_task_for_system_b_worker(&task, assignee, agent_store)?;
+            format!("authorized for worker {assignee}")
+        };
         let epic = if task.task_type == cas_types::TaskType::Epic {
             Some(task.clone())
         } else {
@@ -2809,8 +2891,7 @@ fn resolve_system_b_merge_target(
                         branch: trunk.clone(),
                         reason: format!(
                             "trunk {trunk} ({authorization}; task {task_id} WorkTarget \
-                             pins trunk although parent epic {} delivers on {lane}; authorized \
-                             for worker {assignee})",
+                             pins trunk although parent epic {} delivers on {lane}; {source_authorization})",
                             epic.id
                         ),
                         trunk_fallback: true,
@@ -2818,13 +2899,7 @@ fn resolve_system_b_merge_target(
                     });
                 }
             }
-            // The resolver has already performed the cas-bd5f ownership
-            // check above. Preserve that fact in the successful receipt even
-            // when cas-0f97 selects a task WorkTarget instead of the legacy
-            // epic branch: supervisors need an auditable authorization trail.
-            target
-                .reason
-                .push_str(&format!("; authorized for worker {assignee}"));
+            target.reason.push_str(&format!("; {source_authorization}"));
             return Ok(target);
         }
 
@@ -2839,7 +2914,7 @@ fn resolve_system_b_merge_target(
                 branch: trunk.clone(),
                 reason: format!(
                     "trunk {trunk} (explicit allow_trunk=true; task {task_id} has no declared target; \
-                     authorized for worker {assignee})"
+                     {source_authorization})"
                 ),
                 trunk_fallback: true,
                 epic_lane: false,
@@ -4027,33 +4102,51 @@ impl CasCore {
             assignee,
             branch: branch.to_string(),
             anchor: tip,
+            parked_recovery: false,
         })))
     }
 
-    /// Prefer the task's recorded source, discovering names only if it is absent.
-    /// The task/agent identity authorizes the worker independently of branch spelling.
     fn task_merge_source(
         &self,
-        repo: &Path,
+        manager: &crate::worktree::WorktreeManager,
         task: Option<&cas_types::Task>,
         id: &str,
     ) -> Result<Option<RemoteMergeSource>, McpError> {
-        let Some(task) = task.filter(|task| task.status == cas_types::TaskStatus::AwaitingMerge)
-        else { return Ok(None); };
-        let git = crate::worktree::GitOperations::new(repo.to_path_buf());
-        let anchor = task.deliverables.parked_branch.as_deref()
-            .and_then(|branch| requested_merge_source_tip(repo, branch, task.delivery_mode != cas_types::DeliveryMode::LocalMerge).ok().flatten());
-        let anchor = anchor.as_deref().unwrap_or_default();
+        let Some(task) = task.filter(|task| task.status == cas_types::TaskStatus::AwaitingMerge) else {
+            return Ok(None);
+        };
+        let git = manager.git();
+        let repo = manager.repo_root();
+        let requested = id.strip_prefix("origin/").unwrap_or(id);
         let agents = self.open_agent_store()?;
         let identity = task.assignee.clone().or_else(|| {
             agents.get_lease(&task.id).ok().flatten()
                 .filter(|lease| lease.is_valid()).map(|lease| lease.agent_id)
         });
-        let Some(identity) = identity else { return Ok(None); };
-        let assignee = agents.get(&identity).ok().map(|agent| agent.name)
-            .unwrap_or_else(|| identity.strip_prefix("factory/").unwrap_or(&identity).to_string());
+        let assignee = identity.map(|identity| {
+            agents.get(&identity).ok().map(|agent| agent.name)
+                .unwrap_or_else(|| identity.strip_prefix("factory/").unwrap_or(&identity).to_string())
+        });
+        if let Some((branch, anchor)) = recorded_pushed_source(task)
+            && (requested == branch || id == anchor)
+            && parked_recovery_allowed(task, agents.as_ref())?
+        {
+            let worker = assignee.clone()
+                .unwrap_or_else(|| system_b_merge_source(branch, Some(&task.id)).0);
+            if !is_git_worktree(&manager.worktree_path_for_worker(&worker)) {
+                return Ok(Some(RemoteMergeSource {
+                    assignee: worker,
+                    branch: branch.into(),
+                    anchor: anchor.into(),
+                    parked_recovery: true,
+                }));
+            }
+        }
+        let Some(assignee) = assignee else { return Ok(None); };
         authorize_explicit_task_for_system_b_worker(task, &assignee, agents.as_ref())?;
-        let requested = id.strip_prefix("origin/").unwrap_or(id);
+        let anchor = task.deliverables.parked_branch.as_deref()
+            .and_then(|branch| requested_merge_source_tip(repo, branch, task.delivery_mode != cas_types::DeliveryMode::LocalMerge).ok().flatten());
+        let anchor = anchor.as_deref().unwrap_or_default();
         if requested != anchor && !identity_belongs_to_worker(requested, &assignee, agents.as_ref())
             && !task_delivery_branch_matches(requested, &assignee, &task.id)
             && !Self::recorded_task_merge_source(task, requested)
@@ -4088,6 +4181,7 @@ impl CasCore {
                     anchor: if local_merge {
                         git.resolve_commit(&format!("refs/heads/{branch}")).unwrap_or_default()
                     } else { anchor.to_string() },
+                    parked_recovery: false,
                 }));
             }
         }
@@ -4123,7 +4217,7 @@ impl CasCore {
         }
         let branch = branches.pop().expect("one source");
         let anchor = requested_merge_source_tip(repo, &branch, !local_merge)?.unwrap_or_default();
-        Ok(Some(RemoteMergeSource { assignee, branch, anchor }))
+        Ok(Some(RemoteMergeSource { assignee, branch, anchor, parked_recovery: false }))
     }
 
     /// Recover a retired delivery through task and supervisor authority.
@@ -4148,7 +4242,8 @@ impl CasCore {
         let recorded_anchor = selected.anchor.as_str();
         let assignee = selected.assignee.clone();
         // Live local workers retain their existing merge/dirty-tree policy.
-        if id != recorded_anchor && is_git_worktree(&manager.worktree_path_for_worker(&assignee)) {
+        let source_worktree_live = is_git_worktree(&manager.worktree_path_for_worker(&assignee));
+        if (selected.parked_recovery || id != recorded_anchor) && source_worktree_live {
             return Ok(None);
         }
         let refuse = |detail: String| McpError {
@@ -4175,7 +4270,24 @@ impl CasCore {
                 "registered supervisor authority required: {reason}"
             ))
         })?;
-        authorize_explicit_task_for_system_b_worker(task, &assignee, agents.as_ref())?;
+        let parked_anchor = if let Some((parked_branch, anchor)) = recorded_pushed_source(task)
+            && !source_worktree_live
+            && parked_recovery_allowed(task, agents.as_ref())?
+        {
+            if branch != parked_branch {
+                return Err(refuse(crate::gates::tag("G-59", format!(
+                    "task {} parked {parked_branch} rather than {branch}", task.id,
+                ))));
+            }
+            Some(anchor)
+        } else if selected.parked_recovery {
+            return Err(refuse(crate::gates::tag("G-59", format!(
+                "the parked delivery for task {} changed during merge preparation", task.id,
+            ))));
+        } else {
+            authorize_explicit_task_for_system_b_worker(task, &assignee, agents.as_ref())?;
+            None
+        };
         let git = manager.git();
         if task.delivery_mode == cas_types::DeliveryMode::LocalMerge {
             if git.resolve_commit(&format!("refs/heads/{branch}")).is_none() {
@@ -4187,14 +4299,19 @@ impl CasCore {
                 assignee,
                 branch: branch.into(),
                 anchor: recorded_anchor.into(),
+                parked_recovery: false,
             }));
         }
         let pushed_ref = format!("refs/remotes/origin/{branch}");
         git.fetch_branch(&format!("+refs/heads/{branch}:{pushed_ref}"))
             .map_err(|error| refuse(format!("cannot fetch recorded origin/{branch}: {error}")))?;
-        let pushed_tip = git.resolve_commit(&pushed_ref)
+        let anchor = git.resolve_commit(&pushed_ref)
             .ok_or_else(|| refuse(format!("origin/{branch} did not resolve after fetch")))?;
-        let anchor = pushed_tip;
+        if let Some(parked_anchor) = parked_anchor && anchor != parked_anchor {
+            return Err(refuse(crate::gates::tag("G-59", format!(
+                "origin/{branch} is at {anchor}, but task {} parked at {parked_anchor}", task.id,
+            ))));
+        }
         let local_ref = format!("refs/heads/{branch}");
         match git.resolve_commit(&local_ref) {
             Some(local) if local != anchor && git.is_ancestor(&local, &anchor) => {
@@ -4224,6 +4341,7 @@ impl CasCore {
             assignee,
             branch: branch.into(),
             anchor,
+            parked_recovery: parked_anchor.is_some(),
         }))
     }
     /// Return a genuinely conflicted parked delivery through the same proof
@@ -4314,15 +4432,18 @@ impl CasCore {
         task_id: Option<&str>,
         allow_trunk: bool,
         cleanup: Option<bool>,
-        _supervisor_override: bool,
-        _reason: Option<&str>,
+        supervisor_override: bool,
+        reason: Option<&str>,
     ) -> Result<CallToolResult, McpError> {
+        let override_reason = reason.filter(|_| supervisor_override);
         crate::async_runtime::heap_future(|| {
-            self.worktree_merge_checked(id, force, task_id, allow_trunk, cleanup, None)
+            self.worktree_merge_checked(id, force, task_id, allow_trunk, cleanup, None, override_reason, false)
         })
         .await
     }
 
+    /// `gate_released`: the daemon saw the run that queued this target's
+    /// merges finish, so its whole batch lands in this pass.
     pub(crate) async fn worktree_merge_checked(
         &self,
         id: &str,
@@ -4331,9 +4452,11 @@ impl CasCore {
         allow_trunk: bool,
         cleanup: Option<bool>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
+        override_reason: Option<&str>,
+        gate_released: bool,
     ) -> Result<CallToolResult, McpError> {
         crate::async_runtime::heap_future(|| self.worktree_merge_admitted(
-            id, force, task_id, allow_trunk, cleanup, expected_delivery,
+            id, force, task_id, allow_trunk, cleanup, expected_delivery, override_reason, gate_released,
         )).await
     }
 
@@ -4346,11 +4469,13 @@ impl CasCore {
         allow_trunk: bool,
         cleanup: Option<bool>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
+        override_reason: Option<&str>,
+        gate_released: bool,
     ) -> Result<CallToolResult, McpError> {
         let mut accepted_override_codes = Vec::new();
         let mut result = crate::async_runtime::heap_future(|| self.worktree_merge_attempt(
             id, force, task_id, allow_trunk, cleanup, expected_delivery,
-            &mut accepted_override_codes,
+            override_reason, gate_released, &mut accepted_override_codes,
         )).await?;
         crate::gates::append_override_tags(&mut result, &accepted_override_codes);
         Ok(result)
@@ -4359,6 +4484,8 @@ impl CasCore {
     // gate-audit[force]: bypass G-138 Accepts dirty source handling while preserving shared-target safety.
     // gate-audit[dirty_override]: selector Derived accepted dirty handling; external force owns G-138.
     // gate-audit[allow_trunk]: input Passed to the G-140 resolver, which owns the bypass; read here only to name the trunk notice's authorization (cas-7305).
+    // gate-audit[override_reason]: bypass G-178 A supervisor override with a non-empty reason merges now instead of queueing behind the in-flight gate run.
+    // gate-audit[gate_released]: selector The daemon drains a queued batch only after the run that held it finished; no override is granted.
     async fn worktree_merge_attempt(
         &self,
         id: &str,
@@ -4367,6 +4494,8 @@ impl CasCore {
         allow_trunk: bool,
         cleanup: Option<bool>,
         expected_delivery: Option<&crate::factory_ci_retry::Retry>,
+        override_reason: Option<&str>,
+        gate_released: bool,
         accepted_override_codes: &mut Vec<&'static str>,
     ) -> Result<CallToolResult, McpError> {
         use crate::config::Config;
@@ -4581,7 +4710,7 @@ impl CasCore {
             active_source
         } else if can_prepare_remote_source
         {
-            self.task_merge_source(&cwd, scoped_task.as_deref(), id)?
+            self.task_merge_source(&manager, scoped_task.as_deref(), id)?
         } else {
             None
         };
@@ -4694,6 +4823,7 @@ impl CasCore {
                         agent_store.as_ref(),
                         task_id,
                         &assignee,
+                        remote_source.as_ref().filter(|source| source.parked_recovery),
                         allow_trunk, // NOT force — dirty bypass stays separate (cas-0b32 review P1)
                         || {
                             Config::configured_epic_base_branch(&cwd)
@@ -5083,7 +5213,7 @@ impl CasCore {
                 task.id,
             ))
             .unwrap_or_default();
-        let ci_prefix = format!("{unparked_notice}{fast_lane_notice}{}",
+        let mut ci_prefix = format!("{unparked_notice}{fast_lane_notice}{}",
             describe_branch_ci_lookup(&worktree.branch, &branch_ci_lookup));
         let branch_ci_state = branch_ci_lookup.state;
         // cas-fd0a: CI state alone admits the merge; the daemon's red-epic
@@ -5131,6 +5261,8 @@ impl CasCore {
                     armed_at: Some(chrono::Utc::now()),
                     ci_rerun: Vec::new(),
                     fast_lane: fast_lane_head.is_some(),
+                    gate_hold: None,
+                    unparked: None,
                 };
                 match crate::factory_ci_retry::arm(&cas_root, &request) {
                     Ok(()) => {
@@ -5146,6 +5278,80 @@ impl CasCore {
                 data: data.or_else(|| matches!(branch_ci_state, BranchCiState::CodePending { .. })
                     .then(|| serde_json::json!({"reason": crate::factory_ci_retry::CI_PENDING}))),
             });
+        }
+        // GH #2833: a push into a branch cancels the gate run on its main-bound
+        // PR. Queue the merge until that run (or a QA walk on its head) ends.
+        // gate[G-178 merge-admission integrity]: Merge into a branch whose main-bound PR gate run or QA walk is in flight is queued
+        if publish_before_ref
+            && !gate_released
+            && let Some(run) = super::gate_hold::in_flight(&cas_root, &cwd, &worktree.parent_branch)
+        {
+            let supervisor = self.resolve_live_supervisor_authority().ok()
+                .filter(|supervisor| self.has_server_internal_identity(&supervisor.id));
+            if let Some(reason) = override_reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+                if supervisor.is_none() {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(crate::gates::tag("G-178", format!(
+                            "{ci_prefix}GATE RUN IN FLIGHT: {} has an open PR into the default branch ({}) whose {} on head {} is still running. supervisor_override refused: caller {} is not a live registered supervisor, and only one may cancel that run. No merge was attempted.",
+                            worktree.parent_branch, run.pr, run.cause, run.head,
+                            self.get_agent_id().unwrap_or_else(|_| "(unregistered)".to_string()),
+                        ))),
+                        data: None,
+                    });
+                }
+                accepted_override_codes.push("G-178");
+                ci_prefix.push_str(&format!(
+                    "Gate hold overridden: this merge cancels the {} on {} ({}). Reason: {reason}\n\n",
+                    run.cause, run.head, run.pr,
+                ));
+            } else {
+                let request = match expected_delivery {
+                    Some(expected) => Some(crate::factory_ci_retry::Retry {
+                        armed_at: Some(chrono::Utc::now()),
+                        gate_hold: Some(run.head.clone()),
+                        ..expected.clone()
+                    }),
+                    None => parked_source_tip.as_deref().zip(supervisor).and_then(|(source_sha, supervisor)| {
+                        let session = supervisor.factory_session.clone()?;
+                        let parked = scoped_task.as_deref()
+                            .is_some_and(|task| task.status == cas_types::TaskStatus::AwaitingMerge);
+                        Some(crate::factory_ci_retry::Retry {
+                            task: task_id.map_or_else(|| format!("merge-{source_sha}"), str::to_string),
+                            worktree: id.to_string(),
+                            branch: worktree.branch.clone(), sha: source_sha.to_string(),
+                            ci_sha: branch_ci_state.sha().to_string(),
+                            target: worktree.parent_branch.clone(), repo: cwd.clone(),
+                            supervisor: supervisor.id.clone(), session,
+                            force, allow_trunk, cleanup,
+                            armed_at: Some(chrono::Utc::now()),
+                            ci_rerun: Vec::new(),
+                            fast_lane: fast_lane_head.is_some(),
+                            gate_hold: Some(run.head.clone()),
+                            unparked: (!parked).then(|| crate::factory_ci_retry::Unparked {
+                                task_id: task_id.map(str::to_string),
+                            }),
+                        })
+                    }),
+                };
+                let (queued, data) = match request.map(|request| crate::factory_ci_retry::arm(&cas_root, &request).map(|()| request)) {
+                    Some(Ok(request)) => (
+                        format!("Queued {} at {}: when the run finishes, every merge queued for {} lands back-to-back, each through its own gates.",
+                            request.branch, request.sha, request.target),
+                        Some(serde_json::json!({"reason": super::gate_hold::GATE_HOLD_QUEUED})),
+                    ),
+                    Some(Err(error)) => (format!("The queued merge could not be saved ({error}); retry after the run finishes."), None),
+                    None => ("Not queued: only a live supervisor's merge of a resolvable source queues; retry after the run finishes.".to_string(), None),
+                };
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(crate::gates::tag("G-178", format!(
+                        "{ci_prefix}GATE RUN IN FLIGHT: {} has an open PR into the default branch ({}) whose {} on head {} is still running; a push now would cancel it. No merge was attempted. {queued} To merge now, a supervisor passes supervisor_override=true with a reason.",
+                        worktree.parent_branch, run.pr, run.cause, run.head,
+                    ))),
+                    data,
+                });
+            }
         }
         let ci_policy_notice = if matches!(branch_ci_state, BranchCiState::Green { .. }) {
             CI_VALIDATED_POLICY_NOTICE
@@ -5976,11 +6182,10 @@ impl CasCore {
         {
             detail = compact;
         }
-        // cas-fee3: repeated merges into one branch each rerun its open PR's
-        // CI and cancel the previous run; say so as a batching signal.
         if let Some(notice) = crate::ci_waste::merge_batching_notice(
-            cas_root.parent().unwrap_or(cas_root.as_path()),
+            &cwd,
             &worktree.parent_branch,
+            branch_ci_lookup.repo.as_deref(),
         ) {
             detail.push('\n');
             detail.push_str(&notice);
@@ -6373,6 +6578,36 @@ mod tests {
             ));
             env.set(crate::github_issue_attach::GH_BIN_ENV, &fake_gh);
             assert_eq!(super::retry_ci_status(None, &tip, "main", repo.path(), &code_sha), expected, "tip CI: {tip_response}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn displaced_heavy_slot_job_does_not_cancel_a_green_lane_cas_7dd2d() {
+        use crate::factory_ci_retry::CiStatus;
+        let mut env = crate::test_support::TestEnvGuard::new();
+        let incident: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/ci_displaced_job/run-47460159236-check-runs.json"
+        )).unwrap();
+        let mut fan_in_cancelled = incident.clone();
+        for check in fan_in_cancelled["check_runs"].as_array_mut().unwrap() {
+            match check["name"].as_str().unwrap() {
+                "Full lane / Fast Validation — suite archive build (heavy slot)" => check["conclusion"] = "skipped".into(),
+                "Full lane / Fast Validation" => check["conclusion"] = "cancelled".into(),
+                _ => {}
+            }
+        }
+        for (checks, expected) in [
+            (incident, CiStatus::Green),
+            (fan_in_cancelled, CiStatus::Cancelled {
+                repo: "acme/cas".into(), runs: vec!["47460159236".into()], checks: vec![145498159701],
+            }),
+        ] {
+            let (repo, code_sha, _tip) = delivery_ci_fixture_with(true, &checks.to_string(), "");
+            env.set(crate::github_issue_attach::GH_BIN_ENV, repo.path().join("gh-fixture"));
+            let state = super::lookup_branch_ci(&code_sha, "main", repo.path()).state;
+            assert_eq!(admit_branch_ci(&state).is_ok(), expected == CiStatus::Green, "{state:?}");
+            assert_eq!(super::retry_ci_status(None, &code_sha, "main", repo.path(), &code_sha), expected);
         }
     }
 
@@ -7965,7 +8200,7 @@ mod tests {
             assert_eq!(started.deliverables.work_target, Some(target(expected)), "{case}: start");
             let resolved = super::resolve_system_b_merge_target(
                 tasks.as_ref() as &dyn TaskStore, agents.as_ref() as &dyn AgentStore,
-                Some(&child.id), &executor.id, false, || "main".to_string(),
+                Some(&child.id), &executor.id, None, false, || "main".to_string(),
             ).unwrap();
             assert_eq!(resolved.branch, expected, "{case}: merge");
             assert_eq!(resolved.trunk_fallback, expected == "main");
@@ -7975,7 +8210,7 @@ mod tests {
             let renamed = if expected == "main" { "main" } else { "epic/renamed-cas-e721-epic" };
             assert_eq!(effective_task_work_target(&started, Some(&epic)), Some(target(renamed)), "{case}: rename");
             assert_eq!(super::resolve_system_b_merge_target(
-                tasks.as_ref(), agents.as_ref(), Some(&child.id), &executor.id, false, || "main".to_string(),
+                tasks.as_ref(), agents.as_ref(), Some(&child.id), &executor.id, None, false, || "main".to_string(),
             ).unwrap().branch, renamed, "{case}: renamed merge");
         }
 
@@ -7995,7 +8230,7 @@ mod tests {
             let repaired = tasks.get(&legacy.id).unwrap();
             assert_eq!(effective_task_work_target(&repaired, Some(&epic)), Some(target("main")));
             assert_eq!(super::resolve_system_b_merge_target(
-                tasks.as_ref(), agents.as_ref(), Some(&legacy.id), &owner.id, false, || "main".to_string(),
+                tasks.as_ref(), agents.as_ref(), Some(&legacy.id), &owner.id, None, false, || "main".to_string(),
             ).unwrap().branch, "main");
         }
     }
@@ -8080,6 +8315,101 @@ mod cas_6b42_peer_delivery_tests {
             .expect("git runs");
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    async fn merge_shut_down_peer_delivery(retain_assignee: bool, move_origin_tip: bool) {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        for key in ["CAS_ROOT", "CAS_CLONE_PATH", "CAS_AGENT_ROLE", "CAS_AGENT_NAME", "CAS_FACTORY_SESSION", "CAS_SESSION_ID"] {
+            env.remove(key);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin.git");
+        let repo = dir.path().join("lead");
+        git(dir.path(), &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(dir.path(), &["init", "-qb", "main", repo.to_str().unwrap()]);
+        git(&repo, &["config", "user.name", "Cassy Test"]);
+        git(&repo, &["config", "user.email", "cas-test@example.invalid"]);
+        std::fs::write(repo.join(".gitignore"), ".cas/\n").unwrap();
+        git(&repo, &["add", ".gitignore"]);
+        git(&repo, &["commit", "-qm", "seed"]);
+        let base = git(&repo, &["rev-parse", "main"]);
+        git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(&repo, &["push", "-q", "origin", "main"]);
+
+        let branch = "factory/peer-worker";
+        git(&repo, &["checkout", "-qb", branch]);
+        std::fs::write(repo.join("delivery.md"), "parked\n").unwrap();
+        git(&repo, &["add", "delivery.md"]);
+        git(&repo, &["commit", "-qm", "fix(cas-8083): deliver from peer"]);
+        let anchor = git(&repo, &["rev-parse", "HEAD"]);
+        git(&repo, &["push", "-q", "origin", branch]);
+        if move_origin_tip {
+            std::fs::write(repo.join("delivery.md"), "new work\n").unwrap();
+            git(&repo, &["commit", "-qam", "unparked peer follow-up"]);
+            git(&repo, &["push", "-q", "origin", branch]);
+            git(&repo, &["update-ref", &format!("refs/remotes/origin/{branch}"), &anchor]);
+        }
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["branch", "-D", branch]);
+
+        let root = crate::store::init_cas_dir(&repo).unwrap();
+        env.set("CAS_ROOT", &root);
+        std::fs::write(root.join("config.toml"),
+            "[project]\ncanonical_id='parked-peer-merge'\n[verification]\nenabled=false\n[qa]\nindependent_pass=false\n",
+        ).unwrap();
+        crate::cloud::CloudConfig {
+            endpoint: "http://127.0.0.1:1".into(),
+            token: Some("fixture-token".into()),
+            ..Default::default()
+        }.save_to_cas_dir(&root).unwrap();
+        let core = CasCore::with_daemon(root.clone(), None, None);
+        let agents = core.open_agent_store().unwrap();
+        let supervisor = Agent::new_with_role("lead".into(), "lead".into(), AgentRole::Supervisor);
+        agents.register(&supervisor).unwrap();
+        core.set_agent_id_for_testing(supervisor.id.clone());
+        let mut peer = Agent::new_with_role("retired-agent".into(), "peer-worker".into(), AgentRole::Worker);
+        peer.machine_id = Some("other-machine".into());
+        peer.mark_shutdown();
+        agents.register(&peer).unwrap();
+
+        let mut task = Task::new("cas-8083".into(), "Parked peer delivery".into());
+        task.status = TaskStatus::AwaitingMerge;
+        task.assignee = retain_assignee.then_some(peer.name);
+        task.origin_project = Some("parked-peer-merge".into());
+        task.deliverables.work_target = Some(WorkTarget {
+            repo_selector: "project:parked-peer-merge".into(), target_branch: "main".into(),
+        });
+        task.deliverables.record_park(Some(branch), Some(&anchor), None);
+        crate::store::open_task_store_local(&root).unwrap().add(&task).unwrap();
+        let worktrees = crate::store::open_worktree_store(&root).unwrap();
+        assert!(worktrees.get_by_branch(branch).unwrap().is_none());
+
+        let result = core.worktree_merge(branch, false, Some(&task.id), false, None, false, None).await;
+        if move_origin_tip {
+            let refusal = result.expect_err("origin no longer points at the parked commit");
+            assert_eq!(refusal.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert!(crate::gates::codes_in(&refusal.message).contains(&"G-59"));
+            assert_eq!(git(&repo, &["rev-parse", "main"]), base);
+            assert_eq!(git(&origin, &["rev-parse", "main"]), base);
+            assert_eq!(git(&repo, &["branch", "--list", branch]), "");
+        } else {
+            let receipt = result.unwrap();
+            assert_ne!(receipt.is_error, Some(true), "{receipt:?}");
+            assert_eq!(git(&origin, &["merge-base", "main", &anchor]), anchor);
+            assert_eq!(git(&origin, &["show", "main:delivery.md"]), "parked");
+            assert_eq!(crate::cloud::crown::snapshot(&root).unwrap().holder.agent_id, supervisor.id);
+        }
+        assert!(worktrees.get_by_branch(branch).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn merges_unassigned_parked_peer_delivery_without_a_worktree_cas_8083() {
+        merge_shut_down_peer_delivery(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn refuses_a_moved_origin_tip_for_a_parked_peer_delivery_cas_8083() {
+        merge_shut_down_peer_delivery(true, true).await;
     }
 
     #[tokio::test]
@@ -8539,8 +8869,8 @@ mod cas_6b42_peer_delivery_tests {
         assert!(task.notes.contains(owner_note));
         assert_eq!(task.deliverables.parked_branch.as_deref(), Some(branch));
         assert_eq!(task.deliverables.factory_branch_anchor.as_deref(), Some(anchor.as_str()));
-        let source = core.task_merge_source(&repo, Some(&task), "lively-eagle-82").unwrap();
         let manager = crate::worktree::WorktreeManager::new(&repo, Default::default()).unwrap();
+        let source = core.task_merge_source(&manager, Some(&task), "lively-eagle-82").unwrap();
         let remote = core
             .prepare_remote_merge_source(&manager, Some(&task), "lively-eagle-82", Some(false), source.as_ref())
             .unwrap()
@@ -8558,7 +8888,7 @@ mod cas_6b42_peer_delivery_tests {
         git(&publisher, &["push", "-q", "origin", branch]);
         task.deliverables.factory_branch_anchor = Some(reworked.clone());
         core.open_task_store().unwrap().update(&task).unwrap();
-        let source = core.task_merge_source(&repo, Some(&task), "lively-eagle-82").unwrap();
+        let source = core.task_merge_source(&manager, Some(&task), "lively-eagle-82").unwrap();
         let remote = core.prepare_remote_merge_source(&manager, Some(&task), "lively-eagle-82",
             Some(false), source.as_ref()).expect("a stale ancestor ref must follow the anchored peer re-park").unwrap();
         assert_eq!(remote.anchor, reworked);
@@ -8578,7 +8908,7 @@ mod cas_6b42_peer_delivery_tests {
         git(&publisher, &["push", "-q", "origin", branch]);
         task.deliverables.factory_branch_anchor = Some(peer.clone());
         core.open_task_store().unwrap().update(&task).unwrap();
-        let source = core.task_merge_source(&repo, Some(&task), "lively-eagle-82").unwrap();
+        let source = core.task_merge_source(&manager, Some(&task), "lively-eagle-82").unwrap();
         let refused = core.prepare_remote_merge_source(&manager, Some(&task), "lively-eagle-82",
             Some(false), source.as_ref()).err().expect("divergent local work must be retained");
         assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
@@ -8612,7 +8942,9 @@ mod cas_6b42_peer_delivery_tests {
             assert_eq!(tasks.get(&task.id).unwrap().deliverables.factory_branch_anchor.as_deref(), Some(peer.as_str()));
 
             git(&publisher, &["push", "-q", "origin", &format!("{pushed_tip}:refs/heads/{branch}")]);
-            merge().await.expect("the stale row must not hide the live pushed delivery");
+            task.deliverables.mint_or_append(&pushed_tip);
+            tasks.update(&task).unwrap();
+            merge().await.expect("the stale row must not hide the re-parked delivery");
             assert_eq!(git(&origin, &["merge-base", "main", &pushed_tip]), pushed_tip);
             git(&origin, &["diff", "--exit-code", &pushed_tip, "main"]);
             assert!(!checkout.exists());

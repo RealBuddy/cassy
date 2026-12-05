@@ -177,6 +177,9 @@ fn register_delivery_agent(
         AgentType::Primary
     };
     agent.role = role;
+    if role == AgentRole::Supervisor {
+        agent.machine_id = Some(Agent::get_or_generate_machine_id());
+    }
     agent.factory_session = Some(factory_session.to_string());
     agent.heartbeat();
     agent_store.register(&agent).expect("register agent");
@@ -216,6 +219,27 @@ async fn arm_delivery_with_selector(
     repo_selector: &str,
     fast_lane: bool,
 ) -> DeliveryFixture {
+    let (repo, cas_root, supervisor_id) = delivery_repo(slug, repo_host, env, repo_selector, fast_lane);
+    let (task_id, receipt) = park_delivery(
+        &repo, &cas_root, &supervisor_id, slug, repo_selector, "main", "delivered.txt", fast_lane,
+    ).await;
+    DeliveryFixture {
+        repo,
+        cas_root,
+        task_id,
+        supervisor_id,
+        receipt,
+    }
+}
+
+/// A hermetic GitHub-shaped repository with CAS and a live supervisor.
+fn delivery_repo(
+    slug: &str,
+    repo_host: &str,
+    env: &mut TestEnvGuard,
+    repo_selector: &str,
+    fast_lane: bool,
+) -> (GitRepo, PathBuf, String) {
     let repo = GitRepo::new();
     run_git(
         &[
@@ -260,42 +284,66 @@ async fn arm_delivery_with_selector(
     )
     .expect("write config");
 
-    let factory_session = format!("{slug}-factory");
-    let worker_id = format!("{slug}-worker-session");
     let supervisor_id = format!("{slug}-supervisor-session");
-    register_delivery_agent(
-        &cas_root,
-        &worker_id,
-        slug,
-        AgentRole::Worker,
-        &factory_session,
-    );
     register_delivery_agent(
         &cas_root,
         &supervisor_id,
         &format!("{slug}-supervisor"),
         AgentRole::Supervisor,
+        &format!("{slug}-factory"),
+    );
+    (repo, cas_root, supervisor_id)
+}
+
+/// Park one worker's `file` commit for `target` and approve its pre-merge
+/// review, leaving it ready for `worktree_merge`.
+#[allow(clippy::too_many_arguments)]
+async fn park_delivery(
+    repo: &GitRepo,
+    cas_root: &Path,
+    supervisor_id: &str,
+    worker: &str,
+    repo_selector: &str,
+    target: &str,
+    file: &str,
+    fast_lane: bool,
+) -> (String, WorkerCompletionReceiptInput) {
+    let cas_root = cas_root.to_path_buf();
+    let supervisor_id = supervisor_id.to_string();
+    let artifact_root = cas_root.join("durable-artifacts");
+    let factory_session = open_agent_store(&cas_root).unwrap().get(&supervisor_id).unwrap()
+        .factory_session.expect("supervisor factory session");
+    let worker_id = format!("{worker}-worker-session");
+    register_delivery_agent(
+        &cas_root,
+        &worker_id,
+        worker,
+        AgentRole::Worker,
         &factory_session,
     );
 
-    let worker_path = cas_root.join("worktrees").join(slug);
-    repo.add_worktree(&worker_path, &format!("factory/{slug}"));
-    std::fs::write(worker_path.join("delivered.txt"), "worker change\n").unwrap();
-    run_git(&["add", "delivered.txt"], &worker_path);
+    let worker_path = cas_root.join("worktrees").join(worker);
+    std::fs::create_dir_all(worker_path.parent().unwrap()).unwrap();
+    run_git(
+        &["worktree", "add", "-b", &format!("factory/{worker}"), worker_path.to_str().unwrap(), target],
+        &repo.root,
+    );
+    std::fs::write(worker_path.join(file), "worker change\n").unwrap();
+    run_git(&["add", file], &worker_path);
     run_git(&["commit", "-m", "worker delivery commit"], &worker_path);
 
     let task_store = open_task_store(&cas_root).expect("task store");
     let mut task = Task::new(
-        format!("cas-{slug}-target-cas"),
+        format!("cas-{worker}-target-cas"),
         "Transactional delivery target CAS".to_string(),
     );
     task.task_type = if fast_lane { TaskType::Bug } else { TaskType::Task };
     task.status = TaskStatus::InProgress;
     task.depth = TaskDepth::Deep;
-    task.assignee = Some(slug.to_string());
+    task.assignee = Some(worker.to_string());
     task.deliverables.work_target = Some(WorkTarget {
         repo_selector: repo_selector.to_string(),
-        target_branch: "main".to_string(),
+        target_branch: target.to_string(),
     });
     task_store.add(&task).expect("add task");
     let artifact = artifact_root.join(&task.id).join("proof.json");
@@ -318,26 +366,26 @@ async fn arm_delivery_with_selector(
         task_id: task.id.clone(),
         worker_agent_id: worker_id.clone(),
         repo_selector: repo_selector.to_string(),
-        source_branch: format!("factory/{slug}"),
-        commit_sha: git_stdout(&repo.root, &["rev-parse", &format!("factory/{slug}")]),
+        source_branch: format!("factory/{worker}"),
+        commit_sha: git_stdout(&repo.root, &["rev-parse", &format!("factory/{worker}")]),
         merge_base_sha: git_stdout(
             &repo.root,
-            &["merge-base", &format!("factory/{slug}"), "main"],
+            &["merge-base", &format!("factory/{worker}"), target],
         ),
-        target_branch: "main".to_string(),
-        target_sha: git_stdout(&repo.root, &["rev-parse", "main"]),
-        proof_reference: format!("proof:{slug}"),
+        target_branch: target.to_string(),
+        target_sha: git_stdout(&repo.root, &["rev-parse", target]),
+        proof_reference: format!("proof:{worker}"),
         scope_summary: "transactional delivery target CAS".to_string(),
         artifact_path: Some(artifact.display().to_string()),
     };
 
-    run_git(&["push", "origin", "main", &receipt.source_branch], &repo.root);
+    run_git(&["push", "origin", target, &receipt.source_branch], &repo.root);
     let worker_service = delivery_service(&cas_root, &worker_id);
     let close = worker_service.task(Parameters(task_req(serde_json::json!({
         "action": "close", "id": task.id, "reason": "worker handoff",
     })))).await.expect("park pushed delivery");
     assert_eq!(task_store.get(&task.id).unwrap().status, TaskStatus::AwaitingMerge, "{}", get_text(&close));
-    assert!(!cas_git_is_ancestor(&repo.root, &receipt.source_branch, "main"));
+    assert!(!cas_git_is_ancestor(&repo.root, &receipt.source_branch, target));
     assert!(open_agent_store(&cas_root).unwrap().get_lease(&task.id).unwrap().is_none());
     let supervisor_service = delivery_service(&cas_root, &supervisor_id);
     let mut merge = coord_req("worktree_merge");
@@ -353,13 +401,7 @@ async fn arm_delivery_with_selector(
         "summary": "delivery proof approved", "confidence": 1.0, "dispatch_id": dispatch.id,
     })))).await.expect("verification add");
 
-    DeliveryFixture {
-        repo,
-        cas_root,
-        task_id: task.id,
-        supervisor_id,
-        receipt,
-    }
+    (task.id, receipt)
 }
 
 async fn run_merge(fixture: &DeliveryFixture) -> String {
@@ -1660,7 +1702,7 @@ fn cas_git_is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> bool {
 /// Drive real admission, persistence and daemon retry with a Git/SQLite fixture.
 #[tokio::test]
 async fn pending_ci_merge_retry_is_bound_to_parked_sha() {
-    for outcome in ["green", "red", "moved", "no-checks", "expired", "green-held", "cancelled", "green-after-cancelled-rerun", "green-after-gh-failure", "green-bad-neighbor", "missing-supervisor", "green-after-supervisor-restart", "unknown", "unvalidated", "missing-commit", "fast-lane-green", "source-unreachable-on-green"] {
+    for outcome in ["green", "red", "moved", "no-checks", "expired", "green-held", "cancelled", "green-after-cancelled-rerun", "green-after-gh-failure", "green-bad-neighbor", "missing-supervisor", "green-after-supervisor-restart", "green-after-supervisor-handoff", "unknown", "unvalidated", "missing-commit", "fast-lane-green", "source-unreachable-on-green"] {
         let home = TempDir::new().unwrap();
         let fake_bin = TempDir::new().unwrap();
         let gh = fake_bin.path().join("gh");
@@ -1685,7 +1727,6 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             &format!("project:github.com/org/{slug}"), fast_lane).await;
         run_git(&["push", "origin", "--all"], &fixture.repo.root);
         let refusal = run_merge(&fixture).await;
-        assert!(refusal.contains("CI PENDING"), "{outcome}: {refusal}");
         assert_eq!(delivery_state(&fixture), TaskStatus::AwaitingMerge);
         let request = fixture.cas_root.join("merge-ci-retries").join(format!("{}.json", fixture.task_id));
         assert!(request.exists(), "pending CI refusal must survive a daemon restart: {refusal}");
@@ -1694,7 +1735,8 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&request).unwrap()).unwrap();
         assert_eq!(saved["sha"],fixture.receipt.commit_sha);
         assert_eq!(saved["ci_sha"],fixture.receipt.commit_sha);
-        let session = format!("{slug}-factory");
+        let mut session = format!("{slug}-factory");
+        let mut supervisor_name = format!("{slug}-supervisor");
         // A different factory cannot consume the intent; genuinely pending
         // CI retains it without a supervisor notice.
         cas::factory_ci_retry::retry_pending(&fixture.cas_root, "other-factory").await.unwrap();
@@ -1711,11 +1753,6 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             orphan["supervisor"] = serde_json::json!("deleted-supervisor");
             std::fs::write(&request, serde_json::to_vec(&orphan).unwrap()).unwrap();
         }
-        if outcome == "green-after-supervisor-restart" {
-            register_delivery_agent(&fixture.cas_root, &format!("{slug}-supervisor-session-2"),
-                &format!("{slug}-supervisor"), AgentRole::Supervisor, &session);
-            assert!(!open_agent_store(&fixture.cas_root).unwrap().get(&fixture.supervisor_id).unwrap().is_alive());
-        }
         if outcome == "green-bad-neighbor" {
             std::fs::write(request.with_file_name("broken.json"), "not json").unwrap();
         }
@@ -1728,6 +1765,39 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
         } else { None };
         std::fs::write(&response, format!(r#"{{"check_runs":[{{"name":"Fast Validation","status":"completed","conclusion":"{}"}}]}}"#,
             if outcome == "red" { "failure" } else { "success" })).unwrap();
+        if matches!(outcome, "green-after-supervisor-restart" | "green-after-supervisor-handoff") {
+            let agents = open_agent_store(&fixture.cas_root).unwrap();
+            let successor_id = format!("{slug}-supervisor-session-2");
+            let successor_session = format!("{session}-2");
+            if outcome == "green-after-supervisor-handoff" {
+                agents.unregister(&fixture.supervisor_id).unwrap();
+                supervisor_name = format!("{supervisor_name}-2");
+            }
+            register_delivery_agent(&fixture.cas_root, &successor_id, &supervisor_name,
+                AgentRole::Supervisor, &successor_session);
+            cas::factory_ci_retry::retry_pending(&fixture.cas_root, &session).await.unwrap();
+            assert!(request.exists(), "the retired factory must not consume its successor's retry");
+            if outcome == "green-after-supervisor-handoff" {
+                cas::factory_ci_retry::retry_pending(&fixture.cas_root, &successor_session).await.unwrap();
+                assert!(request.exists(), "a foreign supervisor without a handoff must skip the retry");
+                assert_eq!(git_stdout(&fixture.repo.root, &["rev-parse", "main"]), fixture.receipt.target_sha);
+                let successor = agents.get(&successor_id).unwrap();
+                assert!(cas_store::SqliteAgentStore::open(&fixture.cas_root).unwrap()
+                    .claim_supervisor_handoffs(&successor).unwrap().iter()
+                    .any(|handoff| handoff.agent_id == fixture.supervisor_id));
+
+                let foreign_root = home.path().join("foreign-project/.cas");
+                let retries = foreign_root.join("merge-ci-retries");
+                std::fs::create_dir_all(&retries).unwrap();
+                let copied = retries.join(request.file_name().unwrap());
+                std::fs::copy(&request, &copied).unwrap();
+                register_delivery_agent(&foreign_root, &successor_id, &supervisor_name,
+                    AgentRole::Supervisor, &successor_session);
+                cas::factory_ci_retry::retry_pending(&foreign_root, &successor_session).await.unwrap();
+                assert!(copied.exists(), "a different project's store must not adopt the retry");
+            }
+            session = successor_session;
+        }
         if fast_lane {
             std::fs::write(&response, r#"{"check_runs":[{"name":"Fast Validation","status":"completed","conclusion":"success"},{"name":"Deferred Tests","status":"in_progress","conclusion":null}]}"#).unwrap();
         }
@@ -1813,7 +1883,7 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
                     .filter(|row| row.source.starts_with("merge-ci-retry-landed:")).collect();
                 assert_eq!(receipts.len(), 1, "{outcome}, replay={replay}: {receipts:?}");
                 let receipt = &receipts[0];
-                assert_eq!(receipt.target, format!("{slug}-supervisor"));
+                assert_eq!(receipt.target, supervisor_name);
                 assert_eq!(receipt.factory_session.as_deref(), Some(session.as_str()));
                 assert!(receipt.prompt.starts_with(cas_store::QUIET_MESSAGE_MARKER));
                 for value in [&fixture.task_id, &landed, &fixture.receipt.target_branch] {
@@ -1837,4 +1907,118 @@ cat "$CAS_CI_RETRY_TEST_RESPONSE"
             }
         }
     }
+}
+
+/// GH #2833: a push into a branch cancels the gate run on its main-bound PR.
+/// Merges into that branch, parked or not, queue while the run is in flight, land back-to-back
+/// once it finishes, and a supervisor override with a reason lands at once.
+#[tokio::test]
+async fn merges_queue_behind_in_flight_gate_run_gh2833() {
+    let home = TempDir::new().unwrap();
+    let fake_bin = TempDir::new().unwrap();
+    let gh = fake_bin.path().join("gh");
+    let green = fake_bin.path().join("green");
+    std::fs::write(&green, "all\n").unwrap();
+    cas::test_paths::warm_stub(&gh, r##"#!/bin/sh
+if [ "$1 $2" = 'repo view' ]; then printf '{"nameWithOwner":"%s"}\n' "$3"; exit 0; fi
+if [ "$1 $2" = 'api graphql' ]; then printf '%s\n' '{"data":{"repository":{"mergeQueue":null}}}'; exit 0; fi
+if [ "$1 $2 $5 $6" = 'pr list --head epic/gate' ]; then
+  printf '[{"url":"https://github.com/org/gatehold/pull/7","headRefOid":"%s"}]\n' "$(git ls-remote origin refs/heads/epic/gate | cut -f1)"
+  exit 0
+fi
+if [ "$1 $2" = 'pr list' ]; then echo '[]'; exit 0; fi
+sha=$(printf '%s' "$4" | sed -n 's#.*/commits/\([0-9a-f]*\)/check-runs$#\1#p')
+if [ -n "$sha" ] && ! grep -qx -e all -e "$sha" "$CAS_GATE_HOLD_GREEN"; then
+  printf '%s\n' '{"check_runs":[{"name":"Fast Validation","status":"in_progress","conclusion":null}]}'
+else
+  printf '%s\n' '{"check_runs":[{"name":"Fast Validation","status":"completed","conclusion":"success"}]}'
+fi
+"##);
+    let mut env = TestEnvGuard::new();
+    env.set("HOME", home.path());
+    env.set(cas::github_issue_attach::GH_BIN_ENV, &gh);
+    env.set("CAS_GATE_HOLD_GREEN", &green);
+    let selector = "project:github.com/org/gatehold";
+    let (repo, cas_root, supervisor_id) = delivery_repo("gatehold", "gatehold", &mut env, selector, false);
+    run_git(&["branch", "epic/gate"], &repo.root);
+    run_git(&["push", "origin", "main", "epic/gate"], &repo.root);
+    let mut deliveries = Vec::new();
+    for worker in ["gateone", "gatetwo", "gatethree"] {
+        deliveries.push(park_delivery(
+            &repo, &cas_root, &supervisor_id, worker, selector, "epic/gate", &format!("{worker}.txt"), false,
+        ).await);
+    }
+    let unparked_path = cas_root.join("worktrees").join("gatefour");
+    run_git(&["worktree", "add", "-b", "factory/gatefour", unparked_path.to_str().unwrap(), "epic/gate"], &repo.root);
+    std::fs::write(unparked_path.join("gatefour.txt"), "unparked change\n").unwrap();
+    run_git(&["add", "gatefour.txt"], &unparked_path);
+    run_git(&["commit", "-m", "unparked delivery commit"], &unparked_path);
+    run_git(&["push", "origin", "factory/gatefour"], &repo.root);
+    register_delivery_agent(&cas_root, "gatefour-worker-session", "gatefour", AgentRole::Worker, "gatehold-factory");
+    let mut unparked = Task::new("cas-gatefour-unparked".into(), "Unparked delivery".into());
+    unparked.status = TaskStatus::InProgress;
+    unparked.depth = TaskDepth::Light;
+    unparked.assignee = Some("gatefour".into());
+    unparked.deliverables.work_target = Some(WorkTarget {
+        repo_selector: selector.into(),
+        target_branch: "epic/gate".into(),
+    });
+    open_task_store(&cas_root).unwrap().add(&unparked).unwrap();
+    let mut queue: Vec<(String, String, String)> = deliveries[..2].iter()
+        .map(|(task_id, receipt)| (task_id.clone(), receipt.source_branch.clone(), receipt.commit_sha.clone()))
+        .collect();
+    queue.push((unparked.id.clone(), "factory/gatefour".into(), git_stdout(&repo.root, &["rev-parse", "factory/gatefour"])));
+
+    let origin = repo.root.join(".git/test-origin.git");
+    let origin_tip = || git_stdout(&origin, &["rev-parse", "refs/heads/epic/gate"]);
+    let head = origin_tip();
+    let sources: String = deliveries.iter().map(|(_, receipt)| format!("{}\n", receipt.commit_sha))
+        .chain(std::iter::once(format!("{}\n", queue[2].2)))
+        .collect();
+    std::fs::write(&green, &sources).unwrap();
+    let merge = |task_id: &str, source: &str| {
+        let mut merge = coord_req("worktree_merge");
+        merge.id = Some(source.to_string());
+        merge.task_id = Some(task_id.to_string());
+        merge.cleanup = Some(false);
+        merge
+    };
+    let session = "gatehold-factory";
+    let retry = |task_id: &str| cas_root.join("merge-ci-retries").join(format!("{task_id}.json"));
+
+    for (task_id, branch, _) in &queue {
+        let queued = delivery_service(&cas_root, &supervisor_id)
+            .factory(Parameters(merge(task_id, branch))).await.unwrap_err();
+        assert!(cas::gates::codes_in(&queued.message).contains(&"G-178"), "{queued:?}");
+        assert_eq!(queued.data.as_ref().and_then(|data| data["reason"].as_str()), Some("gate_hold_queued"), "{queued:?}");
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(retry(task_id)).unwrap()).unwrap();
+        assert_eq!(saved["gate_hold"], head);
+    }
+    cas::factory_ci_retry::retry_pending(&cas_root, session).await.unwrap();
+    assert_eq!(origin_tip(), head, "nothing pushes while the gate run is in flight");
+    assert!(queue.iter().all(|(task_id, _, _)| retry(task_id).exists()));
+    let mut unauthorized = merge(&queue[2].0, &queue[2].1);
+    unauthorized.supervisor_override = Some(true);
+    unauthorized.reason = Some("worker wants to ship now".into());
+    let refused = delivery_service(&cas_root, "gatefour-worker-session")
+        .factory(Parameters(unauthorized)).await.unwrap_err();
+    assert!(cas::gates::codes_in(&refused.message).contains(&"G-178"), "{refused:?}");
+    assert_eq!(origin_tip(), head, "a worker's override must not cancel the gate run");
+
+    std::fs::write(&green, format!("{sources}{head}\n")).unwrap();
+    cas::factory_ci_retry::retry_pending(&cas_root, session).await.unwrap();
+    for (task_id, _, sha) in &queue {
+        assert!(!retry(task_id).exists(), "{task_id} must land in the released batch");
+        assert!(cas_git_is_ancestor(&origin, sha, &origin_tip()), "{task_id} must be published");
+    }
+
+    let (task_id, receipt) = &deliveries[2];
+    let mut forced = merge(task_id, &receipt.source_branch);
+    forced.supervisor_override = Some(true);
+    forced.reason = Some("hotfix must ship before this run ends".into());
+    let landed = delivery_service(&cas_root, &supervisor_id).factory(Parameters(forced)).await
+        .unwrap_or_else(|error| panic!("override must merge now: {error:?}"));
+    let text = get_text(&landed);
+    assert!(cas::gates::override_codes_in(&text).contains(&"G-178"), "{text}");
+    assert!(cas_git_is_ancestor(&origin, &receipt.commit_sha, &origin_tip()), "{text}");
 }

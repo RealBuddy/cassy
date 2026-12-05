@@ -26,7 +26,7 @@ class LaneBaseTests(unittest.TestCase):
         # into .git while TemporaryDirectory cleanup removes it.
         self.git('config', 'maintenance.auto', 'false')
         self.git('config', 'core.fsmonitor', 'false')
-        for name in ('classify-ci-diff.sh', 'classify-fast-admission.sh', 'classify-web-inputs.py',
+        for name in ('classify-ci-diff.sh', 'ci_rust_inputs.py', 'classify-fast-admission.sh', 'classify-web-inputs.py',
                      'resolve-ci-base.sh'):
             source = ROOT / 'scripts' / name
             destination = self.repo / 'scripts' / name

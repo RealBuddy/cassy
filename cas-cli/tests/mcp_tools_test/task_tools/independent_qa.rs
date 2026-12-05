@@ -185,6 +185,8 @@ journeys:
 
 #[tokio::test]
 async fn qa_dispatch_attaches_predicted_and_park_impact_cas_06fe() {
+    use cas_store::task_note_markers::{is_gate_snapshot, note_blocks};
+
     let mut env = TestEnvGuard::temp_home();
     let (_temp, core, repo, task_id) = fixture(&mut env);
     let head = impact_registry(&repo);
@@ -194,9 +196,29 @@ async fn qa_dispatch_attaches_predicted_and_park_impact_cas_06fe() {
         serde_json::json!({"action":"create", "title":"Polish `web/composer.css`",
             "description":"Keep composing", "risk":"none"})
     ).unwrap())).await.unwrap());
-    let predicted = tasks.get(extract_task_id(&created).unwrap()).unwrap();
-    assert!(predicted.notes.contains("Predicted QA impact"), "{}", predicted.notes);
-    assert!(predicted.notes.contains("SEND"), "{}", predicted.notes);
+    let predicted_id = extract_task_id(&created).unwrap();
+    let predicted = tasks.get(predicted_id).unwrap();
+    assert!(note_blocks(&predicted.notes).into_iter()
+        .any(|block| is_gate_snapshot(block) && block.contains("SEND")));
+    let registry = repo.join("docs/qa/journeys.yaml");
+    let original_registry = std::fs::read_to_string(&registry).unwrap();
+    let mut previous_size = None;
+    for payload in ["fixture-impact-1", "fixture-impact-2", "fixture-impact-3"] {
+        std::fs::write(&registry, original_registry.replace("The message remains visible", payload)).unwrap();
+        service.task(Parameters(serde_json::from_value(serde_json::json!({
+            "action":"start", "id":predicted_id, "brief":true
+        })).unwrap())).await.unwrap();
+        let predicted = tasks.get(predicted_id).unwrap();
+        let snapshots: Vec<_> = note_blocks(&predicted.notes).into_iter()
+            .filter(|block| is_gate_snapshot(block)).collect();
+        assert_eq!(snapshots.len(), 1);
+        assert!(snapshots[0].contains(payload));
+        if let Some(size) = previous_size {
+            assert_eq!(snapshots[0].len(), size);
+        }
+        previous_size = Some(snapshots[0].len());
+    }
+    std::fs::write(&registry, original_registry).unwrap();
     // The reviewer may be on main, where the registry does not yet exist.
     git(&repo, &["checkout", "-q", "main"]);
 
@@ -209,7 +231,8 @@ async fn qa_dispatch_attaches_predicted_and_park_impact_cas_06fe() {
         "action":"update", "id":task_id, "state_patch":{"qa_impact":null}
     })).unwrap())).await.expect_err("public state updates cannot erase the G8 input");
 
-    assert!(tasks.get(&task_id).unwrap().notes.contains("Authoritative QA impact"));
+    let parked_task = tasks.get(&task_id).unwrap();
+    assert!(note_blocks(&parked_task.notes).into_iter().any(|block| is_gate_snapshot(block) && block.contains(&head)));
     let qa = tasks.get(&qa_task_id(&repo.join(".cas"), &task_id)).unwrap();
     for expected in ["SEND", "REPLY", "INV-COMPOSER", "The message remains visible",
         "Read the persisted message after send", "NOT EXERCISED: <reason>"] {
@@ -217,7 +240,8 @@ async fn qa_dispatch_attaches_predicted_and_park_impact_cas_06fe() {
     }
     // An unchanged retry must neither duplicate the impact note nor lose state.
     close_text(&core, &task_id).await;
-    assert_eq!(tasks.get(&task_id).unwrap().notes.matches("Authoritative QA impact").count(), 1);
+    assert_eq!(note_blocks(&tasks.get(&task_id).unwrap().notes).into_iter()
+        .filter(|block| is_gate_snapshot(block)).count(), 1);
 }
 
 #[tokio::test]

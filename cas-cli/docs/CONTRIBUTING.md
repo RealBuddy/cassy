@@ -1857,9 +1857,9 @@ those three descriptor fields plus optional native `toolPermissions` (a map of
 tool names to `allow`, `ask` or `blocked`), HTTPS URLs without embedded credentials or
 query strings, and names beginning with `claude.ai` followed by a space.
 Other transports, fields, symlinks and
-files over 64 KiB are invalid. A missing or invalid manifest leaves strict
-CAS-only launch working and emits a one-line notice, also available in
-`CAS_FACTORY_CLAUDE_CONNECTOR_NOTICE`. Configured supervisor-only connectors
+files over 64 KiB are invalid. When a manifest is missing or invalid, the
+`spawn_workers` response names its path and reports that the worker will use
+strict CAS-only MCP. Configured supervisor-only connectors
 and deployment connectors Vercel/Neon are omitted. Claude's managed restrictions
 and connector-disable settings still apply; the manifest cannot override them.
 When the account has organization tool controls, provision their exact native
@@ -3183,9 +3183,8 @@ it through the existing receipt contract; the recording action runs no Cargo
 command and changes no worker admission guard.
 
 Build admission reads Linux CPU PSI `some avg10`, memory PSI `some avg10`
-and `some avg60`, and `MemAvailable` from `/proc/meminfo`. When only the
-short memory average exceeds the limit, the guard reads PSI once more after
-2.1 seconds. If the follow-up reading is unavailable, it keeps the first.
+and `some avg60`, and `MemAvailable` from `/proc/meminfo`. The memory PSI
+limit uses `some avg60` when available and falls back to `some avg10`.
 Valid CPU PSI replaces the raw load check, so unrelated I/O-heavy work does not
 block an otherwise healthy host. When neither CPU PSI nor a native CPU utilisation sample is available, admission
 falls back to one-minute load divided by CPU count. Missing memory probes remain
@@ -3277,7 +3276,7 @@ candidate directories use the release-scratch GC naming and ownership protocol.
 | --- | --- | --- |
 | `factory.build_guard.max_load_ratio` | `1.0` | Positive finite load/CPU ceiling if both CPU PSI and native CPU sampling are unavailable |
 | `factory.build_guard.max_cpu_pressure_percent` | `90.0` | Maximum Linux CPU PSI `some avg10` or macOS measured CPU utilisation, 0–100% |
-| `factory.build_guard.max_memory_pressure_percent` | `10.0` | Maximum memory `some avg10`, 0–100% |
+| `factory.build_guard.max_memory_pressure_percent` | `10.0` | Maximum memory `some avg60` with an `avg10` fallback, 0–100% |
 | `factory.build_guard.min_available_memory_gib` | `2` | Minimum available GiB; 0 disables this floor |
 
 For example, `cas config set factory.build_guard.max_load_ratio 1.5` changes the
@@ -4589,9 +4588,10 @@ Platform support: macOS: compile-checked and launch-tested; suite runs on Linux.
    top of the section (cas-f2be).
 2. Run `scripts/release.sh --next-version`. It prints the next version (one
    minor step above `main`) and the release-notes draft path
-   `docs/release-notes/<date>-v<x.y.z>-slack.md`. Write the Slack draft there
-   (`docs/release-notes/RUBRIC.md`), or anywhere and pass `--notes <file>`;
-   `{{VERSION}}` in it becomes the version.
+   `docs/release-notes/<date>-v<x.y.z>-slack.md`. Write the Slack draft using
+   `docs/release-notes/RUBRIC.md`. When cutting from `main`, pass `--notes <file>`.
+   On a release branch, the printed path also works without `--notes`.
+   The script replaces `{{VERSION}}` in the draft with the release version.
 3. Run `scripts/release.sh` (in the background with a log: it watches the PR
    until it merges). A prepared branch keeps the `main` commit it was cut from
    and merges a newer `main` only on a conflict or with `--merge-main`. It bumps the
@@ -5022,6 +5022,13 @@ argument arrays can be asserted on their immutable parsed fields, including
 let-else command routing. Unrelated fields, generated values and substring or
 inequality prose checks retain the ordinary rejection rules.
 
+In JavaScript and TypeScript tests, `data-*` projections such as
+`el.dataset.retrievalState` are machine state. Define caller payload text once
+and reuse that value in the input and the assertion. For example, pass
+`cachedPayload` as the detail field and assert
+`expect(detail(0).textContent).toContain(cachedPayload)`. Repeated literals in
+error or detail assertions remain subject to prose checks.
+
 For recorded Python CLI calls, compare argument vectors rather than command
 sentences. The lint recognizes literal string lists compared directly with
 `shlex.split(calls.read_text())` using equality (either operand order), or list
@@ -5387,10 +5394,25 @@ missing or different `[cloud]` sync settings. Capture time is shown; an imported
 snapshot does not prove the peer's current state. No rule is retired, synced or
 otherwise changed by this check. Absence of a peer snapshot is reported explicitly.
 
+Drift and sync report pending tracked deletions with the repository path and
+Git evidence. The store rule stays active while sync leaves its projection alone.
+Use `rule action=reconcile id=<rule-id> decision=keep` to regenerate the file or
+`decision=retire` to retire the store rule with history. A supervisor can relay
+the operator's decision with `approval_notification_id` from a verified
+Commander message sent to this project with the body `keep <rule-id> <revision>`
+or `retire <rule-id> <revision>`. Use the full Git revision from the report or
+`worktree` for an unstaged deletion. Untracked generated files still regenerate
+on ordinary sync.
+
 When an instruction is attributed to a stakeholder, supply `stakeholder`,
 `stakeholder_quote` and `stakeholder_scope` on `rule action=create` or `update`.
 The quote is stored exactly as provided, separately from the interpreted rule
 content. Attributed hard rules also require a future RFC3339 `review_after`.
+When a supervisor relays an attributed hard-rule approval, set
+`approval_notification_id` to the original verified Commander message in this
+project. The stakeholder name and exact quote must match the message's verified
+sender and stored body. Cassy records the message's machine, ID and send time
+with the attribution and in version history for review.
 `rule action=show` displays the evidence and deadline. Existing rules remain
 unattributed until someone supplies evidence; migration never guesses or backfills
 someone's words. Optional provenance travels with normal rule/cloud serialization.

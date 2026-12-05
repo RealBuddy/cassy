@@ -58,6 +58,8 @@ HEAVY = {
 NAMED = {
     "scripts/cleanup-merged-epics.sh": "python3 scripts/test-resolve-ci-base.py",
     "scripts/release-cache-key.py": "./scripts/test-find-release-prebuild.sh",
+    **{path: "python3 scripts/test-journey-selection.py" for path in (
+        "scripts/journeys-for-diff.py", "scripts/test-journey-selection.py")},
     **{path: "python3 scripts/test-accounting-journals.py" for path in (
         "cas-cli/src/builtins/skills/cas-html-reports/scripts/accounting-journals.py",
         "cas-cli/src/builtins/skills/cas-html-reports/references/examples/accounting-journals.json",
@@ -185,6 +187,9 @@ def select(commands: list[str], changed: list[str]) -> list[tuple[str, str]]:
         terminal_qa_related = test == TERMINAL_QA_TEST and any(
             path.startswith("scripts/terminal-qa") or path == TERMINAL_QA_BUILTIN for path in changed
         )
+        mktemp_lint_related = test == "scripts/test-script-mktemp.py" and any(
+            path.startswith("scripts/") for path in changed
+        )
         boundary_related = (test == "scripts/test-model-boundary.py" and (
             "cas-cli/src/builtins/skills/cas-qa-craft/scripts/model-boundary.py" in changed
         )) or (test == "scripts/test-walk-kit.mjs" and (
@@ -200,7 +205,8 @@ def select(commands: list[str], changed: list[str]) -> list[tuple[str, str]]:
         # outside scripts/ must not select an unrelated suite.
         stem_related = test not in PROVISIONED_INPUTS and any(
             path.startswith("scripts/") and stem(path) in {subject, stem(test)} for path in changed)
-        if test in changed or stem_related or provisioned_related or terminal_qa_related or boundary_related:
+        if (test in changed or stem_related or provisioned_related or terminal_qa_related
+                or boundary_related or mktemp_lint_related):
             selected.append((test, command))
     # Several inputs may name one command; run it once, under its first identity.
     seen: set[str] = set()

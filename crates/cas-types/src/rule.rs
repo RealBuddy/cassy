@@ -104,6 +104,16 @@ pub struct StakeholderAttribution {
     pub name: String,
     pub quote: String,
     pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<RuleApprovalReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleApprovalReceipt {
+    pub machine: String,
+    pub notification_id: i64,
+    pub device_id: String,
+    pub sent_at: DateTime<Utc>,
 }
 
 /// A rule extracted from memory entries
@@ -689,6 +699,7 @@ mod stakeholder_tests {
     fn stakeholder_verbatim_evidence_survives_cloud_wire_round_trip() {
         let mut rule = Rule::new("attributed".into(), "Prompt changes via PR".into());
         rule.stakeholder = Some(StakeholderAttribution {
+            approval: None,
             name: "Ben".into(),
             quote: "  Review PROMPT changes via PR.\nKeep shipping.  ".into(),
             scope: "Prompt changes; staging delivery remains immediate".into(),

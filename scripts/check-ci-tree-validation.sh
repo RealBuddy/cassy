@@ -14,7 +14,7 @@ fi
 # Keep one receipt validator: the queue publishes merge-queue-validated-tree-*,
 # and the validator checks that its workflow completed successfully. The old
 # PR marker could never be published after heavy jobs moved off PR events.
-proof="$(mktemp)"
+proof="$(mktemp "${TMPDIR:-/tmp}/check-ci-tree-validation.XXXXXX")"
 trap 'rm -f "$proof"' EXIT
 validator="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-ci-merge-queue-validation.sh"
 if ! GITHUB_OUTPUT="$proof" "$validator"; then

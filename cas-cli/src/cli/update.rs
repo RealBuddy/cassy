@@ -3558,7 +3558,12 @@ fn sync_claude_files_into(
     };
 
     let managed_files = if let Some(plan) = reconciliation {
-        let report = plan.finish(&builtin_harnesses, &cas_root)?;
+        let pending_rule_paths = rule_report
+            .pending_deletions
+            .iter()
+            .map(|(_, deletion)| deletion.path.as_path())
+            .collect();
+        let report = plan.finish(&builtin_harnesses, &cas_root, &pending_rule_paths)?;
         builtin_gitignore.tracked_paths.clear();
         report
     } else {
@@ -3578,7 +3583,7 @@ fn sync_claude_files_into(
             .map(|s| format!("\"{s}\""))
             .collect();
         println!(
-            r#"{{"config_updated":[{}],"builtins_updated":{},"builtin_reference_conflicts":{},"codex_config_updated":[{}],"codex_builtins_updated":{},"codex_builtin_reference_conflicts":{},"grok_builtins_updated":{},"grok_builtin_reference_conflicts":{},"opencode_builtins_updated":{},"rules_synced":{},"rules_removed":{},"skills_synced":{},"skills_removed":{},"factory_tooling":"{}","builtin_gitignore_updated":{},"builtin_gitignore_tracked":{},"managed_files":{}}}"#,
+            r#"{{"config_updated":[{}],"builtins_updated":{},"builtin_reference_conflicts":{},"codex_config_updated":[{}],"codex_builtins_updated":{},"codex_builtin_reference_conflicts":{},"grok_builtins_updated":{},"grok_builtin_reference_conflicts":{},"opencode_builtins_updated":{},"rules_synced":{},"rules_removed":{},"rules_pending_deletions":{},"skills_synced":{},"skills_removed":{},"factory_tooling":"{}","builtin_gitignore_updated":{},"builtin_gitignore_tracked":{},"managed_files":{}}}"#,
             config_json.join(","),
             builtin_result.total_updated(),
             builtin_result.modified_reference_files.len(),
@@ -3590,6 +3595,7 @@ fn sync_claude_files_into(
             opencode_builtins_updated,
             rule_report.synced,
             rule_report.removed,
+            rule_report.pending_deletions.len(),
             skill_report.synced,
             skill_report.removed,
             factory_tooling_result,
@@ -3611,9 +3617,13 @@ fn sync_claude_files_into(
                 "Synced {} rules, removed {}",
                 rule_report.synced, rule_report.removed
             ))?;
-        } else {
+        } else if rule_report.pending_deletions.is_empty() {
             fmt.write_raw("  ")?;
             fmt.success("Database rules up to date")?;
+        }
+        if !rule_report.pending_deletions.is_empty() {
+            fmt.write_raw("  ")?;
+            fmt.warning(&format!("{} tracked rule deletions await a decision. Review them with rule action=drift.", rule_report.pending_deletions.len()))?;
         }
 
         for name in &skill_report.shadowed_names {

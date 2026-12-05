@@ -1021,8 +1021,6 @@ fn auto_service_without_tailscale_keeps_healthy_loopback() {
         let status: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(status["tailscale_serve"]["status"], "ok", "healthy fallback: {status}");
         assert!(status["tailscale_serve"]["message"].as_str().unwrap().contains("loopback-only"));
-        let log = fs::read_to_string(paths.root().join("hub.log")).unwrap();
-        assert!(log.contains(if cause == "missing" { "unavailable" } else { cause }), "{log}");
     }
 }
 

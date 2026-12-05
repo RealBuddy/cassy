@@ -1901,13 +1901,7 @@ pub(crate) fn execute(cas_root: &Path, args: &[String], cwd: &Path, test_env: &[
             }
         }
     }
-    let _lane =
-        super::try_lock_lane_with_command(cas_root, &repo, &super::worker_check_command(args))?
-            .ok_or_else(|| {
-                super::lane_lock_refusal(
-                    &super::lane_lock_path(cas_root, &repo).unwrap_or_default(),
-                )
-            })?;
+    let _lane = lock_lane(cas_root, &repo, args)?;
     let _slot = super::admit(&super::queue_command(cas_root, args), || {
         super::admit_daemon_build(cas_root).map_err(|cause| {
             super::recorded_refusal(
@@ -1945,6 +1939,13 @@ pub(crate) fn execute(cas_root: &Path, args: &[String], cwd: &Path, test_env: &[
         );
     }
     Ok(())
+}
+
+fn lock_lane(cas_root: &Path, repo: &Path, args: &[String]) -> Result<super::LaneLock> {
+    if let Some(lane) = super::try_lock_lane_with_command(cas_root, repo, &args.join(" "))? {
+        return Ok(lane);
+    }
+    Err(super::lane_lock_refusal(&super::lane_lock_path(cas_root, repo)?))
 }
 
 const JEST_CONFIGS: &[&str] = &[
@@ -3370,6 +3371,35 @@ fn playwright_results(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn javascript_lane_records_runner_command_and_keeps_exclusivity() {
+        use super::super::{LaneLockHolder, lane_lock_path};
+
+        let cas_root = tempfile::tempdir().unwrap();
+        let repo = cas_root.path().join("worktrees/worker");
+        std::fs::create_dir_all(&repo).unwrap();
+        let path = lane_lock_path(cas_root.path(), &repo).unwrap();
+
+        for (args, expected) in [
+            (
+                &["vitest", "apps/frontend/path.spec.ts"][..],
+                "vitest apps/frontend/path.spec.ts",
+            ),
+            (
+                &["pnpm", "exec", "jest", "apps/backend/path.spec.ts", "--runInBand"][..],
+                "pnpm exec jest apps/backend/path.spec.ts --runInBand",
+            ),
+        ] {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let lane = lock_lane(cas_root.path(), &repo, &args).unwrap();
+            let holder: LaneLockHolder =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(holder.command, expected);
+            assert!(lock_lane(cas_root.path(), &repo, &args).is_err());
+            drop(lane);
+        }
+    }
 
     fn id(path: &str, name: &str) -> Identity {
         Identity::exact(path, name)

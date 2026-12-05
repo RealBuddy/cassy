@@ -80,3 +80,5 @@ workflow; `cas-dataviz` owns chart construction, number formatting, and palette 
 `design-spec` owns `DESIGN.md`; `cas-frontend-engineering` implements an application screen once
 its brief is approved. This skill sits between the markdown and the render: it decides
 what the page is *for* and whether the result is good enough to carry the name.
+
+For app screens, check the [web platform index](../cas-frontend-engineering/references/web-platform/index.md) before hand-rolling a browser pattern.

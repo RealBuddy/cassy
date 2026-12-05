@@ -811,7 +811,7 @@ pub struct BuildGuardConfig {
     pub max_load_ratio: f64,
     /// Maximum Linux CPU PSI `some avg10` or macOS measured CPU busy percentage.
     pub max_cpu_pressure_percent: f64,
-    /// Maximum Linux memory PSI stall percentage across the admission windows.
+    /// Maximum Linux memory PSI some avg60 stall percentage, with an avg10 fallback.
     pub max_memory_pressure_percent: f64,
     /// Minimum MemAvailable; zero disables only this memory floor.
     pub min_available_memory_gib: u32,
@@ -1179,6 +1179,12 @@ pub struct FactoryConfig {
     #[serde(default = "default_supervisor_stall_after_secs")]
     pub stall_after_secs: u64,
 
+    /// Seconds between supervisor checks while factory work is active; the
+    /// progress watchdog arms the check and retires it with the last open
+    /// work. `0` (default) arms none; values under 60 run as 60.
+    #[serde(default)]
+    pub active_check_secs: u64,
+
     /// Seconds before an unread critical/high-priority coordination message
     /// bounces a delivery-stalled notice back to its sender.
     #[serde(default = "default_delivery_stalled_priority_secs")]
@@ -1513,6 +1519,7 @@ impl Default for FactoryConfig {
             restart_worker_between_tasks: default_restart_worker_between_tasks(),
             context_recycle_threshold_percent: default_context_recycle_threshold_percent(),
             stall_after_secs: default_supervisor_stall_after_secs(),
+            active_check_secs: 0,
             delivery_stalled_priority_secs: default_delivery_stalled_priority_secs(),
             delivery_stalled_normal_secs: default_delivery_stalled_normal_secs(),
             epic_base_branch: None,

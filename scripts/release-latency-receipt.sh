@@ -87,7 +87,7 @@ if [[ -z "$run_dir" ]]; then
     fi
 fi
 
-receipt_output="$(mktemp)"
+receipt_output="$(mktemp "${TMPDIR:-/tmp}/release-latency-receipt.XXXXXX")"
 trap 'rm -f "$receipt_output"' EXIT
 
 intervention_count() {

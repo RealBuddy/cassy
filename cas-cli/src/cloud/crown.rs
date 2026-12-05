@@ -392,6 +392,9 @@ fn crown_cloud(cas_root: &Path) -> Option<Box<dyn CrownCloud>> {
     let wire = http(cas_root)?;
     #[cfg(test)]
     {
+        if let Some(holder) = test_cloud::occupant(cas_root) {
+            return Some(Box::new(test_cloud::Occupied(holder)));
+        }
         if !test_cloud::wire_asked_for(cas_root) {
             return Some(Box::new(test_cloud::Granting));
         }
@@ -439,6 +442,15 @@ pub fn lead_only_refusal(cas_root: &Path, agent_id: Option<&str>, action: &str) 
     refusal_from(check(cas_root, agent_id?)?, action)
 }
 
+/// The supervisor that holds the crown, when `agent_id` is a supervisor here
+/// that does not: the one a lead-only action belongs to instead.
+pub fn other_holder(cas_root: &Path, agent_id: &str) -> Option<Holder> {
+    match check(cas_root, agent_id)?.ok()? {
+        Standing::Other(holder) => Some(holder),
+        Standing::Held(_) => None,
+    }
+}
+
 pub(crate) fn refusal_from(outcome: Result<Standing, Unverified>, action: &str) -> Option<String> {
     let cause = match outcome {
         Ok(Standing::Held(_)) => return None,
@@ -472,7 +484,7 @@ pub(crate) mod test_cloud {
 
     use chrono::{Duration, Utc};
 
-    use super::{CROWN_KEY, CROWN_SECS, CrownCloud, Supervisor};
+    use super::{CROWN_KEY, CROWN_SECS, CrownCloud, Reason, Supervisor};
     use crate::error::CasError;
     use crate::types::{ClaimResult, LeaseStatus, TaskLease};
 
@@ -486,6 +498,20 @@ pub(crate) mod test_cloud {
     pub(super) fn wire_asked_for(cas_root: &Path) -> bool {
         WIRE.lock().unwrap().iter().any(|root| root == cas_root)
     }
+
+    static OCCUPIED: Mutex<Vec<(PathBuf, Supervisor)>> = Mutex::new(Vec::new());
+
+    /// Give the crown of the project at `cas_root` to `holder`, a supervisor on another machine.
+    pub(crate) fn occupy(cas_root: &Path, holder: Supervisor) {
+        OCCUPIED.lock().unwrap().push((cas_root.to_path_buf(), holder));
+    }
+
+    pub(super) fn occupant(cas_root: &Path) -> Option<Supervisor> {
+        OCCUPIED.lock().unwrap().iter().find(|(root, _)| root == cas_root).map(|(_, holder)| holder.clone())
+    }
+
+    /// The Cloud of a project whose crown another supervisor holds.
+    pub(super) struct Occupied(pub(super) Supervisor);
 
     /// The Cloud every Cloud-linked test project has by default: it grants the
     /// crown to whoever claims it, so a lead-only action is never refused for
@@ -519,6 +545,36 @@ pub(crate) mod test_cloud {
         }
         fn release_expecting(&self, _agent: &str, _epoch: u64, _renewal_count: u32) -> Result<bool, CasError> {
             Ok(true)
+        }
+        fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl Occupied {
+        fn lease(&self) -> TaskLease {
+            lease(&self.0.agent_id, &Reason::json(&self.0.name, &self.0.machine, "fixture"))
+        }
+    }
+
+    impl CrownCloud for Occupied {
+        fn claim(&self, _agent: &str, _reason: &str) -> Result<ClaimResult, CasError> {
+            let lease = self.lease();
+            Ok(ClaimResult::AlreadyClaimed {
+                task_id: CROWN_KEY.to_string(),
+                held_by: lease.agent_id,
+                user_id: None,
+                expires_at: lease.expires_at,
+            })
+        }
+        fn renew(&self, _agent: &str) -> Result<TaskLease, CasError> {
+            Err(CasError::Other("only the holder renews the crown".to_string()))
+        }
+        fn lock(&self, _reader: &str) -> Result<Option<(TaskLease, bool)>, CasError> {
+            Ok(Some((self.lease(), false)))
+        }
+        fn release_expecting(&self, _agent: &str, _epoch: u64, _renewal_count: u32) -> Result<bool, CasError> {
+            Ok(false)
         }
         fn live_supervisors(&self) -> Result<Vec<Supervisor>, CasError> {
             Ok(Vec::new())

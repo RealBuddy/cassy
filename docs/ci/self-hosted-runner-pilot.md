@@ -434,7 +434,11 @@ Otherwise the script cancels the probe and they run hosted (`macos-26` and
 label, so the probe decides before any lane is queued. A busy, asleep or
 offline Mac costs one minute, not a stranded check. A Mac that drops after a
 slot started the probe can still strand that run's Mac jobs; the next run
-routes hosted. Any other variable value
+routes hosted. A push or queue entry that changes the release version routes
+hosted without probing (cas-1b63): that run makes the release runner compile
+the macOS release on prowl at Interactive priority, which stalled the
+Background slots and timed out four journeys on each release merge of
+2026-12-04 (runs 47433817480 and 47449496124). Any other variable value
 keeps both lanes hosted without probing. The release runner's route
 (`release-prebuild.yml`, `cas-mac-release`) works the same way.
 

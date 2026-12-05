@@ -1068,6 +1068,12 @@ impl VerificationIssue {
     }
 }
 
+pub fn review_issue_blocks_today(issue: &VerificationIssue) -> bool {
+    issue.is_blocking()
+        && issue.impact != Some(ReviewImpact::Improvement)
+        && issue.triage.reach != FindingReach::Theoretical
+}
+
 /// A task verification result
 ///
 /// Created when attempting to close a task. A Haiku subagent reviews
@@ -1264,14 +1270,22 @@ impl Verification {
         self.status == VerificationStatus::Rejected
     }
 
+    pub fn is_blocking_issue(&self, issue: &VerificationIssue) -> bool {
+        if self.is_approved() {
+            review_issue_blocks_today(issue)
+        } else {
+            issue.is_blocking()
+        }
+    }
+
     /// Get count of blocking issues
     pub fn blocking_count(&self) -> usize {
-        self.issues.iter().filter(|i| i.is_blocking()).count()
+        self.issues.iter().filter(|issue| self.is_blocking_issue(issue)).count()
     }
 
     /// Get count of warning issues
     pub fn warning_count(&self) -> usize {
-        self.issues.iter().filter(|i| !i.is_blocking()).count()
+        self.issues.len() - self.blocking_count()
     }
 
     /// Add an issue to the verification

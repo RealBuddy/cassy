@@ -133,9 +133,8 @@ fn registered_cassy_server(root: &std::path::Path, session: &str, supervisor: &s
     matching.next().is_none().then_some(server)
 }
 
-/// A front newer than its backend is named beside the backend's version (GH #2394).
 fn front_note(server: &crate::factory_binary_skew::ServerVersion) -> String {
-    server.front_ahead().map_or_else(String::new, |front| format!(" (front {front})"))
+    server.front_skew().map_or_else(String::new, |front| format!(" (front {front})"))
 }
 
 /// The durable on-screen result: what this live MCP process loaded, and when.
@@ -220,18 +219,22 @@ impl FactoryDaemon {
     pub(super) fn take_supervisor_restart_request(&mut self) {
         let Some(request) = crate::factory_daemon_health::take_supervisor_restart(self.app.cas_dir(), &self.session_name, Utc::now()) else { return };
         let name = self.app.supervisor_name();
-        if request.requester == crate::supervisor_auto_clear::SOURCE
+        let watchdog = request.requester == super::delivery_probe_jobs::SUPERVISOR_RESTART_REQUESTER;
+        let automatic = watchdog || request.requester == crate::supervisor_auto_clear::SOURCE;
+        if automatic
             && (self.app.mux.get(name).is_none_or(|pane| pane.has_exited() || !pane.ready_for_injection() || pane.is_composer_dirty())
                 || self.app.mux.pane_inject_busy(name)
                 || command_turn_idle(self.app.cas_dir(), &self.session_name, name, self.app.harness_for(name)) != Some(true))
         {
-            if let Err(error) = crate::factory_daemon_health::request_supervisor_restart(self.app.cas_dir(), &self.session_name, &request.requester) {
+            if watchdog {
+                tracing::info!("delivery watchdog supervisor restart dropped: the supervisor is busy or holds a draft");
+            } else if let Err(error) = crate::factory_daemon_health::request_supervisor_restart(self.app.cas_dir(), &self.session_name, &request.requester) {
                 tracing::warn!(%error, "could not retain deferred automatic supervisor restart");
             }
             return;
         }
         if let Err(detail) = self.begin_supervisor_restart(&request.requester)
-            && request.requester != crate::supervisor_auto_clear::SOURCE
+            && !automatic
         {
             let name = self.app.supervisor_name().to_string();
             let (root, session) = (self.app.cas_dir().to_path_buf(), self.session_name.clone());

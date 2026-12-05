@@ -29,8 +29,9 @@ usage() {
 Options:
   --hotfix            bump the patch version instead of the minor version
   --version <x.y.z>   use this version (must be above the base branch's)
-  --notes <file>      release-notes draft to commit (default: the draft this
-                      branch adds under docs/release-notes/)
+  --notes <file>      release-notes draft to commit. Without this option, use
+                      the draft added by the release branch, or the path
+                      from --next-version when run on the release branch.
   --next-version      print the version and draft path, change nothing
   --no-watch          compatible alias; reminders are armed automatically
   --dry-run           prepare and commit locally; no push, no PR
@@ -179,7 +180,7 @@ sync_with_base() {
         return 0
     fi
     merge_base_version="$(version_at "$merge_base")"
-    scratch="$(mktemp -d)"
+    scratch="$(mktemp -d "${TMPDIR:-/tmp}/release.XXXXXX")"
     git show HEAD:CHANGELOG.md >"$scratch/ours-changelog.md"
     say "merging $remote/$base into $branch"
     if git -c core.hooksPath=/dev/null merge --no-edit --no-ff "$remote/$base" >"$scratch/merge.log" 2>&1; then
@@ -252,23 +253,26 @@ set_versions() {
         Cargo.lock
 }
 
-# The draft this release commits: --notes, our side of a draft path the base
-# also added, or the one draft this branch adds. Checked before any edit.
 draft_source() {
-    local version="$1" drafts=()
+    local version="$1" drafts=() default_draft
     if [[ -n "$notes_file" ]]; then
         printf '%s\n' "$notes_file"
     elif [[ -n "$our_conflict_draft" ]]; then
         printf '%s\n' "$our_conflict_draft"
     else
         mapfile -t drafts < <(branch_drafts)
-        if ((${#drafts[@]} > 1)); then
-            die "this branch adds ${#drafts[@]} release-notes drafts (${drafts[*]}); keep one or pass --notes"
-        fi
-        if ((${#drafts[@]} == 0)); then
-            die "no release-notes draft: write $(draft_path "$version") (follow docs/release-notes/RUBRIC.md; {{VERSION}} is replaced), or pass --notes <file>"
-        fi
-        printf '%s\n' "${drafts[0]}"
+        case "${#drafts[@]}" in
+            0)
+                [[ -z "$release_worktree" ]] \
+                    || die "no release-notes draft: follow docs/release-notes/RUBRIC.md and rerun with --notes <file>"
+                default_draft="$(draft_path "$version")"
+                [[ -f "$default_draft" ]] \
+                    || die "no release-notes draft: write $default_draft (follow docs/release-notes/RUBRIC.md) or rerun with --notes <file>"
+                printf '%s\n' "$default_draft"
+                ;;
+            1) printf '%s\n' "${drafts[0]}" ;;
+            *) die "this branch adds ${#drafts[@]} release-notes drafts (${drafts[*]}); keep one or pass --notes" ;;
+        esac
     fi
 }
 
@@ -407,7 +411,7 @@ admit_production() {
 open_or_update_pr() {
     local version="$1" title body candidate_sha base_sha
     title="Release v$version: $branch"
-    body="$(mktemp)"
+    body="$(mktemp "${TMPDIR:-/tmp}/release.XXXXXX")"
     {
         printf 'Release v%s, prepared by `scripts/release.sh`.\n\n' "$version"
         printf 'The version bump, CHANGELOG promotion and release-notes draft ride in this PR. Landing on %s triggers the Release workflow.\n\n' "$base"

@@ -14,7 +14,7 @@ gate="${RELEASE_GATE_TEST_GATE:-$script_dir/release-gate.sh}"
 # cas-db34: the physical spelling. macOS's $TMPDIR is under /var, a symlink
 # to /private/var, and the gate reports the resolved checkout path; fixtures
 # compare against that spelling.
-tmp="$(cd "$(mktemp -d)" && pwd -P)"
+tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-release-gate.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
 
 # Pin the real ELF compiler before fixtures replace ZIG/PATH with an echo-only

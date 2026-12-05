@@ -560,7 +560,7 @@ def message_assertions(source, path, changed_lines=None):
             or (re.search(r'\.to(?:MatchObject|Equal|StrictEqual)\(', context)
                 and re.search(r'\b(?:message|reason|remediation|warning)\s*:\s*$', context))
             or (re.search(r'\bexpect\(', context) and re.search(channels, context)
-                and re.search(r'\.to(?:Be|Equal|Contain|Match)\(\s*$', context)))
+                and re.search(r'\.to(?:Be|Equal|StrictEqual|Contain|Match)\(\s*$', context)))
     # A substring operand naming a local resolves to the literals it holds.
     for name, values in javascript_bindings(source).items():
         occurrences = len(re.findall(r'(?<![\w.$])' + re.escape(name) + r'(?![\w$])', source))

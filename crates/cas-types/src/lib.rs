@@ -100,7 +100,9 @@ pub use qa_pass::{QA_PASS_WITHDRAWN_PREFIX, QaPass, QaPassState, QaVerdict};
 pub use recording::{
     Recording, RecordingAgent, RecordingEvent, RecordingEventType, RecordingQuery,
 };
-pub use rule::{OperatorRuleAuthority, Rule, RuleCategory, RuleStatus, StakeholderAttribution};
+pub use rule::{
+    OperatorRuleAuthority, Rule, RuleApprovalReceipt, RuleCategory, RuleStatus, StakeholderAttribution,
+};
 pub use scope::{Scope, ScopeFilter, ShareScope};
 pub use search_manifest::{
     SearchManifest, SearchManifestEntry, parse_search_manifest, search_manifest_shape_hint,
@@ -115,7 +117,7 @@ pub use sort::{
 pub use spec::{Spec, SpecStatus, SpecType};
 pub use task::{
     MergeCiAdmission, NoDeliveryCloseIntent, PremergeRepair, acceptance_digest, PortablePremergeApproval, PortableTestReceipt,
-    AuthorizedMergeSource, DeliveryMode, EpicBranchOrigin, FactoryBranchStart, IntegrationBatchEvidence, EvidenceOnlyEvidence, NegativeResultEvidence, PreCloseHookEvidence, Priority,
+    AuthorizedMergeSource, DeliveryMode, EpicBranchOrigin, FactoryBranchStart, IntegrationBatchEvidence, EvidenceOnlyEvidence, NegativeResultEvidence, PreCloseHookEvidence, Priority, QaWalkCadence,
     TASK_EXECUTION_STATE_MAX_BYTES, SourceClaimOverride, SplitTakeoverAuthorization, Task, TaskAnsweredBlocker, TaskBlockedHold, TaskCloseRefusal, TaskMergeHold, TaskDeliverables, TaskDepth, TaskDoor, TaskRisk,
     TaskStatus, TaskTerminalOutcome, TaskType, WorkTarget, merge_task_execution_state_patch,
     normalize_proof_targets, parse_proof_targets, proof_targets_to_string,
@@ -125,7 +127,7 @@ pub use verification::{
     FindingReach, FindingSeverity, FindingTriage, IssueSeverity, ReviewImpact, PeerPremergeAttestation, PeerPremergeReceipt, RepositoryProofBoundary, Verification, VerificationDispatch,
     VerificationDispatchState, VerificationIssue, VerificationProofBoundary,
     VerificationProvenance, VerificationReceipt, VerificationRecoveryAction, VerificationStatus, VerificationType,
-    VerifierCapability,
+    VerifierCapability, review_issue_blocks_today,
 };
 pub use worktree::{GitContext, Worktree, WorktreeStatus};
 

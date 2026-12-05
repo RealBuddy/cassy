@@ -3252,11 +3252,6 @@ bug_families:
     statement: A retired, deleted, or stale epic target refuses provisioning with a retarget remedy; ready totals omit contained delivery and open Commander asks suppress actionable-idle notices.
     tasks: [cas-cc6b]
     journeys: [FACTORY-SPAWN, FACTORY-SUPERVISE]
-  transient-build-memory-pressure:
-    title: Build admission distinguishes transient and sustained memory pressure
-    statement: An isolated Linux memory PSI spike can clear on a bounded recheck. Sustained stalls and low available memory still block admission.
-    tasks: [cas-a22a]
-    journeys: [FACTORY-SPAWN]
   fast-lane-visual-refusal:
     title: Rendered fast-lane visual evidence refusal survives advisory handling
     statement: A rendered fast-lane delivery without visual evidence remains InProgress and reports G-171 when its worker attempts to park.
@@ -3437,8 +3432,8 @@ invariants:
     check: Run stale_blocked_relay_escalates_once_cas_f66d and failed_relay_escalation_keeps_original_pending_cas_f66d against the real prompt store; batch QA checks a supervisor receives the failure action without replaying the obsolete blocker.
     bug: {task: cas-f66d}
   FACTORY-SCOPED-IDLE-STAFFING:
-    statement: Ready or open backlog never wakes an idle supervisor and the daemon never staffs it on its own; only the focused epic's exit steps (merge, close, assemble) produce a supervisor_stalled wake, and a covering reminder or open operator ask keeps it quiet.
-    check: Run director_refresh_stalls_on_exit_steps_not_ready_backlog_cas_ee0a through the real director refresh, plus the supervisor_stall_tests reminder/ask controls.
+    statement: The daemon never staffs ready work on its own. A supervisor_stalled wake comes only from the focused epic's exit steps (merge, close, assemble) or, with no worker live, a startable ready task; an open operator ask, standby, a project hold or a supervisor reminder due within the stall interval keeps every such wake quiet.
+    check: Run director_refresh_stalls_on_exit_steps_not_ready_backlog_cas_ee0a and idle_factory_wake_waits_for_the_operator_cas_bff7 through the real director refresh, plus the supervisor_stall_tests reminder/ask controls.
     bug: {task: cas-ee0a}
   FACTORY-CAPACITY-NOTICES:
     statement: Higher-priority build queues never wake the supervisor; disk pressure sends one session notice updated only when waiting workers or reclaimable bytes change.
