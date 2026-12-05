@@ -44,7 +44,7 @@ for (const width of [390, 1280]) {
         const dialog = pairDialog(page);
         await journey.stage("A timed-out pairing puts the cause and next action in view", async () => {
           await page.goto(`./#pair=${"t".repeat(43)}&hub=atlas&hub_url=https%3A%2F%2Fatlas.test&machine=Atlas&scopes=machine:read,session:read,pane:read`);
-          await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Operator");
+          await dialog.getByRole("textbox", { name: "Your name" }).fill("Operator");
           await dialog.getByRole("button", { name: "Pair", exact: true }).click();
           await expect.poll(() => Boolean(held)).toBe(true);
           await page.clock.runFor(10_001);
@@ -93,7 +93,7 @@ for (const width of [390, 1280]) {
         await journey.stage("Pair a browser with a recognizable name", async () => {
           await page.goto(`./#pair=${"i".repeat(43)}&hub=atlas&hub_url=https%3A%2F%2Fatlas.test&machine=Atlas&scopes=machine:read,session:read,pane:read`);
           const dialog = pairDialog(page);
-          await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Daniel");
+          await dialog.getByRole("textbox", { name: "Your name" }).fill("Daniel");
           const browserName = dialog.getByRole("textbox", { name: "Name for this browser" });
           await browserName.fill("   ");
           await dialog.getByRole("button", { name: "Pair", exact: true }).click();

@@ -24,7 +24,7 @@ async function pair(page: Page, token: string): Promise<void> {
   await page.evaluate((hash) => { location.hash = hash; }, `pair=${token}&hub=atlas&hub_url=https%3A%2F%2Fatlas.test&machine=Atlas&scopes=machine:read,session:read,pane:read,pane:input,message:send,pane:interrupt`);
   const dialog = pairDialog(page);
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Operator");
+  await dialog.getByRole("textbox", { name: "Your name" }).fill("Operator");
   await dialog.getByRole("button", { name: "Pair", exact: true }).click();
   await expect(dialog).toBeHidden();
 }
@@ -116,7 +116,7 @@ test("HUB-J2 cancelling a staged repair restores access on reload (cas-5e53)", j
     await page.evaluate((hash) => { location.hash = hash; }, `pair=${"7".repeat(43)}&hub=atlas&hub_url=https%3A%2F%2Fatlas.test&machine=Atlas&scopes=machine:read,session:read,pane:read,pane:input,message:send,pane:interrupt`);
     const dialog = pairDialog(page);
     await expect(dialog).toBeVisible();
-    await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Operator");
+    await dialog.getByRole("textbox", { name: "Your name" }).fill("Operator");
     await dialog.getByRole("button", { name: "Pair", exact: true }).click();
     await waiting;
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -214,7 +214,7 @@ test("HUB-J2 an admin invitation offers hub:admin unticked, and its consent read
     // the summary claims the power only once the box is ticked.
     await expect(dialog.getByRole("group", { name: "Hub administration", exact: true })).toContainText("Atlas");
     await expect(dialog.getByTestId("pair-summary-admin")).toBeHidden();
-    await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Operator");
+    await dialog.getByRole("textbox", { name: "Your name" }).fill("Operator");
   });
 
   for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {

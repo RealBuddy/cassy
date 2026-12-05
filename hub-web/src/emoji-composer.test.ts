@@ -20,7 +20,7 @@ it("loads on demand, searches, inserts at the selection through input, and remem
   field.value = "Hello replace world"; field.setSelectionRange(6, 13);
   expect(load).not.toHaveBeenCalled(); trigger.click();
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
-  const search = document.querySelector<HTMLInputElement>('[aria-label="Search emoji"]')!;
+  const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
   expect(document.activeElement).toBe(search);
   search.value = "thumbs up: medium skin tone"; search.dispatchEvent(new Event("input"));
   search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));

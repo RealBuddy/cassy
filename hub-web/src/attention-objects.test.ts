@@ -136,7 +136,7 @@ describe("secret request (cas-1996)", () => {
     const node = renderSecretObject(request, { ...context(request, history), answerSecret });
     const choice = node.querySelector<HTMLSelectElement>("select.secret-auto-delete")!;
     expect(choice.value).toBe("");
-    expect(choice.getAttribute("aria-label")).toBeTruthy();
+    expect(node.querySelector(`label[for="${choice.id}"]`)?.textContent).toBeTruthy();
     choice.value = "after_use";
     node.querySelector<HTMLInputElement>("input.secret-value")!.value = "dk_value";
     node.querySelector<HTMLButtonElement>("button.secret-save")!.click();

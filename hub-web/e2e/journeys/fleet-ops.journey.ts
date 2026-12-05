@@ -354,7 +354,7 @@ test("HUB-J17 run the fleet from a conversation", async ({ page, journey }) => {
     const panel = rail.getByRole("form", { name: "Add workers" });
     await expect(panel.getByRole("heading", { name: "Add workers" })).toBeVisible();
     const edge = (await rail.boundingBox())!;
-    for (const field of [panel.getByLabel("How many"), panel.getByLabel("Start on")]) {
+    for (const field of [panel.getByRole("group", { name: "How many" }), panel.getByLabel("Start on")]) {
       const box = (await field.boundingBox())!;
       expect(box.x + box.width).toBeLessThanOrEqual(edge.x + edge.width);
     }
@@ -511,7 +511,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
         await rail.getByRole("button", { name: "Add worker…" }).click();
         await expect(actions()).toBeVisible();
         await expect(actions().getByRole("heading", { name: "Add workers" })).toBeVisible();
-        await expect(actions().getByLabel("How many")).toBeVisible();
+        await expect(actions().getByRole("group", { name: "How many" })).toBeVisible();
         const add = actions().getByRole("button", { name: "Add", exact: true });
         await target(add); await expect(add).toBeFocused(); await page.keyboard.press("Enter");
         await expect(agent("amber-heron-11")).toBeVisible();
@@ -578,7 +578,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
       await journey.stage("Search the full-height Assign and Focus pickers", async () => {
         await task("cas-2001").getByRole("button", { name: "Actions for cas-2001" }).click();
         await actions().getByRole("button", { name: "Assign…" }).click();
-        const search = actions().getByRole("searchbox", { name: "Search assign cas-2001 to" });
+        const search = actions().getByRole("searchbox", { name: "Search" });
         // cas-2796a F01: the picker names the task by its title, not its id alone.
         await expect(actions().getByText("Footer copy", { exact: false })).toBeVisible();
         await expect(search).toBeFocused(); await search.fill("absent"); await expect(actions().getByRole("status")).toBeVisible();
@@ -590,7 +590,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
         await expect(search).toBeFocused();
         await choice.click(); await expect(result).toContainText(new RegExp("(?=[\\s\\S]*cas\\-2001)(?=[\\s\\S]*quiet\\-owl\\-7)"));
         await rail.getByRole("button", { name: "Focus epic…" }).click();
-        await expect(actions().getByRole("searchbox", { name: "Search focus epic" })).toBeFocused();
+        await expect(actions().getByRole("searchbox", { name: "Search" })).toBeFocused();
         await page.keyboard.press("Escape"); await expect(rail.getByRole("button", { name: "Focus epic…" })).toBeFocused();
       });
     });

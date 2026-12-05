@@ -329,7 +329,8 @@ describe("S6 phone controls", () => {
 
   it("uses a searchable epic picker and keeps the merge preview behind one task trigger", () => {
     const ctx = { ...context([...CONTROL, "factory-operate"]), phone: true };
-    expect(headerControls(document, ctx, "focus").querySelector("input")?.getAttribute("aria-label")).toBeTruthy();
+    const focus = headerControls(document, ctx, "focus");
+    expect(focus.querySelector(`label[for="${focus.querySelector("input")!.id}"]`)).not.toBeNull();
     ctx.state.preview = { rowKey: "task:cas-1999", task: parked };
     const preview = taskControls(document, ctx, parked)!;
     expect(preview.querySelectorAll(":scope > button")).toHaveLength(1);

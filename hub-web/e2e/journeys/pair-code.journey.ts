@@ -83,7 +83,7 @@ test("HUB-J1 first open and pair a machine with a code", async ({ page, journey 
     // One heading per step: "Machine authorized" is said once (cas-b2e4 F01).
     await expect(dialog.getByRole("heading", { name: "Machine authorized", exact: true })).toHaveCount(1);
     await expect(pairStatus(dialog)).toBeVisible();
-    await expectWholeFocusRing(dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }));
+    await expectWholeFocusRing(dialog.getByRole("textbox", { name: "Your name" }));
     await everyFieldAboveTheFold(dialog);
     // The claim rebuilt the dialog; its countdown carried on from where it
     // was, never back up to 10:00.
@@ -93,7 +93,7 @@ test("HUB-J1 first open and pair a machine with a code", async ({ page, journey 
   });
 
   await journey.stage("Confirm and pair this browser", async () => {
-    await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Daniel");
+    await dialog.getByRole("textbox", { name: "Your name" }).fill("Daniel");
     await activate(page, dialog.getByRole("button", { name: "Pair", exact: true }));
     await expect(dialog).toBeHidden();
     // Desktop returns to Pair; phone focuses the reading region without

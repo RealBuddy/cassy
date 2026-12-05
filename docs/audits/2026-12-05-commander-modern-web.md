@@ -113,6 +113,14 @@ One helper emits the visible label, hint slot and required marker, the input hin
 - **Retires (22):** FORM-26, FORM-29, FORM-30, FORM-32, FORM-33, FORM-35, FORM-36, FORM-44, FORM-45, FORM-47, FORM-49, FORM-50, FORM-51, FORM-52, FORM-55, FORM-57, FORM-67, FORM-68, FORM-71, FORM-87, REQ-02, REQ-10
 - **Also covers, no visible effect (7):** FORM-13, FORM-14, FORM-15, FORM-16, FORM-18, FORM-25, FORM-59
 
+Outcome (December 5, 2026, cas-29a9): `hub-web/src/field.ts` adds `field` and `fieldMarkup`. A call names a kind (`prose`, `person`, `identifier`, `count`, `search`, `url`, `email`, `secret`, `select`, `radios`, `checkboxes`), a label, a `name` and, for a text control, what Enter does; the kind sets `type`, `autocomplete`, `autocapitalize`, `autocorrect`, `spellcheck` and `inputmode`, and a call cannot override them. The helper writes the `<label for>`, the "(required)" or "(optional)" mark, the hint under the control linked by `aria-describedby`, a `<search>` wrapper around a search field and the Show value button on a secret. The 20 listed sites are built by it; their own label and attribute code is deleted. `src/field.test.ts` holds every other file at its current count of hand-built `input`, `select` and `textarea` (11 in 4 files: choice rows with their own layout, the hidden file input and the conversation list search), so no file can gain one.
+
+- **Size floor (FORM-67, FORM-68, FORM-71):** every `.field-control` is at least 16px and 48px tall at `max-width: 53rem` or on a coarse pointer, with `!important` so no surface rule can undercut it. A wide window with a mouse keeps its 13 to 15px controls; iOS and Android are always inside the rule. Not run on a device: that iOS Safari no longer zooms.
+- **FORM-26 deliberate exception:** the composer's label ("Your message") stays hidden from sight. The composer is the only field in a conversation, the header above it names the supervisor and the Send button names who receives the message; a visible label would add a row to the bar that sits above a phone keyboard.
+- **FORM-55 deliberate exception:** a secret still cannot be filled from a password manager; paste works. The value is written once to the machine and never read back, so offering to save or fill it would leave a copy in the browser. The decision lives in the `secret` kind.
+- **Emoji search (not a listed finding):** its label is hidden from sight as well. The tray is titled "Emoji" and the field sits directly under that title.
+- **Renamed:** the pairing field "Your name (shown on the machine)" is "Your name" with the hint "Shown on the machine."; the fleet picker search is labelled "Search" in sight, where it was named "Search <action>" for screen readers only.
+
 ### 3. One shared menu primitive
 
 One menu-button module: popup state exposed from the first render, menu roles, roving focus with arrows, Home and End, close on Escape and when focus leaves, focus back on the trigger.

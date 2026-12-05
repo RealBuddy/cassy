@@ -3,7 +3,8 @@ import { escapeHtml, setHtml, trustedHtml, type SafeHtml } from "./html";
 /**
  * The one way to build a labelled control. The kind fixes the keyboard,
  * autofill and correction hints, so a call site cannot leave them out or
- * override them; styles.css sizes every `.field-control` at 16px or more.
+ * override them; on a phone or a coarse pointer styles.css keeps every
+ * `.field-control` at 16px and 48px or more.
  */
 
 const EXACT = { autocapitalize: "none", autocorrect: "off", spellcheck: "false" } as const;

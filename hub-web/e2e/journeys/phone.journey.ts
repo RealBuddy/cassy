@@ -156,6 +156,8 @@ test("HUB-J9 on a phone: from the list to a reply and back", async ({ page, jour
 
   await journey.stage("Reply with the phone keyboard", async () => {
     await composer.tap();
+    // Under 16px, iOS Safari zooms the page when the field takes focus.
+    expect(await composer.evaluate((node) => Number.parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(16);
     await composer.fill("On my phone — go ahead with the cut.");
     const sent = hub.nextSend();
     await page.getByRole("button", { name: "Send to the cas-src supervisor", exact: true }).tap();
@@ -312,7 +314,7 @@ test("HUB-J9 on a phone: from the list to a reply and back", async ({ page, jour
     // The relay authorizes on its fourth poll; a few more polls without the
     // heading is a stall, however long the polls take.
     await shownWithin(hub, "the relay's authorization", dialog.getByRole("heading", { name: "Machine authorized" }), () => hub.relayPolls, 6);
-    await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Daniel");
+    await dialog.getByRole("textbox", { name: "Your name" }).fill("Daniel");
     await dialog.getByRole("button", { name: "Pair", exact: true }).tap();
     await expect(dialog).toBeHidden();
     const toast = page.getByRole("status", { name: "Notice" });
