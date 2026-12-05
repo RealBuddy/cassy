@@ -1,5 +1,5 @@
 import { AccountUsageChecks, type CheckAccountUsage, type CheckedAccountUsage } from "./account-usage-check";
-import { capacityLine, exclusionText, fillMeters, meterMarkup, NOT_ON_HUB, pickReason, readings, type PickReason, type WindowReading } from "./account-meters";
+import { capacityLine, exclusionText, fillMeters, meterMarkup, NOT_ON_HUB, pickReason, readings, unreachableLine, type PickReason, type WindowReading } from "./account-meters";
 import type { AccountWindow, UsageSource } from "./accounts-model";
 // New session (cas-0f51): start a factory session on a paired machine from
 // Commander — machine → project → supervisor → start — and land on its
@@ -1126,6 +1126,7 @@ function accountRowMarkup(profile: LaunchProfile, checked: boolean, checkMarkup:
   const why = reason ? `<small class="launch-account-why${reason.low ? " launch-account-low" : ""}" data-testid="account-pick-reason"${reason.reset ? ` data-reset="${reason.reset}"` : ""}${reason.soonest === undefined ? "" : ` data-soonest="${reason.soonest}"`}>${escapeHtml(reason.text)}</small>`
     : exclusion ? `<small class="launch-account-why">${escapeHtml(exclusion)}</small>` : "";
   const meters = list.every((reading) => reading.kind === "off_hub") ? `<small class="launch-account-why" data-testid="account-not-on-hub">${NOT_ON_HUB}</small>`
+    : list.every((reading) => reading.kind === "unreachable") ? `<small class="launch-account-why" data-testid="account-hub-unreachable">${escapeHtml(unreachableLine(list))}</small>`
     : usage || profile.windows ? `<span class="launch-meters">${list.map((reading) => meterMarkup(reading, { labelled: true, brief: true })).join("")}</span>`
     : profile.usage ? `<small class="launch-account-why">${escapeHtml(profile.usage)}</small>` : "";
   return `<div class="launch-account-entry"><label class="launch-row launch-choice launch-account-row"><input type="radio" name="launch-account" value="${name}"${checked ? " checked" : ""}><span class="launch-row-text"><span class="launch-account-line"><span class="launch-row-name">${name}</span>${pick}${profile.is_default ? '<small class="launch-account-tag">Default</small>' : ""}</span>${why}${meters}</span></label>${checkMarkup}</div>`;

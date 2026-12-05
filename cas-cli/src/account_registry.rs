@@ -366,29 +366,30 @@ pub(crate) fn gateway_reading(home: &Path, provider: Provider, folder: &Path) ->
 }
 
 fn refresh(home: &Path, accounts: &mut [Account]) {
-    // The gateway read runs beside the local probes, never after their deadline.
+    let gateway = crate::hub::quota_on(home);
     std::thread::scope(|scope| {
-        let quota = scope.spawn(|| crate::hub::shared_quota(home));
-        probe(accounts);
-        if let Ok(quota) = quota.join() {
+        let quota = gateway.then(|| scope.spawn(|| crate::hub::shared_quota(home)));
+        probe(accounts, !gateway);
+        if let Some(Ok(quota)) = quota.map(|quota| quota.join()) {
             quota.apply(accounts);
         }
     });
 }
 
-fn probe(accounts: &mut [Account]) {
+fn probe(accounts: &mut [Account], read_usage: bool) {
     let (sender, receiver) = std::sync::mpsc::channel();
     let until = Instant::now() + USAGE_DEADLINE;
     for (i, a) in accounts.iter().enumerate() {
         let sender = sender.clone();
         let a = a.clone();
-        let usage_sender = sender.clone();
-        let usage_account = a.clone();
-        std::thread::spawn(move || {
-            let usage =
-                crate::cli::limits::account_usage(usage_account.provider, &usage_account.folder);
-            let _ = usage_sender.send((i, None, Some(usage)));
-        });
+        if read_usage {
+            let usage_sender = sender.clone();
+            let usage_account = a.clone();
+            std::thread::spawn(move || {
+                let usage = crate::cli::limits::account_usage(usage_account.provider, &usage_account.folder);
+                let _ = usage_sender.send((i, None, Some(usage)));
+            });
+        }
         std::thread::spawn(move || {
             let observation = login::observe(a.provider, &a.folder, || match a.provider {
                 Provider::Claude => crate::cli::claude::probe_login_state(&a.name, &a.folder),

@@ -180,9 +180,18 @@ pub(crate) fn shared_quota(home: &Path) -> SharedQuota {
     }
 }
 
+/// Whether the user-level dashboard is configured, so the hub is the only usage source.
+pub(crate) fn quota_on(home: &Path) -> bool {
+    dashboard(&cas_mux::gateway::user_settings(home)).is_some()
+}
+
+fn dashboard(settings: &cas_types::factory_gateway::FactoryGatewayConfig) -> Option<&str> {
+    settings.dashboard.as_deref().filter(|url| !url.trim().is_empty())
+}
+
 /// `None` when no dashboard is configured, else the hub's quotas or why they're unreadable.
 fn shared_quota_with(settings: &cas_types::factory_gateway::FactoryGatewayConfig) -> Option<Result<Vec<HubQuota>, String>> {
-    let dashboard = settings.dashboard.as_deref().filter(|url| !url.trim().is_empty())?;
+    let dashboard = dashboard(settings)?;
     let client = match dashboard_client(dashboard, settings.dashboard_key_file.as_deref()) {
         Ok(client) => client,
         Err(reason) => return Some(Err(home_relative(&reason))),

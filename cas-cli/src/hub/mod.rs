@@ -42,7 +42,7 @@ mod worker_gate;
 
 pub(crate) use attention::spawn_attention_enricher;
 pub(crate) use server::secret_request::{find_saved_secret, save_secret};
-pub(crate) use server::gateway_accounts::shared_quota;
+pub(crate) use server::gateway_accounts::{quota_on, shared_quota};
 pub use auth::{
     AUDIT_HEALTH_FILE, AUDIT_LOG_FILE, AuditHealth, AuditWriterReport, AuthRefusal, AuthStoreUnavailable,
     audit_writer_report,

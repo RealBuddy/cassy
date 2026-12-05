@@ -241,4 +241,10 @@ it("with the home gateway on, a login it doesn't hold shows no number, and a ↻
   await vi.waitFor(() => expect(document.querySelector('[data-testid="account-meter"][data-window="week"]')?.getAttribute("data-state")).toBe("live"));
   expect(document.querySelector<HTMLElement>('[data-testid="account-meter"][data-window="week"]')!.dataset.left).toBe("70");
   expect(document.querySelector('[data-testid="account-not-on-hub"]')).toBeNull();
+
+  check.mockResolvedValueOnce({ checked_at: at(0), observed_at: null, source: "home gateway", reason: "Home gateway unreachable (ConnectionFailed)", usage_source: "hub_unreachable", usage_last_read_at: at(-30), windows: [] });
+  document.querySelector<HTMLButtonElement>('[data-testid="account-refresh"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="account-hub-unreachable"]')).not.toBeNull());
+  expect(document.querySelector('[data-testid="account-hub-unreachable"]')!.textContent).toMatch(/\b30\b/);
+  expect(document.querySelector('[data-testid="account-meter"][data-left]')).toBeNull();
 });

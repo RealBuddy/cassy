@@ -17789,11 +17789,6 @@ fi
         assert!(receipt.contains("source=claude_auth_status"));
     }
 
-    /// cas-571f (Dec 5 spawns ranked accounts on a 24-hour-old statusline):
-    /// with the home gateway's dashboard configured, spawn selection ranks on
-    /// the gateway's quota and its evidence names the gateway; an unreachable
-    /// gateway gives no number, never the local one; with it off, the local
-    /// read decides as before.
     #[cfg(unix)]
     #[test]
     fn spawn_selection_ranks_on_the_home_gateway_when_it_is_on_cas_571f() {
@@ -17809,7 +17804,6 @@ fi
         env.set("CAS_TEST_CLAUDE_BIN", &binary);
         let now = chrono::Utc::now();
         let reset = now + chrono::Duration::days(2);
-        // This machine's day-old statusline says `a` is emptier; the gateway says `b` is.
         let login = |name: &str, local_used: f64| {
             let folder = home.join(format!(".claude-{name}"));
             std::fs::create_dir(&folder).unwrap();
@@ -17846,19 +17840,16 @@ fi
             (specs[0].config_dir.clone(), receipt)
         };
 
-        // Off: this machine's own read, as before.
         let (selected, receipt) = recommend();
         assert_eq!(selected.as_deref(), a.to_str(), "{receipt}");
         assert!(receipt.contains("source=claude_statusline") && receipt.contains("age=24h"), "{receipt}");
 
-        // On: the gateway's number ranks, and the evidence names it with its observed_at.
         gateway(&dashboard);
         let (selected, receipt) = recommend();
         assert_eq!(selected.as_deref(), b.to_str(), "{receipt}");
         assert!(receipt.contains(&format!("usage source=gateway observed_at={} age=3m", gateway_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))), "{receipt}");
         assert!(!receipt.contains("claude_statusline"), "{receipt}");
 
-        // Unreachable: no number to rank on, and when the gateway last answered.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         gateway(&format!("http://{closed}"));
         let (selected, receipt) = recommend();
