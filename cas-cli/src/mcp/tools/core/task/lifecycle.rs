@@ -1049,7 +1049,7 @@ fn needs_target_footer(needs_target: &[(Task, String)]) -> String {
     }
     let prefix = crate::mcp::tools::core::guidance::caller_prefix();
     let mut footer = format!(
-        "\nNeeds a target ({}): staffing refuses these epic lanes, which hold work trunk lacks. Land or refresh the lane, or retarget: `{prefix}task action=update id=<id> target_branch=<trunk>`\n",
+        "\nNeeds a target ({})\nLand or refresh the lane, or retarget with `{prefix}task action=update id=<id> target_branch=<trunk>`.\n",
         needs_target.len(),
     );
     for (task, why) in needs_target.iter().take(NAMED) {

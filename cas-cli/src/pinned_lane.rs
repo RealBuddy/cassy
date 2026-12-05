@@ -131,6 +131,20 @@ pub(crate) fn classify(
     }
 }
 
+fn retarget_blocker(task: &Task) -> Option<&'static str> {
+    let delivery = &task.deliverables;
+    if task.task_type == TaskType::Epic {
+        Some("Epics require a manual target change")
+    } else if delivery.factory_branch_start.is_some()
+        || delivery.parked_branch.is_some()
+        || delivery.factory_branch_anchor.is_some()
+    {
+        Some("Tasks with a recorded delivery require a manual target change")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn retarget(
     store: &dyn TaskStore,
     current: &Task,
@@ -138,12 +152,7 @@ pub(crate) fn retarget(
     reason: &str,
     trunk: &str,
 ) -> Result<Option<String>, String> {
-    let delivery = &current.deliverables;
-    if current.task_type == TaskType::Epic
-        || delivery.factory_branch_start.is_some()
-        || delivery.parked_branch.is_some()
-        || delivery.factory_branch_anchor.is_some()
-    {
+    if retarget_blocker(current).is_some() {
         return Ok(None);
     }
     let mut task = current.clone();
@@ -207,9 +216,16 @@ pub(crate) fn unstaffable<'a>(
     candidates
         .into_iter()
         .filter(|(_, lane, _)| *lane != trunk)
-        .filter_map(|(task, lane, retired)| match verdict(repo, lane, retired, &refs, &trunk, true, threshold) {
-            PinnedTarget::Refuse { lane, reason } => Some((task.id.clone(), format!("{lane} {reason}"))),
-            _ => None,
+        .filter_map(|(task, lane, retired)| {
+            let why = match verdict(repo, lane, retired, &refs, &trunk, true, threshold) {
+                PinnedTarget::Refuse { lane, reason } => format!("{lane} {reason}"),
+                PinnedTarget::Retarget { lane, reason } => {
+                    let blocker = retarget_blocker(task)?;
+                    format!("{lane} {reason}. {blocker}")
+                }
+                PinnedTarget::Live => return None,
+            };
+            Some((task.id.clone(), why))
         })
         .collect()
 }
