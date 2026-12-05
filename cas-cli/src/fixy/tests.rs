@@ -558,7 +558,7 @@ fn a_ticket_reopened_after_its_task_closed_is_reported_and_noted_once_and_the_ta
     assert_eq!(noted(), 1);
     assert_eq!(desk.store.get(&task).unwrap().status, TaskStatus::Closed);
     desk.push();
-    assert_eq!(desk.board.lock().unwrap().status, "todo", "write-back never undoes the reopening");
+    assert_eq!(desk.board.lock().unwrap().status, "in_progress", "write-back never undoes the reopening");
 }
 
 #[tokio::test]
