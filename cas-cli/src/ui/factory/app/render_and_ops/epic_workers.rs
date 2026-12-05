@@ -408,6 +408,30 @@ pub(crate) fn base_diverges_from_focus(
     ) && focused_epic_branch.is_some_and(|focus| focus != base)
 }
 
+/// The repository whose branches a spawn for `target` uses, and whether it is
+/// a sibling checkout rather than the session repository. Branch existence is
+/// left to the caller.
+fn spawn_target_repo(
+    cas_dir: &std::path::Path,
+    session_repo_root: &std::path::Path,
+    target: Option<&SpawnWorkTarget>,
+) -> anyhow::Result<(std::path::PathBuf, bool)> {
+    use crate::mcp::tools::core::task::repo_context;
+
+    let Some(target) = target.filter(|target| !repo_context::repo_answers_to(session_repo_root, &target.repo_selector))
+    else {
+        return Ok((session_repo_root.to_path_buf(), false));
+    };
+    let work_target = cas_types::WorkTarget {
+        repo_selector: target.repo_selector.clone(),
+        target_branch: target.target_branch.clone(),
+    };
+    let context = repo_context::resolve_repo_context(cas_dir, &work_target).map_err(|reason| {
+        anyhow::anyhow!("cross-repo spawn: target_repo {} — {}", target.repo_selector, reason)
+    })?;
+    Ok((context.repo_root, true))
+}
+
 /// Resolve the repository in which an isolated worker worktree must be
 /// provisioned.
 ///
@@ -422,33 +446,10 @@ pub(crate) fn resolve_spawn_worktree_repo(
     session_repo_root: &std::path::Path,
     target: Option<&SpawnWorkTarget>,
 ) -> anyhow::Result<std::path::PathBuf> {
-    let Some(target) = target else {
-        return Ok(session_repo_root.to_path_buf());
+    let (target_root, cross_repo) = spawn_target_repo(cas_dir, session_repo_root, target)?;
+    let Some(target) = target.filter(|_| cross_repo) else {
+        return Ok(target_root);
     };
-
-    if crate::mcp::tools::core::task::repo_context::repo_answers_to(
-        session_repo_root,
-        &target.repo_selector,
-    ) {
-        return Ok(session_repo_root.to_path_buf());
-    }
-
-    let work_target = cas_types::WorkTarget {
-        repo_selector: target.repo_selector.clone(),
-        target_branch: target.target_branch.clone(),
-    };
-    let context = crate::mcp::tools::core::task::repo_context::resolve_repo_context(
-        cas_dir,
-        &work_target,
-    )
-    .map_err(|reason| {
-        anyhow::anyhow!(
-            "cross-repo spawn: target_repo {} — {}",
-            target.repo_selector,
-            reason
-        )
-    })?;
-    let target_root = context.repo_root;
     let target_git = crate::worktree::GitOperations::new(target_root.clone());
     if !target_git.has_commits().unwrap_or(false) {
         anyhow::bail!(
@@ -457,10 +458,12 @@ pub(crate) fn resolve_spawn_worktree_repo(
         );
     }
     if !ref_exists(&target_root, &target.target_branch) {
-        let trunk = Config::configured_epic_base_branch(&target_root)
-            .unwrap_or_else(|| target_git.detect_default_branch());
-        refuse_stale_epic_target(cas_dir, &target_root, Some(&target.task_id), &target.target_branch, &trunk)
-            .map_err(anyhow::Error::msg)?;
+        if settle_pinned_target(cas_dir, session_repo_root, Some(&target.task_id), None)
+            .map_err(anyhow::Error::msg)?
+            .is_some()
+        {
+            return Ok(target_root);
+        }
         anyhow::bail!(
             "cross-repo spawn: target_repo {} — target branch '{}' does not resolve to a commit",
             target_root.display(),
@@ -862,7 +865,8 @@ pub(crate) fn preflight_spawn_base(
     session_repo_root: &std::path::Path,
     task_id: Option<&str>,
     focused_epic_branch: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
+    let retargeted = settle_pinned_target(cas_dir, session_repo_root, task_id, focused_epic_branch)?;
     let task_base = task_id
         .map(|id| task_epic_base(cas_dir, session_repo_root, id))
         .unwrap_or(TaskBase::Unresolved);
@@ -885,7 +889,6 @@ pub(crate) fn preflight_spawn_base(
         .unwrap_or_else(|| git.detect_default_branch());
     let trunk = task_base.target_branch().unwrap_or(&configured_trunk);
     let (base, _) = resolve_spawn_base(&task_base, focused_epic_branch, trunk);
-    refuse_stale_epic_target(cas_dir, &repo, task_id, &base, &configured_trunk)?;
     let recorded_epic = open_task_store_cached(cas_dir)
         .map_err(|error| error.to_string())?
         .epic_for_branch(&base)
@@ -900,7 +903,7 @@ pub(crate) fn preflight_spawn_base(
     // Managed lanes have a separate reconciliation/publication policy. Their
     // provisioner can preserve unpublished work instead of refusing divergence.
     if base.starts_with("epic/") && recorded_epic.is_some() {
-        return Ok(());
+        return Ok(retargeted);
     }
     let remote = format!("origin/{base}");
     if git.has_origin_remote()
@@ -917,49 +920,48 @@ pub(crate) fn preflight_spawn_base(
             spawn_base_divergence_refusal(&repo, &base, &remote, ahead, behind)?,
         ));
     }
-    Ok(())
+    Ok(retargeted)
 }
 
-fn refuse_stale_epic_target(
+/// cas-3798: before staffing resolves a base, move a task off a dead epic
+/// lane onto trunk with one decision note, which it returns. A lane whose work
+/// trunk lacks, or a task that already started there, refuses with
+/// `SPAWN_TARGET_STALE` and the retarget command.
+pub(crate) fn settle_pinned_target(
     cas_dir: &std::path::Path,
-    repo: &std::path::Path,
+    session_repo_root: &std::path::Path,
     task_id: Option<&str>,
-    base: &str,
-    trunk: &str,
-) -> Result<(), String> {
-    use crate::ui::factory::daemon::runtime::ci_watch::normalize_external_target_branch;
+    focused_epic_branch: Option<&str>,
+) -> Result<Option<String>, String> {
+    use crate::pinned_lane::PinnedTarget;
 
-    let Some(id) = task_id else { return Ok(()) };
+    let Some(id) = task_id else { return Ok(None) };
     let store = open_task_store_cached(cas_dir).map_err(|error| error.to_string())?;
-    let Ok(task) = store.get(id) else { return Ok(()) };
-    let Some(declared) = task.deliverables.work_target.as_ref() else { return Ok(()) };
-    let target = normalize_external_target_branch(&declared.target_branch);
-    if target == trunk { return Ok(()) }
-    let owner = store.epic_for_branch(target).map_err(|error| error.to_string())?;
-    if !target.starts_with("epic/") && owner.is_none() { return Ok(()) }
-
-    let origin_ref = |branch: &str| format!("refs/remotes/origin/{branch}");
-    let local_ref = |branch: &str| format!("refs/heads/{branch}");
-    let refs = |branch: &str| [origin_ref(branch), local_ref(branch)];
-    let reason = if owner.as_ref().is_some_and(cas_types::Task::is_terminal) {
-        "is retired".to_string()
-    } else if !refs(target).iter().any(|reference| ref_exists(repo, reference)) {
-        "no longer exists".to_string()
-    } else if target != normalize_external_target_branch(base) {
-        return Ok(());
-    } else {
-        let Some(trunk_ref) = refs(trunk).into_iter().find(|reference| ref_exists(repo, reference)) else {
-            return Ok(());
-        };
-        let threshold = Config::load(cas_dir).unwrap_or_default().factory().stale_threshold_commits as usize;
-        let Some(behind) = refs(target).iter().filter_map(|reference| commits_behind(repo, reference, &trunk_ref)).min() else {
-            return Ok(());
-        };
-        if behind <= threshold { return Ok(()) }
-        format!("is {behind} commits behind {trunk} (limit {threshold})")
+    let Ok(task) = store.get(id) else { return Ok(None) };
+    if task.deliverables.work_target.is_none() {
+        return Ok(None);
+    }
+    let task_base = task_epic_base(cas_dir, session_repo_root, id);
+    let (repo, _) = spawn_target_repo(cas_dir, session_repo_root, task_base.work_target())
+        .map_err(|error| error.to_string())?;
+    let trunk = Config::configured_epic_base_branch(&repo)
+        .unwrap_or_else(|| crate::worktree::GitOperations::new(repo.clone()).detect_default_branch());
+    let (base, _) = resolve_spawn_base(&task_base, focused_epic_branch, task_base.target_branch().unwrap_or(&trunk));
+    let threshold = Config::load(cas_dir).unwrap_or_default().factory().stale_threshold_commits as usize;
+    let refusal = |lane: &str, reason: &str| {
+        let prefix = crate::mcp::tools::core::guidance::supervisor_prefix();
+        format!("SPAWN_TARGET_STALE: task {id} targets '{lane}', which {reason}; retarget before retrying: {prefix}task action=update id={id} target_branch={trunk}")
     };
-    let prefix = crate::mcp::tools::core::guidance::supervisor_prefix();
-    Err(format!("SPAWN_TARGET_STALE: task {id} targets '{target}', which {reason}; retarget before retrying: {prefix}task action=update id={id} target_branch={trunk}"))
+    match crate::pinned_lane::classify(store.as_ref(), &repo, &task, &trunk, &base, threshold) {
+        PinnedTarget::Live => Ok(None),
+        PinnedTarget::Retarget { lane, reason } => {
+            match crate::pinned_lane::retarget(store.as_ref(), &task, &lane, &reason, &trunk)? {
+                Some(note) => Ok(Some(note)),
+                None => Err(refusal(&lane, &reason)),
+            }
+        }
+        PinnedTarget::Refuse { lane, reason } => Err(refusal(&lane, &reason)),
+    }
 }
 
 fn spawn_base_divergence_refusal(
@@ -2905,6 +2907,8 @@ impl WorkerSpawnContext {
                 }
 
                 let session_repo_root = session_repo_root.clone();
+                let retargeted = settle_pinned_target(&self.cas_dir, &session_repo_root, task_id, self.epic_branch.as_deref())
+                    .map_err(anyhow::Error::msg)?;
                 let task_base = task_id
                     .map(|tid| task_epic_base(&self.cas_dir, &session_repo_root, tid))
                     .unwrap_or(TaskBase::Unresolved);
@@ -2950,9 +2954,7 @@ impl WorkerSpawnContext {
                 let task_epic = task_base.epic().cloned();
                 let (parent_branch, base_source) =
                     resolve_spawn_base(&task_base, self.epic_branch.as_deref(), &trunk);
-                refuse_stale_epic_target(&self.cas_dir, &repo_root, task_id, &parent_branch, &configured_trunk)
-                    .map_err(anyhow::Error::msg)?;
-                let mut notices: Vec<String> = Vec::new();
+                let mut notices: Vec<String> = retargeted.into_iter().collect();
                 let mut merge_parent_ref: Option<String> = None;
                 let recorded_epic = open_task_store_cached(&self.cas_dir)?.epic_for_branch(&parent_branch)?;
                 let managed_epic = parent_branch.starts_with("epic/") && recorded_epic.is_some();

@@ -3342,6 +3342,8 @@ impl CasService {
 
         // Refuse locally knowable provision failures before provider probes,
         // brief/delivery-mode writes or the success-shaped enqueue receipt.
+        // cas-3798: a task pinned to a dead epic lane moves to trunk here.
+        let mut retarget_notice = None;
         if isolate
             && let Ok(repo) = crate::worktree::GitOperations::detect_repo_root(&self.inner.cas_root)
         {
@@ -3349,7 +3351,7 @@ impl CasService {
                 .and_then(crate::ui::factory::preferred_epic_id_from_session_metadata_named)
                 .and_then(|id| task_store.get(&id).ok())
                 .and_then(|epic| epic.branch);
-            crate::ui::factory::preflight_spawn_base(
+            retarget_notice = crate::ui::factory::preflight_spawn_base(
                 &self.inner.cas_root,
                 &repo,
                 req.task_id.as_deref(),
@@ -3832,6 +3834,9 @@ impl CasService {
             .unwrap_or_default();
         // cas-0078: peer findings, measured before the queue row existed.
         task_id_note.push_str(&peer_notice);
+        if let Some(notice) = retarget_notice {
+            task_id_note.push_str(&format!("\n{notice}"));
+        }
         if let Some(warning) = preassigned_task.as_ref().and_then(|task| {
             use crate::mcp::tools::core::task::repo_context;
             let epic = task_store.get_parent_epic(&task.id).ok().flatten();

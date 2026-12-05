@@ -62,6 +62,7 @@ pub(crate) mod factory_candidate_queue;
 #[doc(hidden)]
 pub mod factory_ci_retry;
 pub(crate) mod factory_delivery_wake;
+pub(crate) mod pinned_lane;
 pub(crate) mod deterministic_red;
 pub(crate) mod factory_worker_check;
 pub(crate) mod worker_sandbox_profile;

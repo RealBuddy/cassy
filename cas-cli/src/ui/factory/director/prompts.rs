@@ -50,13 +50,16 @@ pub fn compute_gated_task_ids(
 /// `crates/cas-factory/src/director.rs`). Blocked tasks cannot be started, and
 /// Closed tasks never appear in `ready_tasks` at all, but this count decides
 /// whether the `WorkerIdle` / `AgentRegistered` prompts should offer an assign
-/// command. Count only `Open`, unassigned, and not dependency-gated (cas-09d0)
-/// tasks. See cas-177f.
+/// command. Count only `Open`, unassigned, not dependency-gated (cas-09d0)
+/// and startable or staffable (cas-3798) tasks. See cas-177f.
 fn dispatchable_ready_count(data: &DirectorData, gated_task_ids: &HashSet<String>) -> usize {
     data.ready_tasks
         .iter()
         .filter(|t| {
-            t.status == TaskStatus::Open && t.assignee.is_none() && !gated_task_ids.contains(&t.id)
+            t.status == TaskStatus::Open
+                && t.assignee.is_none()
+                && !gated_task_ids.contains(&t.id)
+                && !data.start_gated_task_ids.contains(&t.id)
         })
         .count()
 }
@@ -5577,6 +5580,17 @@ mod tests {
              no-dispatchable-work message, not 'ready tasks exist': {}",
             prompt.text
         );
+
+        // cas-3798: a task staffing refuses reads exactly like a gated one.
+        let mut refused = make_data(1);
+        refused.start_gated_task_ids.insert("task-0".to_string());
+        let at = chrono::Utc::now();
+        let text = |data: &DirectorData, gated: &HashSet<String>| {
+            generate_prompt_at(&event, data, data, "supervisor", &config, codex(), codex(), gated, None, at)
+                .unwrap()
+                .text
+        };
+        assert_eq!(text(&refused, &HashSet::new()), text(&data, &gated));
     }
 
     #[test]
