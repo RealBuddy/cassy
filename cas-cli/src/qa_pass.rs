@@ -697,6 +697,14 @@ pub(crate) fn rendered_surface_paths(qa: &QaConfig, paths: &[String]) -> Vec<Str
     }).cloned().collect()
 }
 
+/// Whether a delivery owes visual evidence: its own diff changes a rendered
+/// surface path. A journey that backend code reaches owes none (cas-f28b).
+pub(crate) fn owes_visual_evidence(task: &Task, qa: &QaConfig, paths: &[String]) -> bool {
+    task.task_type != TaskType::Epic
+        && !task.labels.iter().any(|label| label == QA_PASS_LABEL)
+        && !rendered_surface_paths(qa, paths).is_empty()
+}
+
 fn logged_waiver(pass: &QaPass) -> bool {
     pass.state == cas_types::QaPassState::Waived
         && pass.issuer_agent_id.as_deref().is_some_and(|issuer| !issuer.trim().is_empty())
