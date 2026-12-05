@@ -10901,7 +10901,10 @@ impl FactoryDaemon {
                         &queued.target,
                         super::prompt_queue_jobs::QueueStamp::PendingReason {
                             reason: cas_store::PendingReason::GatedNotReady,
-                            detail: Some("the worker's Cassy tools are not listed yet; if this persists, check the worker's MCP configuration with `cas factory doctor`".into()),
+                            detail: Some(format!(
+                                "the worker's Cassy tools are not listed yet; held for up to {} minutes from its launch, then released. If this persists, check the worker's MCP configuration with `cas factory doctor`",
+                                crate::factory_tools_ready::LISTING_DEADLINE.as_secs() / 60,
+                            )),
                         },
                     );
                     continue;
