@@ -33,14 +33,11 @@ function nextPaint(run: () => void): void {
 /**
  * The modal dialog that makes the rest of the page inert, if one is open. A
  * message written anywhere else is not read while it is, and on a phone the
- * dialog covers it as well (cas-5e11).
+ * dialog covers it as well (cas-5e11). Every Commander dialog opens with
+ * showModal, so an open dialog is a modal one.
  */
 export function openModalDialog(doc: Document = document): HTMLDialogElement | undefined {
-  let open: HTMLDialogElement[];
-  try { open = [...doc.querySelectorAll<HTMLDialogElement>("dialog:modal")]; }
-  // An engine without :modal: any open dialog is taken to be modal.
-  catch { open = [...doc.querySelectorAll<HTMLDialogElement>("dialog[open]")]; }
-  return open.at(-1);
+  return [...doc.querySelectorAll<HTMLDialogElement>("dialog[open]")].at(-1);
 }
 
 type Tone = "polite" | "assertive";
@@ -81,7 +78,10 @@ export function announce(
   const region = host.ownerDocument.createElement("div");
   region.className = "sr-only";
   region.dataset.announcer = options.assertive ? "assertive" : "polite";
-  region.setAttribute("role", options.assertive ? "alert" : "status");
+  // The polite region is a bare aria-live: a role="status" here would also answer
+  // every lookup for the toast it speaks for.
+  if (options.assertive) region.setAttribute("role", "alert");
+  else { region.setAttribute("aria-live", "polite"); region.setAttribute("aria-atomic", "true"); }
   host.append(region);
   settling.set(region, text);
   nextFrame(() => {

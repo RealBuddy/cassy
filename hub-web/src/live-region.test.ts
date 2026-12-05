@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { announce, announceTo } from "./live-region";
 
 /** Records every text the region holds, as a screen reader would hear it. */
@@ -53,17 +53,14 @@ describe("live-region announcements (cas-1380)", () => {
 });
 
 describe("announce: one announcer that works inside modal dialogs (cas-5e11)", () => {
-  afterEach(() => { document.body.innerHTML = ""; vi.restoreAllMocks(); });
+  afterEach(() => { document.body.innerHTML = ""; });
   const frames: (() => void)[] = [];
   const nextFrame = (run: () => void) => { frames.push(run); };
   const flush = () => frames.splice(0).forEach((run) => run());
-  /** jsdom cannot match :modal; this is the dialog the browser would report. */
   function modalDialog(): HTMLDialogElement {
     const dialog = document.createElement("dialog");
     dialog.open = true;
     document.body.append(dialog);
-    const all = document.querySelectorAll.bind(document);
-    vi.spyOn(document, "querySelectorAll").mockImplementation(((selector: string) => selector === "dialog:modal" ? [dialog] : all(selector)) as unknown as typeof document.querySelectorAll);
     return dialog;
   }
   const region = (host: ParentNode, tone: string) => host.querySelector<HTMLElement>(`[data-announcer="${tone}"]`);
@@ -72,7 +69,7 @@ describe("announce: one announcer that works inside modal dialogs (cas-5e11)", (
     const dialog = modalDialog();
     announce("Command copied", {}, nextFrame);
     const polite = region(dialog, "polite")!;
-    expect(polite.getAttribute("role")).toBe("status");
+    expect(polite.getAttribute("aria-live")).toBe("polite");
     expect(polite.textContent).toBe("");
     announce("Copied twice", {}, nextFrame);
     flush();

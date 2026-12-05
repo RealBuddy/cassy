@@ -3096,6 +3096,7 @@ function dismissToast(): void {
   if (typeof output.hidePopover === "function" && output.matches(":popover-open")) output.hidePopover();
   // Hidden text is still in the accessibility tree.
   output.replaceChildren();
+  announce("");
 }
 
 /** Retire a scoped toast whose conversation is no longer open or whose state has ended. */

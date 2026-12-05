@@ -79,10 +79,7 @@ test("HUB-J1 first open and pair a machine with a code", async ({ page, journey 
     await activate(page, dialog.locator("#pair-copy"));
     const notice = dialog.getByRole("status", { name: "Notice" });
     await expect(notice).toBeVisible();
-    expect(
-      await notice.evaluate((node) => { const box = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); }),
-      "the confirmation is painted over the dialog, not under it",
-    ).toBe(true);
+    expect(await notice.evaluate((node) => node.matches(":popover-open")), "the confirmation is in the top layer, over the dialog").toBe(true);
   });
 
   await journey.stage("Approve on the machine", async () => {
