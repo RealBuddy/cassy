@@ -1,5 +1,0 @@
-title: A lane run cancelled only by a displaced heavy-slot job counts as green for delivery wakes, merge admission and the armed merge retry
-statement: GitHub concludes a lane run cancelled when it displaces the run's pending heavy-slot archive job from its one-pending concurrency group, though the run then passes. Cassy judges the run by its check-runs. A cancelled check that is the run's only cancellation, followed by a passing test check that started later, holds no verdict. A cancelled required check, or a run a newer push cancelled, is still not green.
-found: "2026-12-04"
-tasks: [cas-7dd2d]
-journeys: [FACTORY-MERGE]
