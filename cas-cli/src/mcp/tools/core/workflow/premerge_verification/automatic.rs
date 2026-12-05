@@ -1110,6 +1110,43 @@ fn notice(
     .map_err(|e| e.to_string())
 }
 
+/// Only the crown holder merges to the default branch (G-177). An approval that
+/// completes on another supervisor's machine asks the holder instead of
+/// attempting the merge: one durable peer message per dispatch. `None` when the
+/// merge is this supervisor's to make. `Ok` names the holder asked.
+fn hand_to_crown_holder(
+    core: &CasCore,
+    dispatch: &VerificationDispatch,
+    candidate: &Candidate,
+) -> Option<Result<String, String>> {
+    use crate::cloud::peer_mailbox::{PeerScope, PeerSend, attach_message_intent, enqueue_feedback};
+    let default = crate::worktree::GitOperations::new(candidate.repository.clone()).detect_default_branch();
+    if candidate.target_branch != default {
+        return None;
+    }
+    let holder = crate::cloud::crown::other_holder(&core.cas_root, &dispatch.owner_agent_id)?;
+    let label = format!("{}@{}", holder.name, holder.machine);
+    let ask = || -> Result<(), String> {
+        let body = format!(
+            "Pre-merge verification approved task {task} on {machine}. Merge branch {branch} at {tip} into {target}: factory action=worktree_merge id={branch} task_id={task}.",
+            task = dispatch.task_id, machine = holder.machine, branch = candidate.source_branch,
+            tip = candidate.source_sha, target = candidate.target_branch,
+        );
+        enqueue_feedback(&core.cas_root, PeerSend {
+            project_id: crate::cloud::resolve_canonical_id(&core.cas_root).ok_or("project has no canonical id")?,
+            sender_agent_id: dispatch.owner_agent_id.clone(),
+            recipient_agent_id: holder.agent_id.clone(),
+            body: attach_message_intent(&body, Some("ready"), false)?,
+            summary: Some(format!("Approved delivery ready to merge: {}", dispatch.task_id)),
+            in_reply_to: None,
+            dedupe_key: format!("merge-ready:{}:{}", dispatch.task_id, dispatch.id),
+            scope: PeerScope::Project,
+            recipient_project_id: None,
+        }, &label).map(|_| ()).map_err(|error| error.to_string())
+    };
+    Some(ask().map(|()| label.clone()).map_err(|error| format!("{label}: {error}")))
+}
+
 pub(super) async fn approved(
     core: &CasCore,
     dispatch: &VerificationDispatch,
@@ -1117,6 +1154,17 @@ pub(super) async fn approved(
     let candidate = candidate_for_dispatch(&core.cas_root, dispatch)
         .map_err(fail)?
         .ok_or_else(|| fail("approved candidate missing"))?;
+    if let Some(handed) = hand_to_crown_holder(core, dispatch, &candidate) {
+        return match handed {
+            Ok(holder) => approval_receipt(core, dispatch,
+                format!("Approved; {holder} holds the project crown and was asked to merge it.")),
+            Err(error) => {
+                let detail = format!("Approved; the crown holder could not be asked to merge it: {error}");
+                attention(core, dispatch, &detail).map_err(fail)?;
+                Ok(detail)
+            }
+        };
+    }
     let owner = CasCore::with_daemon(core.cas_root.clone(), None, core.daemon.clone());
     owner.bind_agent_identity(
         dispatch.owner_agent_id.clone(),
@@ -1176,7 +1224,11 @@ pub(super) async fn approved(
             tracing::warn!(task = %dispatch.task_id, %error, "automatic merge landed; supervisor wake not recorded");
         }
     }
-    // A readable receipt without a prompt; a landed merge already woke the supervisor above.
+    approval_receipt(core, dispatch, detail)
+}
+
+/// A readable receipt without a prompt; a landed merge already woke the supervisor.
+fn approval_receipt(core: &CasCore, dispatch: &VerificationDispatch, detail: String) -> Result<String, McpError> {
     let queue = crate::store::open_supervisor_queue_store(&core.cas_root).map_err(fail)?;
     let notification = queue.notify_idempotent(&dispatch.owner_agent_id, "verification_approved",
         &serde_json::json!({"task_id":dispatch.task_id,"dispatch_id":dispatch.id,"detail":detail}).to_string(),
