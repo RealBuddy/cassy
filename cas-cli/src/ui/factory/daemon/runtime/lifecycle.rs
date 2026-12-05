@@ -1615,7 +1615,7 @@ fn persist_ci_watch_results(
 /// receipt only after the worker wake is durable. A failed prompt write leaves
 /// the merge unrecorded so the next GitHub poll retries the complete handoff.
 // gate[W-45 watchdog]: Delivery PR merged observation and wake
-fn apply_delivery_pr_observation(
+pub(crate) fn apply_delivery_pr_observation(
     cas_dir: &std::path::Path,
     observation: &super::ci_watch::DeliveryPrObservation,
 ) -> Result<(), String> {
@@ -1641,6 +1641,7 @@ fn apply_delivery_pr_observation(
         == Some(merge_commit)
         && task.deliverables.delivery_pr_merged_at.is_some();
     if !already_recorded {
+        crate::deterministic_red::release_fix(cas_dir, &observation.head_sha);
         if !task.is_terminal() {
             enqueue_delivery_pr_merged_wake(
                 cas_dir,

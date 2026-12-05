@@ -5021,7 +5021,7 @@ impl CasCore {
             });
         }
         // cas-a047: a branch red the same way twice takes only its fix.
-        let fixes_red_hold = match crate::deterministic_red::merge_admission(
+        let red_hold_fix = match crate::deterministic_red::merge_admission(
             &cas_root, &cwd, &worktree.parent_branch, &worktree.branch,
             scoped_task.as_deref().map(|task| task.id.as_str()).or(task_id),
         ) {
@@ -5685,11 +5685,10 @@ impl CasCore {
             do_cleanup = false;
             reconcile_note.push_str("\nCleanup deferred until publication; source worktree and branch retained.");
         }
-        // cas-5d47: the fix lifts its branch's hold once its merge is published.
         if push_outcome.is_published()
-            && let Some(branch) = fixes_red_hold.as_deref()
+            && let Some(fix) = red_hold_fix.as_deref()
         {
-            crate::deterministic_red::release(&cas_root, branch);
+            crate::deterministic_red::release_fix(&cas_root, fix);
         }
         let focus_note = if push_outcome.is_published() {
             self.get_agent_id().map(|actor|

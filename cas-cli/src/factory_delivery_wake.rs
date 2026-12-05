@@ -247,6 +247,7 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
             }
             continue
         };
+        crate::deterministic_red::release_fix(root, anchor);
         let approved = close_ops::close_cycle_verdict(
             root,
             cas_store::get_latest_verification_dispatch(root, &task.id)?.as_ref(),

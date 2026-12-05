@@ -1,8 +1,11 @@
 //! cas-a047: replays the pulse-card incident's PR-gate logs (runs 47416508714
 //! and 47428859503, trimmed) through the daemon's observation, the merge
-//! admission check and the shell guard. cas-5d47 hardens each way out.
+//! admission check and the shell guard.
 use super::*;
-use crate::ui::factory::daemon::runtime::ci_watch::{CiWatchError, DeliveryPullRequest, MergeQueuePullRequest};
+use crate::ui::factory::daemon::runtime::ci_watch::{
+    CiWatchError, DeliveryPrObservation, DeliveryPullRequest, MergeQueuePullRequest,
+};
+use crate::ui::factory::daemon::runtime::lifecycle::apply_delivery_pr_observation;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -131,29 +134,61 @@ fn identical_consecutive_red_runs_hold_the_branch_until_a_touching_fix_lands() {
     assert_eq!(supervisor_wakes(&root), 1);
 
     let codes = |refusal: Option<String>| refusal.map(|text| crate::gates::codes_in(&text)).unwrap_or_default();
-    let shell = |cwd: &Path, command: &str| codes(shell_refusal(&root, cwd, &invocations(command)));
-    let push = format!("git push -q origin HEAD:{BRANCH}");
-    assert_eq!(shell(repo, push.as_str()), ["G-179"]);
-    assert_eq!(shell(repo, "gh run rerun 47428859503 --failed"), ["G-179"]);
-    assert!(shell(repo, "git push origin factory/quiet-heron-97").is_empty());
-    // cas-5d47: the destination Git resolves, not the words typed. The
-    // checkout is on the held branch, so a bare push goes there.
-    assert_eq!(shell(repo, "git push origin"), ["G-179"]);
-    assert_eq!(shell(repo, "git push --all origin"), ["G-179"]);
-    assert_eq!(shell(Path::new("/"), format!("git -C {} push", repo.display()).as_str()), ["G-179"]);
-    assert_eq!(codes(merge_admission(&root, repo, BRANCH, "unrelated", Some("cas-other")).err()), ["G-179"]);
+    let unrelated = || merge_admission(&root, repo, BRANCH, "unrelated", Some("cas-other"));
+    assert_eq!(codes(unrelated().err()), ["G-179"]);
 
-    // cas-5d47: admitting the fix lifts nothing; CI may still refuse its
-    // merge. The merge's publication releases the hold.
-    assert_eq!(merge_admission(&root, repo, BRANCH, "fix", Some("cas-other")), Ok(Some(BRANCH.to_string())));
-    assert_eq!(codes(merge_admission(&root, repo, BRANCH, "unrelated", Some("cas-other")).err()), ["G-179"]);
-    release(&root, BRANCH);
+    // Admitting the fix lifts nothing: CI or the merge queue may still refuse it.
+    let fix = merge_admission(&root, repo, BRANCH, "fix", Some("cas-other")).unwrap().expect("a touching delivery is the fix");
+    assert_eq!(codes(unrelated().err()), ["G-179"]);
+
+    // The queue lands PRs and the daemon observes each merge. The delivery
+    // task is already closed, so its merge wakes no worker.
+    let mut delivered = cas_types::Task::new("cas-other".into(), "fix".into());
+    delivered.status = cas_types::TaskStatus::Closed;
+    crate::store::open_task_store_cached(&root).unwrap().add(&delivered).unwrap();
+    let merged = |head_sha: &str| DeliveryPrObservation {
+        task_id: delivered.id.clone(), worker: "quiet-heron-97".into(), branch: "fix".into(),
+        pr_number: 2834, head_sha: head_sha.into(), merge_commit: Some(format!("merge-{head_sha}")),
+    };
+    apply_delivery_pr_observation(&root, &merged("e".repeat(40).as_str())).unwrap();
+    assert!(active_hold(&root, BRANCH).is_some());
+    apply_delivery_pr_observation(&root, &merged(fix.as_str())).unwrap();
     assert!(active_hold(&root, BRANCH).is_none());
-    assert_eq!(merge_admission(&root, repo, BRANCH, "unrelated", Some("cas-other")), Ok(None));
+    assert_eq!(unrelated(), Ok(None));
 }
 
-/// cas-5d47: the poll's listing, newest first, holds the integration branch.
-/// Reading the same listing on the next poll changes nothing.
+#[test]
+fn a_push_whose_destination_is_the_held_branch_is_refused() {
+    let (_project, root) = project();
+    observe_runs(&root, &[(47416508714, FIRST), (47425740975, LATER)]);
+    let checkout = tempfile::tempdir().unwrap();
+    let repo = checkout.path();
+    git(repo, &["init", "-q", "-b", BRANCH]);
+    git(repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let shell = |cwd: &Path, command: &str| {
+        shell_refusal(&root, cwd, &invocations(command)).map(|text| crate::gates::codes_in(&text)).unwrap_or_default()
+    };
+
+    // The checkout is on the held branch, so a bare push lands there too.
+    for command in [
+        format!("git push -q origin HEAD:{BRANCH}"),
+        format!("git push origin +HEAD:refs/heads/{BRANCH}"),
+        "git push origin".into(),
+        "git push --all origin".into(),
+        "git push origin :".into(),
+        "git push origin refs/heads/*:refs/heads/*".into(),
+        "gh run rerun 47425740975 --failed".into(),
+    ] {
+        assert_eq!(shell(repo, command.as_str()), ["G-179"], "{command}");
+    }
+    assert_eq!(shell(Path::new("/"), format!("git -C {} push", repo.display()).as_str()), ["G-179"]);
+    for push in ["git push origin factory/quiet-heron-97", "git push origin refs/heads/factory/*:refs/heads/factory/*"] {
+        assert!(shell(repo, push).is_empty(), "{push}");
+    }
+}
+
+/// The poll's listing, newest first, holds the integration branch. Reading the
+/// same listing on the next poll changes nothing.
 #[test]
 fn identical_consecutive_red_runs_on_main_hold_it() {
     let (project, root) = project();
@@ -191,7 +226,7 @@ fn only_a_live_supervisor_decision_with_a_reason_lifts_the_hold() {
     let rerun = invocations("gh run rerun 47425740975");
     assert!(merge().is_err());
 
-    // cas-5d47: note text anyone can write is not the supervisor's decision.
+    // Note text anyone can write is not the supervisor's decision.
     let reason = format!("{OVERRIDE_MARKER} fixture fix is in review; land the migration now");
     let store = crate::store::open_task_store(&root).unwrap();
     let mut task = store.get(&hold.diagnose_task).unwrap();

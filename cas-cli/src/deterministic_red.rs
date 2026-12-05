@@ -86,13 +86,16 @@ struct FailedRun {
     signature: Signature,
 }
 
-/// A held branch. `run_ids` are the identical red runs reruns may not repeat.
+/// A held branch. `run_ids` are the identical red runs reruns may not repeat;
+/// `fixes` are the source commits admitted as its fix, whose merge releases it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Hold {
     pub branch: String,
     pub signature: Signature,
     pub run_ids: Vec<u64>,
     pub diagnose_task: String,
+    #[serde(default)]
+    pub fixes: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -143,10 +146,9 @@ pub(crate) fn observe(cas_dir: &Path, session_name: &str, transport: &dyn CiTran
         .filter(|run| run.head_branch.starts_with("epic/") || integration.as_deref() == Some(run.head_branch.as_str()))
         .filter(|run| matches!(run.conclusion.as_deref(), Some("success" | "failure")))
         .collect();
-    // GitHub lists newest first; compare each run with the one before it.
     runs.sort_by_key(|run| (run.id, run.run_attempt));
     // Only the newest two runs since the newest green one can decide a hold,
-    // so a listing read again or a backlog of old reds fetches no more logs.
+    // so a backlog of old reds fetches no logs.
     let decisive = |run: &CiRun| {
         let later: Vec<&&CiRun> = runs.iter()
             .filter(|other| other.head_branch == run.head_branch && other.name == run.name
@@ -172,8 +174,6 @@ pub(crate) fn observe(cas_dir: &Path, session_name: &str, transport: &dyn CiTran
                         continue;
                     }
                 };
-                // A log that names no failing test is a different failure: it is
-                // recorded, so it is read once and breaks the streak.
                 let signature = log.as_deref().and_then(Signature::from_log).unwrap_or_default();
                 if let Err(error) = record_failure(cas_dir, session_name, run, signature) {
                     tracing::warn!(%error, run = run.id, "deterministic-red state not recorded");
@@ -229,6 +229,7 @@ fn record_failure(cas_dir: &Path, session_name: &str, run: &CiRun, signature: Si
             signature: signature.clone(),
             run_ids: vec![previous.run_id, run.id],
             diagnose_task: String::new(),
+            fixes: Vec::new(),
         };
         entry.hold = Some(hold.clone());
         Some((hold, previous))
@@ -321,22 +322,26 @@ pub(crate) fn active_hold(cas_dir: &Path, branch: &str) -> Option<Hold> {
     (!lifted).then_some(hold)
 }
 
-/// Lift the branch's hold: its fix has been merged and published.
-pub(crate) fn release(cas_dir: &Path, branch: &str) {
+/// Lift every hold that admitted `source_sha` as its fix, once that commit's
+/// merge is published or its PR is seen merged.
+pub(crate) fn release_fix(cas_dir: &Path, source_sha: &str) {
+    let fixed = |hold: &Hold| hold.fixes.iter().any(|fix| fix == source_sha);
+    if !read_state(cas_dir).entries.iter().filter_map(|entry| entry.hold.as_ref()).any(fixed) {
+        return;
+    }
     if let Err(error) = update_state(cas_dir, |state| {
-        for entry in state.entries.iter_mut().filter(|entry| entry.branch == branch) {
+        for entry in state.entries.iter_mut().filter(|entry| entry.hold.as_ref().is_some_and(fixed)) {
             entry.hold = None;
         }
     }) {
-        tracing::warn!(%error, branch, "deterministic-red hold not released");
+        tracing::warn!(%error, source_sha, "deterministic-red hold not released");
     }
 }
 
 /// G-179 for a factory merge of `source` into `target`. A delivery of the
-/// diagnose task, or one whose diff touches a failing file, is the fix: it is
-/// admitted as the held branch, which the caller [`release`]s only once the
-/// merge is published. Admission alone lifts nothing: CI or a later gate may
-/// still refuse the merge.
+/// diagnose task, or one whose diff touches a failing file, is the fix: its
+/// source commit is admitted and returned, and lifts the hold only through
+/// [`release_fix`] once its merge lands. CI or a later gate may still refuse it.
 pub(crate) fn merge_admission(
     cas_dir: &Path,
     repo: &Path,
@@ -345,19 +350,25 @@ pub(crate) fn merge_admission(
     task_id: Option<&str>,
 ) -> Result<Option<String>, String> {
     let Some(hold) = active_hold(cas_dir, target) else { return Ok(None) };
-    let changed = std::process::Command::new("git")
-        .current_dir(repo)
-        .args(["diff", "--name-only", &format!("{target}...{source}")])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_default();
+    let changed = git_output(repo, &["diff", "--name-only", &format!("{target}...{source}")]).unwrap_or_default();
     let touches = changed.lines().any(|path| {
         hold.signature.files.iter().any(|file| path == file || path.ends_with(&format!("/{file}")))
     });
     if touches || task_id.is_some_and(|id| !hold.diagnose_task.is_empty() && id == hold.diagnose_task) {
-        return Ok(Some(hold.branch));
+        let Some(sha) = git_output(repo, &["rev-parse", "--verify", "--quiet", &format!("{source}^{{commit}}")]) else {
+            return Ok(None);
+        };
+        let recorded = update_state(cas_dir, |state| {
+            if let Some(held) = state.entries.iter_mut().filter_map(|entry| entry.hold.as_mut()).find(|held| held.branch == hold.branch)
+                && !held.fixes.contains(&sha)
+            {
+                held.fixes.push(sha.clone());
+            }
+        });
+        if let Err(error) = recorded {
+            tracing::warn!(%error, branch = %hold.branch, "deterministic-red fix not recorded; the hold lifts when the branch goes green");
+        }
+        return Ok(Some(sha));
     }
     // gate[G-179 merge-admission integrity]: Deterministic red holds merges, pushes and reruns into its branch
     Err(crate::gates::tag("G-179", format!(
@@ -368,11 +379,19 @@ pub(crate) fn merge_admission(
     )))
 }
 
-/// The branches a `git push` run from `cwd` updates, resolved as Git resolves
-/// them: each refspec's destination (`HEAD` is the current branch), else the
-/// current branch's push destination, or every local branch (`--all`,
-/// `--mirror`). `None` when `args` are not a push; a destination Git itself
-/// cannot resolve is left out.
+/// Git's trimmed output in `dir`, `None` when it fails or prints nothing.
+fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").current_dir(dir).args(args).output().ok()?;
+    let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !out.is_empty()).then_some(out)
+}
+
+/// What a `git push` run from `cwd` writes, resolved as Git resolves it: each
+/// refspec's destination (`HEAD` is the current branch, `:` every branch),
+/// else the current branch's push destination, or every local branch for
+/// `--all`/`--mirror`. A pattern destination such as `refs/heads/*` is kept
+/// whole for [`writes`]. `None` when `args` are not a push; a destination Git
+/// itself cannot resolve is left out.
 fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
     // Git's own options come before its subcommand; some take a value.
     let mut index = 0;
@@ -382,41 +401,50 @@ fn push_destinations(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
     if args.get(index) != Some(&"push") {
         return None;
     }
-    let git = |query: &[&str]| {
-        std::process::Command::new("git").current_dir(cwd).args(&args[..index]).args(query).output().ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-            .filter(|out| !out.is_empty())
-    };
+    let git = |query: &[&str]| git_output(cwd, &[&args[..index], query].concat());
     let current = || git(&["symbolic-ref", "--short", "HEAD"]);
+    let branches = || -> Vec<String> {
+        let refs = git(&["for-each-ref", "--format=%(refname)", "refs/heads"]).unwrap_or_default();
+        refs.lines().map(|branch| normalize(branch).to_string()).collect()
+    };
     let mut positional = Vec::new();
     let mut words = args[index + 1..].iter().copied();
     while let Some(word) = words.next() {
         match word {
-            "--all" | "--branches" | "--mirror" => {
-                let branches = git(&["for-each-ref", "--format=%(refname)", "refs/heads"]).unwrap_or_default();
-                return Some(branches.lines().map(|branch| normalize(branch).to_string()).collect());
-            }
+            "--all" | "--branches" | "--mirror" => return Some(branches()),
             "-o" | "--push-option" | "--repo" | "--receive-pack" | "--exec" => { words.next(); }
             "--" => positional.extend(words.by_ref()),
             _ if word.starts_with('-') => {}
             _ => positional.push(word),
         }
     }
-    // The first positional word names the remote; the rest are refspecs.
+    // Git takes the first positional word as the repository even after
+    // `--repo` (builtin/push.c), so only the rest are refspecs.
     let refspecs = positional.get(1..).unwrap_or_default();
     if refspecs.is_empty() {
         let push = git(&["rev-parse", "--symbolic-full-name", "@{push}"])
             .and_then(|tracking| Some(tracking.strip_prefix("refs/remotes/")?.split_once('/')?.1.to_string()));
         return Some(push.or_else(current).into_iter().collect());
     }
-    Some(refspecs.iter().filter_map(|spec| {
-        let destination = spec.rsplit_once(':').map_or(*spec, |(_, dst)| dst).trim_start_matches('+');
+    Some(refspecs.iter().flat_map(|spec| {
+        let spec = spec.trim_start_matches('+');
+        let (source, destination) = spec.rsplit_once(':').unwrap_or((spec, ""));
+        let destination = if destination.is_empty() { source } else { destination };
         match destination {
-            "HEAD" | "@" => current(),
-            _ => Some(normalize(destination).to_string()),
+            "" => branches(),
+            "HEAD" | "@" => current().into_iter().collect(),
+            pattern if pattern.contains('*') => vec![pattern.to_string()],
+            branch => vec![normalize(branch).to_string()],
         }
     }).collect())
+}
+
+/// Whether a pushed destination writes `branch`: the branch itself, or a
+/// pattern that covers its full ref name.
+fn writes(destination: &str, branch: &str) -> bool {
+    let Some((prefix, suffix)) = destination.split_once('*') else { return destination == branch };
+    let full = format!("refs/heads/{branch}");
+    full.len() >= prefix.len() + suffix.len() && full.starts_with(prefix) && full.ends_with(suffix)
 }
 
 /// G-179 for a shell `git push` into a held branch or `gh run rerun` of a held
@@ -436,7 +464,7 @@ pub(crate) fn shell_refusal(cas_dir: &Path, cwd: &Path, invocations: &[(String, 
         }
         let pushed = if name == "git" { push_destinations(&cwd, &words) } else { None };
         let hit = holds.iter().find(|hold| match (name.as_str(), words.as_slice()) {
-            ("git", _) => pushed.iter().flatten().any(|branch| *branch == hold.branch),
+            ("git", _) => pushed.iter().flatten().any(|destination| writes(destination, &hold.branch)),
             ("gh", ["run", "rerun", rest @ ..]) => {
                 rest.iter().any(|word| word.parse::<u64>().is_ok_and(|id| hold.run_ids.contains(&id)))
             }
