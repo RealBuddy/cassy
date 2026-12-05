@@ -128,7 +128,7 @@ fn source_matches(request: &Retry) -> Result<bool> {
     Ok(true)
 }
 
-fn notice(root: &Path, request: &Retry, detail: &str, red: bool) -> Result<()> {
+fn notice(root: &Path, request: &Retry, session: &str, detail: &str, red: bool) -> Result<()> {
     let key = if red {
         // Share the existing CI watcher's key: polling order and daemon restarts
         // must not produce a second red-CI supervisor turn for the same lane SHA.
@@ -156,7 +156,7 @@ fn notice(root: &Path, request: &Retry, detail: &str, red: bool) -> Result<()> {
         &format!("lifecycle-wake:{key}"),
         "supervisor",
         &body,
-        Some(&request.session),
+        Some(session),
         Some("Parked merge requires attention"),
         Some(cas_store::NotificationPriority::High),
         &key,
@@ -202,7 +202,7 @@ fn landing_notice(root: &Path, request: &Retry, supervisor: &cas_types::Agent) -
         cas_store::QUIET_MESSAGE_MARKER, request.task, landed, request.target,
     );
     crate::store::open_prompt_queue_store(root)?.enqueue_idempotent(
-        &key, &supervisor.name, &body, Some(&request.session),
+        &key, &supervisor.name, &body, supervisor.factory_session.as_deref(),
         Some("Automatic merge landed"), Some(cas_store::NotificationPriority::Normal),
         &key, Some(&cas_store::QueueOrigin::Daemon),
     )?;
@@ -251,10 +251,7 @@ pub async fn retry_pending(root: &Path, session: &str) -> Result<()> {
                 continue;
             }
         };
-        if request.session != session {
-            continue;
-        }
-        match attempt(root, &request).await {
+        match attempt(root, &request, session).await {
             Ok(false) => {}
             Ok(true) => {
                 // A newer supervisor request may have replaced this file while
@@ -298,55 +295,112 @@ fn mark_rerun(root: &Path, request: &Retry, checks: &[u64]) -> Result<bool> {
     Ok(true)
 }
 
+fn live_supervisor_in(agent: &cas_types::Agent, session: &str) -> bool {
+    agent.role == cas_types::AgentRole::Supervisor
+        && agent.is_alive()
+        && agent.factory_session.as_deref() == Some(session)
+}
+
 fn current_supervisor(
     agents: &[cas_types::Agent],
     recorded: cas_types::Agent,
     session: &str,
 ) -> Option<cas_types::Agent> {
-    let live = |agent: &cas_types::Agent| {
-        agent.role == cas_types::AgentRole::Supervisor
-            && agent.is_alive()
-            && agent.factory_session.as_deref() == Some(session)
-    };
-    if live(&recorded) {
+    if live_supervisor_in(&recorded, session) {
         return Some(recorded);
     }
     agents
         .iter()
-        .filter(|agent| live(agent) && agent.name == recorded.name)
+        .filter(|agent| {
+            live_supervisor_in(agent, session) && agent.name == recorded.name
+                && agent.machine_id == recorded.machine_id
+        })
         .max_by_key(|agent| agent.registered_at)
         .cloned()
 }
 
-async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
-    let agents = crate::store::open_agent_store(root)?;
-    let supervisor = match agents.get(&request.supervisor) {
-        Ok(supervisor) => supervisor,
-        Err(cas_store::StoreError::NotFound(_)) => {
-            notice(
-                root,
-                request,
-                "the authorizing supervisor no longer exists",
-                false,
-            )?;
-            return Ok(true);
+fn successor_supervisor(
+    root: &Path,
+    agents: &[cas_types::Agent],
+    recorded: Option<&cas_types::Agent>,
+    request: &Retry,
+    session: &str,
+) -> Result<Option<cas_types::Agent>> {
+    use crate::mcp::daemon::{LivenessOutcome, evaluate_liveness, pid_alive, pid_matches_fingerprint};
+    use cas_types::{Agent, AgentRole, AgentStatus};
+
+    let machine = Agent::get_or_generate_machine_id();
+    let local = |agent: &Agent| agent.machine_id.as_deref() == Some(machine.as_str());
+    let dead = |agent: &Agent| {
+        agent.status == AgentStatus::Shutdown
+            || matches!(
+                evaluate_liveness(agent, pid_alive, pid_matches_fingerprint),
+                LivenessOutcome::Dead { .. }
+            )
+    };
+    if session.trim().is_empty()
+        || recorded.is_some_and(|prior| {
+            prior.role != AgentRole::Supervisor
+                || !local(prior)
+                || prior.factory_session.as_deref() != Some(request.session.as_str())
+                || !dead(prior)
+        })
+    {
+        return Ok(None);
+    }
+    let store = cas_store::SqliteAgentStore::open(root)?;
+    for successor in agents.iter().filter(|agent| {
+        live_supervisor_in(agent, session) && local(agent) && !dead(agent)
+    }) {
+        let same_supervisor = recorded.is_some_and(|prior| {
+            successor.name == prior.name && successor.registered_at > prior.registered_at
+        });
+        if same_supervisor
+            || store.supervisor_handoffs_claimed_by(successor)?.iter().any(|handoff| {
+                handoff.agent_id == request.supervisor
+                    && handoff.factory_session.as_deref() == Some(request.session.as_str())
+            })
+        {
+            return Ok(Some(successor.clone()));
         }
+    }
+    Ok(None)
+}
+
+async fn attempt(root: &Path, request: &Retry, session: &str) -> Result<bool> {
+    let notice = |detail: &str, red| notice(root, request, session, detail, red);
+    let agents = crate::store::open_agent_store(root)?;
+    let recorded = match agents.get(&request.supervisor) {
+        Ok(supervisor) => Some(supervisor),
+        Err(cas_store::StoreError::NotFound(_)) => None,
         Err(error) => return Err(error.into()),
     };
-    let Some(supervisor) = current_supervisor(&agents.list(None)?, supervisor, &request.session) else {
-        notice(
-            root,
-            request,
-            "the authorizing supervisor session is no longer live",
-            false,
-        )?;
-        return Ok(true);
+    let agents = agents.list(None)?;
+    let supervisor = if request.session == session {
+        let prior_exists = recorded.is_some();
+        let Some(supervisor) = recorded.and_then(|prior| current_supervisor(&agents, prior, session)) else {
+            if !agents.iter().any(|agent| live_supervisor_in(agent, session)) {
+                return Ok(false);
+            }
+            let detail = if prior_exists {
+                "the authorizing supervisor session is no longer live"
+            } else {
+                "the authorizing supervisor no longer exists"
+            };
+            notice(detail, false)?;
+            return Ok(true);
+        };
+        supervisor
+    } else if let Some(successor) = successor_supervisor(root, &agents, recorded.as_ref(), request, session)? {
+        successor
+    } else {
+        return Ok(false);
     };
     let tasks = crate::store::open_task_store(root)?;
     let task = match tasks.get(&request.task) {
         Ok(task) => task,
         Err(cas_store::StoreError::NotFound(_)) => {
-            notice(root, request, "the parked task no longer exists", false)?;
+            notice("the parked task no longer exists", false)?;
             return Ok(true);
         }
         Err(error) => return Err(error.into()),
@@ -378,8 +432,6 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         .is_none_or(|start| chrono::Utc::now() - start >= chrono::Duration::hours(2))
     {
         notice(
-            root,
-            request,
             "the two-hour CI wait expired (or its start time is unknown); inspect CI and request the exact merge again",
             false,
         )?;
@@ -388,8 +440,6 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
     let source = source_matches(request);
     if matches!(source, Ok(false)) {
         notice(
-            root,
-            request,
             "the parked lane moved or was reopened; re-park and request its new SHA",
             false,
         )?;
@@ -416,21 +466,21 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
             } else if checks.iter().all(|check| request.ci_rerun.contains(check)) {
                 return Ok(false);
             }
-            notice(root, request, CI_CANCELLED_STOP, false)?;
+            notice(CI_CANCELLED_STOP, false)?;
             return Ok(true);
         }
         CiStatus::Stopped(detail) => {
-            notice(root, request, &detail, false)?;
+            notice(&detail, false)?;
             return Ok(true);
         }
         CiStatus::Red => {
-            notice(root, request, "CI completed red", true)?;
+            notice("CI completed red", true)?;
             return Ok(true);
         }
         CiStatus::Green => {}
     }
     if let Err(error) = source {
-        notice(root, request, &format!(
+        notice(&format!(
             "CI passed but the exact source could not be verified ({error}); check origin access and retry the parked merge"
         ), false)?;
         return Ok(true);
@@ -458,8 +508,6 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
             == Some(CI_PENDING_RETRY_ARMED) => Ok(false),
         Err(error) => {
             notice(
-                root,
-                request,
                 &format!("merge admission refused: {}", error.message),
                 false,
             )?;
@@ -467,8 +515,6 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
         }
         Ok(result) if result.is_error == Some(true) => {
             notice(
-                root,
-                request,
                 &format!(
                     "merge handler refused: {}",
                     result
@@ -499,7 +545,7 @@ async fn attempt(root: &Path, request: &Retry) -> Result<bool> {
             if !queued && !crate::worktree::GitOperations::new(request.repo.clone())
                 .is_ancestor(&request.sha, &target_ref)
             {
-                notice(root, request, &format!(
+                notice(&format!(
                     "CI passed but the exact delivery is absent from {target_ref}; inspect the target and retry the parked merge"
                 ), false)?;
                 return Ok(true);
@@ -542,6 +588,6 @@ async fn reopened_merge_intent_retires_without_worker_blocker_cas_ae2c() {
         sha: "a".repeat(40), ci_sha: "a".repeat(40), target: "epic/train".into(), repo: temp.path().into(),
         supervisor: supervisor.id, session: "ci-retry".into(), force: false, allow_trunk: false,
         cleanup: None, armed_at: Some(chrono::Utc::now()), ci_rerun: Vec::new(), fast_lane: false };
-    assert!(attempt(&root, &request).await.unwrap());
+    assert!(attempt(&root, &request, &request.session).await.unwrap());
     assert!(crate::store::open_prompt_queue_store(&root).unwrap().peek_all(10).unwrap().is_empty());
 }
