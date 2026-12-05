@@ -5806,6 +5806,7 @@ function syncTeamView(status?: Record<string, unknown>, stale?: string): void {
     if (wantTeam && teamOpenKey !== key) countUsage("team.open");
     teamOpenKey = wantTeam ? key : undefined;
     syncTeamView(status, stale);
+    (wantTeam ? team : conversation).focus();
     scheduleConversationLayout();
   };
   const tablist = conversation.closest<HTMLElement>('[role="tablist"]')!;

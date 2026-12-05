@@ -1,16 +1,13 @@
 /**
- * The one tablist behaviour in Commander (cas-7cae). Every `role="tablist"`
- * binds here: arrows, Home and End move focus (arrows wrap), and a click,
- * Enter or Space on a tab selects it. Enter and Space are the button's own
- * click, so nothing here listens for them.
+ * The one tablist behaviour in Commander. Every `role="tablist"` binds here:
+ * arrows, Home and End move focus (arrows wrap), and a click, Enter or Space
+ * on a tab selects it. Enter and Space are the button's own click, so nothing
+ * here listens for them.
  *
  * - `automatic`: focus arriving on a tab also selects it. For tabs that only
  *   show a panel that is already in the page.
  * - `manual`: moving focus selects nothing. For tabs whose selection does work
  *   (a fetch, a cleared choice), so a key press cannot trigger it by passing.
- *
- * The selected look is one CSS rule on `[role="tablist"] [role="tab"]`
- * (styles.css), keyed on the role so a new tablist gets it without a class.
  */
 export type TabActivation = "automatic" | "manual";
 

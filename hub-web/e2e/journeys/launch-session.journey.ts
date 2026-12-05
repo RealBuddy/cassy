@@ -125,7 +125,6 @@ test("HUB-J13 recover from a refused launch by browsing a folder", journeyPart, 
   });
 
   await journey.stage("Arrow keys on the project tabs keep the chosen project", async () => {
-    // cas-7cae (TAB-10): arrows move focus only; choosing Browse takes a click, Enter or Space.
     const known = sheet.getByRole("tab", { name: "Known projects" });
     await known.focus();
     await page.keyboard.press("ArrowRight");

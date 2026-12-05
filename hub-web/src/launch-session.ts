@@ -500,8 +500,6 @@ export class LaunchSheet {
       if (target.name === "launch-query") { this.query = target.value; this.renderKnown(); return; }
       if (target.name === "launch-workers") { this.$(".launch-invalid").hidden = true; this.syncActions(); }
     });
-    // Arrows move focus only: choosing a tab clears the chosen project and may
-    // load a folder listing, so it takes a click, Enter or Space (cas-7cae).
     bindTablist(this.$(".launch-tabs"), "manual", (tab) => this.setMode(tab.dataset.launchMode as Mode));
   }
 
