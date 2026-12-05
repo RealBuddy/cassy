@@ -5,9 +5,9 @@ let preference: SchemePreference = "system";
 let media: MediaQueryList | undefined;
 
 export const COLOURWAYS = [
+  { key: "slate", name: "Slate", hint: "Slate with cobalt" },
   { key: "petrol", name: "Petrol", hint: "Sandstone with teal" },
   { key: "graphite", name: "Graphite", hint: "Grey with violet" },
-  { key: "slate", name: "Slate", hint: "Slate with cobalt" },
   { key: "midnight", name: "Midnight", hint: "Blue-black with orchid" },
   { key: "moss", name: "Moss", hint: "Sage with pine" },
 ] as const;

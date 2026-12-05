@@ -17,6 +17,38 @@ html {
   --dark-ok: #7CCB86;
   --dark-danger: #F08C80;
   --dark-idle: #3E8A63;
+  --light-canvas: #E5E9EF;
+  --light-mark: #D9DFE8;
+  --light-surface: #F8FAFC;
+  --light-sunken: #DCE2EA;
+  --light-line: #C9D1DC;
+  --light-edge: #6C7889;
+  --light-ink: #1A2029;
+  --light-ink2: #4A5564;
+  --light-off: #677283;
+  --light-action: #2450B8;
+  --light-on-action: #FFFFFF;
+  --light-link: #2149A8;
+  --light-select: #D6E0F7;
+  --light-you: #D6E0F7;
+  --light-on-you: #1A2029;
+  --dark-canvas: #161A20;
+  --dark-mark: #1C2129;
+  --dark-surface: #252B34;
+  --dark-sunken: #0F1217;
+  --dark-line: #353D49;
+  --dark-edge: #8C98AA;
+  --dark-ink: #E8EDF4;
+  --dark-ink2: #A9B4C3;
+  --dark-off: #94A0B1;
+  --dark-action: #8FB0FF;
+  --dark-on-action: #0A1B45;
+  --dark-link: #8FB0FF;
+  --dark-select: #233457;
+  --dark-you: #233457;
+  --dark-on-you: #E8EDF4;
+}
+html[data-colourway="petrol"] {
   --light-canvas: #EFE7DA;
   --light-mark: #E6DCCB;
   --light-surface: #FBF7F0;
@@ -79,38 +111,6 @@ html[data-colourway="graphite"] {
   --dark-select: #302A52;
   --dark-you: #302A52;
   --dark-on-you: #EDEDED;
-}
-html[data-colourway="slate"] {
-  --light-canvas: #E5E9EF;
-  --light-mark: #D9DFE8;
-  --light-surface: #F8FAFC;
-  --light-sunken: #DCE2EA;
-  --light-line: #C9D1DC;
-  --light-edge: #6C7889;
-  --light-ink: #1A2029;
-  --light-ink2: #4A5564;
-  --light-off: #677283;
-  --light-action: #2450B8;
-  --light-on-action: #FFFFFF;
-  --light-link: #2149A8;
-  --light-select: #D6E0F7;
-  --light-you: #D6E0F7;
-  --light-on-you: #1A2029;
-  --dark-canvas: #161A20;
-  --dark-mark: #1C2129;
-  --dark-surface: #252B34;
-  --dark-sunken: #0F1217;
-  --dark-line: #353D49;
-  --dark-edge: #8C98AA;
-  --dark-ink: #E8EDF4;
-  --dark-ink2: #A9B4C3;
-  --dark-off: #94A0B1;
-  --dark-action: #8FB0FF;
-  --dark-on-action: #0A1B45;
-  --dark-link: #8FB0FF;
-  --dark-select: #233457;
-  --dark-you: #233457;
-  --dark-on-you: #E8EDF4;
 }
 html[data-colourway="midnight"] {
   --light-canvas: #EDF0F8;

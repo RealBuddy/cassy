@@ -1,6 +1,133 @@
 {
   "$description": "Commander's Strata colour and surface tokens (hub-web/DESIGN.md). Depth is a step in tone: no blur, no gradient token, no glow, and one shadow for overlays. Round means press: only a button is a pill. One accent per colourway; amber means needs you in every colourway. hub-web/scripts/generate-tokens.mjs reads this file for colour, radius and elevation, and refuses a colourway whose text pairs fall under WCAG AA. The first colourway is the default.",
   "colourway": {
+    "slate": {
+      "$description": "Slate: cool slate neutrals with a cobalt blue accent.",
+      "light": {
+        "canvas": {
+          "$type": "color",
+          "$value": "#E5E9EF"
+        },
+        "mark": {
+          "$type": "color",
+          "$value": "#D9DFE8"
+        },
+        "surface": {
+          "$type": "color",
+          "$value": "#F8FAFC"
+        },
+        "sunken": {
+          "$type": "color",
+          "$value": "#DCE2EA"
+        },
+        "line": {
+          "$type": "color",
+          "$value": "#C9D1DC"
+        },
+        "edge": {
+          "$type": "color",
+          "$value": "#6C7889"
+        },
+        "ink": {
+          "$type": "color",
+          "$value": "#1A2029"
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": "#4A5564"
+        },
+        "off": {
+          "$type": "color",
+          "$value": "#677283"
+        },
+        "action": {
+          "$type": "color",
+          "$value": "#2450B8"
+        },
+        "on-action": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "link": {
+          "$type": "color",
+          "$value": "#2149A8"
+        },
+        "select": {
+          "$type": "color",
+          "$value": "#D6E0F7"
+        },
+        "you": {
+          "$type": "color",
+          "$value": "#D6E0F7"
+        },
+        "on-you": {
+          "$type": "color",
+          "$value": "#1A2029"
+        }
+      },
+      "dark": {
+        "canvas": {
+          "$type": "color",
+          "$value": "#161A20"
+        },
+        "mark": {
+          "$type": "color",
+          "$value": "#1C2129"
+        },
+        "surface": {
+          "$type": "color",
+          "$value": "#252B34"
+        },
+        "sunken": {
+          "$type": "color",
+          "$value": "#0F1217"
+        },
+        "line": {
+          "$type": "color",
+          "$value": "#353D49"
+        },
+        "edge": {
+          "$type": "color",
+          "$value": "#8C98AA"
+        },
+        "ink": {
+          "$type": "color",
+          "$value": "#E8EDF4"
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": "#A9B4C3"
+        },
+        "off": {
+          "$type": "color",
+          "$value": "#94A0B1"
+        },
+        "action": {
+          "$type": "color",
+          "$value": "#8FB0FF"
+        },
+        "on-action": {
+          "$type": "color",
+          "$value": "#0A1B45"
+        },
+        "link": {
+          "$type": "color",
+          "$value": "#8FB0FF"
+        },
+        "select": {
+          "$type": "color",
+          "$value": "#233457"
+        },
+        "you": {
+          "$type": "color",
+          "$value": "#233457"
+        },
+        "on-you": {
+          "$type": "color",
+          "$value": "#E8EDF4"
+        }
+      }
+    },
     "petrol": {
       "$description": "Petrol: sandstone neutrals with a petrol teal accent.",
       "light": {
@@ -252,133 +379,6 @@
         "on-you": {
           "$type": "color",
           "$value": "#EDEDED"
-        }
-      }
-    },
-    "slate": {
-      "$description": "Slate: cool slate neutrals with a cobalt blue accent.",
-      "light": {
-        "canvas": {
-          "$type": "color",
-          "$value": "#E5E9EF"
-        },
-        "mark": {
-          "$type": "color",
-          "$value": "#D9DFE8"
-        },
-        "surface": {
-          "$type": "color",
-          "$value": "#F8FAFC"
-        },
-        "sunken": {
-          "$type": "color",
-          "$value": "#DCE2EA"
-        },
-        "line": {
-          "$type": "color",
-          "$value": "#C9D1DC"
-        },
-        "edge": {
-          "$type": "color",
-          "$value": "#6C7889"
-        },
-        "ink": {
-          "$type": "color",
-          "$value": "#1A2029"
-        },
-        "ink2": {
-          "$type": "color",
-          "$value": "#4A5564"
-        },
-        "off": {
-          "$type": "color",
-          "$value": "#677283"
-        },
-        "action": {
-          "$type": "color",
-          "$value": "#2450B8"
-        },
-        "on-action": {
-          "$type": "color",
-          "$value": "#FFFFFF"
-        },
-        "link": {
-          "$type": "color",
-          "$value": "#2149A8"
-        },
-        "select": {
-          "$type": "color",
-          "$value": "#D6E0F7"
-        },
-        "you": {
-          "$type": "color",
-          "$value": "#D6E0F7"
-        },
-        "on-you": {
-          "$type": "color",
-          "$value": "#1A2029"
-        }
-      },
-      "dark": {
-        "canvas": {
-          "$type": "color",
-          "$value": "#161A20"
-        },
-        "mark": {
-          "$type": "color",
-          "$value": "#1C2129"
-        },
-        "surface": {
-          "$type": "color",
-          "$value": "#252B34"
-        },
-        "sunken": {
-          "$type": "color",
-          "$value": "#0F1217"
-        },
-        "line": {
-          "$type": "color",
-          "$value": "#353D49"
-        },
-        "edge": {
-          "$type": "color",
-          "$value": "#8C98AA"
-        },
-        "ink": {
-          "$type": "color",
-          "$value": "#E8EDF4"
-        },
-        "ink2": {
-          "$type": "color",
-          "$value": "#A9B4C3"
-        },
-        "off": {
-          "$type": "color",
-          "$value": "#94A0B1"
-        },
-        "action": {
-          "$type": "color",
-          "$value": "#8FB0FF"
-        },
-        "on-action": {
-          "$type": "color",
-          "$value": "#0A1B45"
-        },
-        "link": {
-          "$type": "color",
-          "$value": "#8FB0FF"
-        },
-        "select": {
-          "$type": "color",
-          "$value": "#233457"
-        },
-        "you": {
-          "$type": "color",
-          "$value": "#233457"
-        },
-        "on-you": {
-          "$type": "color",
-          "$value": "#E8EDF4"
         }
       }
     },
