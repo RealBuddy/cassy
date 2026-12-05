@@ -4,11 +4,11 @@
 //! `[factory.gateway]` settings: readiness uses the worker probe, and the
 //! upstream accounts come from the hub's existing dashboard. Neither key nor
 //! address leaves this machine, and Codex Team accounts are never listed.
-use crate::account_registry::{Account, UsageWindow};
+use crate::account_registry::{Account, UsageSource, UsageWindow};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The only dashboard paths Cassy may request. Every request is a GET.
@@ -91,7 +91,7 @@ pub(crate) struct GatewayInventory {
 }
 
 pub(crate) fn inventory() -> GatewayInventory {
-    inventory_with(&cas_mux::gateway::user_settings())
+    inventory_with(&dirs::home_dir().map(|home| cas_mux::gateway::user_settings(&home)).unwrap_or_default())
 }
 
 /// Routing readiness and the hub's accounts are independent: a machine with
@@ -142,8 +142,8 @@ fn inventory_with(settings: &cas_types::factory_gateway::FactoryGatewayConfig) -
 pub(crate) enum SharedQuota {
     /// No dashboard configured: each machine shows its own read.
     Off,
-    /// Configured but unreadable: no number is shown as the shared one.
-    Unreachable(String),
+    /// Configured but unreadable: no number is shown, only when the hub last answered.
+    Unreachable { reason: String, last_read: Option<DateTime<Utc>> },
     Read(Vec<HubQuota>),
 }
 
@@ -159,28 +159,40 @@ pub(crate) struct HubQuota {
     observed_at: DateTime<Utc>,
 }
 
-/// Where a row's capacity came from: `hub` (shared), `local` (this machine's
-/// own read; the hub has none for it) or `hub_unreachable` (none shown).
-pub(crate) type UsageSource = &'static str;
+/// When this machine last read the hub's quota, for an unreachable hub's age.
+const LAST_READ: &str = ".cas/cache/gateway-quota-read-at";
 
-pub(crate) fn shared_quota() -> SharedQuota {
-    shared_quota_with(&cas_mux::gateway::user_settings())
+/// The one usage reader (cas-571f): with the user-level dashboard configured,
+/// every account's capacity is the hub's; otherwise each machine reads its own.
+pub(crate) fn shared_quota(home: &Path) -> SharedQuota {
+    let stamp = home.join(LAST_READ);
+    match shared_quota_with(&cas_mux::gateway::user_settings(home)) {
+        None => SharedQuota::Off,
+        Some(Ok(quotas)) => {
+            // Only the age of an unreachable hub depends on it; a failed write loses no number.
+            let _ = crate::cli::integrate::fs::atomic_write_create_dirs(&stamp, &Utc::now().to_rfc3339());
+            SharedQuota::Read(quotas)
+        }
+        Some(Err(reason)) => SharedQuota::Unreachable {
+            reason,
+            last_read: std::fs::read_to_string(&stamp).ok().and_then(|at| at.trim().parse().ok()),
+        },
+    }
 }
 
-fn shared_quota_with(settings: &cas_types::factory_gateway::FactoryGatewayConfig) -> SharedQuota {
-    let Some(dashboard) = settings.dashboard.as_deref().filter(|url| !url.trim().is_empty()) else {
-        return SharedQuota::Off;
-    };
+/// `None` when no dashboard is configured, else the hub's quotas or why they're unreadable.
+fn shared_quota_with(settings: &cas_types::factory_gateway::FactoryGatewayConfig) -> Option<Result<Vec<HubQuota>, String>> {
+    let dashboard = settings.dashboard.as_deref().filter(|url| !url.trim().is_empty())?;
     let client = match dashboard_client(dashboard, settings.dashboard_key_file.as_deref()) {
         Ok(client) => client,
-        Err(reason) => return SharedQuota::Unreachable(home_relative(&reason)),
+        Err(reason) => return Some(Err(home_relative(&reason))),
     };
-    match client.get(READ_PATHS[0]) {
+    Some(match client.get(READ_PATHS[0]) {
         // The inspection is a freshness top-up: without it, traffic signals still count.
-        Ok(files) => SharedQuota::Read(quotas(&files, latest_inspection(&client).as_ref())),
-        Err(DashboardError::NotReadOnly) => SharedQuota::Unreachable("refused a non-read dashboard path".into()),
-        Err(DashboardError::Failed(reason)) => SharedQuota::Unreachable(home_relative(&reason)),
-    }
+        Ok(files) => Ok(quotas(&files, latest_inspection(&client).as_ref())),
+        Err(DashboardError::NotReadOnly) => Err("refused a non-read dashboard path".into()),
+        Err(DashboardError::Failed(reason)) => Err(home_relative(&reason)),
+    })
 }
 
 /// The newest completed codex-inspection run, with its per-account results.
@@ -219,28 +231,14 @@ fn inspection_windows(run: &serde_json::Value) -> HashMap<String, (Vec<UsageWind
 }
 
 impl SharedQuota {
-    /// `off`, `hub` or `unreachable`, with the reason for the last.
-    pub(crate) fn state(&self) -> (&'static str, Option<&str>) {
-        match self {
-            SharedQuota::Off => ("off", None),
-            SharedQuota::Unreachable(reason) => ("unreachable", Some(reason)),
-            SharedQuota::Read(_) => ("hub", None),
-        }
-    }
-
-    /// Replace each matched login's local read with the hub's. An unreachable
-    /// hub clears every read: a local number is never shown as the shared one.
-    /// Returns each account's source, by folder.
-    pub(crate) fn apply(&self, accounts: &mut [Account]) -> HashMap<PathBuf, UsageSource> {
-        let mut sources = HashMap::new();
+    /// Off leaves each account's own read. Otherwise every number is the
+    /// hub's: a login the hub doesn't hold, or an unreachable hub, shows
+    /// none, never this machine's local read.
+    pub(crate) fn apply(&self, accounts: &mut [Account]) {
         for account in accounts.iter_mut() {
             let source = match self {
                 SharedQuota::Off => continue,
-                SharedQuota::Unreachable(_) => {
-                    account.windows.clear();
-                    account.usage_observed_at = None;
-                    "hub_unreachable"
-                }
+                SharedQuota::Unreachable { reason, last_read } => UsageSource::HubUnreachable { reason: reason.clone(), last_read: *last_read },
                 SharedQuota::Read(quotas) => {
                     // Codex has no local email source: it matches on the account id from its own
                     // newest rollout. Providers with a login email match on that.
@@ -254,15 +252,17 @@ impl SharedQuota {
                         Some(quota) => {
                             account.windows = quota.windows.clone();
                             account.usage_observed_at = Some(quota.observed_at);
-                            "hub"
+                            account.usage_source = UsageSource::Hub;
+                            continue;
                         }
-                        None => "local",
+                        None => UsageSource::NotOnHub,
                     }
                 }
             };
-            sources.insert(account.folder.clone(), source);
+            account.windows.clear();
+            account.usage_observed_at = None;
+            account.usage_source = source;
         }
-        sources
     }
 }
 

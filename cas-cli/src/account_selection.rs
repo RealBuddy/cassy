@@ -1,5 +1,5 @@
 //! One account policy shared by launchers, factory workers and Commander.
-use crate::account_registry::{Account, LoginState};
+use crate::account_registry::{Account, LoginState, UsageSource};
 use crate::accounts::Provider;
 use crate::config::{AccountSelection, AccountsConfig};
 use chrono::{DateTime, Utc};
@@ -70,11 +70,16 @@ pub(crate) fn evidence(account: &Account, now: DateTime<Utc>) -> String {
     if account.flags.disabled {
         return String::new();
     }
-    let (label, at) = if account.login_state == LoginState::LoggedIn {
-        (format!("usage source={}", match account.provider {
-            Provider::Claude => "claude_statusline",
-            Provider::Codex => "codex_session",
-        }), account.usage_observed_at)
+    let (label, key, at) = if account.login_state == LoginState::LoggedIn {
+        match &account.usage_source {
+            UsageSource::Local => (format!("usage source={}", match account.provider {
+                Provider::Claude => "claude_statusline",
+                Provider::Codex => "codex_session",
+            }), "observed_at", account.usage_observed_at),
+            UsageSource::Hub => ("usage source=gateway".into(), "observed_at", account.usage_observed_at),
+            UsageSource::NotOnHub => return " [usage source=gateway state=not_on_gateway]".into(),
+            UsageSource::HubUnreachable { last_read, .. } => ("usage source=gateway state=unreachable".into(), "last_read", *last_read),
+        }
     } else {
         let state = match account.login_state {
             LoginState::LoggedIn => "logged_in",
@@ -86,7 +91,7 @@ pub(crate) fn evidence(account: &Account, now: DateTime<Utc>) -> String {
         (format!("login source={}_{} state={state}", account.provider.name(), match account.provider {
             Provider::Claude => "auth_status",
             Provider::Codex => "login_status",
-        }), account.login_observed_at)
+        }), "observed_at", account.login_observed_at)
     };
     let Some(at) = at else { return format!(" [{label} unobserved]") };
     let seconds = now.signed_duration_since(at).num_seconds();
@@ -97,7 +102,7 @@ pub(crate) fn evidence(account: &Account, now: DateTime<Utc>) -> String {
         7200..172800 => format!("{}h", seconds / 3600),
         _ => format!("{}d", seconds / 86400),
     };
-    format!(" [{label} observed_at={} age={age}]", at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    format!(" [{label} {key}={} age={age}]", at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 /// Pure selection: no clock reads, probes, environment or configuration I/O.
@@ -398,6 +403,7 @@ pub(crate) mod tests {
             identity: None,
             plan: None,
             usage_observed_at: None,
+            usage_source: Default::default(),
             login_observed_at: None,
             login_state: LoginState::LoggedIn,
             flags: AccountFlags::default(),

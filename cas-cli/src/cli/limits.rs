@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use walkdir::WalkDir;
 
+use crate::account_registry::UsageSource;
 use crate::cli::Cli;
 
 // An observation without a known reset cannot establish capacity indefinitely.
@@ -125,17 +126,53 @@ pub fn execute(args: &LimitsArgs, cli: &Cli) -> anyhow::Result<()> {
 
 fn collect_limits() -> LimitsReport {
     let home = dirs::home_dir().unwrap_or_default();
-    let mut accounts = Vec::new();
     // cas-e1f4: every account directory, named ones included, not just the
     // default and alt.
-    for (provider, label, dir) in account_dirs(&home) {
-        accounts.push(match provider {
-            crate::accounts::Provider::Claude => collect_claude(&label, &dir),
-            crate::accounts::Provider::Codex => collect_codex(&label, &dir),
-        });
-    }
+    let dirs = account_dirs(&home);
+    let mut read: Vec<_> = dirs.iter().map(|(provider, _, dir)| crate::account_registry::account(*provider, &home, dir.clone())).collect();
+    crate::account_registry::apply_usage_source(&home, &mut read);
+    let mut accounts: Vec<_> = dirs.iter().zip(&read).map(|((provider, label, dir), account)| match (&account.usage_source, provider) {
+        (UsageSource::Local, crate::accounts::Provider::Claude) => collect_claude(label, dir),
+        (UsageSource::Local, crate::accounts::Provider::Codex) => collect_codex(label, dir),
+        _ => gateway_limit(label, account),
+    }).collect();
     accounts.push(collect_exa());
     LimitsReport { accounts }
+}
+
+/// The home gateway's reading for one login, or why there is none.
+fn gateway_limit(label: &str, account: &crate::account_registry::Account) -> AccountLimit {
+    AccountLimit {
+        account: label.into(),
+        provider: account.provider.name().into(),
+        plan: None,
+        state: match account.usage_source {
+            UsageSource::NotOnHub => "not-on-gateway",
+            UsageSource::HubUnreachable { .. } => "gateway-unreachable",
+            _ => "active",
+        }.into(),
+        source: GATEWAY_SOURCE.into(),
+        observed_at: account.usage_observed_at,
+        windows: account.windows.iter().map(|window| LimitWindow {
+            name: window.name.clone(),
+            used_percent: window.used_percent,
+            reset_at: window.resets_at.map(|at| at.to_rfc3339()),
+            spend_dollars: None,
+        }).collect(),
+        detail: gateway_reason(&account.usage_source),
+    }
+}
+
+const GATEWAY_SOURCE: &str = "home gateway";
+
+/// Why the gateway gives no number for a login; `None` when it gives one.
+fn gateway_reason(source: &UsageSource) -> Option<String> {
+    match source {
+        UsageSource::NotOnHub => Some("This login isn't on the home gateway, so it has no usage reading.".into()),
+        UsageSource::HubUnreachable { reason, last_read } => Some(format!("Home gateway unreachable ({reason}); last read{}.",
+            last_read.map(|at| observation_label(Some(at)).replacen(" as of", "", 1)).unwrap_or_else(|| " never".into()))),
+        _ => None,
+    }
 }
 
 fn collect_claude(account: &str, config_dir: &Path) -> AccountLimit {
@@ -297,7 +334,7 @@ pub(crate) fn account_usage(provider: crate::accounts::Provider, dir: &Path) -> 
     usage
 }
 
-/// An on-demand read of the exact native sources used by `cas limits`.
+/// An on-demand read of the exact sources used by `cas limits`.
 /// Checked time never replaces the harness's observation time.
 #[derive(Serialize)]
 pub(crate) struct CheckedAccountUsage {
@@ -306,9 +343,25 @@ pub(crate) struct CheckedAccountUsage {
     source: String,
     windows: Vec<crate::account_registry::UsageWindow>,
     reason: Option<String>,
+    /// `hub`, `not_on_hub` or `hub_unreachable`; absent when the gateway is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage_source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage_last_read_at: Option<DateTime<Utc>>,
 }
 
-pub(crate) fn check_account_usage(provider: crate::accounts::Provider, dir: &Path) -> CheckedAccountUsage {
+pub(crate) fn check_account_usage(home: &Path, provider: crate::accounts::Provider, dir: &Path) -> CheckedAccountUsage {
+    if let Some(account) = crate::account_registry::gateway_reading(home, provider, dir) {
+        return CheckedAccountUsage {
+            checked_at: Utc::now(),
+            observed_at: account.usage_observed_at,
+            source: GATEWAY_SOURCE.into(),
+            reason: gateway_reason(&account.usage_source),
+            usage_source: account.usage_source.wire(),
+            usage_last_read_at: account.usage_source.last_read(),
+            windows: account.windows,
+        };
+    }
     let (limit, observed_at) = match provider {
         crate::accounts::Provider::Claude => collect_claude_snapshot("account", dir),
         crate::accounts::Provider::Codex => collect_codex_snapshot("account", dir),
@@ -332,7 +385,7 @@ pub(crate) fn check_account_usage(provider: crate::accounts::Provider, dir: &Pat
         crate::accounts::Provider::Claude => "Claude Code statusline snapshot",
         crate::accounts::Provider::Codex => "Codex session snapshot",
     }.into();
-    CheckedAccountUsage { checked_at, observed_at, source, windows, reason }
+    CheckedAccountUsage { checked_at, observed_at, source, windows, reason, usage_source: None, usage_last_read_at: None }
 }
 
 /// Keep observation age next to capacity rather than implying a live probe.

@@ -12363,8 +12363,13 @@ fn worker_usage_reset_lines(agent: &cas_types::Agent, transcript: Option<&std::p
         cas_mux::SupervisorCli::Codex => crate::accounts::Provider::Codex,
         _ => return String::new(),
     };
+    let home = dirs::home_dir();
     let dir = agent.metadata.get("worker_account_dir").map(|path| normalized_worker_account_path(path))
-        .or_else(|| dirs::home_dir().map(|home| home.join(if provider == crate::accounts::Provider::Claude { ".claude" } else { ".codex" })));
+        .or_else(|| home.as_ref().map(|home| home.join(if provider == crate::accounts::Provider::Claude { ".claude" } else { ".codex" })));
+    // The home gateway's reading, when it's on, is the only source (cas-571f).
+    if let Some(read) = home.as_ref().zip(dir.as_ref()).and_then(|(home, dir)| crate::account_registry::gateway_reading(home, provider, dir)) {
+        return reset_lines(&read.windows, now);
+    }
     let mut windows = dir.as_ref().and_then(|dir| crate::cli::limits::cached_account_usage(provider, dir))
         .map(|usage| usage.windows).unwrap_or_default();
     if windows.is_empty() {
@@ -12376,6 +12381,10 @@ fn worker_usage_reset_lines(agent: &cas_types::Agent, transcript: Option<&std::p
     if windows.is_empty() && provider == crate::accounts::Provider::Codex {
         if let Some(dir) = dir { windows = status_codex_windows(&dir); }
     }
+    reset_lines(&windows, now)
+}
+
+fn reset_lines(windows: &[crate::account_registry::UsageWindow], now: chrono::DateTime<chrono::Utc>) -> String {
     ["5h", "weekly"].into_iter().map(|name| {
         let reset = windows.iter().find(|window| window.name == name).and_then(|window| window.resets_at);
         format!("\n    {name}: {}", crate::cli::limits::format_reset(reset, now))
