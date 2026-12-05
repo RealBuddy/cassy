@@ -444,17 +444,29 @@ export function fitConversationHost(root: ParentNode): void {
   // cas-d043 G02: the device in control, when another one is, keeps its place too.
   const control = host.querySelector<HTMLElement>("#conversation-control");
   const badge = host.querySelector<HTMLElement>(":scope > #conversation-cassy");
-  const badgeWidth = badge
-    ? badge.getBoundingClientRect().width + (parseFloat(getComputedStyle(badge).marginInlineStart) || 0)
-    : 0;
   // The harness name leads the host line (DESIGN.md Conversation header).
   const harness = host.querySelector<HTMLElement>(":scope > .conversation-model");
   // cas-d043 QA round 1: on a phone the header's codename shows whole or
   // steps aside, never as a cut slot beside the machine.
   const phoneHeader = identity.ownerDocument.defaultView?.matchMedia?.("(max-width: 53rem), (max-height: 30rem) and (pointer: coarse)").matches === true;
   const harnessWidth = harness?.getBoundingClientRect().width ?? 0;
-  const hostRoom = room - badgeWidth - (control?.getBoundingClientRect().width ?? 0) - (harnessWidth > 1 ? harnessWidth + 8 : 0);
-  fitMachineLine(host.querySelector<HTMLElement>(":scope > .host-where"), hostRoom, phoneHeader);
+  const fit = (): void => {
+    const badgeWidth = badge
+      ? badge.getBoundingClientRect().width + (parseFloat(getComputedStyle(badge).marginInlineStart) || 0)
+      : 0;
+    const hostRoom = room - badgeWidth - (control?.getBoundingClientRect().width ?? 0) - (harnessWidth > 1 ? harnessWidth + 8 : 0);
+    fitMachineLine(where, hostRoom, phoneHeader);
+  };
+  const where = host.querySelector<HTMLElement>(":scope > .host-where");
+  // The machine name outranks the loaded time: when the full badge leaves the
+  // machine cut short, the time steps aside (still heard) and the line refits.
+  host.classList.remove("badge-brief");
+  fit();
+  const machine = where?.querySelector<HTMLElement>(":scope > .host-machine");
+  if (badge?.querySelector(".conversation-cassy-time") && machine && machine.scrollWidth > machine.clientWidth + 1) {
+    host.classList.add("badge-brief");
+    fit();
+  }
 }
 
 /**
