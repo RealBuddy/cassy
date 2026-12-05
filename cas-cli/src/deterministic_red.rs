@@ -391,6 +391,8 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
 
 /// How long the guard's dry run of a push may take.
 const DRY_RUN: std::time::Duration = std::time::Duration::from_secs(10);
+/// What the guard's probe push must always be.
+const PROBE: [&str; 4] = ["--dry-run", "--porcelain", "--no-verify", "--no-quiet"];
 const REPEATS: &str = "Another push or rerun will fail the same way.";
 
 /// G-179 for a shell `git push` that writes a held branch of the CI-watched
@@ -453,9 +455,11 @@ fn push_writes<'a>(
             .envs(push.assignments.iter().filter_map(|word| word.split_once('=')))
             .args(&push.options)
             .arg("push")
+            // First, so a trailing option that takes a value errors rather than swallowing them.
+            .args(PROBE)
             .args(&push.args[..end])
-            // Last, so the user's `-q` or `--verify` cannot undo them.
-            .args(["--dry-run", "--porcelain", "--no-verify", "--no-quiet"])
+            // And again last, so the user's `-q` or `--verify` cannot undo them.
+            .args(PROBE)
             .args(&push.args[end..]);
         let output = crate::bounded_process::run_command(&mut git, crate::bounded_process::Deadline::after(DRY_RUN), DRY_RUN)
             .map_err(|_| "This push's dry run did not finish.")?;
