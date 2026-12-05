@@ -1,3 +1,0 @@
-title: A release branch accepts a draft at the path printed by the release script
-tasks: [cas-298fc]
-journeys: [CLI-RELEASE]

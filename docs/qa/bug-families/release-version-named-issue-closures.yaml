@@ -1,7 +1,0 @@
-title: Release reports count version-only issue closures
-statement: Count a version-only close comment and its issue closure within 15 minutes of publication. Exclude version-only closures outside that window and count an issue once when its comment also links to the release.
-found: The v4.74.0 report omitted GitHub issue 2828, which was closed three minutes after publication with a comment naming the version.
-tasks: [cas-ac586]
-fixed_by: [cas-ac586]
-journeys: [CLI-RELEASE]
-invariants: []
