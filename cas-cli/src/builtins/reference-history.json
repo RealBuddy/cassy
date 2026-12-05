@@ -796,12 +796,68 @@
       "5360bff11a50d31bbfd5c63b971ba219f7108504431b73a69eb223e17dfc86ee",
       "79b750b21566cd0011f08951941b394c0ac8b7341c5f91288879e422029318e8",
       "bec363b8fbef2dd7566beeb31327eb2462ce51aa835aeedc294bcee691df08bc",
+      "ead68818ebf4e1a09b6f2096fc5682ffba4eaeac53de2e835acb76b563badda6",
       "f7de40767855c582af1ae158578fbdedc835b76252c39d0b69f809666b5aa6ce",
       "fd09d3425aeb828c241e732286d5b857ca91538a4dc30137bc8f3e1dcfcb1a70"
     ],
     "skills/cas-frontend-engineering/references/playwright-acceptance.md": [
       "0a2ec025d5d7cd387770ed4b369a3f99ca80b69306bfef18517fcb29f89887c8",
       "c5fedcbaa654728eef731ebf6ce6402520cf4b86e49b1b59110a464c993c2745"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/LICENSE": [
+      "00fcc7a934ddbc9ece2a7cc063ac788e284b703b1d705ccbba72d462aa97921e",
+      "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/NOTICE.md": [
+      "fb5b21a51533b1d93ab12edf972382e9a69d5c8f95859a75272cc97eddacf26f"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/accessibility.md": [
+      "9037cc2564b46651a60702f078dddb13df5a7967937d50fe136720028818eb03"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/accessible-error-announcement.md": [
+      "9abf7781da6cce09b1921f97293f3913e507a9277562025c613372de99a4ffb2"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/animate-to-from-top-layer.md": [
+      "e038f1cf6888f4bc02ea3ffc8084a0734e26de62ff648e3bf6cab08a6e651792"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/dark-mode.md": [
+      "3535b144eb1aae1ed8f047f5068aa3feec9b4d7dd670fec4c5d2f3e9eb1eaa99"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/declarative-dialog-popover-control.md": [
+      "b12be64b5c71664b1976895c6bcc28598616ec6c683f08356204fed120892cb4"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/dialog.md": [
+      "dea79572e39283e8a633e3cadff2e61e469a739cf09912a1601962379eb00346"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/forms.md": [
+      "08ac9998946ac608e01df3ff6a080059528975dd3d94c9639849d88e84282933"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/index.md": [
+      "72772bc7861a88e71ba62b9656f5e7bd7184343a515d43cedd0e882b76161f5a"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/light-dismiss-a-dialog.md": [
+      "d16374872f7b236b174fa17719850ed7810dc15f9450de8c6278f1d6e04e7da7"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/menu.md": [
+      "292b45290dfd8a9711429ba9bc87455d0d34f06a2656d687ba76b3bc4eb8b3ee"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/optimize-image-priority.md": [
+      "0a236bfc8159aaef1d315e359e52c7db7c1f3e8633e748d7fb7aae22647541ca"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/prevent-page-scroll-under-modal-dialog.md": [
+      "19c9912b4e6462b9f209993aec8cbc4e7a0c5b4a8231d457dab0e4fcfa419c4d"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/required-field-feedback.md": [
+      "af2df6bb4637f7cf01890b44387b3739cb64355d87222e932abe08a44354a297"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/sanitize-untrusted-html.md": [
+      "9d946f9f75d82955d6c884d67b8b24b0bce924db66fecf646876a1bfd46b7a71"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/tabs.md": [
+      "418221a4d0f4c9481c46f1acc45168f2f180883a546fd09766daa824988f3cb1"
+    ],
+    "skills/cas-frontend-engineering/references/web-platform/validate-input-after-interaction.md": [
+      "06283dff55669080f1440e1c7de10d4f3990a84e0aedbcec0a4482d5ad2ce98b"
     ],
     "skills/cas-github-issues/SKILL.md": [
       "0571a50bb834fddf3ce93aab46c825fb5002c69413d196ccb749447127cd3e6d",
@@ -3588,6 +3644,7 @@
     ],
     "skills/cas-ui-craft/SKILL.md": [
       "05e5deca099b798549ed92002e8fc0ac2c4dcb568e253447e6fba03347f6d934",
+      "0ab23e446f43477789f54f0a52896b6f602c807d263bef7276e0a6d9e0721b50",
       "116991e4dbd8af62a79d2dac4abc6d6bc4d1c8cade01f58d693dd8090f5be6a7",
       "22cbd7a5d3ec7b5a9eb2822c9e7416b0aa9e72dfc5242b82923e80de7748043b",
       "f5fdd557c236543038984c9682c786477c9d672b39ff456644b2d06a891a3664",
