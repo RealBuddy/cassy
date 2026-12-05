@@ -325,6 +325,15 @@ pub(crate) fn relaunch_version() -> Option<String> {
     }
 }
 
+/// The binary a restart of this long-lived process would run: see [`relaunch_version`].
+pub(crate) fn relaunch_program() -> Option<std::path::PathBuf> {
+    std::env::args_os()
+        .next()
+        .map(std::path::PathBuf::from)
+        .filter(|program| program.is_absolute())
+        .or_else(installed_program)
+}
+
 /// The version `program --version` reports, cached for ten seconds per
 /// program and PATH (cas-d786).
 pub(crate) fn installed_version_of(program: &std::ffi::OsStr) -> Option<String> {

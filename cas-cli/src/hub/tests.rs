@@ -7002,3 +7002,72 @@ mod retained_command_receipts {
         assert_eq!(get(&f, 0, "/v1/sessions/reused/commands/cmd-earlier").await.0, StatusCode::NOT_FOUND);
     }
 }
+
+/// cas-b01a: Commander's "Restart hub" is an operator mutation. A pairing
+/// without factory:manage is refused and restarts nothing.
+#[tokio::test]
+async fn machine_restart_needs_factory_manage_and_restarts_the_hub_once() {
+    use p256::ecdsa::SigningKey;
+    use p256::elliptic_curve::rand_core::OsRng;
+
+    let origin = "http://127.0.0.1:4173";
+    let mut manage = Scope::default_read_only();
+    manage.insert(Scope::FactoryManage);
+    for (scopes, status, restarts) in [
+        (Scope::default_read_only(), StatusCode::FORBIDDEN, 0),
+        (manage, StatusCode::ACCEPTED, 1),
+    ] {
+        let temp = private_tempdir();
+        let auth = AuthStore::open(temp.path().join("hub"), "machine-test").unwrap();
+        let now = chrono::Utc::now();
+        let signing = SigningKey::random(&mut OsRng);
+        let invitation = auth.mint_pairing(origin, scopes.clone(), now).unwrap();
+        let mut exchange = PairingExchange::test_fixture(invitation.token, "machine-test", origin, scopes);
+        exchange.public_key_jwk = public_jwk(&signing);
+        let credential = auth.exchange_pairing(exchange, now).unwrap();
+        let source = RecordingReadModel::with_sessions(vec![]);
+        let events = MachineEventBus::new(16);
+        let app = router(
+            HubState::new(
+                SessionCatalog::new(source.clone()),
+                Arc::new(PreAuthAuthorizer),
+                MachineIdentity { id: "machine-test".into() },
+                DaemonConnector::new(SessionMultiplexer::new(8), events.clone()),
+                events,
+            )
+            .with_auth(auth.clone())
+            .with_effective_origin(origin),
+        );
+        let response = app
+            .oneshot(
+                Request::post("/v1/machine/restart")
+                    .header("origin", origin)
+                    .header("authorization", format!("DPoP {}", credential.credential))
+                    .header("dpop", sign_dpop(&signing, &credential.credential, "POST", "/v1/machine/restart", now, &uuid::Uuid::new_v4().to_string()))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(source.restart_count(), restarts);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+        if status == StatusCode::FORBIDDEN {
+            assert_eq!(body["error"], "scope_denied");
+            assert_eq!(body["required_scope"], "factory:manage");
+        }
+    }
+}
+
+/// cas-b01a: the restart runs the installed binary's own lifecycle command at
+/// the address the hub already serves.
+#[test]
+fn hub_restart_command_runs_the_installed_binary_at_the_recorded_address() {
+    let command = super::hub_restart_command(std::path::Path::new("/opt/cas/bin/cas"), "127.0.0.1", 4317);
+    assert_eq!(command.get_program(), "/opt/cas/bin/cas");
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        ["hub", "restart", "--bind", "127.0.0.1", "--port", "4317"]
+    );
+}

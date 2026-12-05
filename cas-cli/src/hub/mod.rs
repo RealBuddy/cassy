@@ -620,6 +620,20 @@ pub trait SessionReadModel: Clone + Send + Sync + 'static {
     fn installed_version(&self) -> Option<String> {
         None
     }
+
+    /// Restart this machine's hub on the installed binary. Only the machine's
+    /// real catalog owns a hub process, so the default refuses.
+    fn restart_hub(&self) -> Result<()> {
+        anyhow::bail!("this hub cannot restart itself")
+    }
+}
+
+/// The command that restarts this machine's hub on `program` at the address
+/// it already listens on: the lifecycle path `cas update` takes.
+fn hub_restart_command(program: &std::path::Path, bind: &str, port: u16) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.args(["hub", "restart", "--bind", bind, "--port"]).arg(port.to_string());
+    command
 }
 
 /// The machine's real session catalog, read from session files and each
@@ -1179,6 +1193,31 @@ impl SessionReadModel for LocalSessionReadModel {
     fn installed_version(&self) -> Option<String> {
         crate::factory_binary_skew::relaunch_version()
     }
+
+    fn restart_hub(&self) -> Result<()> {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let record = runtime::HubRuntimePaths::default_for_user()?.read_process_record()?;
+        let program = crate::factory_binary_skew::relaunch_program()
+            .ok_or_else(|| anyhow::anyhow!("no installed cas to restart the hub on"))?;
+        let mut command = hub_restart_command(&program, &record.bind, record.port);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // SAFETY: setsid is async-signal-safe. The restart stops this hub, so
+        // it must not die with the hub's session.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
 }
 
 /// Outcome of one catalog read. Both sides are shared among its callers.
@@ -1225,6 +1264,11 @@ impl<R: SessionReadModel> SessionCatalog<R> {
             .await
             .ok()
             .flatten()
+    }
+
+    pub async fn restart_hub(&self) -> Result<()> {
+        let read_model = self.read_model.clone();
+        tokio::task::spawn_blocking(move || read_model.restart_hub()).await?
     }
 
     pub async fn list(&self) -> Result<Vec<HubSession>> {
@@ -1275,6 +1319,7 @@ pub struct RecordingReadModel {
     sessions: Vec<HubSession>,
     reads: Arc<AtomicUsize>,
     installed: Option<String>,
+    restarts: Arc<AtomicUsize>,
 }
 
 #[cfg(test)]
@@ -1284,7 +1329,12 @@ impl RecordingReadModel {
             sessions,
             reads: Arc::new(AtomicUsize::new(0)),
             installed: None,
+            restarts: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    pub fn restart_count(&self) -> usize {
+        self.restarts.load(Ordering::Relaxed)
     }
 
     pub fn with_installed(mut self, version: &str) -> Self {
@@ -1318,6 +1368,11 @@ impl SessionReadModel for RecordingReadModel {
 
     fn installed_version(&self) -> Option<String> {
         self.installed.clone()
+    }
+
+    fn restart_hub(&self) -> Result<()> {
+        self.restarts.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 }
 
