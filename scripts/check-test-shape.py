@@ -383,95 +383,6 @@ def javascript_bindings(source):
     return bound
 
 
-def javascript_payload_preserved(source, literals, comments):
-    """Return `preserved(start, end, value)` for GH #1679: an asserted string literal
-    is caller data when the same test passes those exact bytes to a controller it built.
-
-    Fail closed unless every link is lexical and exact. The assertion is a whole
-    `expect(..)[.not].toBe|toEqual|toStrictEqual|toContain("lit")`. Inside the same
-    `it`/`test` callback an earlier top-level statement `root.method(.., {key: "lit"})`
-    supplies it: its result is discarded and `root` is declared once, at that level,
-    as `new Class(..)`. Imports, aliases, queries, wrapped or nested calls and
-    sibling tests grant nothing; the lint cannot see data flow, only reject a
-    literal that was never an input.
-    """
-    masked = list(source)
-    for begin, finish in comments:
-        masked[begin:finish] = [c if c == '\n' else ' ' for c in source[begin:finish]]
-    for begin, finish, _ in literals:
-        masked[begin:finish] = [c if c == '\n' else '\0' for c in source[begin:finish]]
-    masked = ''.join(masked)
-    pair, stack = {}, []
-    for index, char in enumerate(masked):
-        if char in '([{':
-            stack.append(index)
-        elif char in ')]}':
-            if not stack or masked[stack[-1]] + char not in ('()', '[]', '{}'):
-                return lambda *_: False  # An unparsed file grants nothing.
-            pair[stack.pop()] = index
-    if stack:
-        return lambda *_: False
-    tests = [(m.end() - 1, pair[m.end() - 1]) for m in re.finditer(
-        r'(?<![\w$.])(?:it|test)(?:\s*\.\s*(?:only|skip|concurrent|fails))?\s*\(', masked)
-        if m.end() - 1 in pair]
-
-    def enclosing(position, test):
-        return sorted(((o, c) for o, c in pair.items() if test[0] <= o < position < c), reverse=True)
-
-    def top_level(brackets, test):
-        """Exactly the test callback's own body directly inside the `it(..)` call."""
-        return (len(brackets) == 2 and brackets[1] == test and masked[brackets[0][0]] == '{'
-                and masked[:brackets[0][0]].rstrip()[-1:] in ('>', ')'))
-
-    def supplied(position, test):
-        """`position` holds a property value of an object argument to a top-level
-        statement call `root.method(..)` whose `root` is a `new` local of `test`."""
-        before = masked[:position].rstrip()
-        if not before.endswith(':') or not re.search(r'(?:[A-Za-z_$][\w$]*|\0)$', before[:-1].rstrip()):
-            return False
-        chain = enclosing(position, test)
-        if not chain or masked[chain[0][0]] != '{':
-            return False
-        for depth, (opening, closing) in enumerate(chain):
-            if opening == test[0]:  # Reached the `it(..)` call itself: no inner call took it.
-                return False
-            if masked[opening] == '(':
-                break
-            if masked[opening] == '{' and masked[:opening].rstrip()[-1:] not in ('(', ',', ':', '['):
-                return False  # A block or function body, not an object literal.
-        head = masked[:opening].rstrip()
-        callee = re.search(r'(?<![\w$.])([A-Za-z_$][\w$]*)(?:\s*\.\s*[A-Za-z_$][\w$]*)+$', head)
-        if (not callee or not top_level(chain[depth + 1:], test)
-                or re.search(r'(?<![\w$.])new\s*$', head[:callee.start()])):
-            return False
-        lead = re.sub(r'(?<![\w$.])await\s*$', '', head[:callee.start()]).rstrip()
-        if lead[-1:] not in (';', '{', '}') or not re.match(r'[ \t]*(?:;|\n|\}|$)', masked[closing + 1:]):
-            return False
-        root = re.escape(callee[1])
-        declarations = re.findall(
-            r'(?<![\w$.])(?:const|let|var|function|class)\s+' + root + r'(?![\w$])', masked[test[0]:test[1]])
-        built = re.compile(r'(?<![\w$.])(?:const|let)\s+' + root + r'\s*(?::[^=;{}]*)?=\s*new\s+[A-Za-z_$]'
-                           ).search(masked, test[0], callee.start())
-        return (len(declarations) == 1 and built is not None
-                and top_level(enclosing(built.start(), test), test))
-
-    def preserved(start, end, value):
-        opening = masked.rfind('expect(', 0, start)
-        if (opening < 0 or source[start] not in '"\'`' or '${' in value
-                or (opening and re.match(r'[\w$.]', masked[opening - 1]))):
-            return False
-        subject = opening + len('expect')
-        if (subject not in pair or not re.fullmatch(
-                r'\s*(?:\.\s*not\s*)?\.\s*(?:toBe|toEqual|toStrictEqual|toContain)\s*\(\s*', masked[pair[subject] + 1:start])
-                or not re.match(r'\s*\)', masked[end:])):
-            return False
-        test = min((t for t in tests if t[0] < start < t[1]), key=lambda t: t[1] - t[0], default=None)
-        return test is not None and any(
-            s_value == value and test[0] < s_start and s_end < opening and supplied(s_start, test)
-            for s_start, s_end, s_value in literals if (s_start, s_end) != (start, end))
-    return preserved
-
-
 def rust_test_ranges(ts, ps):
     """Reuse the prose check's test-only boundary when reading declarations."""
     ranges = []
@@ -649,7 +560,7 @@ def message_assertions(source, path, changed_lines=None):
             or (re.search(r'\.to(?:MatchObject|Equal|StrictEqual)\(', context)
                 and re.search(r'\b(?:message|reason|remediation|warning)\s*:\s*$', context))
             or (re.search(r'\bexpect\(', context) and re.search(channels, context)
-                and re.search(r'\.to(?:Be|Equal|Contain|Match)\(\s*$', context)))
+                and re.search(r'\.to(?:Be|Equal|StrictEqual|Contain|Match)\(\s*$', context)))
     # A substring operand naming a local resolves to the literals it holds.
     for name, values in javascript_bindings(source).items():
         occurrences = len(re.findall(r'(?<![\w.$])' + re.escape(name) + r'(?![\w$])', source))
@@ -665,10 +576,7 @@ def message_assertions(source, path, changed_lines=None):
                 line = source.count('\n', 0, offset) + 1
                 if human_message_literal(value) and (changed_lines is None or line in changed_lines or use_line in changed_lines):
                     hits.append((line, 'TEST_ASSERTION_PROSE'))
-    comments = []
-    literals = list(text_literals(source, path, comments))
-    preserved = javascript_payload_preserved(source, literals, comments)
-    for start, end, value in literals:
+    for start, end, value in text_literals(source, path):
         line = source.count('\n', 0, start) + 1
         if source[start:start + 1] == '/':
             literal_parts = re.sub(r'\\.|\[(?:\\.|[^\]])*\]|\{\d+(?:,\d*)?\}', '', value)
@@ -683,8 +591,6 @@ def message_assertions(source, path, changed_lines=None):
             if (source[start] in "'\"`" and re.fullmatch(r'[A-Za-z0-9_.:-]+', value)
                     and re.match(r'\s*[,)]', source[end:])
                     and re.fullmatch(r'assert\.(?:equal|strictEqual)\(\s*\w+\.stdout(?:\.trim\(\))?\s*,\s*', context)):
-                continue
-            if preserved(start, end, value):
                 continue
             hits.append((line, 'TEST_ASSERTION_PROSE'))
     return sorted(set(hits))
@@ -709,9 +615,8 @@ def is_test_file(path):
     )
 
 
-def text_literals(source, path, comment_spans=None):
-    """Yield quoted strings while skipping line and block comments, which a caller
-    may collect as `comment_spans`."""
+def text_literals(source, path):
+    """Yield quoted strings while skipping line and block comments."""
     suffix = Path(path).suffix.lower()
     if suffix == '.rs':
         comments = []
@@ -734,14 +639,10 @@ def text_literals(source, path, comment_spans=None):
     while i < len(source):
         if source.startswith('//', i) or (hash_comments and source[i] == '#'):
             newline = source.find('\n', i)
-            if comment_spans is not None:
-                comment_spans.append((i, len(source) if newline < 0 else newline))
             i = len(source) if newline < 0 else newline + 1
             continue
         if source.startswith('/*', i):
             close = source.find('*/', i + 2)
-            if comment_spans is not None:
-                comment_spans.append((i, len(source) if close < 0 else close + 2))
             i = len(source) if close < 0 else close + 2
             continue
         if javascript and source[i] == '/' and source[:i].rstrip()[-1:] in ('(', ',', '=', '[', ':'):
