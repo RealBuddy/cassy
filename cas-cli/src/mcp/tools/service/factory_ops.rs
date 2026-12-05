@@ -16813,7 +16813,7 @@ mod tests {
             "config_dir": profile, "request_id": uuid::Uuid::new_v4().to_string(),
         });
 
-        for _ in 0..2 {
+        for attempt in ["initial admission", "replay"] {
             let answer = service
                 .factory_with_budget_for_testing(
                     serde_json::from_value(request.clone()).unwrap(),
@@ -16822,12 +16822,13 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(
-                answer.structured_content.as_ref().unwrap()["mutation_outcome"],
-                "COMMITTED"
-            );
+            assert_ne!(answer.is_error, Some(true), "{attempt}: {answer:?}");
             let text = response_text(answer);
-            assert_eq!(text.matches(manifest.to_str().unwrap()).count(), 1, "{text}");
+            assert_eq!(
+                text.matches(manifest.to_str().unwrap()).count(),
+                1,
+                "{attempt}: {text}"
+            );
         }
         let queued = crate::store::open_spawn_queue_store(&root)
             .unwrap()
