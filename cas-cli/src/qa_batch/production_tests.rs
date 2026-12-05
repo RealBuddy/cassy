@@ -20,7 +20,10 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     git(repo, &["config", "user.email", "fixture@example.test"]);
     git(repo, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
     std::fs::write(repo.join(".gitignore"), ".cas/\n").unwrap();
-    git(repo, &["add", ".gitignore"]);
+    let failing_generator = crate::worktree::git::REGENERATE_ARTIFACTS_SCRIPT;
+    std::fs::create_dir_all(repo.join(failing_generator).parent().unwrap()).unwrap();
+    std::fs::write(repo.join(failing_generator), "#!/usr/bin/env bash\nexit 3\n").unwrap();
+    git(repo, &["add", ".gitignore", failing_generator]);
     git(repo, &["commit", "-qm", "base"]);
     git(repo, &["push", "-q", "origin", "main"]);
     let base = git(repo, &["rev-parse", "HEAD"]);
@@ -204,6 +207,10 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     }
     let synthetic = git(repo, &["commit-tree", &candidate.tree, "-p", &base, "-p", &source,
         "-m", &format!("{}fixture", crate::mcp::tools::core::workflow::premerge_verification::CANDIDATE_COMMIT_PREFIX)]);
+    let waiver_candidate = || production::candidate_for_waiver(&root, repo, &task, "main", &source);
+    assert!(waiver_candidate().is_err(), "nothing prepared: the failing generator runs");
+    git(repo, &["update-ref", "refs/cas/verification-candidates/prepared", &synthetic]);
+    assert_eq!(waiver_candidate(), Ok(Some(candidate.clone())), "the prepared candidate is bound without regenerating");
     let walked = sweep(&synthetic);
     receive(&synthetic, &synthetic, Some(&walked)).unwrap();
     production::admit(&root, repo, "main", &candidate, Some(&synthetic), None).unwrap();
