@@ -30203,7 +30203,7 @@ mod merge_state_gate_tests {
     async fn queue_landed_premerge_candidate_closes_cas_192b0() {
         use crate::store::{open_agent_store, open_rule_store, open_skill_store, open_store, open_task_store, open_worktree_store};
         use cas_types::{Agent, AgentRole, VerificationProofBoundary, WorkTarget, Worktree};
-        for row in ["queue-landed", "methodology-cleared", "released-train", "queue-target-progress", "same-line-evolved", "batch-target-proof", "release-inventory-target", "source-absent", "partial-patch", "foreign-candidate", "corrected-after-park"] {
+        for row in ["queue-landed", "methodology-cleared", "released-train", "queue-target-progress", "same-line-evolved", "batch-target-proof", "release-inventory-target", "source-absent", "partial-patch", "foreign-candidate", "corrected-after-park", "moved-base", "moved-base-partial"] {
             let mut env = TestEnvGuard::temp_home();
             let (dir, _bare) = handoff_repo();
             let p = dir.path();
@@ -30215,6 +30215,14 @@ mod merge_state_gate_tests {
             git(p, &["checkout", "-q", "main"]);
             std::fs::write(p.join("seed.txt"), "old\nmiddle\nbase\n").unwrap();
             git(p, &["commit", "-qam", "shared context before delivery"]);
+            // cas-f822: generated output the delivery and the moved target both rewrite.
+            let bundle = p.join("hub-web/dist/app.js");
+            if row.starts_with("moved-base") {
+                std::fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+                std::fs::write(&bundle, "a\nb\nc\nd\ne\nf\n").unwrap();
+                git(p, &["add", "hub-web/dist/app.js"]);
+                git(p, &["commit", "-qm", "build bundle"]);
+            }
             if row == "release-inventory-target" {
                 let skill = p.join("cas-cli/src/builtins/skills/codemap/SKILL.md");
                 std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
@@ -30248,6 +30256,10 @@ mod merge_state_gate_tests {
             git(p, &["add", "seed.txt"]);
             std::fs::write(p.join(".gitignore"), ".cas/\n").unwrap();
             std::fs::write(p.join("second.rs"), "// second half of reviewed patch\n").unwrap();
+            if row.starts_with("moved-base") {
+                std::fs::write(&bundle, "A\nb\nc\nd\ne\nf\n").unwrap();
+                git(p, &["add", "hub-web/dist/app.js"]);
+            }
             if matches!(row, "same-line-evolved" | "batch-target-proof" | "release-inventory-target") {
                 let hook = p.join("cas-cli/src/hooks/probe.rs");
                 std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
@@ -30334,6 +30346,12 @@ mod merge_state_gate_tests {
                 git(p, &["add", "target-progress.txt"]);
                 git(p, &["commit", "-qm", "advance target after candidate review"]);
             }
+            if row.starts_with("moved-base") {
+                // The target rebuilds the bundle near the delivered line after review: the
+                // landing is merge(B2, S) and the generated patch no longer matches.
+                std::fs::write(&bundle, "a\nb\nc\nD\ne\nf\n").unwrap();
+                git(p, &["commit", "-qam", "rebuild bundle after candidate review"]);
+            }
             if row == "source-absent" {
                 // Identical patch content without the bound source identity is insufficient.
                 std::fs::write(p.join("delivery.rs"), "// task delivery\n").unwrap();
@@ -30343,7 +30361,7 @@ mod merge_state_gate_tests {
                 git(p, &["add", ".gitignore", "delivery.rs", "second.rs", "seed.txt"]);
             } else {
                 git(p, &["merge", "-q", "--no-ff", "--no-commit", "factory/worker"]);
-                if row == "partial-patch" { git(p, &["rm", "-q", "-f", "second.rs"]); }
+                if matches!(row, "partial-patch" | "moved-base-partial") { git(p, &["rm", "-q", "-f", "second.rs"]); }
             }
             git(p, &["commit", "-q", "-m", "Merge pull request #1527: queue owns this commit"]);
             let landed = head_sha(p);
@@ -30435,7 +30453,7 @@ mod merge_state_gate_tests {
                     }
                     assert_eq!(
                         reviewed.merge_refusal(p, &task, "main", Some(&landed)).is_none(),
-                        matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park"), "containment guard: {row}",
+                        matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park" | "moved-base"), "containment guard: {row}",
                     );
                 },
                 _ => panic!("missing task-bound review: {row}"),
@@ -30512,7 +30530,7 @@ mod merge_state_gate_tests {
             req.supervisor_override = Some(true); req.reason = Some("Reviewed queue delivery; scoped proof deferred to fixture assembly".into());
             let result = core.cas_task_close(Parameters(req)).await;
             let closed = tasks.get(&task.id).unwrap();
-            assert_eq!(closed.status == TaskStatus::Closed, matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park"), "{row}: {result:?}");
+            assert_eq!(closed.status == TaskStatus::Closed, matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park" | "moved-base"), "{row}: {result:?}");
             assert_eq!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap().id, dispatch.id,
                 "close cannot silently replace the reviewed dispatch: {row}");
         }
