@@ -14,7 +14,7 @@ Reminders cover quiet work and frozen-suite job checks, not acknowledgement, liv
 | Context-pressure handoff | Commit, push, task note, explicit handoff | One time checkpoint only if no next owner can acknowledge in time |
 | Blocked worker recovery | Read state and send one recovery instruction | Only when an external dependency could otherwise go quiet |
 
-Keep one active reminder per task or phase and cancel it when the phase completes or state changes. Never arm a timer to catch operator messages or inbox updates: Commander already wakes you, and a missing wake is a defect to file. Without any movement, the daemon's progress watchdog wakes you after 45 minutes.
+Keep one active reminder per task or phase and cancel it when the phase completes or state changes. Never arm a timer to catch operator messages or inbox updates: Commander already wakes you, and a missing wake is a defect to file. Without any movement, the daemon's progress watchdog wakes you after 45 minutes. With `factory.active_check_secs` set, the daemon also keeps one `ACTIVE-WORK CHECK` reminder pending while work is open (and an unwatched delivery gets one even when unset); act on it, and never hand-arm another.
 
 ## API contract
 
