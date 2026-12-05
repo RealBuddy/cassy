@@ -158,6 +158,23 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await expect(resume).toHaveCount(0);
       });
     });
+    test("HUB-J27 a supervisor reads Updating during an install, never Build unverified (cas-bacf)", journeyPart, async ({ page, journey }) => {
+      const machine = { ...ATLAS, sessions: ATLAS.sessions.map(session => ({ ...session, harness: "claude" as const, mcp_version: "9.99.1", installed_version: "9.99.2", mcp_reload_needed: true, supervisor_build: { state: "updating" as const, version: "9.99.2" } })) };
+      const hub = await journey.hub({ machines: [machine], paired: ["atlas"], commands: [PELICAN] });
+      const pill = () => conversationRow(page).getByTestId("supervisor-version");
+      await journey.stage("Mid-install the card says Updating to the new version", async () => {
+        await journey.open();
+        await expect(pill()).toHaveText("Updating to 9.99.2");
+        await expect(conversationList(page)).not.toContainText("Build unverified");
+      });
+      await journey.stage("The card settles on the new build once its MCP registers", async () => {
+        Object.assign(machine.sessions[0]!, { mcp_version: "9.99.2", mcp_reload_needed: false, mcp_loaded_at: "2026-12-05T14:03:00Z", supervisor_build: { state: "current" as const, version: "9.99.2" } });
+        await hub.announceCatalog("atlas", { added: [PELICAN] });
+        await expect(pill()).toHaveText("9.99.2");
+        await expect(conversationList(page)).not.toContainText("Updating");
+        await expect(conversationList(page)).not.toContainText("Build unverified");
+      });
+    });
     test("HUB-J27 completed Claude turn accepts commands once and shows a compact native command receipt (cas-99e7)", journeyPart, async ({ page, journey }) => {
       const machine = { ...ATLAS, sessions: ATLAS.sessions.map(session => ({ ...session, harness: "claude" as const })) };
       const hub = await journey.hub({ machines: [machine], paired: ["atlas"], commands: [PELICAN],
