@@ -13,6 +13,23 @@ pub(crate) fn note_notification_ids(text: &str) -> Vec<i64> {
         .collect()
 }
 
+fn record_platform_proof(
+    store: &dyn cas_store::TaskStore,
+    task_id: &str,
+    receipt: &str,
+) -> cas_store::Result<()> {
+    for attempt in 0..3 {
+        let latest = store.get(task_id)?;
+        let mut next = latest.clone();
+        next.deliverables.platform_proofs.push(receipt.to_string());
+        match store.update_if_current(&next, &latest) {
+            Err(cas_store::StoreError::Other(_)) if attempt < 2 => {}
+            result => return result.map(drop),
+        }
+    }
+    unreachable!("the final attempt returns its result")
+}
+
 /// GH #2309: ordinary blocks, newest first, a compaction leaves in place.
 const COMPACT_KEEP_NEWEST: usize = 20;
 
@@ -262,6 +279,13 @@ impl CasCore {
             message: Cow::from(format!("Failed to append task note: {e}")),
             data: None,
         })?;
+        if req.note_type.eq_ignore_ascii_case("platform_proof") {
+            record_platform_proof(task_store.as_ref(), &req.id, &req.note).map_err(|e| McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!("Failed to record platform proof: {e}")),
+                data: None,
+            })?;
+        }
 
         crate::mcp::tools::service::mutation_receipt::task_terminal_committed(&req.id);
         if let Err(e) = self.record_task_note_activity(

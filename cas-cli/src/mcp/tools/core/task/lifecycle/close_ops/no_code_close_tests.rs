@@ -1450,11 +1450,12 @@ async fn approved_host_only_close_validates_the_declared_linux_platform_gh2586()
     config.save(&f.cas_dir()).unwrap();
     env.set("CAS_AGENT_ROLE", "supervisor");
 
-    for (id, linux_scope, receipt, accepted) in [
-        ("cas-a586", false, "platform=linux; command=findmnt /srv/storage; result=PASS", false),
-        ("cas-b586", true, "platform=macos; command=findmnt /srv/linux; result=PASS", false),
-        ("cas-c586", true, "platform=linux; command=findmnt /srv/storage; result=FAIL", false),
-        ("cas-2586", true, "platform=linux; command=findmnt /srv/storage; result=PASS", true),
+    for (id, linux_scope, note_type, receipt, accepted) in [
+        ("cas-a586", false, "platform_proof", "platform=linux; command=findmnt /srv/storage; result=PASS", false),
+        ("cas-b586", true, "platform_proof", "platform=macos; command=findmnt /srv/linux; result=PASS", false),
+        ("cas-c586", true, "platform_proof", "platform=linux; command=findmnt /srv/storage; result=FAIL", false),
+        ("cas-d586", true, "progress", "platform=linux; command=findmnt /srv/storage; result=PASS", false),
+        ("cas-2586", true, "platform_proof", "platform=linux; command=findmnt /srv/storage; result=PASS", true),
     ] {
         let mut task = assigned(id, TaskType::Task, "main");
         task.execution_note = Some("no-code".into());
@@ -1465,8 +1466,11 @@ async fn approved_host_only_close_validates_the_declared_linux_platform_gh2586()
         }
         f.put(&task);
         call(&f.supervisor, serde_json::json!({
-            "action": "notes", "id": id, "note_type": "platform_proof", "notes": receipt,
+            "action": "notes", "id": id, "note_type": note_type, "notes": receipt,
         })).await;
+        let mut rerendered = f.task(id);
+        rerendered.notes = rerendered.notes.replace("🧪 PLATFORM_PROOF", "🔬 proof");
+        f.put(&rerendered);
         let supervisor = "nocode-supervisor-session";
         let dispatch = cas_store::create_verification_dispatch_bound(
             &f.cas_dir(), id, supervisor, supervisor, &cas_types::VerificationProofBoundary::task(),

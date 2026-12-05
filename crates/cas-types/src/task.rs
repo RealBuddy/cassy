@@ -796,6 +796,10 @@ pub struct TaskDeliverables {
     /// task row, so a close on another machine can count them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub test_receipts: Vec<PortableTestReceipt>,
+    /// The receipt of each `platform_proof` note, recorded as the note is written.
+    /// Close reads these, never the rendered timeline text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platform_proofs: Vec<String>,
 }
 
 /// Dispatch-bound automatic repair authority, never inferred from note text.
@@ -952,6 +956,8 @@ struct TaskDeliverablesObject {
     premerge_approval: Option<PortablePremergeApproval>,
     #[serde(default)]
     test_receipts: Vec<PortableTestReceipt>,
+    #[serde(default)]
+    platform_proofs: Vec<String>,
 }
 
 impl From<TaskDeliverablesObject> for TaskDeliverables {
@@ -993,6 +999,7 @@ impl From<TaskDeliverablesObject> for TaskDeliverables {
             merge_ci_admission: value.merge_ci_admission,
             premerge_approval: value.premerge_approval,
             test_receipts: value.test_receipts,
+            platform_proofs: value.platform_proofs,
         }
     }
 }
@@ -1490,6 +1497,7 @@ impl TaskDeliverables {
             && self.green_merge_commit.is_none()
             && self.merge_ci_admission.is_none()
             && self.test_receipts.is_empty()
+            && self.platform_proofs.is_empty()
     }
 }
 

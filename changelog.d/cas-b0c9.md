@@ -1,3 +1,3 @@
 ### Fixed — Close gate
 
-- **Linux platform proof no longer depends on the note's emoji** — Was: the check recognised a Linux `platform_proof` only when the stored note began with the exact `🧪 PLATFORM_PROOF` prefix, so changing how notes render would have silently rejected valid proof. Now: only the `platform_proof` type id counts, and a progress note that merely quotes a receipt still does not.
+- **Platform proof no longer depends on how a note renders** — Was: the close gate recognised a Linux `platform_proof` by splitting the rendered note line and matching its emoji prefix, so changing how notes render would silently reject valid proof. Now: each `platform_proof` note's receipt is stored on the task when the note is written and the gate reads that record; a progress note that quotes a receipt does not count. Proof notes written before this change must be added again before close.
