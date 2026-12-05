@@ -155,10 +155,17 @@ async fn artifact_note_append_survives_personal_and_team_reconciliation_once() {
                 "team_id": "note-team", "status": "ok"
             }))).mount(&server).await;
     }
-    // Fresh peer, enriched source, and a legacy raw/enriched duplicate must
-    // converge without moving a proof onto an unrelated later note.
+    // Fresh peer, enriched source, a legacy raw/enriched duplicate, and an
+    // enriched copy a legacy untimestamped paragraph was glued to must converge
+    // without moving a proof onto an unrelated later note.
+    let orphan_tail = "legacy orphan tail (no timestamp)";
     for team in [false, true] {
-        for seed in [published.notes.clone(), String::new(), format!("{}\n\n{raw}", published.notes)] {
+        for seed in [
+            published.notes.clone(),
+            String::new(),
+            format!("{}\n\n{raw}", published.notes),
+            format!("{}\n\n{orphan_tail}", published.notes),
+        ] {
             let receiver = tempfile::tempdir().unwrap();
             let root = crate::store::init_cas_dir(receiver.path()).unwrap();
             std::fs::write(root.join("config.toml"), "[project]\ncanonical_id = \"note-project\"\n").unwrap();
@@ -195,6 +202,7 @@ async fn artifact_note_append_survives_personal_and_team_reconciliation_once() {
                 assert!(notes.contains(&published.notes), "proof detached from receipt: {notes}");
                 assert!(notes.contains(history), "unrelated proof lost: {notes}");
                 assert_eq!(notes.matches("later unrelated note").count(), 1);
+                assert_eq!(notes.matches(orphan_tail).count(), usize::from(seed.contains(orphan_tail)), "{notes}");
             }
         }
     }
