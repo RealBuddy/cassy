@@ -380,7 +380,7 @@ export function validCachedSession(raw: unknown): HubSession | undefined {
   if (row.standby === true) session.standby = true;
   if (row.supervisor_build && typeof row.supervisor_build === "object") {
     const { state, version } = row.supervisor_build as Record<string, unknown>;
-    if (state === "current" || state === "restart_needed" || state === "unverified") {
+    if (state === "current" || state === "restart_needed" || state === "unverified" || state === "updating") {
       session.supervisor_build = { state, ...(typeof version === "string" ? { version } : {}) };
     }
   }

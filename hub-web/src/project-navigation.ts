@@ -226,16 +226,18 @@ export class ProjectNavigation {
       const lines = [...members].sort((a, b) => Number(b.selected) - Number(a.selected) || compareSupervisorRows(a, b)).flatMap(row => row.statusLine ? [row.statusLine] : []);
       const train = lines.find(line => line.train)?.train;
       const blocked = lines.length ? Math.max(...lines.map(line => line.blocked)) : undefined;
+      // cas-bacf: while an install reloads a supervisor, its blocked count is not an alarm.
+      const updating = members.some(row => !row.ended && row.supervisor_build?.state === "updating");
       const quiet = !members.some(row => needsYou(row) || row.supervisorState === "working") && !train?.in_progress;
       const parts = [train ? `train ${train.merged}/${train.total}` : quiet ? "idle" : "",
         live.length ? workerCount ? `${workerCount} ${workerCount === 1 ? "worker" : "workers"}` : "no workers" : ""].filter(Boolean);
-      const summaryKey = JSON.stringify([train, parts, blocked]);
+      const summaryKey = JSON.stringify([train, parts, blocked, updating]);
       if (card.summaryKey !== summaryKey) {
         card.summaryKey = summaryKey;
         const text = document.createElement("span"); text.className = "project-card-status";
         text.textContent = parts.join(" · ");
         if (blocked !== undefined) {
-          const count = document.createElement("span"); count.className = blocked ? "project-card-blocked" : "";
+          const count = document.createElement("span"); count.className = blocked && !updating ? "project-card-blocked" : "";
           count.textContent = `${blocked} blocked`;
           text.append(parts.length ? " · " : "", count);
         }

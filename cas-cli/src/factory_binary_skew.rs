@@ -445,6 +445,7 @@ pub enum SupervisorBuildState {
     Current,
     RestartNeeded,
     Unverified,
+    Updating,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -462,14 +463,19 @@ pub(crate) struct SupervisorRuntime {
     backend: Option<BuildIdentity>,
     launch: Option<BuildIdentity>,
     deferred: bool,
+    /// The version an install on this machine is loading right now.
+    updating: Option<String>,
 }
 
 impl SupervisorRuntime {
     pub(crate) fn badge(&self) -> SupervisorBuildBadge {
-        let state = if self.deferred {
-            SupervisorBuildState::RestartNeeded
-        } else if self.installed.is_some() && self.backend == self.installed && self.front.is_some() {
+        let current = !self.deferred && self.installed.is_some() && self.backend == self.installed && self.front.is_some();
+        let state = if current {
             SupervisorBuildState::Current
+        } else if self.updating.is_some() {
+            SupervisorBuildState::Updating
+        } else if self.deferred {
+            SupervisorBuildState::RestartNeeded
         } else {
             SupervisorBuildState::Unverified
         };
@@ -478,6 +484,7 @@ impl SupervisorRuntime {
                 .filter_map(Option::as_ref).filter(|build| version_triplet(&build.version).is_some())
                 .min_by_key(|build| version_triplet(&build.version)).map(|build| build.version.clone()),
             SupervisorBuildState::Current => self.backend.as_ref().map(|build| build.version.clone()),
+            SupervisorBuildState::Updating => self.updating.clone(),
             SupervisorBuildState::Unverified => None,
         };
         SupervisorBuildBadge { state, version }
@@ -488,6 +495,7 @@ impl SupervisorRuntime {
             SupervisorBuildState::Current => "current",
             SupervisorBuildState::RestartNeeded => "stale — restart needed",
             SupervisorBuildState::Unverified => "unverified",
+            SupervisorBuildState::Updating => "updating",
         };
         let mut lines = vec![format!("Supervisor build: {state}")];
         for (name, build) in [
@@ -502,6 +510,74 @@ impl SupervisorRuntime {
         }
         lines.join("\n")
     }
+}
+
+/// cas-bacf: `cas update`'s post-install child holds this from its first step
+/// until it returns. The hub reads it to call a supervisor still on the old
+/// build "updating" rather than "unverified", for a short grace after the
+/// child ends while the reloaded MCPs register.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct UpdateMarker {
+    version: String,
+    pid: u32,
+    pid_starttime: Option<u64>,
+    finished_at: Option<DateTime<Utc>>,
+}
+
+const UPDATE_GRACE_SECS: i64 = 180;
+
+fn update_marker_path() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|home| home.join(".cas").join("update-in-flight.json"))
+}
+
+fn write_update_marker(path: &Path, marker: &UpdateMarker) {
+    let Ok(bytes) = serde_json::to_vec(marker) else { return };
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+pub(crate) struct UpdateInFlight {
+    path: std::path::PathBuf,
+    marker: UpdateMarker,
+}
+
+impl UpdateInFlight {
+    pub(crate) fn begin(version: &str) -> Option<Self> {
+        let path = update_marker_path()?;
+        let pid = std::process::id();
+        let marker = UpdateMarker {
+            version: version.to_owned(),
+            pid,
+            pid_starttime: crate::mcp::daemon::read_pid_starttime(pid),
+            finished_at: None,
+        };
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        write_update_marker(&path, &marker);
+        Some(Self { path, marker })
+    }
+}
+
+impl Drop for UpdateInFlight {
+    fn drop(&mut self) {
+        self.marker.finished_at = Some(Utc::now());
+        write_update_marker(&self.path, &self.marker);
+    }
+}
+
+/// The version being installed while an update runs on this machine, or ended
+/// within the grace window. A killed update leaves a dead pid and reads as none.
+pub(crate) fn update_in_flight(now: DateTime<Utc>) -> Option<String> {
+    let marker: UpdateMarker = serde_json::from_slice(&std::fs::read(update_marker_path()?).ok()?).ok()?;
+    let active = match marker.finished_at {
+        Some(at) => now.signed_duration_since(at).num_seconds() < UPDATE_GRACE_SECS,
+        None => marker.pid_starttime.map_or_else(
+            || crate::mcp::daemon::pid_alive(marker.pid),
+            |stamp| crate::mcp::daemon::pid_matches_fingerprint(marker.pid, stamp),
+        ),
+    };
+    active.then_some(marker.version)
 }
 
 pub(crate) fn supervisor_runtime(
@@ -539,7 +615,10 @@ pub(crate) fn supervisor_runtime(
         Some(BuildIdentity::from((server.version.clone()?, server.build.clone())))
     });
     let front = front_image.or_else(|| front.map(|state| BuildIdentity::from((state.front_version, state.front_build))));
-    SupervisorRuntime { installed, daemon, front, backend, launch: metadata.supervisor_launch.clone(), deferred }
+    SupervisorRuntime {
+        installed, daemon, front, backend, launch: metadata.supervisor_launch.clone(), deferred,
+        updating: update_in_flight(Utc::now()),
+    }
 }
 
 pub(crate) fn snapshot(cas_root: &Path) -> Result<Snapshot, String> {
@@ -716,6 +795,7 @@ mod tests {
             backend: Some(current.clone()),
             launch: Some(current.clone()),
             deferred: false,
+            updating: None,
         };
         assert_eq!(runtime.daemon.as_ref(), Some(&current));
         assert_eq!(runtime.badge().state, SupervisorBuildState::Current);
@@ -730,6 +810,37 @@ mod tests {
             assert_eq!(runtime.badge().state, SupervisorBuildState::Current);
             assert_eq!(runtime.badge().version.as_deref(), Some(current.version.as_str()));
         }
+
+        // cas-bacf: a supervisor still on the old build during an install is
+        // updating, never unverified; one already settled stays current.
+        runtime.updating = Some(current.version.clone());
+        assert_eq!(runtime.badge().state, SupervisorBuildState::Current);
+        runtime.backend = Some(BuildIdentity::from(("9.99.1".into(), Some("old".into()))));
+        let badge = runtime.badge();
+        assert_eq!(badge.state, SupervisorBuildState::Updating);
+        assert_eq!(badge.version.as_deref(), Some(current.version.as_str()));
+        runtime.updating = None;
+        assert_eq!(runtime.badge().state, SupervisorBuildState::Unverified);
+    }
+
+    #[test]
+    fn update_in_flight_reads_a_live_update_and_its_grace_but_not_a_dead_one() {
+        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+        assert_eq!(update_in_flight(Utc::now()), None);
+        let guard = UpdateInFlight::begin("9.99.2").unwrap();
+        assert_eq!(update_in_flight(Utc::now()).as_deref(), Some("9.99.2"));
+        drop(guard);
+        let ended = Utc::now();
+        assert_eq!(update_in_flight(ended).as_deref(), Some("9.99.2"));
+        assert_eq!(update_in_flight(ended + chrono::Duration::seconds(UPDATE_GRACE_SECS + 1)), None);
+        let killed = UpdateMarker {
+            version: "9.99.2".into(),
+            pid: std::process::id(),
+            pid_starttime: Some(1),
+            finished_at: None,
+        };
+        write_update_marker(&update_marker_path().unwrap(), &killed);
+        assert_eq!(update_in_flight(Utc::now()), None);
     }
 
     fn fixture() -> (tempfile::TempDir, std::path::PathBuf, Agent, DaemonChild) {

@@ -44,6 +44,8 @@ export type Session = {
   mcp_version?: string;
   installed_version?: string;
   mcp_reload_needed?: boolean;
+  /** The hub's reading of the supervisor's build; "updating" while an install reloads it (cas-bacf). */
+  supervisor_build?: import("../../src/types").SupervisorBuildBadge;
   /** The project crown as this machine last saw it; bestow_crown moves it. */
   crown?: import("../../src/types").ProjectCrown;
 };

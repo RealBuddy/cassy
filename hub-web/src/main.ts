@@ -16,7 +16,7 @@ import { presentFleetSheet } from "./fleet-sheet";
 import { CAUSE_COPY } from "./connection-diagnostics";
 import { withRequestDeadline } from "./request-deadline";
 import { projectTitle } from "./cloud-brand";
-import { cassyLoaded, cassyLoadedBadge, LatestRelease, RELEASE_CHECK_INTERVAL, supervisorBuildWarning } from "./machine-version";
+import { cassyLoaded, cassyLoadedBadge, LatestRelease, RELEASE_CHECK_INTERVAL, supervisorBuildNotice, supervisorBuildWarning } from "./machine-version";
 import { CANT_REACH_RETRYING, machineFooterMarkup, orderPairedMachines, pairedMachinesDialogMarkup, renderPairedMachines, type PairedMachineRow } from "./paired-machines";
 import { pendingSessionLabel, reconcileCatalog, sessionReachable, sessionRunning, sessionStopped, visibleCatalog } from "./worker-visibility";
 import "./styles.css";
@@ -2682,8 +2682,9 @@ function syncCassyBadge(): void {
   const item = selectedMachineId && selectedSession ? sessions.get(selectedMachineId)?.find(session => session.name === selectedSession) : undefined;
   const live = item && !item.ended && !item.dormant && item.liveness === "live";
   const warning = live ? supervisorBuildWarning(item.supervisor_build) : undefined;
+  const notice = live ? supervisorBuildNotice(item.supervisor_build) : undefined;
   const running = item?.supervisor_build?.version ?? item?.mcp_version;
-  const text = warning ?? (live ? cassyLoadedBadge(running, item.mcp_loaded_at) : undefined);
+  const text = warning ?? notice ?? (live ? cassyLoadedBadge(running, item.mcp_loaded_at) : undefined);
   const parts = live ? cassyLoaded(running, item.mcp_loaded_at) : undefined;
   let badge = host.querySelector<HTMLElement>(":scope > #conversation-cassy");
   if (!text) { if (badge) { badge.remove(); scheduleConversationLayout(); } return; }
@@ -2692,7 +2693,7 @@ function syncCassyBadge(): void {
   badge.className = `supervisor-version ${warning ? "update-available" : "loaded"}`;
   badge.dataset.badge = text; badge.title = text;
   const spoken = (words: string) => { const span = document.createElement("span"); span.className = "sr-only"; span.textContent = words; return span; };
-  if (warning || !parts) badge.textContent = text;
+  if (warning || notice || !parts) badge.textContent = text;
   else badge.replaceChildren(spoken("cassy "), `${parts.version} · `, spoken("loaded "), parts.time, spoken(" ET"));
   scheduleConversationLayout();
 }

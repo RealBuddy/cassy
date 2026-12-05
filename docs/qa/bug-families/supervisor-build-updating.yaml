@@ -1,0 +1,4 @@
+title: A supervisor card reads Updating, not Build unverified, while an install reloads it
+tasks: [cas-bacf]
+invariants: [HUB-J3-SUPERVISOR-VERSIONS]
+journeys: [HUB-J3, HUB-J27]

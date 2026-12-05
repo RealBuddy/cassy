@@ -52,6 +52,11 @@ export function cassyLoaded(running: string | undefined, loadedAt: string | unde
   return { version: running!.trim().replace(/^v/, ""), time };
 }
 
+/** cas-bacf: while an install reloads a machine's supervisors they read as updating, never as a warning. */
+export function supervisorBuildNotice(build: SupervisorBuildBadge | undefined): string | undefined {
+  return build?.state === "updating" ? (build.version ? `Updating to ${build.version}` : "Updating") : undefined;
+}
+
 export function supervisorBuildWarning(build: SupervisorBuildBadge | undefined): string | undefined {
   if (build?.state === "restart_needed") return build.version ? `Restart needed · ${build.version}` : "Restart needed";
   if (build?.state === "unverified") return "Build unverified";
