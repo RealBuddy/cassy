@@ -24,13 +24,31 @@ pub(crate) fn owner(root: &Path, task: &Task, actor: &str) -> Result<Option<Agen
         .find(|agent| agent.id == assignee || agent.name == assignee))
         .or_else(|| registered.iter().find(|agent| agent.id == actor || agent.name == actor));
     let Some(actor) = actor else { return Ok(None) };
-    if let Some(supervisor) = crate::factory_session_scope::adopted_worker_supervisor(root, actor) {
-        return Ok(Some(supervisor));
+    let supervisor = match crate::factory_session_scope::adopted_worker_supervisor(root, actor) {
+        Some(supervisor) => supervisor,
+        None => {
+            let Some(supervisor) = supervisor_push::resolve_worker_supervisor(
+                agents.as_ref(), actor.factory_session.as_deref(),
+            ) else { return Ok(None) };
+            agents.get(&supervisor.agent_id)?
+        }
+    };
+    // cas-066ae: the crown holder merges this one, so its wakes are the
+    // holder's; a holder on another machine gets none from this one.
+    let Some(holder) = crown_merger(root, task, &supervisor.id) else { return Ok(Some(supervisor)) };
+    Ok(registered.into_iter().find(|agent| agent.id == holder.agent_id
+        && agent.role == cas_types::AgentRole::Supervisor && agent.status != cas_types::AgentStatus::Shutdown))
+}
+
+/// The live crown holder when it, not `supervisor` (id or name), merges
+/// `task`: only the holder may merge to the default branch (G-177).
+pub(crate) fn crown_merger(root: &Path, task: &Task, supervisor: &str) -> Option<crate::cloud::crown::Holder> {
+    let holder = crate::cloud::crown::snapshot(root)?.holder;
+    if holder.expires_at <= chrono::Utc::now() || holder.agent_id == supervisor || holder.name == supervisor {
+        return None;
     }
-    let Some(supervisor) = supervisor_push::resolve_worker_supervisor(
-        agents.as_ref(), actor.factory_session.as_deref(),
-    ) else { return Ok(None) };
-    Ok(Some(agents.get(&supervisor.agent_id)?))
+    let trunk = crate::mcp::tools::core::task::repo_context::resolve_default_branch(root.parent().unwrap_or(root)).ok()?;
+    (delivery_target(root, task).ok()? == trunk).then_some(holder)
 }
 
 /// Serialize competing park/message/CI observations before pending-row dedup.
