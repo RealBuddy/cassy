@@ -30214,7 +30214,7 @@ mod merge_state_gate_tests {
     async fn queue_landed_premerge_candidate_closes_cas_192b0() {
         use crate::store::{open_agent_store, open_rule_store, open_skill_store, open_store, open_task_store, open_worktree_store};
         use cas_types::{Agent, AgentRole, VerificationProofBoundary, WorkTarget, Worktree};
-        for row in ["queue-landed", "methodology-cleared", "released-train", "queue-target-progress", "same-line-evolved", "batch-target-proof", "release-inventory-target", "source-absent", "partial-patch", "foreign-candidate", "corrected-after-park", "moved-base", "moved-base-partial"] {
+        for row in ["queue-landed", "methodology-cleared", "released-train", "queue-target-progress", "same-line-evolved", "batch-target-proof", "release-inventory-target", "source-absent", "partial-patch", "foreign-candidate", "corrected-after-park", "moved-base", "moved-base-partial", "stack-landed"] {
             let mut env = TestEnvGuard::temp_home();
             let (dir, _bare) = handoff_repo();
             let p = dir.path();
@@ -30371,7 +30371,15 @@ mod merge_state_gate_tests {
                 std::fs::write(p.join("seed.txt"), "new\nmiddle\ntarget\n").unwrap();
                 git(p, &["add", ".gitignore", "delivery.rs", "second.rs", "seed.txt"]);
             } else {
-                git(p, &["merge", "-q", "--no-ff", "--no-commit", "factory/worker"]);
+                if row == "stack-landed" {
+                    // A stack PR lands the source through a nested merge, never as the landing's own second parent.
+                    git(p, &["checkout", "-q", "-b", "stack"]);
+                    git(p, &["merge", "-q", "--no-ff", "-m", "Merge commit into HEAD", "factory/worker"]);
+                    git(p, &["checkout", "-q", "main"]);
+                    git(p, &["merge", "-q", "--no-ff", "--no-commit", "stack"]);
+                } else {
+                    git(p, &["merge", "-q", "--no-ff", "--no-commit", "factory/worker"]);
+                }
                 if matches!(row, "partial-patch" | "moved-base-partial") { git(p, &["rm", "-q", "-f", "second.rs"]); }
             }
             git(p, &["commit", "-q", "-m", "Merge pull request #1527: queue owns this commit"]);
@@ -30464,11 +30472,12 @@ mod merge_state_gate_tests {
                     }
                     assert_eq!(
                         reviewed.merge_refusal(p, &task, "main", Some(&landed)).is_none(),
-                        matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park" | "moved-base"), "containment guard: {row}",
+                        matches!(row, "queue-landed" | "methodology-cleared" | "released-train" | "queue-target-progress" | "same-line-evolved" | "batch-target-proof" | "release-inventory-target" | "corrected-after-park" | "moved-base" | "stack-landed"), "containment guard: {row}",
                     );
                 },
                 _ => panic!("missing task-bound review: {row}"),
             }
+            if row == "stack-landed" { continue; }
             if matches!(row, "same-line-evolved" | "batch-target-proof" | "release-inventory-target") {
                 let ledger = p.join("release-ledger.md");
                 let mut report = "# Release review\ncas-fee3 PASS\n".to_string();

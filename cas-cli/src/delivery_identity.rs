@@ -43,6 +43,12 @@ impl DeliveryIdentity {
         Some(Self { base, paths, repo: repo.to_path_buf(), source: source.to_owned(), target })
     }
 
+    /// The patch id of the delivery's own change, without generated artifacts: two tips with
+    /// the same effect carry the same reviewed source.
+    pub fn effect(&self) -> Option<String> {
+        crate::qa_pass::source_patch_id(&self.repo, &self.source, &self.base)
+    }
+
     /// One hash over every rendered-surface file in the tree that merging the
     /// source into the target produces. `None` when they do not merge cleanly.
     pub fn surface_fingerprint(&self, qa: &crate::config::QaConfig) -> Option<String> {
