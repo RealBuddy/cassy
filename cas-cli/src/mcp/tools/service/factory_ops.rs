@@ -16779,20 +16779,45 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::time::Duration;
 
-        let mut env = crate::test_support::TestEnvGuard::temp_home();
-        let bin = env.home().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let claude = bin.join("claude");
-        std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true}'\n").unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
+        const CHILD_FLAG: &str = "CAS_CLAUDE_MANIFEST_TEST_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            let bin = tempfile::tempdir().unwrap();
+            let claude = bin.path().join("claude");
+            std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true}'\n").unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let inherited_path = std::env::var_os("PATH").unwrap_or_default();
+            let path = std::env::join_paths(
+                std::iter::once(bin.path().to_path_buf())
+                    .chain(std::env::split_paths(&inherited_path)),
+            )
             .unwrap();
-        env.set("PATH", path);
-        for key in ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"] {
-            env.remove(key);
+            let test_name = concat!(
+                module_path!(),
+                "::spawn_receipt_reports_missing_claude_manifest_once"
+            )
+            .split_once("::")
+            .unwrap()
+            .1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test_name, "--nocapture"])
+                .env(CHILD_FLAG, "1")
+                .env("PATH", path)
+                .env_remove("SSH_CLIENT")
+                .env_remove("SSH_CONNECTION")
+                .env_remove("SSH_TTY")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            crate::test_child::assert_passed(&stdout, test_name);
+            return;
         }
 
+        let env = crate::test_support::TestEnvGuard::temp_home();
         let profile = env.home().join(".claude-spawn-fixture");
         std::fs::create_dir(&profile).unwrap();
         valid_claude_config(&profile);
