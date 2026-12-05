@@ -106,6 +106,40 @@ pub(crate) fn test_policy_note(text: &str) -> String {
         .collect()
 }
 
+// gate[N-108 notice]: Acceptance proof depends on a later delivery stage
+const LATE_ACCEPTANCE_PROOF_CODE: &str = "N-108";
+
+pub(crate) fn acceptance_proof_warning(criteria: &str) -> String {
+    static LATER_STAGE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:post[- ](?:deploy(?:ment)?|merge)|after\s+(?:the\s+)?(?:production\s+)?(?:deploy(?:ment)?|merge)|after\s+deploying\s+to\s+production)\b",
+        ).unwrap()
+    });
+    static PROOF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:measur(?:e|ed|ements?)|collect(?:ed)?|captur(?:e|ed)|observ(?:e|ed|ations?)|(?:monitor|record)(?:ed)?|metrics?|evidence|proof)\b",
+        ).unwrap()
+    });
+    static SEPARATE_PROOF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:as\s+(?:a\s+)?follow[- ]up\b|follow[- ]up\s*:|deferred\s+to\b|(?:from|in|to|on)\s+(?:(?:a|the)\s+)?(?:fixtures?|preview|staging)\b)",
+        ).unwrap()
+    });
+
+    let needs_later_proof = criteria
+        .split(['\n', ';'])
+        .flat_map(|line| line.split(". "))
+        .any(|clause| {
+            LATER_STAGE.is_match(clause) && PROOF.is_match(clause) && !SEPARATE_PROOF.is_match(clause)
+        });
+    if needs_later_proof {
+        crate::gates::tag(LATE_ACCEPTANCE_PROOF_CODE,
+            "\n\nWarning: acceptance criteria may depend on evidence available only after merge or production deployment. State the expected outcome and name one observable proof you can collect before merge. Record the later measurement as a follow-up.")
+    } else {
+        String::new()
+    }
+}
+
 /// Carried by every assignment and spawn brief. It points at the principle
 /// rather than repeating it, since the task start the worker runs next
 /// carries it (cas-d9db).
