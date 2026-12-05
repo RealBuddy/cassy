@@ -1,6 +1,0 @@
-title: Crossing the phone breakpoint keeps open popups and keyboard focus
-statement: A viewport change across the phone breakpoint updates the header menu in place; it never rebuilds the shell under an open emoji picker or a focused Bestow confirmation.
-tasks: [cas-e0f4]
-fixed_by: [cas-e0f4]
-journeys: [HUB-J6, HUB-J28]
-invariants: [HUB-J6-GOAL, HUB-J28-GOAL]

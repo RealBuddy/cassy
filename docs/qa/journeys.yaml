@@ -3408,6 +3408,55 @@ bug_families:
     statement: A high Linux memory PSI avg10 admits a spawn when avg60 is within the limit and available memory meets the floor. Sustained pressure and low available memory still refuse.
     tasks: [cas-a22a, cas-0be4]
     journeys: [FACTORY-SPAWN]
+  account-usage-one-source:
+    title: Account usage read from local files while the home gateway was on
+    statement: With the user-level gateway dashboard configured, spawn account selection, Commander Accounts and its check, New session meters and the account CLIs read each login's usage only from the gateway. A login the gateway does not hold, or an unreachable gateway, shows no number rather than this machine's statusline or session read.
+    tasks: [cas-571f]
+    fixed_by: [cas-571f]
+    journeys: [HUB-J13]
+  commander-breakpoint-rebuild:
+    title: Crossing the phone breakpoint keeps open popups and keyboard focus
+    statement: A viewport change across the phone breakpoint updates the header menu in place; it never rebuilds the shell under an open emoji picker or a focused Bestow confirmation.
+    tasks: [cas-e0f4]
+    fixed_by: [cas-e0f4]
+    journeys: [HUB-J6, HUB-J28]
+    invariants: [HUB-J6-GOAL, HUB-J28-GOAL]
+  commander-browser-floor:
+    title: Commander menus, focus indicators and scrims require native browser features
+    statement: The supported browser floor includes native popovers, the :has() selector and backdrop custom property inheritance.
+    tasks: [cas-7cbc]
+    fixed_by: [cas-7cbc]
+    journeys: [HUB-J13, HUB-J21]
+  commander-inline-form-errors:
+    title: Invalid Commander form values explain what to fix without submitting
+    tasks: [cas-5882]
+    journeys: [HUB-J13]
+    invariants: [HUB-J13-ACCOUNT-MANAGEMENT, HUB-J13-GOAL]
+  commander-menu-focus:
+    title: Commander menus move keyboard focus, dismiss and return it to the opener
+    tasks: [cas-4cfb5]
+    journeys: [HUB-J3, HUB-J9, HUB-J13, HUB-J17, HUB-J21, HUB-J27]
+    invariants: [HUB-J3-GOAL, HUB-J9-GOAL, HUB-J13-GOAL, HUB-J17-GOAL, HUB-J17-FOCUS-CHOICES, HUB-J21-GOAL, HUB-J27-GOAL]
+  macos-factory-reexec-after-install:
+    title: macOS factory sessions kept the old executable after install
+    statement: macOS updates attempt same-PID reload before project discovery when the session store schema is current. Re-exec invoked from a provisioner pin selects the installed executable. Verifier launch retries drain independently of delivery Git reads.
+    tasks: [cas-0f71]
+    fixed_by: [cas-0f71]
+    journeys: [FACTORY-SUPERVISE]
+  supervisor-build-updating:
+    title: A supervisor card reads Updating, not Build unverified, while an install reloads it
+    tasks: [cas-bacf]
+    invariants: [HUB-J3-SUPERVISOR-VERSIONS]
+    journeys: [HUB-J3, HUB-J27]
+  supervisor-receipt-contention:
+    title: Supervisor receipt retries identify the worktree lane holder
+    tasks: [cas-ce10]
+    journeys: [FACTORY-CLOSE]
+    invariants: [FACTORY-SELECTED-TEST-LOG]
+  tracked-merge-receipt-replay:
+    title: A tracked merge waiting for Git publication returns one receipt across retries
+    tasks: [cas-727d]
+    journeys: [FACTORY-MERGE]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

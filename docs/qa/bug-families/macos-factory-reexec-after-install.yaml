@@ -1,5 +1,0 @@
-title: macOS factory sessions kept the old executable after install
-statement: macOS updates attempt same-PID reload before project discovery when the session store schema is current. Re-exec invoked from a provisioner pin selects the installed executable. Verifier launch retries drain independently of delivery Git reads.
-tasks: [cas-0f71]
-fixed_by: [cas-0f71]
-journeys: [FACTORY-SUPERVISE]
