@@ -73,6 +73,11 @@ for (const width of [390, 1280]) for (const colorScheme of ["light", "dark"] as 
         await page.route("**/v1/sessions/*/operations", (route) => route.fulfill({ status: 500, contentType: "text/html", body: "Internal Server Error" }));
         await row.getByRole("button", { name: "Actions for swift-lark-3" }).click();
         await panel().getByRole("menuitem", { name: "Stop…" }).click();
+        await panel().getByRole("button", { name: "Cancel", exact: true }).focus();
+        await page.keyboard.press("ArrowRight");
+        await expect(panel().getByRole("button", { name: "Stop", exact: true })).toBeFocused();
+        await page.keyboard.press("ArrowLeft");
+        await expect(panel().getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
         await panel().getByRole("button", { name: "Stop", exact: true }).click();
         const text = "Could not stop swift-lark-3: the machine returned an error. Try again.";
         await expect(result).toHaveText(text);
