@@ -4804,6 +4804,13 @@ function render(captureDraft = true, stoppedSelection = false): void {
     return;
   }
   deferredRender.settled();
+  // The sheet's dialog stays open through the redraw; the rail it held is
+  // replaced, and the new one is seated by renderRegions (cas-9169). Its scroll
+  // is read before anything leaves it: without the panel it is too short to
+  // scroll, and the browser has already put it back at the top.
+  const openSheet = sheetHost(document);
+  const openRail = openSheet && seatedRail(openSheet);
+  if (openRail) sheetScroll = openRail.scrollTop;
   // A lease/connection change can rebuild the shell while the same notice
   // is being copied. Keep that view's panel so payload reconciliation can
   // retain its actual Details and Copy nodes, not only restore their focus.
@@ -4811,11 +4818,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
   const preservedAttention = attentionPanel?.dataset.viewScope === attentionViewScope() ? attentionPanel : undefined;
   const attentionFocus = preservedAttention?.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
   preservedAttention?.remove();
-  // The sheet's dialog stays open through the redraw; the rail it held is
-  // replaced, and the new one is seated by renderRegions (cas-9169).
-  const openSheet = sheetHost(document);
-  const openRail = openSheet && seatedRail(openSheet);
-  if (openRail) { sheetScroll = openRail.scrollTop; openRail.remove(); }
+  openRail?.remove();
   const currentGrid = document.querySelector<HTMLElement>("#conversation-stage");
   const priorHeaderMenu = document.querySelector<HTMLElement>("#conversation-more-menu");
   const keepHeaderMenu = Boolean(typeof priorHeaderMenu?.showPopover === "function" && selectedThreadKey
@@ -5981,6 +5984,7 @@ function renderStatus(status?: Record<string, unknown>): void {
   container.replaceChildren();
   contextProgress = false;
   const restoreFocus = (): void => {
+    const asked = fleetFocusNext !== undefined;
     const want = fleetFocusNext ?? (undoFocused ? "undo" : hadFocus);
     fleetFocusNext = undefined;
     if (!want) return;
@@ -5990,7 +5994,9 @@ function renderStatus(status?: Record<string, unknown>): void {
     const entries = edge ? [...container.querySelectorAll<HTMLElement>(`[data-fleet-focus^="${CSS.escape(rowKey)}:item:"]:not([hidden])`)] : [];
     const target = edge ? entries.at(edge === "first" ? 0 : -1) ?? findControl(rowKey === "header" ? "header:focus" : `${rowKey}:${rowKey.startsWith("agent:") || phoneLayout() ? "trigger" : "assign"}`) : findControl(want);
     if (target) {
-      target.focus({ preventScroll: false });
+      // A control that already held focus keeps it where it is, in view or not:
+      // a redraw never moves the sheet it is in (cas-9169).
+      target.focus({ preventScroll: !asked });
       // cas-68d0 F02: focus alone may leave the receipt under the rail's
       // bottom fade; scrolling honours its scroll margin. cas-5020: focus is
       // on a control now, so bring the receipt into view and then keep the
