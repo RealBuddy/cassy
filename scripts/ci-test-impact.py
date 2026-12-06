@@ -1170,7 +1170,7 @@ def main():
     if args.mode == "summarize":
         receipts = [json.loads(Path(path).read_text()) for path in args.log]
         roles = {}
-        for role in ["scoped", "full"]:
+        for role in sorted({"scoped", "full"} | {receipt["role"] for receipt in receipts}):
             rows = [receipt for receipt in receipts if receipt["role"] == role]
             failures = sum(len(row["failures"]) for row in rows)
             misses = sum(len(row["post_merge_missed"]) for row in rows)

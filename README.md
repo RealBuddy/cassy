@@ -63,7 +63,7 @@ update. Put this shell function in your interactive shell startup file instead
 claude() { command cas claude --bare "$@"; }
 ```
 
-With two or more logged-in Claude profiles, bare `claude` now offers a picker.
+With one or more detected Claude profiles, bare `claude` now offers a picker.
 The picker is intentionally bypassed for non-interactive invocations, so
 scripts keep Claude Code's normal argument and input behavior.
 
@@ -81,7 +81,7 @@ cas codex work --workers 3  # factory flags still pass through, with or without 
 cas codex --bare work       # plain Codex on that account instead of the factory
 ```
 
-`cas codex` with more than one detected account, run in an interactive terminal,
+`cas codex` with one or more detected accounts, run in an interactive terminal,
 stops and asks which account to use — it never silently loads a default. An
 account whose login state cannot be determined is shown as unknown and stays
 selectable rather than being hidden. The last entry in the picker is **new
@@ -105,11 +105,11 @@ the account you picked.
 
 ## Context System
 
-`cas serve` speaks [MCP](https://modelcontextprotocol.io/). It exposes twelve umbrella tools — each dispatching dozens of actions — plus two proxy tools when upstream MCP servers are configured:
+`cas serve` speaks [MCP](https://modelcontextprotocol.io/). It exposes umbrella tools — each dispatching dozens of actions — plus the `mcp_search` and `mcp_execute` proxy tools when upstream MCP servers are configured:
 
 ```text
-coordination, knowledge, memory, pattern, rule, search,
-skill, spec, system, task, team, verification
+artifact, coordination, factory, knowledge, memory, pattern, rule,
+search, skill, spec, system, task, team, theme, verification
 ```
 
 ```text
@@ -133,7 +133,7 @@ mcp__cas__rule action=create content="Always validate input at API boundaries"
 | **Rules** | Normative constraints that earn trust through measured use — promotion to proven requires accumulated helpful evidence, harmful evidence demotes, and injection impact is counted per rule; every change is versioned, deletes are restorable tombstones; proven rules sync to `.claude/rules/cas/` |
 | **Skills** | Procedural playbooks synced to `.claude/skills/`, shipped in Claude / Codex / Grok flavors; a skill can declare a `validation_script` that gates its own create/update, and edits are versioned with restore |
 | **Search** | BM25 full-text over entries, tasks, rules, skills, specs and indexed code symbols |
-| **Coordination** | Agent registry, messaging, worker spawn/shutdown, worktree operations — the factory's control plane |
+| **Coordination** | Agent registry, messaging, inbox and reminders between supervisor and workers; fleet and worktree control sits in the separate `factory` tool |
 
 **Search, honestly.** Local search is BM25 only (Tantivy), and the knowledge surface uses SQLite FTS5. There is no local embedder: semantic ranking exists only when you are logged in to the cloud, and the ranker redistributes a dead channel's weight instead of silently scaling every result down. See [ARCHITECTURE.md](cas-cli/docs/ARCHITECTURE.md) for the full accounting.
 
@@ -237,7 +237,7 @@ export ZIG="$PWD/.context/zig/zig"  # skip if zig is already on PATH
 cargo build --profile release-fast  # binary at target/release-fast/cas
 ```
 
-`cargo build --release` produces a smaller, slower-to-build binary. Rust 1.85+ (edition 2024) is required.
+`cargo build --release` produces a smaller, slower-to-build binary. Rust 1.88+ (edition 2024) is required.
 
 ### Staying current
 
@@ -293,7 +293,7 @@ Cassy ships builtin skills (`cas-code-review`, `cas-worker`, `cas-github-issues`
 
 ```bash
 cas doctor                # database, schema, index, config, sync target, MCP wiring
-cas doctor --fix          # initialize and apply pending migrations
+cas doctor --fix          # safe fixes; consent fixes (config repair, cloud purge, index repair) preview unless --yes
 cas doctor --foreign-rows # full list of cross-project rows in this database
 ```
 
@@ -309,7 +309,7 @@ Doctor reports which cloud bucket the project resolves to and why, warns when tw
 ├── config.toml     # project configuration
 ├── knowledge/      # distilled wiki pages (markdown)
 ├── archive/        # compressed, write-once event/recording trace archives
-├── index/          # tantivy/ (BM25), code/ (symbols), knowledge-vectors/
+├── index/          # tantivy-v<N>/ (BM25), code/ (symbols), knowledge-vectors/
 ├── logs/           # daily rolling logs
 └── worktrees/      # factory worker checkouts
 ```
@@ -318,13 +318,14 @@ Host-level state (session registry, known repos, recordings, `[factory.defaults]
 
 ### Workspace
 
-One binary crate (`cas-cli`) plus 16 libraries under `crates/`:
+One binary crate (`cas-cli`) plus 18 libraries under `crates/`:
 
 | Crate | Purpose |
 |-------|---------|
 | `cas-cli` | CLI, MCP server, factory TUI, daemon, bridge |
 | `cas-factory` / `cas-factory-protocol` | Spawn pipeline, spec resolution, supervisor↔worker wire types |
 | `cas-mux` / `cas-pty` | Terminal multiplexer and PTY management for agent panes |
+| `cas-claude` | Headless Claude Code CLI client |
 | `cas-core` | Business logic, hooks, session-start context assembly |
 | `cas-store` | SQLite storage layer, schema, migrations |
 | `cas-search` | BM25 index (Tantivy) + vector store and score combination |
@@ -333,6 +334,7 @@ One binary crate (`cas-cli`) plus 16 libraries under `crates/`:
 | `cas-types` | Shared data types |
 | `cas-diffs` | Diff parsing, rendering, syntax highlighting |
 | `cas-recording` | Terminal session recording and playback |
+| `cas-operator-crypto` | HPKE envelopes for the Commander operator inbox |
 | `cas-tui-test` | PTY-based TUI test framework |
 | `ghostty_vt` / `ghostty_vt_sys` | Virtual terminal parser (vendored libghostty-vt) |
 
