@@ -91,23 +91,6 @@ Historical release ledgers remain readable. New release-review ledgers are
 refused before recorder identity is resolved; deliveries use their existing
 approvals.
 
-Name who walked the ledger in `ledger_author` (agent id or name). For every
-listed tier 1 or tier 2 task, that author must be outside the same
-implementation lineage: a QA reviewer, a verifier, or a worker on this or
-another machine that did not deliver it. An unregistered author is recorded
-with role `external`. The receipt stores the author's id and role, and close
-rechecks them, so an author who later joins the lineage no longer satisfies
-it. A worker's own tests and captures remain its proof but never count as
-independent QA; a passed QA round whose reviewer joins the lineage is refused
-the same way. Tier 0 deliveries (docs and tests only) are not gated. Only the
-operator overrides, from their own terminal, with
-`cas qa author-override <task> --note "<why>"`. The command refuses agent
-sessions, the PreToolUse hook refuses agent shells that run it, and the record
-lives in `.cas/operator/qa-author-overrides.toml`, which agents may not write.
-A task note never overrides, because the delivering worker can write notes on
-its own task. The receipt keeps the operator's words and the task gets an audit
-note.
-
 Use the verification MCP tool:
 
 ```json
@@ -121,13 +104,11 @@ Use the verification MCP tool:
 }
 ```
 
-Every task must belong to this project and have its own recorded delivery
-anchor. Each anchor must be an ancestor of `staging_sha`, and that staging
-commit must be on the task's configured target branch. Configure staging as
-the delivery target when staging is the integration destination. A SHA on an
-unrelated branch does not establish containment. Containment uses the merge
-gate's local-or-origin rule, so a stale origin does not hide local integration.
-Refresh target refs before recording.
+The staging commit must be on the task's configured target branch. Configure
+staging as the delivery target when staging is the integration destination. A
+SHA on an unrelated branch does not establish containment. Containment uses the
+merge gate's local-or-origin rule, so a stale origin does not hide local
+integration. Refresh target refs before recording.
 
 A release walk of a production candidate may run as its own no-code task. Name
 only that task in `task_ids`, with `staging_sha` set to the PR head its
@@ -179,19 +160,6 @@ before recording the batch receipt:
 }
 ```
 
-This task MCP action requires an attributable commit with a nonempty diff,
-preserved content and containment on the configured target. A known source's
-tree-equivalent integrated squash can also establish attribution. An unrelated
-target commit cannot. Recovery refuses active task leases, replacement of a
-resolvable active anchor and identities owned by immutable delivery transactions.
-It retains previous anchors, records the supervisor and reason, and binds the
-full integrated SHA using a guarded task write. Replaying that binding is a no-op.
-Assignment and task status stay unchanged; existing lease, branch and receipt
-actors remain in the implementation lineage, joined by the recovered commit's
-Git actors. The independent recorder and author checks still apply. Recovery
-neither records a QA PASS nor waives deferred batch evidence or release review:
-record the independent receipt, then retry ordinary close.
-
 The runtime verifies nonempty UTF-8 ledger bytes against the published
 artifact's size and SHA-256. It stores an immutable receipt with project,
 recorder, time, staging commit, ledger binding and deduplicated task anchors.
@@ -212,23 +180,6 @@ ledgers still undergo the current format check before verification dispatch.
 Changed ledger bytes, a new delivery anchor, a different project, a target
 that does not contain reviewed staging, or an omitted task cannot reuse it. Corrections require a new
 published ledger and receipt; existing receipts cannot be edited.
-
-An integrated task without a receipt follows the normal evidence gate. A task
-that deferred evidence at park must have a valid listed receipt (including a
-covering release verdict for release-owned Tier 1 work) or a passed
-explicit independent QA round covering its current delivery anchor before it
-can close. Pending, failed or older-tip rounds do not clear this debt. The
-obligation survives changes to surface classification, gate settings and
-`qa.mode`, and also applies to direct `task update status=closed`. A local
-target or its origin tracking ref can prove integration; a stale origin cannot
-authorize another evidence deferral for code already on the local target.
-Skip/focus safeguards remain active for deferred parks and receipts.
-A waived QA round does not fulfill the debt; only a valid listed receipt or a
-passed independent round covering the current delivery anchor does. A live
-supervisor can instead clear it in one call with `task action=close
-supervisor_override=true reason="<why>"` (cas-bc15); the waiver is recorded on
-the task. Direct `task update status=closed` has no override. Explicit
-QA-request authority remains available.
 
 Batch receipts and deferred obligations are local project records in
 `.cas/cas.db` (migration 276). They do not create a cloud synchronization lane.

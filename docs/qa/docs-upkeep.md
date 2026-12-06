@@ -15,10 +15,6 @@ writing.
 
 ## Overview fragments
 
-Name the file after the task. Start with one or more `## <Section>` headings
-that already exist in `docs/PRODUCT_OVERVIEW.md`, each followed by the text to
-append to that section:
-
 ```markdown
 ## Core Concepts
 

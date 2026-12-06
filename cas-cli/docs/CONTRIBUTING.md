@@ -43,9 +43,7 @@ with a new request ID.
 
 ## Approval registry stamps
 
-Gate codes must be unique across source declarations; `build.rs` generates the
-registry and rejects duplicates. Never pick a new code by hand: `cas gates next --task <id>` reserves the next free one as a `G-CODE-CLAIM:` note on the task, and park refuses a delivery that declares a code another task reserved. `G-158` identifies verifier-launch owner
-liveness; `G-159` identifies supervisor-only `/standby`.
+Never pick a new gate code by hand: `cas gates next --task <id>` reserves the next free one.
 
 Delivery-stage registry declarations use `gate[CODE stage integrity]: Title` or
 `gate[CODE stage as-of]: Title`. The generator rejects an absent or unknown
@@ -601,8 +599,8 @@ per-task QA pass. A registered supervisor records the shared published ledger
 with `verification action=batch_receipt`; each listed delivery must be contained
 in that task's configured target. See [batch QA](../../docs/qa/batch-qa.md).
 Once per release, after the fix-diff re-review, build an exact epic-tip candidate,
-walk its batch matrix and publish the ledger. Record `verification action=batch_receipt`
-with the included task IDs and delivery anchors, then close those deliveries.
+walk its batch matrix and publish the ledger. Record `verification action=batch_receipt`,
+then close those deliveries.
 
 Message bodies default to 1,200 characters, or 2,500 for blocker and merge
 requests; task note bodies default to 1,500. These limits are configurable via
@@ -950,8 +948,7 @@ supervisor proof and receipt route](#worker-checks-targeted-tests-and-merge-queu
 at the clean delivery tip. If pre-push fast rows hit the sandbox, resolve the
 push base from the authoritative task-bound branch and live remote ref. The
 registered supervisor runs `bash scripts/release-gate.sh --fast-rows --base <base>`
-at that exact clean tip in the same Git common directory. Confirm the real
-receipt matches the tip and base and any required web proof exists. The worker
+at that exact clean tip in the same Git common directory. The worker
 then pushes its own ref explicitly with `git push origin <owned-branch>` (no
 `-u`). Do not copy receipts, bypass checks or weaken the sandbox.
 
@@ -1598,7 +1595,7 @@ Close measures the delivered diff from the task's recorded start to its anchor a
 
 | Tier | Paths | Verification | QA |
 | --- | --- | --- | --- |
-| 0 | `docs/**` except `docs/design`, `docs/review` and the QA catalog, Markdown outside `src/` that does not instruct agents, `CHANGELOG.md`, `hub-web/e2e/**`, `**/tests/**` | No independent verifier; CI and mechanical close gates still run | No journeys and no ledger row |
+| 0 | `docs/**` except `docs/design`, `docs/review` and the QA catalog, Markdown outside `src/` that does not instruct agents, the changelog, `hub-web/e2e/**`, `**/tests/**` | No independent verifier; CI and mechanical close gates still run | No journeys and no ledger row |
 | 1 | Everything else, including skills, agents and an unmeasurable diff | One pre-merge verifier, including in `qa.mode=batch` | The impacted journeys |
 | 2 | Hooks and guards, `.github/workflows/**`, `scripts/release*`, merge-queue and close-gate code | Its own pre-merge verifier plus an adversarial probe | An `Adversarial probe:` row in the task ledger, or a passing test the park receipt names that exercises a refusal or negative case, in batch mode too |
 
@@ -1660,7 +1657,7 @@ timeout recovery still requires the existing supervisor path. Measured Tier 0,
 light-depth and other existing policy exemptions remain explicit in close output;
 identity availability is reported separately from the exemption actually applied.
 
-Factory deliveries requiring a task verifier prepare a disposable candidate before publication. Candidate preparation binds to the fetched published `origin/<target>` tip, including when the local target carries an unpublished merge; a local-only repository uses its local target. Rolling back an unpublished local merge therefore cannot invalidate a review of an unchanged delivery when the published target advances. The merge queue still checks CI for interactions with other deliveries. The same required verifier runs outside the target lock; PASS publishes the reviewed delivery content and close consumes that approval, with no post-merge verifier or worker close retry. FAIL or an unresolved verdict holds only that delivery. Before mutation, Cassy revalidates the source, target base, task/epic/spec plan, evidence and policy; a changed candidate cannot reuse an old PASS. Unrelated sibling target advances retain approval only when the shared repository-proof overlap rule finds no reviewed-file change and the recomputed delivery content is unchanged. CHANGELOG.md, changelog.d/ and hub-web/dist/ use the shared append-only/generated exemption. The immutable mapping binds the original candidate and actual landed commit; a failed push restores its actual first parent, retaining admitted siblings. A rejected reviewed push restores only its own local merge and preserves unrelated operator edits. Source cleanup and the immutable landing mapping follow confirmed publication. Candidate preparation time is recorded once per task. Completion receipts accept an unpublished source and bind the same candidate atomically with the delivery dispatch. Outside the eligible hotfix fast lane, Tier zero and batch tier one exemptions above are unchanged. Eligible lane deliveries take their own pre-merge verifier; their trusted post-merge receipt replaces batch QA/release waiting, never that approval. Ineligible deliveries retain the normal batch verdict gate.
+Factory deliveries requiring a task verifier prepare a disposable candidate before publication. Candidate preparation binds to the fetched published `origin/<target>` tip, including when the local target carries an unpublished merge; a local-only repository uses its local target. Rolling back an unpublished local merge therefore cannot invalidate a review of an unchanged delivery when the published target advances. The merge queue still checks CI for interactions with other deliveries. The same required verifier runs outside the target lock; PASS publishes the reviewed delivery content and close consumes that approval, with no post-merge verifier or worker close retry. FAIL or an unresolved verdict holds only that delivery. Before mutation, Cassy revalidates the source, target base, task/epic/spec plan, evidence and policy; a changed candidate cannot reuse an old PASS. Unrelated sibling target advances retain approval only when the shared repository-proof overlap rule finds no reviewed-file change and the recomputed delivery content is unchanged. The changelog, changelog.d/ and hub-web/dist/ use the shared append-only/generated exemption. The immutable mapping binds the original candidate and actual landed commit; a failed push restores its actual first parent, retaining admitted siblings. A rejected reviewed push restores only its own local merge and preserves unrelated operator edits. Source cleanup and the immutable landing mapping follow confirmed publication. Candidate preparation time is recorded once per task. Completion receipts accept an unpublished source and bind the same candidate atomically with the delivery dispatch. Outside the eligible hotfix fast lane, Tier zero and batch tier one exemptions above are unchanged. Eligible lane deliveries take their own pre-merge verifier; their trusted post-merge receipt replaces batch QA/release waiting, never that approval. Ineligible deliveries retain the normal batch verdict gate.
 
 A server-bound task verifier may finish a pre-merge review after its dispatch
 work deadline, including a TimedOut dispatch, when the same source, candidate
@@ -1731,19 +1728,14 @@ close override when that is the supervisor's chosen recovery.
 ### Evidence-only task close
 
 Close reasons claiming third-party or future proof must cite a receipt beside
-each claim, or say `deferred to <stage>`. An `art-…` citation must exist in the
-project artifact store; a local receipt path must name an existing file.
+each claim, or say `deferred to <stage>`.
 Relative paths resolve from the task's worker checkout, falling back to the
 owning project; `~/` expands to the caller's home. Use a qualified path such as
-`./receipt.log`, and backticks for paths containing spaces. Run IDs and
-`/actions/runs/…` URLs retain their existing citation check without network calls.
+`./receipt.log`, and backticks for paths containing spaces.
 
 Successful QA reports, ledgers and release drafts intentionally retained outside
-integration can close through the MCP task tool with `action=close`,
-`evidence_only=true`, `evidence_only_artifact_path=<existing durable evidence>`,
-`evidence_only_reference=<PR URL or branch:factory/name>`, and a non-empty
-`reason`. Only a live registered supervisor can authorize this disposition.
-There is no CLI task-lifecycle command; the unified MCP task tool owns dispatch.
+integration can close through the MCP task tool with `action=close`
+and `evidence_only=true`.
 
 After approving a worker's fresh delivery branch, a live registered supervisor
 can run `task action=rebind_branch id=<task> branch=<factory-branch> reason="<approval>"`.
@@ -1799,17 +1791,10 @@ local paths and secret-shaped values are forbidden in the portable PR/branch ref
 The successful `evidence_only` terminal outcome counts completed report delivery,
 requires no parent-epic code integration, and logs supervisor identity, rationale,
 base SHA, delivery SHA and measured paths. Reopening clears the structured receipt.
-It cannot combine with negative-result, completion or external-verification receipts,
-or close a Gate/Epic. Ordinary closes keep the merge gate; measured negative
+Ordinary closes keep the merge gate; measured negative
 experiments retain their separate `negative_result=true` outcome.
 
 ### Factory worker MCP and credential access
-
-A supervisor can waive independent QA before a delivery parks with
-`verification action=qa_waive task_id=<id> head_sha=<full pushed SHA> summary="<reason>"`.
-The supplied SHA must equal the live origin tip of the task's factory branch;
-the waiver covers only that commit. Without `head_sha`, the existing recorded
-delivery and rebase rules choose the binding. This operation is MCP-only.
 
 Declare resources that stay on the supervisor in `.cas/config.toml`:
 
@@ -2507,7 +2492,6 @@ Integration tests are in `cas-cli/tests/`. Key test files:
 - `memory_share_test.rs` — `cas memory share|unshare` CLI behavior
 - `team_memories_e2e_test.rs` — end-to-end team-memories flow (share → push → pull)
 - `artifact_publish_test.rs` — `cas artifact publish` path guard, size ceiling, and the assertion that a signed upload URL never reaches disk or stdout
-- `credential_debug_guard_test.rs` — repo-wide guard: no struct holding a token, API key or pre-signed URL may derive `Debug` (a derived one prints the credential verbatim). Add a redacting `impl fmt::Debug` plus a test rather than an allowlist entry.
 
 ### Terminal output gate
 
@@ -3029,7 +3013,6 @@ supervised service or stopping a detached hub. A refused `--bind` keeps the
 existing hub's PID and listener available.
 
 ```bash
-# Supervisor/operator only — factory workers never run these
 cargo build                          # Dev build
 cargo build --release                # Release build (LTO, strip)
 cargo build --profile release-fast   # Fast release (thin LTO, 16 codegen units)
@@ -3045,9 +3028,7 @@ make test-release-panic              # Verify A2/A3/B3 panic isolation under rel
 The integration suites link through ten explicit Cargo harnesses. Use the
 source suite's module prefix to select its tests; the six standalone release
 and fixture targets keep their names. See [integration harnesses](../tests/integration/README.md)
-for the inventory and per-test process isolation rules. Run
-`python3 scripts/cas-test-targets.py cas-cli --check` from the repository root
-after adding an integration suite so a missing module cannot silently drop tests.
+for the inventory and per-test process isolation rules.
 
 Hub/doctor/status fixtures that inject a private `HOME` and `PATH` set
 `CAS_TEST_HUB_PATH` to the desired candidate PATH. Hub discovery then uses
@@ -3574,8 +3555,7 @@ that job's checkout and the new tip.
 The Commander web and Slack bridge jobs use this path. The current scoped
 validation check still requires success from each selected job.
 
-Workers run capped compile checks and named tests; missing local receipts warn at
-park. The full suite runs once on the landing tree in the merge queue. Ordinary
+The full suite runs once on the landing tree in the merge queue. Ordinary
 lane CI and pre-merge verification remain delivery gates.
 
 Factory pushes start in `.github/workflows/lane.yml` (cas-32e9), also named
@@ -3928,7 +3908,7 @@ receipt miss prints `MISS merge-queue key=…` and runs that row fresh.
 The first full release gate of a sweep-backed assembly automatically reuses its
 nextest and archive-mode rows from a matching receipt. `--only` remains a fresh diagnostic. Receipts
 expire after 24 hours; dirty checkouts, changed code/manifests/scripts/workflows,
-toolchain or test environment cause a miss. `CHANGELOG.md`, release prose under
+toolchain or test environment cause a miss. The changelog, release prose under
 `docs/release-notes/` and `docs/release-reports/`, and Markdown under
 `docs/qa/journey-evaluations/` are excluded from the code-input hash; embedded
 Rust documentation fixtures remain inputs.
@@ -4427,8 +4407,6 @@ code diffs keep the full required tier.
 
 The MCP server is always included because factory agents depend on `cas serve`; the optional `mcp-proxy` feature is enabled by default. Binary is `cas` (lib + bin in `cas-cli/`). Build script embeds git hash and build date.
 
-Build profiles must use `panic = "unwind"`. The MCP tool-dispatch panic catcher relies on `tokio::spawn` + `JoinError::is_panic`, which only observes a panic if the worker thread unwinds. A compile-time guard in `cas-cli/src/lib.rs` refuses non-test builds with `panic = "abort"`; do not work around it, because the catcher is what keeps `cas serve` alive across handler bugs.
-
 ## Skill & Rule Sync
 
 The brief or close receipt records each rule-driven code and test site, with the
@@ -4564,14 +4542,6 @@ this checkout's harness dirs; every other target, including the personal dirs
 that outrank project skills, gets the neutral branch. Markers never reach an
 installed file, and the history ledger records both renders.
 
-**After changing, adding or deleting any builtin skill file — and before cutting a release — run:**
-
-```bash
-./scripts/gen-builtin-reference-history.sh
-```
-
-and commit the regenerated JSON. Skipping it means the version you just replaced is not recognized as Cassy content downstream, so installs that still hold it will keep it forever instead of upgrading (cas-0c0a).
-
 Lanes never hand-merge the ledger (cas-fb11). `.gitattributes` marks it `merge=cas-generated`, so a merge keeps the target's copy without a conflict, and `scripts/regenerate-generated-artifacts.sh <pre-merge-head> <merged-head>` reruns the generator on the merged history and commits the result. Cassy's merge runs that script. After a manual `git merge`, run it yourself; run `python3 scripts/cas-merge-drivers.py install` once per clone first. The committed ledger then equals a fresh generator run, which the release gate's `builtin-projections` row checks. `scripts/test-regenerate-generated-artifacts.py` merges two lanes that both add builtin history.
 
 ## Releasing
@@ -4603,8 +4573,8 @@ Platform support: macOS: compile-checked and launch-tested; suite runs on Linux.
 1. On the epic branch, after closeout is complete (one full review, one batch fix,
    fix-diff re-review, one QA round), check the release entries: each
    delivery's `changelog.d/<task-id>.md` fragment plus anything still under
-   `## [Unreleased]` in `CHANGELOG.md` (Keep a Changelog format). Deliveries
-   write fragments, not `CHANGELOG.md`, because GitHub's merge queue ignores
+   `## [Unreleased]` in the changelog (Keep a Changelog format). Deliveries
+   write fragments, not the changelog, because GitHub's merge queue ignores
    the local `cas-changelog` merge driver and conflicts two insertions at the
    top of the section (cas-f2be).
 2. Run `scripts/release.sh --next-version`. It prints the next version (one
@@ -5461,8 +5431,7 @@ train children to main once with decision notes and removes parent edges, then
 marks open train epics superseded. Existing release history remains readable.
 Legacy `factory.release_train=true` is ignored; setting it true is refused.
 
-`scripts/release.sh --notes <draft>` requires green CI at the fetched main SHA,
-creates a version branch from main and opens its version-bump PR through the
+`scripts/release.sh --notes <draft>` creates a version branch from main and opens its version-bump PR through the
 same merge queue. `--hotfix` selects the next patch. Retry on the prepared
 `release/v*` branch after enqueue failure. The release workflow tags and publishes
 the landed main commit using the queue's exact-tree prebuild archives. See the

@@ -2,9 +2,9 @@
 //!
 //! The CLAUDE.md block, the MCP server instructions and the launch contracts
 //! used to name different tool lists, and the worker test rule differed
-//! between AGENTS.md, the assignment brief and the H-03 refusal. Each surface
-//! now renders from these constants, and `cas integrate doctor` compares
-//! project instruction files against them.
+//! between AGENTS.md and the H-03 refusal. Each surface now renders from these
+//! constants, and `cas integrate doctor` compares project instruction files
+//! against them.
 
 /// Cassy MCP tools a factory worker (and an interactive session) loads before
 /// first use, in load order.
@@ -19,9 +19,8 @@ pub fn toolsearch_query(prefix: &str, tools: &[&str]) -> String {
     format!("select:{}", names.join(","))
 }
 
-/// The worker test rule as a literal, so `concat!` callers embed the same
-/// bytes as [`WORKER_TEST_RULE`]. The H-03 pre-tool hook enforces it by
-/// refusing every worker cargo build or test.
+/// The worker test rule as a literal, defining [`WORKER_TEST_RULE`]. The H-03
+/// pre-tool hook enforces it by refusing every worker cargo build or test.
 #[macro_export]
 macro_rules! worker_test_rule {
     () => {
@@ -29,6 +28,6 @@ macro_rules! worker_test_rule {
     };
 }
 
-/// The worker test rule, worded once for AGENTS.md, the assignment brief and
-/// the H-03 refusal.
+/// The worker test rule, worded once for the H-03 refusal and the
+/// `cas integrate doctor` check of project instruction files.
 pub const WORKER_TEST_RULE: &str = worker_test_rule!();

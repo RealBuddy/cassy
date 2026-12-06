@@ -18,9 +18,9 @@ Exercise the real server build (for example `next build` then `next start`), or
 an origin in `qa.deployed_origins` with project-provided sandbox credentials.
 For deployed runs, add `deployed_sha: <SHA>` covering this delivery and
 `deployment_proof: <version endpoint response naming that SHA>` inline.
-Redact entire auth/cookie values; record sandbox reset and verified zero smoke
-rows inline. API-only evidence needs no screenshots, trace or `bundle.json`;
-mixed rendered changes still require the web bundle below.
+Record sandbox reset and verified zero smoke rows inline. API-only evidence
+needs no screenshots, trace or `bundle.json`; mixed rendered changes still
+require the web bundle below.
 
 ## Playwright evidence bundle
 

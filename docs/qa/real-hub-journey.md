@@ -43,7 +43,7 @@ mock fetch, WebSocket, permissions, hub responses or browser time.
 Use a supervisor-built binary from the commit being evaluated. Copy it to
 scratch before use, since the assembly's target directory can be rebuilt.
 Install hub-web dependencies with `npm ci` and Chromium with
-`npx playwright install chromium` if needed. Do not build Rust in a worker.
+`npx playwright install chromium` if needed.
 
 On macOS the fixture allocates its private HOME under `/tmp` (canonicalized to
 `/private/tmp`) with a short `cas-rh-` prefix. The default `/var/folders/...`

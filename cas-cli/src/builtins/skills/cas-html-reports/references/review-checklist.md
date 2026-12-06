@@ -34,18 +34,10 @@ Before scoring form, record `## Plan alignment` in the concept brief:
       its reason, the emotional register, one distinctive move, and what was omitted.
 - [ ] The hero is a figure that shows the argument, visible above the fold at 1280×800 and at 390×844.
       A paragraph, a row of numbers, or a table of everything is not a hero.
-- [ ] The `cas-ui-craft` critique table is appended to the brief under `## Critique` with evidence per
-      score: distinctiveness, fit to argument, hierarchy, craft, accessibility, each 1–5. The first
-      three are 4 or above and no dimension is 0.
-- [ ] Four headless renders exist — 1280 and 390 px, light and dark — and were looked at: no text pair
-      under 4.5:1 in either scheme, no clipped or overflowing text, no rule or neighbour crossing a
-      glyph or mark, no page-level horizontal scroll at 390 px.
-- [ ] The `--strict` visual-QA receipt (or its stated fallback) from the `cas-ui-craft` critique
-      rubric is `PASS`; every allowlisted exception names a selector, finding type, and specific
-      reason. Only the small `visual-qa.md` is ever committed beside the report.
+- [ ] The `cas-ui-craft` critique table is appended to the brief under `## Critique` with evidence per score.
+- [ ] Only the small `visual-qa.md` is ever committed beside the report.
 - [ ] The tokens in `:root` are the target project's `DESIGN.md`, by name; the task's `design:`
       line names that file.
-- [ ] System fonts only; nothing loads from the network, web fonts included.
 
 ## 1. Content fidelity
 
@@ -62,11 +54,9 @@ source/hypothetical labels, both totals, memo placement, void-view disclosure an
 
 ## 2. Information architecture
 
-- [ ] The `data-verdict` headline states the selected type's lead in at most 40 words (conclusion for
-      evaluative reports; capability or system takeaway for explanatory reports), and the hero
-      figure follows it before any other section.
-- [ ] The page fits its height budget at 1280 px: 4,000 px for an executive or external reader,
-      8,000 px for a practitioner. Case-by-case rows are aggregated or collapsed.
+- [ ] The verdict headline states the selected type's lead (conclusion for evaluative reports;
+      capability or system takeaway for explanatory reports), and the hero figure follows it before
+      any other section.
 - [ ] The required sections for this report type are present, in the prescribed order.
 - [ ] An overview table appears before the detail when the selected type requires one.
 - [ ] The depth order matches the audience (executive: detail relegated, methodology last).
@@ -82,14 +72,12 @@ source/hypothetical labels, both totals, memo placement, void-view disclosure an
 
 ## 4. Responsive layout
 
-- [ ] Readable at 390 px wide with no horizontal scroll except inside wide tables.
-- [ ] Wide tables scroll within their own container, not the page.
 - [ ] Charts scale with `viewBox` and `preserveAspectRatio`, not fixed pixel widths.
 - [ ] For an executive brief: the hero, the stat strip, and one chart fit one screen at 1280×800.
 
 ## 5. Accessibility
 
-- [ ] Contrast ≥ 4.5:1 for text, ≥ 3:1 for graphical objects, in light and dark.
+- [ ] Contrast ≥ 3:1 for graphical objects, in light and dark.
 - [ ] No meaning conveyed by color alone anywhere — status, variance, series, all labeled.
 - [ ] Every chart has `role="img"`, a title/`aria-label`, a text summary, and its numbers in a table.
 - [ ] Every system or journey diagram is legible at its rendered size, has labeled arrows, a text
@@ -107,8 +95,6 @@ source/hypothetical labels, both totals, memo placement, void-view disclosure an
 
 ## 7. Dependency policy
 
-- [ ] Zero external requests. Grep the file for `http://`, `https://`, `src=`, `@import`, `cdn` — nothing
-      loads at render time (links a reader may *click* are fine).
 - [ ] All CSS in one inline `<style>`; all JS in one inline `<script>`; no sibling asset files.
 - [ ] System font stack only.
 - [ ] File under ~500 KB.

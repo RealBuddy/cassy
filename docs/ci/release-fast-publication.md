@@ -90,7 +90,7 @@ itself.
 
 `scripts/detect-pending-release.sh --base-version <v>` gates them: a queue
 entry is a release when its version differs from the base's, every release
-crate agrees, `CHANGELOG.md` has the heading and no `v<version>` tag exists.
+crate agrees, the changelog has the heading and no `v<version>` tag exists.
 Ordinary entries cost one ~20 s job. On `main`, a changed version that cannot
 publish (reused or lowered) fails the release workflow loudly.
 

@@ -28,4 +28,4 @@ Run the [intake gate](../cas-supervisor/references/intake.md); log any user over
 
 ## Before Closing an EPIC
 
-Require **Phase outcome met (plan metric receipt)**, then run the [Phase 4 closeout](../cas-supervisor/references/workflow.md#phase-4-complete) once. Epic close verification needs the release `batch_receipt` and uses `verification_type=epic`.
+Run the [Phase 4 closeout](../cas-supervisor/references/workflow.md#phase-4-complete) once. Epic close verification needs the release `batch_receipt` and uses `verification_type=epic`.

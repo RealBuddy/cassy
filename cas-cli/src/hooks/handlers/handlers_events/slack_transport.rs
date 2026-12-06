@@ -21,8 +21,7 @@ pub(super) fn denial(tool: &str, input: Option<&Value>, cas_root: Option<&Path>)
     Some(format!(
         "Slack writes through `{tool}` are denied by slack.transport=violet. \
          Use violet.violet_post through the Violet proxy and follow the `violet` skill. \
-         For Slack reads use violet.violet_read. The Claude Slack connector and Codex Slack app \
-         are not approved transports. An operator can explicitly opt out with \
+         For Slack reads use violet.violet_read. An operator can explicitly opt out with \
          `cas config set slack.transport any`."
     ))
 }

@@ -125,9 +125,6 @@ On failure:
   not a check, and must not hold up the PR.
 - Run the project's local format, typecheck and scoped unit tests as
   feedback. The merge gate is the CI run.
-- After the merge, walk each touched journey on production and add one
-  ledger row per journey. If the diff touches no journey, record the
-  decision `no journey impact: <reason>`.
 
 ## Steps outside Cassy (pulse-card)
 

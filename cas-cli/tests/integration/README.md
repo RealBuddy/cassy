@@ -33,13 +33,7 @@ For a scoped proof, select the entire required harness so a narrower filter
 cannot exclude a changed sibling suite. CI shards and nextest archives still
 partition individual tests, including their new source-suite module prefixes.
 
-When adding a suite, register its module in the appropriate harness and run:
-
-```sh
-python3 scripts/cas-test-targets.py cas-cli --check
-```
-
-The checker rejects missing or duplicate suites and more than ten harnesses.
+`scripts/cas-test-targets.py cas-cli --check` rejects missing or duplicate suites and more than ten harnesses.
 It covers both `tests/*.rs` and Cargo's `tests/*/main.rs` entry points: 108
 source suites, including `hooks_test/main.rs`, remain in ten harnesses.
 Without `--check`, it prints `source_stem|cargo_target` mappings for selection

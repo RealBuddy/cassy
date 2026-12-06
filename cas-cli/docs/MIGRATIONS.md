@@ -5,6 +5,7 @@ This document explains how Cassy handles database schema migrations, updates, an
 ## Overview
 
 Cassy uses a forward-only migration system with:
+
 - **Versioned migrations** tracked in `cas_migrations` table
 - **Bootstrap detection** for existing databases
 - **Explicit upgrade** via `cas update` command
@@ -12,7 +13,7 @@ Cassy uses a forward-only migration system with:
 
 ## Architecture
 
-```
+```text
 src/migration/
 ├── mod.rs          # Runner, registry, public API
 ├── migrations.rs   # All migration definitions
@@ -106,7 +107,7 @@ cargo test migration
 
 ## Detection Queries
 
-Every migration needs a `detect` query that returns > 0 if the migration is already applied. Common patterns:
+A `detect` query returns > 0 if the migration is already applied. Common patterns:
 
 ```sql
 -- Column exists
@@ -122,35 +123,46 @@ SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='table_name'
 ## CLI Commands
 
 ### Check for Updates
+
 ```bash
 cas update --check
 ```
+
 Shows both binary and schema update status.
 
 ### Preview Migrations
+
 ```bash
 cas update --dry-run
 ```
+
 Shows what migrations would be applied without running them.
 
 ### Run Migrations
+
 ```bash
 cas update --schema-only
 ```
+
 Applies pending schema migrations.
 
 ### Full Update
+
 ```bash
 cas update
 ```
+
 Updates binary (from GitHub releases) then runs schema migrations.
 
 ### Doctor Check
+
 ```bash
 cas doctor
 ```
+
 Shows schema version and table details:
-```
+
+```text
 ✓ schema [OK]: v91 (up to date)
 ✓ tables [OK]: 16 tables, 175 columns, 255 rows total
 ```
@@ -168,18 +180,17 @@ This ensures existing databases upgrade smoothly without re-running migrations.
 
 ## Important Rules
 
-### DO:
+### DO
+
 - Always add both base schema column AND migration
-- Use sequential IDs within subsystem range
-- Include detection query for every migration
 - Test with fresh database AND existing database
 - Keep migrations idempotent where possible
 
-### DON'T:
+### DON'T
+
 - Reuse or change existing migration IDs
 - Modify applied migrations
 - Add migrations without updating base schema
-- Create circular dependencies between migrations
 
 ## Separate Database Files
 
@@ -195,12 +206,14 @@ Tracing migrations are NOT in the migration system because they use a separate d
 ## Error Handling
 
 If a migration fails:
+
 1. Transaction is rolled back
 2. Error is reported with migration name
 3. Subsequent migrations are skipped
 4. User must fix issue and re-run
 
 Common errors:
+
 - `duplicate column name` - Column already exists (detection query may be wrong)
 - `no such table` - Table doesn't exist yet (migration order issue)
 
@@ -218,6 +231,7 @@ CREATE TABLE cas_migrations (
 ```
 
 Query current schema version:
+
 ```sql
 SELECT MAX(id) FROM cas_migrations;
 ```

@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use cas_types::tool_contract::{SUPERVISOR_TOOLS, WORKER_TEST_RULE, WORKER_TOOLS};
+use cas_types::tool_contract::{SUPERVISOR_TOOLS, WORKER_TOOLS};
 
 use crate::db_branch;
 
@@ -58,26 +58,13 @@ pub(crate) fn render(role: CardRole, prefix: &str, facts: &CardFacts) -> String 
                 .to_string(),
         );
     }
-    lines.push(match role {
-        CardRole::Supervisor => {
-            "- Tests: workers never build or run tests locally; they push and lane CI proves the change."
-                .to_string()
-        }
-        CardRole::Worker => format!("- Tests: {WORKER_TEST_RULE}"),
-    });
     if facts.exa {
         lines.push(format!("- {WEB_LINE}"));
     }
-    if let Some(project) = &facts.neon_project {
-        lines.push(match role {
-            CardRole::Supervisor => format!(
-                "- DB: Neon {project}; workers get copies via `{prefix}factory action=db_branch_create`."
-            ),
-            CardRole::Worker => format!(
-                "- DB: Neon {project}. Ask the supervisor for a branch copy (it lands in {}). Production is read-only: `task action=start` prints the login.",
-                db_branch::ENV_FILE
-            ),
-        });
+    if let (CardRole::Supervisor, Some(project)) = (role, &facts.neon_project) {
+        lines.push(format!(
+            "- DB: Neon {project}; workers get copies via `{prefix}factory action=db_branch_create`."
+        ));
     }
     lines.join("\n")
 }
