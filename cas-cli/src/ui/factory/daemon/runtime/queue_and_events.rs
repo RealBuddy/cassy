@@ -60,6 +60,9 @@ const SPAWN_BOOT_VERIFICATION_WINDOW: Duration = Duration::from_secs(
 /// for a cold `git worktree add` on a large repo, short enough that a hung git
 /// process cannot wedge the spawn queue for a whole session.
 const SPAWN_PROVISION_TIMEOUT: Duration = Duration::from_secs(300);
+/// cas-8a12: how long a recycle waits for the close or detached build that
+/// refused it before the supervisor hears about the stuck owner.
+const RECYCLE_OWNER_HOLD: Duration = Duration::from_secs(600);
 /// cas-dc08 (N1): the worker-name registry read has a 5 s Git budget plus the stores.
 const SPAWN_NAME_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// cas-2702: how often the daemon inspects the queue for rows it never drained.
@@ -12002,6 +12005,7 @@ impl FactoryDaemon {
                             spec: spec.clone(),
                             dead_worker_recovery,
                             stopped: false,
+                            hold_until: None,
                         });
                     }
                 }
@@ -13047,6 +13051,7 @@ impl FactoryDaemon {
                 spec,
                 dead_worker_recovery,
                 stopped,
+                hold_until,
             } => {
                 // cas-83b8: an auto checkpoint recycle and the worker's own
                 // respawn request both queue a recycle for one worker. A second
@@ -13128,21 +13133,47 @@ impl FactoryDaemon {
                         // Keep the same request pending; the next daemon pass
                         // resumes it once its own producer releases the lease.
                         self.pending_spawns.push_back(PendingSpawn::Recycle {
-                            request_id, name: name.clone(), spec: Some(spec), dead_worker_recovery, stopped,
+                            request_id, name: name.clone(), spec: Some(spec), dead_worker_recovery, stopped, hold_until,
                         });
                         return Ok(None);
                     }
                     waits?;
-                    self.pane_buffers.remove(&name);
-                    self.forget_probe_pane(&name);
                     if !stopped {
-                        self.app.shutdown_worker_for_recycle(&name).await?;
-                        if self.app.crash_cleanup_pending(&name) {
+                        let hold_open = hold_until.is_none_or(|until| Instant::now() < until);
+                        // A held build is not drained again each pass: every
+                        // attempt blocks this loop for the 8s drain wait.
+                        let build_running = hold_until.is_some() && hold_open
+                            && crate::factory_worker_runs::snapshot(
+                                self.app.cas_dir(), &name, None, chrono::Utc::now(),
+                            ).is_ok_and(|runs| runs.running);
+                        let refused = build_running
+                            || match self.app.shutdown_worker_for_recycle(&name).await {
+                                Err(error) if hold_open
+                                    && error.is::<crate::factory_worker_runs::TransientOwner>() => true,
+                                stop => {
+                                    stop?;
+                                    false
+                                }
+                            };
+                        if refused {
+                            // cas-8a12: the close or build ends by itself. Keep
+                            // the request and wake nobody; an owner that
+                            // outlives the hold fails the request once, below.
                             self.pending_spawns.push_back(PendingSpawn::Recycle {
-                                request_id, name: name.clone(), spec: Some(spec), dead_worker_recovery, stopped: true,
+                                request_id, name: name.clone(), spec: Some(spec), dead_worker_recovery, stopped,
+                                hold_until: hold_until.or_else(|| Some(Instant::now() + RECYCLE_OWNER_HOLD)),
                             });
                             return Ok(None);
                         }
+                    }
+                    self.pane_buffers.remove(&name);
+                    self.forget_probe_pane(&name);
+                    if !stopped && self.app.crash_cleanup_pending(&name) {
+                        self.pending_spawns.push_back(PendingSpawn::Recycle {
+                            request_id, name: name.clone(), spec: Some(spec), dead_worker_recovery, stopped: true,
+                            hold_until: None,
+                        });
+                        return Ok(None);
                     }
                     #[cfg(unix)]
                     {
