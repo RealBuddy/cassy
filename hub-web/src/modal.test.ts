@@ -77,4 +77,16 @@ describe("the shared modal path", () => {
     expect(dialog.open).toBe(false);
     expect(document.activeElement).toBe(document.getElementById("other"));
   });
+
+  it("takes a closing dialog out of the accessibility tree at once and puts it back on reopen", () => {
+    const { opener, dialog } = page();
+    opener.focus();
+    openModal(dialog);
+    expect(dialog.hasAttribute("aria-hidden") || dialog.hasAttribute("inert")).toBe(false);
+    closeModal(dialog);
+    expect(dialog.getAttribute("aria-hidden")).toBe("true");
+    expect(dialog.hasAttribute("inert")).toBe(true);
+    openModal(dialog);
+    expect(dialog.hasAttribute("aria-hidden") || dialog.hasAttribute("inert")).toBe(false);
+  });
 });
