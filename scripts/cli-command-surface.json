@@ -1,0 +1,988 @@
+{
+  "commands": {
+    "accounts": {
+      "subcommands": {
+        "disable": {
+          "args": true
+        },
+        "drift": {},
+        "enable": {
+          "args": true
+        },
+        "link": {},
+        "list": {},
+        "remove": {
+          "args": true
+        },
+        "rename": {
+          "args": true
+        }
+      }
+    },
+    "artifact": {
+      "subcommands": {
+        "fetch": {
+          "args": true
+        },
+        "list": {
+          "args": true
+        },
+        "prune": {},
+        "publish": {
+          "args": true
+        },
+        "revoke": {
+          "args": true
+        },
+        "show": {
+          "args": true
+        }
+      }
+    },
+    "attach": {
+      "args": true
+    },
+    "auth": {
+      "subcommands": {
+        "login": {},
+        "logout": {},
+        "whoami": {}
+      }
+    },
+    "bridge": {
+      "subcommands": {
+        "serve": {}
+      }
+    },
+    "changelog": {},
+    "ci": {
+      "subcommands": {
+        "audit": {}
+      }
+    },
+    "claude": {
+      "args": true,
+      "subcommands": {
+        "login": {
+          "args": true
+        }
+      }
+    },
+    "claude-md": {
+      "args": true
+    },
+    "cloud": {
+      "subcommands": {
+        "adopt-unknown": {},
+        "conflicts": {},
+        "project": {
+          "subcommands": {
+            "adopt-aliases": {},
+            "set": {
+              "args": true
+            }
+          }
+        },
+        "projects": {},
+        "pull": {},
+        "purge-foreign": {},
+        "push": {},
+        "queue": {
+          "subcommands": {
+            "migrate-to-team": {},
+            "task-intents": {
+              "subcommands": {
+                "list": {},
+                "quarantine": {
+                  "args": true
+                }
+              }
+            }
+          }
+        },
+        "status": {},
+        "sync": {},
+        "team": {
+          "subcommands": {
+            "auto": {
+              "subcommands": {
+                "clear": {},
+                "off": {},
+                "on": {}
+              }
+            },
+            "clear": {},
+            "default": {
+              "args": true
+            },
+            "set": {
+              "args": true
+            },
+            "show": {}
+          }
+        },
+        "team-memories": {},
+        "unlink": {}
+      }
+    },
+    "codemap": {
+      "subcommands": {
+        "clear": {},
+        "pending": {},
+        "status": {}
+      }
+    },
+    "codex": {
+      "args": true,
+      "subcommands": {
+        "login": {
+          "args": true
+        }
+      }
+    },
+    "config": {
+      "subcommands": {
+        "completions": {
+          "args": true
+        },
+        "describe": {
+          "args": true
+        },
+        "diff": {},
+        "docs": {},
+        "edit": {},
+        "export": {},
+        "get": {
+          "args": true
+        },
+        "grant-write": {
+          "args": true
+        },
+        "import": {
+          "args": true
+        },
+        "list": {},
+        "reset": {
+          "args": true
+        },
+        "revoke-write": {
+          "args": true
+        },
+        "search": {
+          "args": true
+        },
+        "set": {
+          "args": true
+        }
+      }
+    },
+    "coordination": {
+      "subcommands": {
+        "accept-claim": {},
+        "claim": {
+          "args": true
+        },
+        "claim-status": {
+          "args": true
+        },
+        "release-claim": {},
+        "renew-claim": {},
+        "reply-intent": {},
+        "transfer-claim": {}
+      }
+    },
+    "default": {
+      "args": true
+    },
+    "deliverable": {
+      "subcommands": {
+        "brand": {},
+        "capture": {
+          "args": true
+        },
+        "finalize": {
+          "args": true
+        },
+        "pairs": {}
+      }
+    },
+    "device": {
+      "subcommands": {
+        "info": {},
+        "list": {},
+        "name": {
+          "args": true
+        },
+        "register": {},
+        "remove": {
+          "args": true
+        },
+        "ssh-config": {
+          "args": true
+        }
+      }
+    },
+    "doctor": {},
+    "factory": {
+      "subcommands": {
+        "activity": {},
+        "agents": {},
+        "approve": {
+          "args": true
+        },
+        "check-staleness": {},
+        "ci-watch-dry-run": {
+          "hidden": true
+        },
+        "crown": {
+          "subcommands": {
+            "require": {
+              "args": true
+            }
+          }
+        },
+        "daemon": {
+          "args": true,
+          "hidden": true
+        },
+        "debug": {
+          "args": true
+        },
+        "deny": {
+          "args": true
+        },
+        "design-review-lift": {
+          "args": true
+        },
+        "doctor": {},
+        "gc": {
+          "subcommands": {
+            "cleanup": {},
+            "report": {}
+          }
+        },
+        "handoff-check": {
+          "args": true,
+          "hidden": true
+        },
+        "hold": {
+          "subcommands": {
+            "lift": {
+              "args": true
+            },
+            "set": {
+              "args": true
+            },
+            "status": {}
+          }
+        },
+        "is-wedged": {
+          "args": true
+        },
+        "kill": {
+          "args": true
+        },
+        "message": {
+          "args": true
+        },
+        "parity": {},
+        "preflight": {},
+        "probe-comm": {
+          "args": true
+        },
+        "record-test-receipt": {
+          "args": true
+        },
+        "recover-branch": {
+          "args": true
+        },
+        "reexec": {},
+        "scratch-checkout": {},
+        "sessions": {},
+        "shadow-review": {
+          "args": true,
+          "hidden": true
+        },
+        "status": {},
+        "sync": {},
+        "targets": {},
+        "verifier-test": {
+          "args": true
+        },
+        "worker-check": {
+          "args": true,
+          "hidden": true
+        },
+        "worker-run-begin": {
+          "args": true,
+          "hidden": true
+        },
+        "worker-run-end": {
+          "args": true,
+          "hidden": true
+        },
+        "worker-status": {}
+      }
+    },
+    "fixy": {
+      "subcommands": {
+        "asset": {
+          "subcommands": {
+            "create": {
+              "args": true
+            },
+            "delete": {
+              "args": true
+            },
+            "edit": {
+              "args": true
+            },
+            "list": {
+              "args": true
+            },
+            "show": {
+              "args": true
+            }
+          }
+        },
+        "attach": {
+          "args": true
+        },
+        "attachment": {
+          "subcommands": {
+            "create": {
+              "args": true
+            },
+            "delete": {
+              "args": true
+            },
+            "download": {
+              "args": true
+            },
+            "edit": {
+              "args": true
+            },
+            "list": {
+              "args": true
+            },
+            "rename": {
+              "args": true
+            },
+            "replace": {
+              "args": true
+            },
+            "show": {
+              "args": true
+            },
+            "upload": {
+              "args": true
+            }
+          }
+        },
+        "chat": {
+          "subcommands": {
+            "create": {
+              "args": true
+            },
+            "delete": {
+              "args": true
+            },
+            "edit": {
+              "args": true
+            },
+            "list": {
+              "args": true
+            },
+            "show": {
+              "args": true
+            }
+          }
+        },
+        "connect": {},
+        "item": {
+          "subcommands": {
+            "create": {},
+            "delete": {
+              "args": true
+            },
+            "edit": {
+              "args": true
+            },
+            "list": {},
+            "move": {
+              "args": true
+            },
+            "show": {
+              "args": true
+            }
+          }
+        },
+        "note": {
+          "subcommands": {
+            "create": {
+              "args": true
+            },
+            "delete": {
+              "args": true
+            },
+            "edit": {
+              "args": true
+            },
+            "list": {
+              "args": true
+            },
+            "show": {
+              "args": true
+            }
+          }
+        },
+        "sync": {},
+        "workspaces": {}
+      }
+    },
+    "gates": {
+      "subcommands": {
+        "audit": {},
+        "false-positive": {
+          "args": true
+        },
+        "list": {},
+        "next": {
+          "args": true
+        },
+        "record-override": {
+          "args": true,
+          "hidden": true
+        },
+        "record-refusal": {
+          "args": true,
+          "hidden": true
+        },
+        "report": {
+          "args": true
+        }
+      }
+    },
+    "grok": {
+      "subcommands": {
+        "activity": {},
+        "agents": {},
+        "approve": {
+          "args": true
+        },
+        "check-staleness": {},
+        "ci-watch-dry-run": {
+          "hidden": true
+        },
+        "crown": {
+          "subcommands": {
+            "require": {
+              "args": true
+            }
+          }
+        },
+        "daemon": {
+          "args": true,
+          "hidden": true
+        },
+        "debug": {
+          "args": true
+        },
+        "deny": {
+          "args": true
+        },
+        "design-review-lift": {
+          "args": true
+        },
+        "doctor": {},
+        "gc": {
+          "subcommands": {
+            "cleanup": {},
+            "report": {}
+          }
+        },
+        "handoff-check": {
+          "args": true,
+          "hidden": true
+        },
+        "hold": {
+          "subcommands": {
+            "lift": {
+              "args": true
+            },
+            "set": {
+              "args": true
+            },
+            "status": {}
+          }
+        },
+        "is-wedged": {
+          "args": true
+        },
+        "kill": {
+          "args": true
+        },
+        "message": {
+          "args": true
+        },
+        "parity": {},
+        "preflight": {},
+        "probe-comm": {
+          "args": true
+        },
+        "record-test-receipt": {
+          "args": true
+        },
+        "recover-branch": {
+          "args": true
+        },
+        "reexec": {},
+        "scratch-checkout": {},
+        "sessions": {},
+        "shadow-review": {
+          "args": true,
+          "hidden": true
+        },
+        "status": {},
+        "sync": {},
+        "targets": {},
+        "verifier-test": {
+          "args": true
+        },
+        "worker-check": {
+          "args": true,
+          "hidden": true
+        },
+        "worker-run-begin": {
+          "args": true,
+          "hidden": true
+        },
+        "worker-run-end": {
+          "args": true,
+          "hidden": true
+        },
+        "worker-status": {}
+      }
+    },
+    "history": {
+      "subcommands": {
+        "backfill": {},
+        "docs": {},
+        "embed": {},
+        "epochs": {},
+        "repair-links": {},
+        "search": {
+          "args": true
+        },
+        "status": {},
+        "symbols": {},
+        "verdict": {
+          "args": true
+        }
+      }
+    },
+    "hook": {
+      "subcommands": {
+        "MessageDisplay": {},
+        "Notification": {},
+        "PermissionDenied": {},
+        "PermissionRequest": {},
+        "PostModelSwitch": {},
+        "PostToolUse": {},
+        "PostToolUseFailure": {},
+        "PreCompact": {},
+        "PreToolUse": {},
+        "SessionEnd": {},
+        "SessionStart": {},
+        "Stop": {},
+        "SubagentStart": {},
+        "SubagentStop": {},
+        "UserPromptSubmit": {},
+        "WorkerCheckpointPush": {},
+        "WorkerPushRejected": {},
+        "WorkerReleaseCut": {},
+        "cleanup": {},
+        "configure": {},
+        "status": {}
+      }
+    },
+    "hub": {
+      "subcommands": {
+        "auth": {
+          "subcommands": {
+            "list": {},
+            "revoke": {
+              "args": true
+            }
+          }
+        },
+        "authorize": {
+          "args": true
+        },
+        "operator": {
+          "subcommands": {
+            "approve": {
+              "args": true
+            },
+            "bind": {},
+            "deny": {
+              "args": true
+            },
+            "detach": {},
+            "drain": {},
+            "enroll": {},
+            "principals": {},
+            "revoke-device": {
+              "args": true
+            },
+            "revoke-machine": {
+              "args": true
+            },
+            "status": {}
+          }
+        },
+        "pair": {
+          "args": true
+        },
+        "preview": {
+          "args": true
+        },
+        "reap-daemon": {
+          "args": true,
+          "hidden": true
+        },
+        "restart": {},
+        "serve": {
+          "hidden": true
+        },
+        "service": {
+          "subcommands": {
+            "install": {},
+            "status": {},
+            "uninstall": {}
+          }
+        },
+        "start": {},
+        "status": {},
+        "stop": {}
+      }
+    },
+    "index": {
+      "subcommands": {
+        "code": {
+          "args": true
+        }
+      }
+    },
+    "init": {},
+    "integrate": {
+      "subcommands": {
+        "doctor": {},
+        "github": {
+          "subcommands": {
+            "init": {},
+            "refresh": {},
+            "verify": {}
+          }
+        },
+        "neon": {
+          "subcommands": {
+            "init": {},
+            "refresh": {},
+            "verify": {}
+          }
+        },
+        "vercel": {
+          "subcommands": {
+            "init": {},
+            "refresh": {},
+            "verify": {}
+          }
+        },
+        "violet": {}
+      }
+    },
+    "kill": {
+      "args": true
+    },
+    "kill-all": {},
+    "knowledge": {
+      "subcommands": {
+        "build": {},
+        "list": {},
+        "read": {
+          "args": true
+        },
+        "search": {
+          "args": true
+        },
+        "status": {}
+      }
+    },
+    "known-repos": {
+      "subcommands": {
+        "bind": {
+          "args": true
+        },
+        "forget": {
+          "args": true
+        },
+        "list": {},
+        "prune": {},
+        "prune-missing": {},
+        "seed": {},
+        "status": {},
+        "unbind": {
+          "args": true
+        }
+      }
+    },
+    "ledger": {
+      "subcommands": {
+        "backfill": {},
+        "estimate": {
+          "args": true
+        },
+        "record-release": {
+          "args": true,
+          "hidden": true
+        },
+        "report": {
+          "hidden": true
+        }
+      }
+    },
+    "limits": {},
+    "list": {
+      "aliases": [
+        "ls"
+      ]
+    },
+    "login": {},
+    "logout": {},
+    "mcp": {
+      "subcommands": {
+        "add": {
+          "args": true
+        },
+        "import": {},
+        "list": {
+          "aliases": [
+            "ls"
+          ]
+        },
+        "remove": {
+          "args": true
+        }
+      }
+    },
+    "memory": {
+      "subcommands": {
+        "hygiene": {},
+        "share": {
+          "args": true
+        },
+        "unshare": {
+          "args": true
+        }
+      }
+    },
+    "memory-migrate": {},
+    "open": {},
+    "peers": {},
+    "project-overview": {
+      "subcommands": {
+        "clear": {},
+        "pending": {},
+        "status": {}
+      }
+    },
+    "purge-test-fixtures": {
+      "hidden": true
+    },
+    "qa": {
+      "subcommands": {
+        "admit-production": {
+          "args": true,
+          "hidden": true
+        },
+        "author-override": {
+          "args": true
+        },
+        "candidate": {
+          "subcommands": {
+            "build": {
+              "args": true
+            },
+            "path": {
+              "args": true
+            }
+          }
+        },
+        "impact": {
+          "args": true
+        },
+        "journeys": {
+          "args": true
+        },
+        "ledger": {
+          "subcommands": {
+            "check": {
+              "args": true
+            },
+            "init": {
+              "args": true
+            }
+          }
+        },
+        "outcome-override": {
+          "args": true
+        },
+        "polish": {
+          "args": true
+        },
+        "post-release": {
+          "subcommands": {
+            "start": {
+              "args": true
+            },
+            "status": {
+              "args": true
+            }
+          }
+        },
+        "rapid-response": {
+          "subcommands": {
+            "disable": {
+              "args": true
+            },
+            "enable": {
+              "args": true
+            },
+            "review-migration": {
+              "args": true
+            },
+            "status": {}
+          }
+        }
+      }
+    },
+    "queue": {
+      "subcommands": {
+        "ack": {
+          "args": true
+        },
+        "poll": {
+          "args": true
+        }
+      }
+    },
+    "release": {
+      "subcommands": {
+        "backfill": {},
+        "installed": {
+          "args": true
+        },
+        "inventory": {
+          "args": true
+        },
+        "precheck": {
+          "args": true
+        },
+        "preview": {},
+        "promoted": {
+          "args": true
+        },
+        "published": {
+          "args": true
+        },
+        "report": {
+          "args": true
+        },
+        "retire-trains": {}
+      }
+    },
+    "release-report": {
+      "args": true,
+      "hidden": true
+    },
+    "retrieval-parity": {
+      "hidden": true,
+      "subcommands": {
+        "capture": {},
+        "replay": {}
+      }
+    },
+    "rules": {
+      "subcommands": {
+        "refs": {
+          "args": true
+        }
+      }
+    },
+    "scorecard": {},
+    "serve": {},
+    "setup": {},
+    "status": {},
+    "status-line": {
+      "aliases": [
+        "statusline"
+      ]
+    },
+    "sweep-all": {},
+    "sync": {
+      "subcommands": {
+        "agents-md": {}
+      }
+    },
+    "task": {
+      "subcommands": {
+        "qa-walk": {
+          "args": true
+        },
+        "recovery-decision": {
+          "args": true
+        }
+      }
+    },
+    "tools": {
+      "subcommands": {
+        "init": {}
+      }
+    },
+    "update": {},
+    "violet": {
+      "subcommands": {
+        "channels": {},
+        "draft": {
+          "args": true
+        },
+        "post": {
+          "args": true
+        },
+        "react": {
+          "args": true
+        },
+        "reactions": {},
+        "read": {
+          "args": true
+        },
+        "thread": {
+          "args": true
+        }
+      }
+    },
+    "wait": {
+      "args": true
+    },
+    "whoami": {},
+    "worktree": {
+      "subcommands": {
+        "pr-body": {
+          "args": true
+        },
+        "sweep": {}
+      }
+    }
+  }
+}
