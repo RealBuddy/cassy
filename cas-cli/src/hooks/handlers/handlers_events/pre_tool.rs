@@ -1,3 +1,4 @@
+mod role_tool_gates;
 mod shell_effects;
 
 /// Commands remain paired with the cwd alternatives from their own source
@@ -481,11 +482,11 @@ fn shadowed_by_sandbox(input: &HookInput, tool_name: &str, cas_root: Option<&Pat
 
 /// Pre-tool guards that keep denying: the census KEEP rows. Every other guard
 /// records a fact and warns, whatever its code family.
-const BLOCKING_GUARDS: [&str; 36] = [
+const BLOCKING_GUARDS: [&str; 41] = [
     "H-03", "H-04", "H-06", "H-09", "H-11", "H-12", "H-14", "H-16", "H-17", "H-22", "H-23",
-    "H-28", "H-29", "H-31", "H-33", "G-19", "G-36", "G-59", "G-73", "G-92", "G-104", "G-111", "G-135",
-    "G-136", "G-137", "G-138", "G-139", "G-140", "G-143", "G-144", "G-145", "G-154", "G-156", "G-165",
-    "G-173", "G-179",
+    "H-28", "H-29", "H-31", "H-33", "H-52", "H-53", "H-54", "H-55", "H-56", "G-19", "G-36",
+    "G-59", "G-73", "G-92", "G-104", "G-111", "G-135", "G-136", "G-137", "G-138", "G-139",
+    "G-140", "G-143", "G-144", "G-145", "G-154", "G-156", "G-165", "G-173", "G-179",
 ];
 
 /// `Some(deny)` for a blocking refusal; a demoted guard records its fact, queues a
@@ -887,6 +888,14 @@ fn handle_pre_tool_use_checked(
         }
     }
 
+    // cas-9fe8: root-independent Agent/Task gates, before any auto-approval.
+    if let Some(reason) = role_tool_gates::worker_verifier_spawn_denial(input, tool_name)
+        .or_else(|| role_tool_gates::maintenance_job_spawn_denial(tool_name))
+        && let Some(denial) = refuse(input, cas_root, reason, warnings)
+    {
+        return Ok(denial);
+    }
+
     // Launch argv excludes factory questions and supervisor native messages.
     // Workers may use native messaging only to their own recorded child IDs.
     // gate[H-21 pre-tool]: SendMessage, worker
@@ -1153,6 +1162,15 @@ fn handle_pre_tool_use_checked(
     // Create shared store cache — all store accesses below go through this
     // instead of calling open_*() directly, reducing ~11 SQLite connections to ~3-4.
     let mut stores = ToolHookStores::new(cas_root);
+
+    // cas-9fe8: a Cassy project tracks work in Cassy tasks, and its supervisor
+    // delegates source edits.
+    if let Some(reason) = role_tool_gates::builtin_tracker_denial(tool_name)
+        .or_else(|| role_tool_gates::supervisor_source_edit_denial(input, cas_root))
+        && let Some(denial) = refuse(input, Some(cas_root), reason, warnings)
+    {
+        return Ok(denial);
+    }
 
     // Durable workspace contract (GH #196, GH #528). Factory file creation is
     // intentionally narrow: the checked-out worktree, a configured durable
@@ -1502,6 +1520,13 @@ fn handle_pre_tool_use_checked(
             }
         }
     } // End of worktrees_enabled block
+
+    // cas-9fe8: a worker edits files only while a task of its own is started.
+    if let Some(reason) = role_tool_gates::worker_edit_before_start_denial(&mut stores, input)
+        && let Some(denial) = refuse(input, Some(cas_root), reason, warnings)
+    {
+        return Ok(denial);
+    }
 
     // Get file path from tool input (if applicable)
     let file_path = input
@@ -12275,6 +12300,10 @@ EOF
         agent.role = AgentRole::Worker;
         agent.metadata.insert("clone_path".to_string(), clone_path);
         agent_store.register(&agent).expect("register worker");
+        let mut task = cas_types::Task::new("cas-nested".into(), "Nested cwd edit".into());
+        task.status = cas_types::TaskStatus::InProgress;
+        task.assignee = Some("registered-session".into());
+        crate::store::open_task_store(cas_root.path()).expect("task store").add(&task).expect("task");
 
         let input = HookInput {
             session_id: "native-session-id".to_string(),

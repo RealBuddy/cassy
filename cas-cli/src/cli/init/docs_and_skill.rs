@@ -345,7 +345,7 @@ metadata:
 
 # Cassy - Coding Agent System
 
-Use Cassy MCP tools, not built-in TodoWrite or plan mode, for work that must outlive the session:
+Use Cassy MCP tools for work that must outlive the session:
 
 - Track work with `mcp__cas__task` (see the `cas-task-tracking` skill).
 - Store facts and learnings with `mcp__cas__memory` (see `cas-memory-management`).

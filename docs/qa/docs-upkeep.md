@@ -1,14 +1,13 @@
 # Documentation upkeep
 
-Deliveries do not edit the shared generated documents. Each delivery writes its
-own fragment files, which never conflict with another delivery's, and release
-prep folds them in once (cas-4b33).
+Each delivery writes its own fragment files, which never conflict with another
+delivery's, and release prep folds them in once (cas-4b33).
 
 | Shared document | A delivery adds | At release prep |
 | --- | --- | --- |
 | `docs/qa/journeys.yaml` bug families | `docs/qa/bug-families/<slug>.yaml` | `scripts/release.sh` compiles each file into the inline `bug_families` map and deletes it |
 | `docs/PRODUCT_OVERVIEW.md` | `docs/product-overview.d/<task>.md` | `scripts/release.sh` appends each `## <Section>` block to that section and deletes the fragment; the supervisor may refresh the overview with the project-overview skill |
-| `.claude/CODEMAP.md` | nothing | the supervisor regenerates it with `/codemap` before the cut; release prep does not refuse a stale map |
+| `.claude/CODEMAP.md` | nothing | the supervisor regenerates it with `/codemap` on the train before the cut |
 
 The compile is `python3 scripts/doc-fragments.py compile`; it runs
 `check` first and verifies that every other registry key is unchanged before
@@ -50,6 +49,10 @@ The `journey-catalog` fast row runs three checks:
   `CAS_BIN`, else installs the latest release with `scripts/cas-install.sh`
   (SHA-256 checked) into a temporary directory, so lane CI needs no workflow
   step. With no validator available the row fails.
+- `python3 scripts/doc-fragments.py lane-guard --base <lane base>` (C-42) when a
+  lane changes the overview or the codemap. It refuses a `factory/` lane commit
+  that edits `docs/PRODUCT_OVERVIEW.md` or `.claude/CODEMAP.md`; merge commits
+  and the history they bring in do not count.
 
 Each problem prints its code and a `FIX:` line. The bug-case gate (G-168)
 needs the task type, which a lane does not have; park refuses a bug fix on a

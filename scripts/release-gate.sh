@@ -1908,6 +1908,11 @@ check_journey_catalog() {
         python3 scripts/doc-fragments.py check || return 1
         ran=true
     fi
+    # C-42: a lane never edits the overview or codemap; release prep regenerates them.
+    if [[ "$fast_rows" == true ]] && lane_touches docs/PRODUCT_OVERVIEW.md .claude/CODEMAP.md; then
+        python3 scripts/doc-fragments.py lane-guard --base "${fast_base:-HEAD^}" || return 1
+        ran=true
+    fi
     # Registry validation plus ownership of new user-facing surface files
     # (formerly the park gate G-49), through Cassy's own validator. Fails closed.
     if registry_upkeep_needed; then
