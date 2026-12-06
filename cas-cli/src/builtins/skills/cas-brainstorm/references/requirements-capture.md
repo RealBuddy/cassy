@@ -109,6 +109,7 @@ Include a visual aid when the requirements would be significantly easier to unde
 **Skip visuals when:** prose communicates the concept clearly; the diagram would just restate requirements; the visual describes implementation architecture, schemas, state machines, or code structure (that belongs in planning); the brainstorm is simple and linear.
 
 **Format selection:**
+
 - **Mermaid** (default) for simple flows — 5-15 nodes, standard flowchart shapes. Use `TB` (top-to-bottom) so diagrams stay narrow.
 - **ASCII/box-drawing** for annotated flows that need rich in-box content (CLI commands, decision branches, file path layouts). Follow 80-column max.
 - **Markdown tables** for mode/variant comparisons.

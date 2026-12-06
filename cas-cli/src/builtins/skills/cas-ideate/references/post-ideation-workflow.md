@@ -57,7 +57,7 @@ Show only the survivors, in this structured form:
 
 Then include a **brief rejection summary** so the user can see what was considered and cut:
 
-```
+```text
 Rejected (12 ideas):
 - "Rewrite CLI in Go" — too expensive, no grounding
 - "Add plugin system" — duplicates stronger idea #3
@@ -70,6 +70,7 @@ Keep the presentation concise. The durable artifact holds the full record.
 Allow brief follow-up questions and lightweight clarification before writing the artifact.
 
 **Do not write the ideation doc yet unless:**
+
 - The user indicates the candidate set is good enough to preserve
 - The user asks to refine and continue in a way that should be recorded
 - The workflow is about to hand off to `cas-brainstorm` or session end
@@ -79,15 +80,18 @@ Allow brief follow-up questions and lightweight clarification before writing the
 Write the ideation artifact **after** the candidate set has been reviewed enough to preserve.
 
 **Always write or update the artifact before:**
+
 - Handing off to `cas-brainstorm`
 - Ending the session
 
 ### Steps
 
 1. Ensure `docs/ideation/` exists:
+
    ```bash
    mkdir -p docs/ideation
    ```
+
 2. Choose the file path:
    - `docs/ideation/YYYY-MM-DD-<kebab-topic>-ideation.md` when a focus exists
    - `docs/ideation/YYYY-MM-DD-open-ideation.md` when ideation is open-ended
@@ -172,6 +176,7 @@ Route refinement by intent:
 - `dig deeper on idea #N` → expand only that idea's description, rationale, and downsides
 
 After each refinement:
+
 - Update the ideation document before any handoff or session end
 - Append a session log entry
 

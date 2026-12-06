@@ -2,8 +2,6 @@
 title: SVG and web assets
 ---
 
-# SVG and web assets
-
 Use this reference when an asset can be a vector, when a generated raster must
 be bridged to a vector, or when one approved master needs web derivatives. The
 short version is: author simple SVG directly, generate raster for visual
@@ -65,8 +63,8 @@ Apply these rules to every directly written SVG:
   design file. Prefer a few paths over a maze of one-point shapes.
 
 Palette variables belong to the consuming stylesheet when possible. A
-self-contained asset may include fallback values in `var(--color-brand,
-#2E3A9F)`, but do not silently replace the project's harvested tokens with a
+self-contained asset may include fallback values in
+`var(--color-brand, #2E3A9F)`, but do not silently replace the project's harvested tokens with a
 new palette.
 
 ## Worked examples

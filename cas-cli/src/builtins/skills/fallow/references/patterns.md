@@ -125,6 +125,7 @@ export const publicApi = createWidget();  // Used by external consumers
 ### Step 2: Prioritize cleanup
 
 Focus on findings that are BOTH dead code and duplicated:
+
 - Unused files containing duplicate code → delete the file entirely
 - Unused exports that are clones of other exports → remove the duplicate
 

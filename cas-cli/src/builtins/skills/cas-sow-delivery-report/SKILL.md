@@ -99,6 +99,8 @@ It adds only what an SOW delivery needs and reuses the rest:
    `^https://[^/]+/admin/`, plus the project's form selectors. Never put the
    account secret in config or a report. Keep the session in memory.
 
+   Run `cas deliverable pairs --task <task>` to select verified complete pairs;
+   an unpaired capture is excluded.
    View every image and re-shoot loading states, errors, logged-out screens or
    empty data. Done when capture exits 0, every required shot has both sides
    with matching framing/masks, and every image has been viewed.
@@ -130,6 +132,8 @@ It adds only what an SOW delivery needs and reuses the rest:
     into `docs/sow/<sow-slug>/reports/<date>-<sow-slug>-round-<n>-handoff.md`.
     Fill every slot from `DELIVERY.md` and this round. Done when
     `grep -c '{' <handoff>` is 0. Post only after the operator's go, through
+    `violet`: a client channel takes a Dispatch draft (`cas violet draft`), so
+    end with its preview link for the operator. Receipts are appended to the draft.
 
 When the client's next bundle of feedback arrives, return to step 3 with
 `n + 1`.

@@ -159,7 +159,7 @@ This also handles whole-object instance patterns (`Object.values(svc)`, `{ ...sv
 
 `fallow license refresh` and `fallow license activate --trial` can fail with a backend error. The CLI always appends the raw HTTP status and the backend error code after the human hint, so scripts can grep for the code without parsing prose:
 
-```
+```text
 fallow license refresh: your stored license is too stale to refresh. Reactivate with: fallow license activate --trial --email <addr> (HTTP 401, code token_stale)
 ```
 

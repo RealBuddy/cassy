@@ -6,6 +6,8 @@ change without notice.
 
 ## Wired: Google Nano Banana
 
+The helper wires only Google AI Studio's Gemini image endpoint, with the key
+read from `GEMINI_API_KEY`. Nano Banana does not expose a
 first-class transparent-background flag; request isolation positively and
 verify alpha after decoding. All generated images carry Google's SynthID
 watermark. Imagen is retired as of 2026-08-17 and is not a valid fallback.

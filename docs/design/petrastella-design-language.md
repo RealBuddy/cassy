@@ -33,6 +33,26 @@ the critique rubric scores as zero, whatever else the page does well.
 
 ## 3. Color
 
+Semantic roles in light and dark. Every value below is the token; a project changes a value by
+overriding the token in `DESIGN.md`, never by hardcoding a hex in a rule.
+
+| Role | Light | Dark | Intent |
+| --- | --- | --- | --- |
+| bg | #F7F4EE | #12141A | warm stone paper; page background |
+| surface | #FFFFFF | #191C24 | panels, ledgers, figure surfaces |
+| surface-hero | #F1E7DD | #241E1E | Petra sandstone tint; verdict hero and pull-quotes only |
+| line | #DAD3C7 | #2B3040 | hairlines, ledger rules, axes |
+| line-strong | #8F8371 | #6B7390 | verdict rule, ledger sum rule |
+| ink | #1B1D24 | #E9E6E0 | text (dark ink is a warm white, never #FFF) |
+| ink-muted | #5A5F6E | #A3A7B4 | captions, provenance, axis labels |
+| **verdict** | #2E3A9F | #A9B3FF | Stella indigo: the decisive mark in the hero figure, the verdict rule, the one highlighted row |
+| verdict-soft | #DDE1F7 | rgba(169,179,255,.16) | band behind the decisive interval |
+| **evidence** | #5A5F6E | #A3A7B4 | ledgers, annotations, marginal notes — the same value as ink-muted, on purpose: evidence is quiet |
+| **action** | #2E3A9F | #A9B3FF | links, buttons, focus ring; shares the verdict hue |
+| good | #226845 | #5FC492 | status only |
+| **warning** | #7F5504 | #E2B14D | status only |
+| danger | #B3261E | #EF7B72 | status only |
+
 Named intents and their rules:
 
 - **verdict** marks exactly one thing per figure. Two indigo marks in one chart means the chart has
@@ -62,7 +82,7 @@ the tokens). Polarity is danger → line → good with the sign always printed. 
 Every figure states its claim as its title, its population, window, unit, and source beneath it,
 and carries a text alternative plus the numbers in a real table.
 
-## 7. Inheriting and overriding
+## 5. Inheriting and overriding
 
 - Override a role, keep its intent. A project may make `verdict` teal; it may not make `verdict`
   the same value as `danger`, and it may not give `warning` a job other than status.

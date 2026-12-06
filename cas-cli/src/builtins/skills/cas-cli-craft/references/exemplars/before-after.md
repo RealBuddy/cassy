@@ -5,7 +5,7 @@ and 120 columns on four palettes live beside the source under `docs/design/cli/c
 
 ## Before (80 columns, 248 lines; first 30 shown)
 
-```
+```text
 cas doctor · cas-src · 3.17.2
 ────────────────────────────────────────────────────────────────────────────────
 Store         ✓ cas directory  ✓ database  ✓ schema
@@ -46,7 +46,7 @@ Mechanical zeros: `overflow` (the remedy line), `word-split` (three scope ids), 
 
 ## After (80 columns, 21 lines)
 
-```
+```text
 ⚠ 2 warnings · 21 ok · cas-src · 3.17.2
 ────────────────────────────────────────────────────────────────────────────────
 Store         ✓ cas directory  ✓ database  ✓ schema  ✓ factory session

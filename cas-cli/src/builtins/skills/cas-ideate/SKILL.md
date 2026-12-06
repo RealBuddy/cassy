@@ -48,11 +48,13 @@ Look at `docs/ideation/` for ideation documents created within the last 30 days,
 ```bash
 ls docs/ideation/ 2>/dev/null
 ```
-```
+
+```text
 search action=search query="ideation <focus>" doc_type=entry limit=5
 ```
 
 A prior ideation doc is relevant when:
+
 - The topic matches the requested focus
 - The path or subsystem overlaps the requested focus
 - The request is open-ended and there's an obvious recent open ideation doc
@@ -60,6 +62,7 @@ A prior ideation doc is relevant when:
 If a relevant doc exists, ask (via `AskUserQuestion`): "Found an existing ideation doc for [topic]. Continue from it, or start fresh?"
 
 If continuing:
+
 - Read the document
 - Summarize what has already been explored
 - Preserve previous idea statuses and session log entries
@@ -73,6 +76,7 @@ Infer two things from the argument:
 - **Volume override** — any hint that changes candidate or survivor counts
 
 **Default volume:**
+
 - Each ideation sub-agent generates ~8-10 ideas (yielding ~30 raw ideas across agents, ~20-25 after dedupe)
 - Keep the top **5-7 survivors**
 
@@ -87,6 +91,7 @@ Run two grounding steps in parallel (in the **foreground** — results are neede
 **1. Quick context scan** — dispatch a general-purpose sub-agent (the harness's smallest model is enough) with this prompt:
 
 > Read the project's `CLAUDE.md` and `README.md` (or `AGENTS.md` if present), then discover the top-level directory layout using Glob with pattern `*` or `*/*`. Return a concise summary (under 30 lines) covering:
+>
 > - Project shape (language, framework, top-level directory layout)
 > - Notable patterns or conventions
 > - Obvious pain points or gaps
@@ -113,6 +118,7 @@ Do **not** do external research in v1 of this skill.
 Dispatch **3-4 parallel ideation sub-agents** on the inherited model (do NOT tier down — creative ideation needs the orchestrator's reasoning level). Each targets ~8-10 ideas (yielding ~30 raw ideas, ~20-25 after dedupe). Adjust per-agent targets when volume overrides apply.
 
 Give each sub-agent:
+
 - The grounding summary from Phase 1
 - The focus hint (if any)
 - Per-agent volume target

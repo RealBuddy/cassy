@@ -29,7 +29,7 @@ Below the floor: fix the model (massing, proportion, missing identity feature), 
 
 ## Recording a result
 
-```
+```text
 Likeness — Dartboard cabinet isometric, rev B
 Cold look (zero-context agent): "a tall wall cabinet with two doors and a drawer, upright"
 Features: 5/5 — tall shallow box ✓, two overlay doors with panels ✓, full-width drawer ✓, frameless sides full height ✓, board centred in the opening (doors-open front) ✓

@@ -2,7 +2,8 @@
 
 ## Batch default
 
-In `qa.mode=batch` a rendered delivery must cite a changed-state screenshot from its strict visual sweep in a PASS or FAIL ledger row before park. The
+In `qa.mode=batch` a rendered delivery must cite a changed-state screenshot from its strict visual sweep in a PASS or FAIL ledger row before park. The supervisor walks one combined matrix per release; an explicit
+`qa_request` review follows the procedure below.
 
 ## 1. Build the exact tip
 
@@ -21,8 +22,18 @@ For hub-web without a matching build, run `npm run build`, then serve
 A build or serve failure is a **Blocking** finding. Record the
 <!-- cas-src:end -->
 command, the URL, and `npx playwright --version` in the ledger header. Where
+the build guard refuses you a compile, run the immutable candidate for
+`<bound_head>` named as [evidence-ledger](evidence-ledger.md#binary-sources)
+requires. A missing binary is not the delivery's defect: ask the supervisor for
+one and mark its cells `NOT EXERCISED: <reason>`.
 
 ## 2. Review the worker's affected-journey evidence
+
+Derive the selection at the exact reviewed tip:
+
+```bash
+scripts/journeys-for-diff.py <base> <bound_head>   # JSON: id, title, suite, reason
+```
 
 Consume the implementer's passing receipt when its full base/head SHAs match
 this selection, every selected ID has a positive pass count and no failures or
@@ -47,7 +58,7 @@ entry point to the user's goal, and score it per
 [journeys.md](journeys.md#score-the-experience). When a journey has no suite,
 drive it by hand with `npx playwright cli` and keep a trace.
 
-## 4. Polish
+## 3. Polish
 
 This captures desktop 1280 and phone 390, each in light and dark. Score the
 `cas-ui-craft` critique rubric for what the delivery changed, not the whole
@@ -57,7 +68,7 @@ line names, spacing and alignment, typography, copy and microcopy, empty/
 loading/error/disabled states, focus rings, contrast, truncation and overflow,
 motion.
 
-## 5. Ledger and evidence bundle
+## 4. Ledger and evidence bundle
 
 Write `<ledger-dir>/LEDGER.md` beside `bundle.json` with these sections:
 

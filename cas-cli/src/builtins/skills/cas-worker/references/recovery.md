@@ -43,6 +43,11 @@ leaves the earlier branch alone.
 
 ## Verification-required close
 
+The refusal says whether Cassy already delivered the dispatch; send only the
+blocker it names, if any. To wait, set `status=blocked` with exactly this
+blocker note, which stays quiet (any other text wakes the supervisor as a real
+blocker):
+`Verification required: exact dispatch <dispatch-id> must record a verdict before close.`
 Start no other task meanwhile; after five minutes without a needed response,
 read task state and send one follow-up.
 

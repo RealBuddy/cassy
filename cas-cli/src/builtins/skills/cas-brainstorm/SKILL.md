@@ -70,6 +70,7 @@ ls docs/brainstorms/ 2>/dev/null
 ```
 
 If a recent matching `*-requirements.md` file exists, or the user references prior work:
+
 - Read the document
 - Confirm with the user (one question, `AskUserQuestion`): "Found an existing requirements doc for [topic]. Continue from this, or start fresh?"
 - If resuming, summarize the current state, continue from existing decisions and outstanding questions, and update the existing document instead of duplicating it.
@@ -77,6 +78,7 @@ If a recent matching `*-requirements.md` file exists, or the user references pri
 #### 0.2 Assess Whether Brainstorming Is Even Needed
 
 **Clear-requirements indicators:**
+
 - Specific acceptance criteria already provided
 - Existing pattern referenced to follow
 - Exact expected behavior described
@@ -117,7 +119,8 @@ Match depth to scope:
 **Standard and Deep** — Two passes:
 
 *Constraint Check* — Read project instruction files (`CLAUDE.md`, `AGENTS.md` if present) for workflow, product, or scope constraints that affect the brainstorm. Search Cassy for prior decisions:
-```
+
+```text
 search action=search query="<topic>" doc_type=entry
 task action=list status=closed
 ```
@@ -137,11 +140,13 @@ If nothing obvious appears after a short scan, say so and continue.
 Before generating approaches, challenge the request to catch misframing. **This step has the greatest effect on the result.** Match depth to scope:
 
 **Lightweight:**
+
 - Is this solving the real user problem?
 - Are we duplicating something that already covers this?
 - Is there a clearly better framing with near-zero extra cost?
 
 **Standard:**
+
 - Is this the right problem, or a proxy for a more important one?
 - What user or business outcome actually matters here?
 - What happens if we do nothing?
@@ -150,6 +155,7 @@ Before generating approaches, challenge the request to catch misframing. **This 
 - Use the result to *sharpen* the conversation, not bulldoze the user's intent.
 
 **Deep** — Standard questions plus:
+
 - What durable capability should this create in 6-12 months?
 - Does this move the product toward that, or is it only a local patch?
 
@@ -164,6 +170,7 @@ Before generating approaches, challenge the request to catch misframing. **This 
 If multiple plausible directions remain, propose **2-3 concrete approaches** based on research and conversation. If one approach is clearly best and alternatives are not meaningful, skip the menu and state the recommendation directly.
 
 **Use at least one non-obvious angle.** The first approaches that come to mind are usually variations on the same axis. Force diversity:
+
 - **Inversion** — what if we did the opposite?
 - **Constraint removal** — what if X weren't a limitation?
 - **Analogy** — how does another domain solve this?
@@ -173,6 +180,7 @@ If multiple plausible directions remain, propose **2-3 concrete approaches** bas
 When useful, include one deliberately **higher-upside challenger** option — an adjacent reframing that would most increase usefulness or compounding value without disproportionate carrying cost. Present it alongside the baseline, not as the default. Omit it when the baseline is clearly the right move.
 
 For each approach:
+
 - Brief description (2-3 sentences)
 - Pros and cons
 - Key risks or unknowns
@@ -181,6 +189,7 @@ For each approach:
 After presenting all approaches, state your recommendation and explain why. Prefer simpler solutions when added complexity creates real carrying cost, but don't reject low-cost, high-value polish.
 
 If relevant, call out whether the choice is:
+
 - Reuse an existing pattern
 - Extend an existing capability
 - Build something net new

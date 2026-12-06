@@ -2,6 +2,12 @@
 
 ## Scope and test design
 
+Run the tests that cover the code you touched; name each file or filter you ran.
+<!-- cas-src:begin -->
+`CONTRIBUTING` names the scoped commands.
+<!-- cas-src:else -->
+The project's CLAUDE.md or AGENTS.md names the scoped commands.
+<!-- cas-src:end -->
 Use [Fewest tests](../../cas-writing-tests/SKILL.md#fewest-tests) and
 [Test hygiene](../../cas-writing-tests/SKILL.md#test-hygiene) for test design and failing-first cases; scope determines existing tests to run, not new
 tests to add. Docs-only and no-code tasks prove their acceptance check instead
