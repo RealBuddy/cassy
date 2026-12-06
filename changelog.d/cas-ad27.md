@@ -1,0 +1,8 @@
+### Fixed — Commander New session
+
+- **New session no longer lists throwaway scratch repos as projects** — Was:
+  every `cas serve` inside a scratch checkout (`p1`, `proj-v460`, and the like
+  under a configured `scratch_root` or `~/.cas/scratch`) registered it as a host
+  project, so the New session picker offered it beside real projects. Now:
+  registration skips any repo under a scratch root, and rows already recorded
+  under one are removed the next time a project registers.

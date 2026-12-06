@@ -528,8 +528,8 @@ pub fn register_repo_strict(repo_path: &Path) -> anyhow::Result<()> {
 pub(crate) fn host_scratch_roots(registered: &[cas_store::KnownRepo]) -> Vec<PathBuf> {
     let home = dirs::home_dir();
     let mut roots = vec![crate::temp_hygiene::scratch_root_base()];
-    let stores = std::iter::once(host_cas_dir())
-        .chain(registered.iter().map(|repo| repo.path.join(".cas")));
+    let stores =
+        std::iter::once(host_cas_dir()).chain(registered.iter().map(|repo| repo.path.join(".cas")));
     for store in stores {
         let Some(config) = std::fs::read_to_string(store.join("config.toml"))
             .ok()
@@ -559,7 +559,9 @@ pub(crate) fn host_scratch_roots(registered: &[cas_store::KnownRepo]) -> Vec<Pat
 /// The scratch root, if any, that `path` lies at or below.
 pub(crate) fn scratch_root_of(roots: &[PathBuf], path: &Path) -> Option<PathBuf> {
     let candidates = path_spellings(path);
-    roots.iter().find_map(|root| matching_base(&candidates, root))
+    roots
+        .iter()
+        .find_map(|root| matching_base(&candidates, root))
 }
 
 /// Retain the first registered spelling of a directory when bind mounts give
@@ -935,6 +937,52 @@ mod tests {
                     .reason()
                     .contains("scratch")
             );
+        });
+    }
+
+    /// cas-ad27: New session listed `p1`, `proj-v460` and friends because every
+    /// `cas serve` inside a throwaway checkout under the project's configured
+    /// `scratch_root` registered it. The checkout's own config never names the
+    /// root, so the registered project that declares it is the source of truth.
+    #[test]
+    fn registration_skips_scratch_roots_and_forgets_recorded_rows_cas_ad27() {
+        TestEnvGuard::run_with_temp_home(|_| {
+            ensure_host_schema().unwrap();
+            let fixtures =
+                tempfile::tempdir_in(crate::test_paths::runtime_fixture_parent()).unwrap();
+            let scratch = fixtures.path().join("scratch");
+            let real = fixtures.path().join("real");
+            let throwaway = scratch.join("cas-4602/p1");
+            for (repo, config) in [
+                (
+                    &real,
+                    format!(
+                        "[project]\ncanonical_id = \"real\"\n[factory]\nscratch_root = {:?}\n",
+                        scratch.display().to_string()
+                    ),
+                ),
+                (&throwaway, "[project]\ncanonical_id = \"p1\"\n".to_string()),
+            ] {
+                std::fs::create_dir_all(repo.join(".cas")).unwrap();
+                std::fs::write(repo.join(".cas/config.toml"), config).unwrap();
+            }
+            let recorded = || -> Vec<PathBuf> {
+                let rows = open_host_known_repo_store().unwrap().list().unwrap();
+                rows.into_iter().map(|row| row.path).collect()
+            };
+
+            register_repo_strict(&real).unwrap();
+            register_repo_strict(&throwaway).unwrap();
+            assert_eq!(recorded(), [real.canonicalize().unwrap()]);
+
+            // A row written before the guard existed goes on the next registration.
+            open_host_known_repo_store()
+                .unwrap()
+                .upsert(&throwaway.canonicalize().unwrap())
+                .unwrap();
+            assert_eq!(recorded().len(), 2);
+            register_repo_strict(&real).unwrap();
+            assert_eq!(recorded(), [real.canonicalize().unwrap()]);
         });
     }
 

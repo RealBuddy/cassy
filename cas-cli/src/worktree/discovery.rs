@@ -360,7 +360,10 @@ mod tests {
             let real = fixtures.path().join("real-repo");
             let fixture = home.join(".cas/artifacts/cas-1bfb/fresh-proxy");
             let sandbox = home.join(".cas/scratch/probe");
-            for root in [&real, &fixture, &sandbox] {
+            // cas-ad27: a pinned repo under a configured `scratch_root` is
+            // throwaway too, not only the default `~/.cas/scratch`.
+            let configured = fixtures.path().join("scratch/probe2");
+            for root in [&real, &fixture, &sandbox, &configured] {
                 std::fs::create_dir_all(root.join(".cas")).unwrap();
             }
             std::fs::write(
@@ -368,10 +371,24 @@ mod tests {
                 "[project]\ncanonical_id = \"real-repo\"\n",
             )
             .unwrap();
+            std::fs::write(
+                configured.join(".cas/config.toml"),
+                "[project]\ncanonical_id = \"probe2\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                home.join(".cas/config.toml"),
+                format!(
+                    "[staging]\nscratch_root = {:?}\n",
+                    fixtures.path().join("scratch").display().to_string()
+                ),
+            )
+            .unwrap();
             for (name, root) in [
                 ("a.json", &real),
                 ("b.json", &fixture),
                 ("c.json", &sandbox),
+                ("d.json", &configured),
             ] {
                 std::fs::write(
                     sessions_dir.join(name),
@@ -385,14 +402,21 @@ mod tests {
             assert_eq!(report.new.len(), 1, "only the real repo is a project");
             assert!(report.new[0].ends_with("real-repo"));
             assert_eq!(report.skipped_missing.len(), 0);
-            assert_eq!(report.skipped_disposable.len(), 2);
+            assert_eq!(report.skipped_disposable.len(), 3);
             let named: Vec<String> = report
                 .skipped_disposable
                 .iter()
                 .map(|(path, _)| path.display().to_string())
                 .collect();
             assert!(named.iter().any(|p| p.contains("fresh-proxy")), "{named:?}");
-            assert!(named.iter().any(|p| p.contains("scratch")), "{named:?}");
+            assert!(
+                named.iter().any(|p| p.ends_with(".cas/scratch/probe")),
+                "{named:?}"
+            );
+            assert!(
+                named.iter().any(|p| p.ends_with("scratch/probe2")),
+                "{named:?}"
+            );
             assert_eq!(open_host_known_repo_store().unwrap().count().unwrap(), 1);
         });
     }
