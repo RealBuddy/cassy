@@ -1,4 +1,4 @@
-import { sheetKeydown } from "./attention-sheet";
+import { bindModal, openModal } from "./modal";
 
 /** Phone presentation of the active S5 control. Operation state stays in FleetOpsState. */
 export function presentFleetSheet(container: HTMLElement, dismiss: () => void): void {
@@ -24,16 +24,14 @@ export function presentFleetSheet(container: HTMLElement, dismiss: () => void): 
   // cas-4cf2: a panel may name its own close ("Close write access").
   close.setAttribute("aria-label", content.dataset.closeLabel ?? "Close actions"); close.textContent = "×";
   close.onclick = () => dismiss();
-  sheet.oncancel = (event) => { event.preventDefault(); dismiss(); };
-  // Native dialog containment includes the browser's document focus stop.
-  // Keep keyboard navigation on a control when wrapping the action sheet.
+  // Escape on a menu or picker is the menu's own: it is handled before the
+  // dialog's cancel can fire. Every other way out is the dialog's cancel.
+  bindModal(sheet, { beforeDismiss: () => { dismiss(); return false; } });
   sheet.onkeydown = (event) => {
-    const menuEscape = event.key === "Escape" && content.matches(".fleet-ops-menu, .fleet-ops-picker");
-    if ((event.key === "Tab" || menuEscape) && sheetKeydown(event, sheet, document.activeElement, dismiss)) {
-      event.preventDefault(); event.stopPropagation();
-    }
+    if (event.key !== "Escape" || !content.matches(".fleet-ops-menu, .fleet-ops-picker")) return;
+    event.preventDefault(); event.stopPropagation(); dismiss();
   };
   content.before(sheet);
   sheet.append(close, ...(title ? [title] : []), content);
-  sheet.showModal();
+  openModal(sheet);
 }

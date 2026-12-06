@@ -16,6 +16,7 @@ import type { AccountWindow, UsageSource } from "./accounts-model";
 import { escapeHtml, projectTitle } from "./cloud-brand";
 import { bindForm, fieldFeedback } from "./form-submit";
 import { announce } from "./live-region";
+import { closeModal, dismissModal, openModal } from "./modal";
 import { LAUNCH_SCOPE, canEnableSessionLaunch } from "./pairing-scopes";
 import { providerMark } from "./provider-mark";
 import { BROWSER_BLOCKED, BROWSER_UNSUPPORTED, CANT_REACH_RETRYING, NEEDS_PAIRING, UNSTEADY } from "./connection-state";
@@ -219,8 +220,6 @@ export interface LaunchHost {
   openAccounts(machineId: string): void;
   /** Where a machine is checked and paired again. */
   openPairing(machineId: string): void;
-  /** Where focus returns when the sheet closes without landing anywhere. */
-  returnFocus?(): void;
 }
 
 /** Preserve the refusal status so a 403 can offer a control invitation. */
@@ -382,7 +381,8 @@ export class LaunchSheet {
   private launchGeneration = 0;
   private startedAt = 0;
   private ticker: number | undefined;
-  private landing = false;
+  /** Focus is on the close button only because nothing else could take it yet. */
+  private focusOnFallback = false;
   /** Whether the chosen machine could answer and was allowed when it was chosen (cas-0e14). */
   private reachable = true;
   private allowed = true;
@@ -414,13 +414,13 @@ export class LaunchSheet {
     this.query = "";
     this.workers = 0;
     // Open first: what the machine line says on opening is spoken inside the dialog (cas-5e11).
-    if (!dialog.open) dialog.showModal();
+    openModal(dialog, { fallbackOpener: "#new-session-toggle" });
     this.selectMachine(chosen?.id);
     this.focusFirst();
   }
 
   close(): void {
-    if (this.dialog?.open) this.dialog.close();
+    if (this.dialog?.open) void dismissModal(this.dialog);
   }
 
   private ensureDialog(): HTMLDialogElement {
@@ -462,10 +462,6 @@ export class LaunchSheet {
       this.launchGeneration += 1;
       this.stopTicker();
       this.loads.abort();
-      if (this.landing) return;
-      // The browser returns focus to the opener itself; only a lost focus is put back by hand.
-      const active = this.doc.activeElement;
-      if (!active || active === this.doc.body || !active.isConnected || dialog.contains(active)) this.host.returnFocus?.();
     });
     const form = dialog.querySelector("form")!;
     bindForm(form, () => { void this.start(); });
@@ -700,8 +696,8 @@ export class LaunchSheet {
       this.say(`Couldn't load ${this.label()}'s projects.`, true);
     }
     this.renderKnown();
-    // The sheet opened on its title while the list loaded; the filter is next.
-    if (this.dialog?.open && this.doc.activeElement === this.$("#launch-title")) this.focusFirst();
+    // The sheet opened on its close button while the list loaded; the filter is next.
+    if (this.dialog?.open && this.focusOnFallback && this.doc.activeElement === this.$(".launch-close")) this.focusFirst();
   }
 
   /** Browsing folders and coming back never clears the chosen project (it did, once: TAB-10). */
@@ -1077,8 +1073,7 @@ export class LaunchSheet {
 
   private land(machineId: string, session: string): void {
     // Landing moves focus to the conversation, not back to the opener.
-    this.landing = true;
-    try { this.close(); } finally { this.landing = false; }
+    if (this.dialog?.open) void closeModal(this.dialog, { animate: false, restoreFocus: false });
     this.host.open(machineId, session);
   }
 
@@ -1088,7 +1083,9 @@ export class LaunchSheet {
       if (!this.dialog?.open) return;
       const ask = this.dialog.querySelector<HTMLElement>('[data-testid=launch-machine] .launch-acts button:not([data-launch-action="change"])');
       const search = this.$("input[name=launch-query]") as HTMLInputElement;
-      (ask ?? (search.matches(":disabled") || search.closest("[hidden]") ? this.$("#launch-title") : search)).focus();
+      const target = ask ?? (search.matches(":disabled") || search.closest("[hidden]") ? undefined : search);
+      this.focusOnFallback = target === undefined;
+      (target ?? this.$(".launch-close")).focus();
     });
   }
 

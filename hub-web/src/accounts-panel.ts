@@ -10,6 +10,7 @@ import { accountTime, type AccountChange, type AccountOperation, type AccountRow
 import { html, trustedHtml, type SafeHtml } from "./html";
 import { FACTORY_MANAGE_SCOPE, scopeGrantCommand } from "./pairing-scopes";
 import { HARNESS_NAME, providerAvatarMarkup } from "./provider-mark";
+import { dismissModal, openModal } from "./modal";
 import type { Scope } from "./types";
 
 export interface AccountsMachine { id: string; label: string; scopes: readonly Scope[] }
@@ -22,7 +23,6 @@ export interface AccountsHost {
   change(machineId: string, change: AccountChange): Promise<void>;
   changed(machineId: string): void;
   copy(text: string): Promise<void>;
-  returnFocus(): void;
 }
 const ACTIONS: Record<AccountOperation, string> = { set_default: "Set default", rename: "Rename", disable: "Disable", enable: "Enable", remove: "Remove" };
 const CLEANUP_WORD = "clean up";
@@ -114,8 +114,7 @@ export class AccountsSheet {
     this.notice("");
     const machines = this.host.machines();
     this.$(".accounts-machines").innerHTML = machines.length ? machines.map(machine => `<section data-machine="${escapeHtml(machine.id)}" aria-label="${escapeHtml(machine.label)}"><h3 class="accounts-machine">${escapeHtml(machine.label)}</h3><div class="accounts-machine-body">${SKELETON}</div></section>`).join("") : '<p>No paired machines. Pair a machine to see its accounts.</p>';
-    if (!dialog.open) dialog.showModal();
-    this.$<HTMLButtonElement>("[data-accounts-close]").focus();
+    openModal(dialog, { fallbackOpener: "#accounts-toggle" });
     for (const machine of machines) void this.load(machine);
   }
 
@@ -123,15 +122,15 @@ export class AccountsSheet {
     if (this.dialog?.isConnected) return this.dialog;
     const dialog = this.doc.createElement("dialog");
     dialog.className = "accounts-sheet"; dialog.setAttribute("aria-labelledby", "accounts-title");
-    dialog.innerHTML = `<header class="accounts-heading"><div><h2 id="accounts-title">Accounts</h2><p>Logins, usage and where each one lives, on every paired machine.</p></div><button type="button" data-accounts-close aria-label="Close accounts">Close</button></header><p class="accounts-notice" role="status" aria-label="Accounts notice" aria-live="polite"></p><div class="accounts-machines"></div><form class="accounts-editor" data-testid="accounts-editor" novalidate hidden><h3></h3><p class="accounts-explanation"></p>${fieldMarkup({ kind: "identifier", id: "accounts-value", name: "value", label: "Confirmation", enter: "done", required: true, fieldClass: "accounts-field" })}<div class="dialog-actions"><button type="button" data-accounts-cancel>Cancel</button><button type="submit" class="primary" data-accounts-confirm>Confirm</button></div></form>`;
+    dialog.innerHTML = `<header class="accounts-heading"><div><h2 id="accounts-title">Accounts</h2><p>Logins, usage and where each one lives, on every paired machine.</p></div><button type="button" data-accounts-close aria-label="Close accounts" autofocus>Close</button></header><p class="accounts-notice" role="status" aria-label="Accounts notice" aria-live="polite"></p><div class="accounts-machines"></div><form class="accounts-editor" data-testid="accounts-editor" novalidate hidden><h3></h3><p class="accounts-explanation"></p>${fieldMarkup({ kind: "identifier", id: "accounts-value", name: "value", label: "Confirmation", enter: "done", required: true, fieldClass: "accounts-field" })}<div class="dialog-actions"><button type="button" data-accounts-cancel>Cancel</button><button type="submit" class="primary" data-accounts-confirm>Confirm</button></div></form>`;
     this.doc.body.append(dialog); this.dialog = dialog;
     this.form = dialog.querySelector<HTMLFormElement>(".accounts-editor")!;
-    dialog.addEventListener("close", () => { this.usageChecks.reset(); this.loads.abort(); this.generation++; this.clearEditor(); this.host.returnFocus(); });
+    dialog.addEventListener("close", () => { this.usageChecks.reset(); this.loads.abort(); this.generation++; this.clearEditor(); });
     dialog.addEventListener("click", event => {
       if (this.usageChecks.handle(event)) return;
       const button = (event.target as Element).closest<HTMLButtonElement>("button");
       if (!button) return;
-      if (button.hasAttribute("data-accounts-close")) dialog.close();
+      if (button.hasAttribute("data-accounts-close")) void dismissModal(dialog);
       if (button.hasAttribute("data-accounts-cancel")) { this.clearEditor(); this.focusRow(); }
       const machine = this.host.machines().find(item => item.id === button.dataset.machine);
       if (button.hasAttribute("data-retry") && machine) void this.load(machine);
