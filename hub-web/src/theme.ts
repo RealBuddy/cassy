@@ -1,0 +1,293 @@
+/**
+ * Commander's theme: the hub's wire shape, a strict reader, and the controller
+ * that keeps this browser on one look across every machine it is paired with
+ * (docs/design/hub-web/agent-themes.md §1, §6, §8). The wire contract is
+ * cas-cli/src/theme/store.rs; nothing here redefines it.
+ */
+import { colourwayPreference, COLOURWAYS, DEFAULT_COLOURWAY, isColourway, setColourway, setCustomTheme, type Colourway } from "./scheme";
+import { allowedProperty, customActive, ROLES, type Role, type ThemeProperties } from "./theme-paint";
+
+export type Intent = "manual" | "requested" | "mood";
+export interface Author { name: string; role: string }
+export type Shadow = "none" | "soft" | "standard" | "firm";
+export type Pace = "still" | "brisk" | "standard";
+export type Easing = "standard" | "gentle";
+export interface SolvedTheme {
+  solver: number;
+  name: string;
+  light: Record<Role, string>;
+  dark: Record<Role, string>;
+  radius: { container: number; control: number; tag: number };
+  shadow: Shadow;
+  motion: { pace: Pace; easing: Easing; effects: string[] };
+}
+export type Choice = { colourway: Colourway } | { custom: SolvedTheme };
+export interface AppliedTheme { id: string; choice: Choice; author: Author; intent: Intent; set_at: string }
+export interface ThemeState {
+  revision: number;
+  set_at: string | null;
+  current: AppliedTheme | null;
+  owner: "operator" | "open";
+  mood_themes: boolean;
+  history: AppliedTheme[];
+}
+
+/** The fixed presets a solved theme names (agent-themes.md §1): its colours never travel as style text. */
+const SHADOWS: Record<Shadow, readonly [shadow: string, backdrop: string]> = {
+  none: ["none", "rgb(20 16 10 / 0.18)"],
+  soft: ["0 8px 24px rgb(20 16 10 / 0.16)", "rgb(20 16 10 / 0.14)"],
+  standard: ["0 16px 40px rgb(20 16 10 / 0.24)", "rgb(20 16 10 / 0.18)"],
+  firm: ["0 24px 56px rgb(20 16 10 / 0.34)", "rgb(20 16 10 / 0.26)"],
+};
+const PACES: Record<Pace, readonly [chrome: number, reveal: number]> = { still: [0, 0], brisk: [80, 140], standard: [120, 200] };
+const EASINGS: Record<Easing, string> = { standard: "cubic-bezier(0.2, 0, 0, 1)", gentle: "cubic-bezier(0.4, 0, 0.2, 1)" };
+const INTENTS: readonly Intent[] = ["manual", "requested", "mood"];
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const isKey = <T extends string>(table: Record<T, unknown>, value: unknown): value is T => typeof value === "string" && Object.hasOwn(table, value);
+/** An RFC 3339 instant in ms; the hub writes nanoseconds, which not every engine parses. */
+export const instant = (value: string): number => Date.parse(value.replace(/(\.\d{3})\d+/, "$1"));
+const isTime = (value: unknown): value is string => typeof value === "string" && Number.isFinite(instant(value));
+
+function parseRoles(value: unknown): Record<Role, string> | undefined {
+  if (!isRecord(value)) return undefined;
+  const roles = {} as Record<Role, string>;
+  for (const role of ROLES) {
+    const colour = value[role];
+    if (!allowedProperty(`--light-${role}`, colour)) return undefined;
+    roles[role] = colour;
+  }
+  return roles;
+}
+
+function parseSolved(value: unknown): SolvedTheme | undefined {
+  if (!isRecord(value) || !isRecord(value.radius) || !isRecord(value.motion)) return undefined;
+  const { name, radius, shadow, motion } = value as { name: unknown; radius: Record<string, unknown>; shadow: unknown; motion: Record<string, unknown> };
+  const light = parseRoles(value.light), dark = parseRoles(value.dark);
+  const radii = [radius.container, radius.control, radius.tag];
+  if (typeof value.solver !== "number" || typeof name !== "string" || name.length < 1 || name.length > 40 || /[\u0000-\u001f]/.test(name)) return undefined;
+  if (!light || !dark || !isKey(SHADOWS, shadow) || !isKey(PACES, motion.pace) || !isKey(EASINGS, motion.easing) || !Array.isArray(motion.effects)) return undefined;
+  if (!radii.every(px => allowedProperty("--radius-tag", `${px}px`) && Number.isInteger(px))) return undefined;
+  return {
+    solver: value.solver, name, light, dark, shadow,
+    radius: { container: radii[0] as number, control: radii[1] as number, tag: radii[2] as number },
+    motion: { pace: motion.pace, easing: motion.easing, effects: motion.effects.filter(effect => effect === "crossfade") },
+  };
+}
+
+function parseApplied(value: unknown): AppliedTheme | undefined {
+  if (!isRecord(value) || !isRecord(value.choice) || !isRecord(value.author)) return undefined;
+  const { id, choice, author, intent, set_at } = value;
+  const parsed: Choice | undefined = isColourway(choice.colourway) ? { colourway: choice.colourway } : parseSolvedChoice(choice.custom);
+  if (typeof id !== "string" || !parsed || typeof author.name !== "string" || typeof author.role !== "string") return undefined;
+  if (!INTENTS.includes(intent as Intent) || !isTime(set_at)) return undefined;
+  return { id, choice: parsed, author: { name: author.name, role: author.role }, intent: intent as Intent, set_at };
+}
+
+function parseSolvedChoice(custom: unknown): Choice | undefined {
+  const solved = parseSolved(custom);
+  return solved && { custom: solved };
+}
+
+/** A hub's theme state, or undefined when its shape is wrong: a bad answer never replaces a good one. */
+export function parseThemeState(value: unknown): ThemeState | undefined {
+  if (!isRecord(value) || !Number.isInteger(value.revision) || (value.revision as number) < 0) return undefined;
+  if (value.set_at !== null && !isTime(value.set_at)) return undefined;
+  if ((value.owner !== "operator" && value.owner !== "open") || typeof value.mood_themes !== "boolean" || !Array.isArray(value.history)) return undefined;
+  const current = value.current === null ? null : parseApplied(value.current);
+  if (current === undefined) return undefined;
+  return {
+    revision: value.revision as number, set_at: value.set_at, current, owner: value.owner, mood_themes: value.mood_themes,
+    history: value.history.map(parseApplied).filter((entry): entry is AppliedTheme => entry !== undefined),
+  };
+}
+
+/** The allow-listed properties of a solved theme, ready for theme-paint. */
+export function themeProperties(theme: SolvedTheme): ThemeProperties {
+  const [shadow, backdrop] = SHADOWS[theme.shadow];
+  const [chrome, reveal] = PACES[theme.motion.pace];
+  return {
+    ...Object.fromEntries(ROLES.flatMap(role => [[`--light-${role}`, theme.light[role]], [`--dark-${role}`, theme.dark[role]]])),
+    "--radius-container": `${theme.radius.container}px`, "--radius-control": `${theme.radius.control}px`, "--radius-tag": `${theme.radius.tag}px`,
+    "--shadow-overlay": shadow, "--overlay-backdrop": backdrop,
+    "--theme-motion-chrome": `${chrome}ms`, "--theme-motion-reveal": `${reveal}ms`, "--theme-motion-easing": EASINGS[theme.motion.easing],
+  };
+}
+
+export const choiceName = (choice: Choice): string => "custom" in choice ? choice.custom.name : COLOURWAYS.find(({ key }) => key === choice.colourway)?.name ?? choice.colourway;
+const choiceKey = (applied: AppliedTheme): string => "custom" in applied.choice ? `custom:${applied.id}` : `colourway:${applied.choice.colourway}`;
+
+export interface ThemeHost {
+  /** Machines this browser can reach right now. */
+  hubs(): string[];
+  read(hub: string): Promise<unknown>;
+  write(hub: string, body: Record<string, unknown>): Promise<unknown>;
+  revert(hub: string, to: "previous" | "default"): Promise<unknown>;
+}
+
+export interface ThemeSnapshot {
+  /** The look on screen and who put it there; undefined until something has painted. */
+  look?: AppliedTheme;
+  history: AppliedTheme[];
+  owner: "operator" | "open";
+  moodThemes: boolean;
+  /** Reachable machines: with none, a choice applies on this device only. */
+  hubs: number;
+  canRevert: boolean;
+}
+
+/** The operator's last choice on this device, held until every reachable machine has it. */
+interface Pending { colourway: Colourway; viaRevert: boolean; at: number; /** Machines that took it, and their `set_at` right after. */ done: Map<string, string | null> }
+const DEFAULT_LOOK: AppliedTheme = { id: DEFAULT_COLOURWAY, choice: { colourway: DEFAULT_COLOURWAY }, author: { name: "operator", role: "operator" }, intent: "manual", set_at: new Date(0).toISOString() };
+
+export class ThemeController {
+  private readonly states = new Map<string, ThemeState>();
+  private readonly listeners = new Set<() => void>();
+  private pending?: Pending;
+  private painted?: string;
+  private shown?: AppliedTheme;
+  constructor(private readonly host: ThemeHost) {}
+
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  snapshot(): ThemeSnapshot {
+    const reference = this.reference();
+    return {
+      look: this.shown, history: reference?.history ?? [], owner: reference?.owner ?? "open", moodThemes: reference?.mood_themes ?? false,
+      hubs: this.host.hubs().length, canRevert: (reference?.history.length ?? 0) > 1,
+    };
+  }
+
+  /** A machine went live, or its theme changed: read it once per revision, then settle. */
+  async sync(hub: string, announced?: unknown): Promise<void> {
+    const revision = isRecord(announced) ? announced.revision : undefined;
+    if (typeof revision === "number" && revision <= (this.states.get(hub)?.revision ?? -1)) return;
+    try { this.ingest(hub, await this.host.read(hub)); } catch { return; }
+    await Promise.all(this.host.hubs().map(target => this.flush(target)));
+  }
+
+  forget(hub: string): void {
+    if (this.states.delete(hub)) this.settle();
+  }
+
+  /** The operator picks a built-in colourway: paint now, then write every reachable machine. */
+  async chooseColourway(colourway: Colourway): Promise<void> {
+    this.local({ colourway, viaRevert: false, at: Date.now(), done: new Map() });
+    await this.fan(hub => this.host.write(hub, { colourway }));
+  }
+
+  /** Ctrl/Cmd+Alt+0 and the Default button: the default look on this device at once, even with no machine. */
+  async restoreDefault(): Promise<void> {
+    this.local({ colourway: DEFAULT_COLOURWAY, viaRevert: true, at: Date.now(), done: new Map() });
+    await this.fan(hub => this.host.revert(hub, "default"));
+  }
+
+  /** Re-apply a history entry. Only machines that kept it accept it; the rest refuse and stay as they were. */
+  async applyHistory(id: string): Promise<void> {
+    const entry = this.reference()?.history.find(item => item.id === id);
+    if (!entry) return;
+    this.pending = undefined;
+    this.paint(entry);
+    await this.fan(hub => this.host.write(hub, { history_id: id }));
+    this.settle();
+  }
+
+  /** Back one step on the machine that holds the newest theme. */
+  async revertPrevious(): Promise<void> {
+    const hub = this.leader()?.hub;
+    if (hub) await this.fan(target => this.host.revert(target, "previous"), [hub]);
+  }
+
+  async setMoodThemes(enabled: boolean): Promise<void> {
+    await this.fan(hub => this.host.write(hub, { mood_themes: enabled }), undefined, false);
+  }
+
+  async handBack(): Promise<void> {
+    await this.fan(hub => this.host.write(hub, { hand_back: true }), undefined, false);
+  }
+
+  private local(pending: Pending): void {
+    this.pending = pending;
+    this.paint(this.synthetic(pending));
+  }
+
+  private synthetic(pending: Pending): AppliedTheme {
+    return { id: pending.colourway, choice: { colourway: pending.colourway }, author: { name: "operator", role: "operator" }, intent: "manual", set_at: new Date(pending.at).toISOString() };
+  }
+
+  private async fan(call: (hub: string) => Promise<unknown>, hubs = this.host.hubs(), acknowledge = true): Promise<void> {
+    const pending = acknowledge ? this.pending : undefined;
+    await Promise.all(hubs.map(async hub => {
+      try {
+        const raw = await call(hub);
+        pending?.done.set(hub, parseThemeState(raw)?.set_at ?? null);
+        this.ingest(hub, raw);
+      } catch { /* Unreachable now, or this machine refused: the next sync settles it. */ }
+    }));
+    this.emit();
+  }
+
+  /** Push the operator's last choice to a machine that has not seen it, while it is still the newest look. */
+  private async flush(hub: string): Promise<void> {
+    const pending = this.pending, state = this.states.get(hub);
+    if (!pending || !state || pending.done.has(hub)) return;
+    if (state.current && instant(state.current.set_at) >= pending.at) return;
+    await this.fan(target => pending.viaRevert ? this.host.revert(target, "default") : this.host.write(target, { colourway: pending.colourway }), [hub]);
+  }
+
+  /** Each revision applies once; an answer that is older, or mis-shaped, changes nothing. */
+  private ingest(hub: string, raw: unknown): void {
+    const next = parseThemeState(raw);
+    if (!next || next.revision <= (this.states.get(hub)?.revision ?? -1)) return;
+    this.states.set(hub, next);
+    this.settle();
+  }
+
+  private leader(): { hub?: string; applied: AppliedTheme; at: number } | undefined {
+    let top: { hub?: string; applied: AppliedTheme; at: number } | undefined;
+    for (const [hub, state] of this.states) {
+      const at = state.current ? instant(state.current.set_at) : NaN;
+      if (state.current && (!top || at > top.at)) top = { hub, applied: state.current, at };
+    }
+    return top;
+  }
+
+  private reference(): ThemeState | undefined {
+    const hub = this.leader()?.hub;
+    return hub ? this.states.get(hub) : this.states.values().next().value;
+  }
+
+  /** The newest `set_at` across machines wins; the operator's own unwritten choice counts as one. */
+  private settle(): void {
+    const hubs = this.host.hubs();
+    const pending = this.pending;
+    // A machine that changed its look after the choice (or after taking it) has moved on: the choice is no longer the newest look.
+    if (pending && [...this.states].some(([hub, state]) => pending.done.has(hub) ? state.set_at !== pending.done.get(hub) : state.current && instant(state.current.set_at) > pending.at)) this.pending = undefined;
+    const read = hubs.every(hub => this.states.has(hub));
+    // A page that boots on an old local colourway hands it to machines that have no theme yet.
+    if (!this.pending && hubs.length > 0 && read && !customActive() && colourwayPreference() !== DEFAULT_COLOURWAY
+      && hubs.every(hub => !this.states.get(hub)?.current)) this.pending = { colourway: colourwayPreference(), viaRevert: false, at: 0, done: new Map() };
+    const leader = this.leader();
+    const winner = this.pending && (!leader || this.pending.at >= leader.at) ? this.synthetic(this.pending) : leader?.applied;
+    if (winner) this.paint(winner);
+    else if (read && this.states.size > 0) this.paint(DEFAULT_LOOK);
+    this.emit();
+  }
+
+  private paint(applied: AppliedTheme): void {
+    this.shown = applied;
+    const key = choiceKey(applied);
+    if (key === this.painted) return;
+    const crossfade = this.painted !== undefined && "custom" in applied.choice && applied.choice.custom.motion.effects.includes("crossfade");
+    this.painted = key;
+    if ("custom" in applied.choice) setCustomTheme(themeProperties(applied.choice.custom), crossfade);
+    else setColourway(applied.choice.colourway);
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) listener();
+  }
+}
