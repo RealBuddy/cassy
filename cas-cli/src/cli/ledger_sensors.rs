@@ -1,5 +1,6 @@
-//! Measurements only. GitHub captures are replayable; missing or truncated
-//! sources remain unknown. Park cohorts follow the cas-15dd baseline clock.
+//! Measurements only. GitHub captures feed the nightly window's CI and delivery
+//! timings; missing or truncated sources remain unknown. Park cohorts follow the
+//! cas-15dd baseline clock.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
@@ -13,41 +14,17 @@ use super::{Measure, unknown};
 
 #[derive(Debug, Serialize)]
 pub(super) struct Sensors {
-    pub github_captured_at: Option<DateTime<Utc>>,
-    pub github_window_end: Option<DateTime<Utc>>,
-    pub hosted_runner_losses: Measure<RunnerLosses>,
-    pub daily_issues: Measure<IssueDays>,
     pub park_to_train_merge: Measure<ParkLatency>,
-    pub cross_machine_parks: Measure<Visibility>,
 }
 impl Default for Sensors {
     fn default() -> Self {
-        Self {
-            github_captured_at: None,
-            github_window_end: None,
-            hosted_runner_losses: unknown("GitHub jobs not read"),
-            daily_issues: unknown("project issues not read"),
-            park_to_train_merge: unknown("park history not read"),
-            cross_machine_parks: unknown("park visibility not read"),
-        }
+        Self { park_to_train_merge: unknown("park history not read") }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct Loss {
-    job_id: u64,
-    run_id: u64,
-    job: String,
-    runner_labels: Vec<String>,
-    evidence: Vec<String>,
-}
+/// The retained Actions jobs of one capture. Older captures carry more fields.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub(super) struct RunnerLosses {
-    pub(super) jobs_examined: usize,
-    pub(super) losses: Vec<Loss>,
-    by_job_and_runner_labels: BTreeMap<String, usize>,
-    /// Missing logs/annotations prevent a known zero, but retain confirmed hits.
-    pub(super) missing: Vec<String>,
+struct Jobs {
     #[serde(default)]
     timings: Option<Vec<JobTiming>>,
 }
@@ -91,28 +68,11 @@ pub(super) struct PullTiming {
     pub merged: DateTime<Utc>,
     pub enqueued: Measure<Vec<DateTime<Utc>>>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub(super) struct IssueDay {
-    opened: usize,
-    closed: usize,
-    agent_filed: usize,
-    agent_filed_share: Option<f64>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct IssueDays {
-    repo: String,
-    /// UTC calendar days; only events in the release interval count.
-    pub(super) days: BTreeMap<String, IssueDay>,
-    agent_evidence: String,
-}
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct Park {
     pub task_id: String,
     pub parked_at: DateTime<Utc>,
     source: String,
-    origin_machine: Option<String>,
-    owner_machine: Option<String>,
-    seen: BTreeMap<String, DateTime<Utc>>,
 }
 #[derive(Debug, Serialize)]
 struct Pair {
@@ -122,7 +82,7 @@ struct Pair {
     minutes: Option<f64>,
     source: String,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub(super) struct ParkLatency {
     pub(super) first_parks: usize,
     pub(super) merged: usize,
@@ -131,21 +91,6 @@ pub(super) struct ParkLatency {
     p90_minutes: Option<f64>,
     captured_at: DateTime<Utc>,
     pairs: Vec<Pair>,
-}
-#[derive(Debug, Serialize)]
-pub(super) struct Visibility {
-    threshold_minutes: u32,
-    /// Parks inspected, and those whose origin machine was also their merge
-    /// owner. A zero cross-machine count is only meaningful beside these.
-    pub(super) examined: usize,
-    pub(super) same_machine: BTreeMap<String, usize>,
-    pub(super) observed_cross_machine: usize,
-    seen_within_threshold: usize,
-    late: Vec<String>,
-    /// Missing observation is censored, never proof a park was lost.
-    not_observed_by_capture: Vec<String>,
-    pub(super) unmeasurable: Vec<String>,
-    captured_at: DateTime<Utc>,
 }
 
 fn time(raw: &str) -> Option<DateTime<Utc>> {
@@ -175,8 +120,7 @@ pub(super) fn parks(db: &rusqlite::Connection) -> Result<Vec<Park>> {
     let mut stmt = db.prepare("SELECT id, notes FROM tasks")?;
     for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
         let (task, notes) = row?;
-        let mut first: Option<(DateTime<Utc>, String, Option<String>, Option<String>)> = None;
-        let mut seen = BTreeMap::new();
+        let mut first: Option<DateTime<Utc>> = None;
         for line in notes.lines() {
             if line.get(17..).is_some_and(|tail| {
                 tail.starts_with("] Close rejected:")
@@ -190,43 +134,13 @@ pub(super) fn parks(db: &rusqlite::Connection) -> Result<Vec<Park>> {
                     .and_then(time)
                     .filter(|t| *t >= at && *t < at + Duration::minutes(1))
                     .unwrap_or(at);
-                if first.as_ref().is_none_or(|(prior, _, _, _)| exact < *prior) {
-                    first = Some((
-                        exact,
-                        "canonical task park note".into(),
-                        field(line, "origin_machine=").map(str::to_string),
-                        field(line, "merge_owner_machine=").map(str::to_string),
-                    ));
+                if first.is_none_or(|prior| exact < prior) {
+                    first = Some(exact);
                 }
             }
-            if line.contains("[CAS_SYNC_STATUS]")
-                && line.contains("applied_status=awaiting_merge")
-                && let (Some(machine), Some(at)) = (
-                    field(line, "observer_machine="),
-                    field(line, "observed_at=").and_then(time),
-                )
-            {
-                seen.entry(machine.to_string())
-                    .and_modify(|old| {
-                        if at < *old {
-                            *old = at
-                        }
-                    })
-                    .or_insert(at);
-            }
         }
-        if let Some((parked_at, source, origin_machine, owner_machine)) = first {
-            found.insert(
-                task.clone(),
-                Park {
-                    task_id: task,
-                    parked_at,
-                    source,
-                    origin_machine,
-                    owner_machine,
-                    seen,
-                },
-            );
+        if let Some(parked_at) = first {
+            found.insert(task.clone(), Park { task_id: task, parked_at, source: "canonical task park note".into() });
         }
     }
     // Same retained relay seam and second-precision refinement as cas-15dd.
@@ -250,9 +164,6 @@ pub(super) fn parks(db: &rusqlite::Connection) -> Result<Vec<Park>> {
             task_id: task.into(),
             parked_at: at,
             source: format!("task_awaiting_merge relay #{id}"),
-            origin_machine: None,
-            owner_machine: None,
-            seen: BTreeMap::new(),
         });
         if at < row.parked_at
             || (row.source.starts_with("canonical") && at < row.parked_at + Duration::minutes(1))
@@ -262,6 +173,18 @@ pub(super) fn parks(db: &rusqlite::Connection) -> Result<Vec<Park>> {
         }
     }
     Ok(found.into_values().collect())
+}
+
+/// Every observed delivery merge, oldest first, whichever branch the delivery
+/// targeted: an epic, or main since deliveries land there directly.
+pub(super) fn merges(db: &rusqlite::Connection) -> Result<Vec<(String, DateTime<Utc>)>> {
+    let mut stmt = db.prepare("SELECT task_id, created_at FROM observed_delivery_merges ORDER BY created_at")?;
+    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .map(|row| {
+            let (task, at) = row?;
+            Ok((task, time(&at).context("invalid merge timestamp")?))
+        })
+        .collect()
 }
 
 fn latency(
@@ -300,60 +223,9 @@ fn latency(
         pairs,
     }
 }
-fn visibility(parks: &[Park], captured_at: DateTime<Utc>, threshold_minutes: u32) -> Visibility {
-    let mut out = Visibility {
-        threshold_minutes,
-        examined: parks.len(),
-        same_machine: BTreeMap::new(),
-        observed_cross_machine: 0,
-        seen_within_threshold: 0,
-        late: vec![],
-        not_observed_by_capture: vec![],
-        unmeasurable: vec![],
-        captured_at,
-    };
-    for p in parks {
-        let (Some(origin), Some(owner)) = (&p.origin_machine, &p.owner_machine) else {
-            out.unmeasurable.push(format!(
-                "{}: origin/merge-owner machine not retained",
-                p.task_id
-            ));
-            continue;
-        };
-        if origin == owner {
-            *out.same_machine.entry(origin.clone()).or_default() += 1;
-            continue;
-        }
-        out.observed_cross_machine += 1;
-        let deadline = p.parked_at + Duration::minutes(i64::from(threshold_minutes));
-        match p
-            .seen
-            .get(owner)
-            .filter(|seen| **seen >= p.parked_at && **seen <= captured_at)
-        {
-            Some(seen) if *seen <= deadline => out.seen_within_threshold += 1,
-            Some(_) => out.late.push(p.task_id.clone()),
-            None if captured_at >= deadline => out.not_observed_by_capture.push(p.task_id.clone()),
-            None => out.unmeasurable.push(format!(
-                "{}: observation deadline has not elapsed",
-                p.task_id
-            )),
-        }
-    }
-    out
-}
-
-pub(super) fn local(
-    root: &Path,
-    from: Option<DateTime<Utc>>,
-    to: Option<DateTime<Utc>>,
-    threshold: u32,
-) -> Sensors {
-    let mut out = Sensors::default();
+pub(super) fn local(root: &Path, from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>) -> Sensors {
     let Some(from) = from else {
-        out.park_to_train_merge = unknown("release window has no start");
-        out.cross_machine_parks = unknown("release window has no start");
-        return out;
+        return Sensors { park_to_train_merge: unknown("release window has no start") };
     };
     let captured = Utc::now();
     let result = (|| -> Result<_> {
@@ -368,37 +240,17 @@ pub(super) fn local(
             !parks.is_empty(),
             "no retained first parks in this release window"
         );
-        let mut stmt = db.prepare("SELECT task_id, created_at FROM observed_delivery_merges WHERE target_branch LIKE 'epic/%'")?;
-        let merges = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .map(|row| {
-                let (task, at) = row?;
-                Ok((task, time(&at).context("invalid merge timestamp")?))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok((
-            latency(&parks, &merges, captured),
-            visibility(&parks, captured, threshold),
-        ))
+        Ok(latency(&parks, &merges(&db)?, captured))
     })();
-    match result {
-        Ok((latency, visibility)) => {
-            out.park_to_train_merge = Measure::Known(latency);
-            out.cross_machine_parks = Measure::Known(visibility);
-        }
-        Err(e) => {
-            out.park_to_train_merge = unknown(format!("park/merge history: {e}"));
-            out.cross_machine_parks = unknown(format!("park visibility: {e}"));
-        }
+    Sensors {
+        park_to_train_merge: result.map_or_else(|e| unknown(format!("park/merge history: {e}")), Measure::Known),
     }
-    out
 }
 
-fn gh(root: &Path, path: &str, plain: bool) -> Result<Vec<u8>> {
+fn json(path: &str) -> Result<Value> {
     let program = std::env::var_os(crate::github_issue_attach::GH_BIN_ENV)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "gh".into());
-    let _ = root;
     let output = crate::gh_budget::output(
         Command::new(program)
             .args(["api", path])
@@ -408,19 +260,12 @@ fn gh(root: &Path, path: &str, plain: bool) -> Result<Vec<u8>> {
     if !output.status.success() {
         bail!("GitHub {path}: {}", output.status)
     }
-    if !plain {
-        serde_json::from_slice::<Value>(&output.stdout).context("GitHub JSON")?;
-    }
-    Ok(output.stdout)
+    serde_json::from_slice(&output.stdout).context("GitHub JSON")
 }
-fn json(root: &Path, path: &str) -> Result<Value> {
-    Ok(serde_json::from_slice(&gh(root, path, false)?)?)
-}
-fn pages(root: &Path, path: &str, key: Option<&str>) -> Result<Vec<Value>> {
+fn pages(path: &str, key: Option<&str>) -> Result<Vec<Value>> {
     let mut rows = vec![];
     for page in 1..=100 {
         let value = json(
-            root,
             &format!(
                 "{path}{}per_page=100&page={page}",
                 if path.contains('?') { '&' } else { '?' }
@@ -448,23 +293,7 @@ fn pages(root: &Path, path: &str, key: Option<&str>) -> Result<Vec<Value>> {
     }
     bail!("GitHub pagination exceeds 100 pages")
 }
-fn loss_evidence(text: &str) -> Vec<String> {
-    let lower = text.to_ascii_lowercase();
-    let mut evidence = vec![];
-    if lower.contains("runner lost communication")
-        || lower.contains("runner has lost communication")
-    {
-        evidence.push("runner_lost_communication".into());
-    }
-    if lower.contains("shutdown")
-        && (lower.contains("exit code 143") || lower.contains("exit code: 143"))
-    {
-        evidence.push("exit_143_shutdown".into());
-    }
-    evidence
-}
 fn actions_runs(
-    root: &Path,
     repo: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -479,7 +308,7 @@ fn actions_runs(
             start.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             end.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
         );
-        let first = json(root, &format!("{path}&per_page=100&page=1"))?;
+        let first = json(&format!("{path}&per_page=100&page=1"))?;
         let total = first["total_count"].as_u64().context("run total missing")?;
         if total >= 1000 {
             anyhow::ensure!(
@@ -489,7 +318,7 @@ fn actions_runs(
             let middle = start + Duration::seconds((end - start).num_seconds() / 2);
             windows.extend([(start, middle), (middle, end)]);
         } else {
-            runs.extend(pages(root, &path, Some("workflow_runs"))?);
+            runs.extend(pages(&path, Some("workflow_runs"))?);
         }
     }
     Ok(runs)
@@ -543,14 +372,8 @@ fn runner_pool(job: &Value) -> Option<String> {
     }
 }
 
-fn runners(
-    root: &Path,
-    repo: &str,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-    runs: &[Value],
-) -> Result<RunnerLosses> {
-    let mut out = RunnerLosses { timings: Some(vec![]), ..Default::default() };
+fn job_timings(repo: &str, from: DateTime<Utc>, to: DateTime<Utc>, runs: &[Value]) -> Result<Vec<JobTiming>> {
+    let mut out = vec![];
     let (mut seen_runs, mut seen) = (BTreeSet::new(), BTreeSet::new());
     for run in runs {
         let created = run["created_at"]
@@ -564,18 +387,12 @@ fn runners(
         if !seen_runs.insert(id) {
             continue;
         }
-        let jobs = pages(
-            root,
-            &format!("repos/{repo}/actions/runs/{id}/jobs?filter=all"),
-            Some("jobs"),
-        )?;
-        for job in jobs {
+        for job in pages(&format!("repos/{repo}/actions/runs/{id}/jobs?filter=all"), Some("jobs"))? {
             let job_id = job["id"].as_u64().context("job ID missing")?;
             if !seen.insert(job_id) {
                 continue;
             }
-            out.jobs_examined += 1;
-            out.timings.as_mut().unwrap().push(JobTiming {
+            out.push(JobTiming {
                 job_id, run_id: id, run_created_at: Some(created), head_sha: job["head_sha"].as_str().or_else(|| run["head_sha"].as_str()).map(str::to_owned),
                 name: job["name"].as_str().map(str::to_owned),
                 run_attempt: job["run_attempt"].as_u64().or_else(|| (run["run_attempt"] == 1).then_some(1)),
@@ -584,94 +401,15 @@ fn runners(
                 started_at: job["started_at"].as_str().and_then(time),
                 completed_at: job["completed_at"].as_str().and_then(time),
             });
-            if matches!(job["conclusion"].as_str(), Some("success" | "skipped")) {
-                continue;
-            }
-            if job["status"] != "completed" {
-                out.missing.push(format!("job {job_id}: still running"));
-                continue;
-            }
-            let labels: Vec<_> = job["labels"]
-                .as_array()
-                .context("runner labels missing")?
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
-            if labels.iter().any(|s| s.eq_ignore_ascii_case("self-hosted")) {
-                continue;
-            }
-            if labels.is_empty() || job["runner_name"].as_str().is_none_or(str::is_empty) {
-                out.missing.push(format!(
-                    "job {job_id}: hosted runner allocation not retained"
-                ));
-                continue;
-            }
-            if !job["runner_name"]
-                .as_str()
-                .is_some_and(|name| name.starts_with("GitHub Actions"))
-                && job["runner_group_name"] != "GitHub Actions"
-            {
-                out.missing.push(format!(
-                    "job {job_id}: hosted runner identity not established"
-                ));
-                continue;
-            }
-            let mut evidence = vec![];
-            if let Some(url) = job["check_run_url"].as_str() {
-                let path = url
-                    .strip_prefix("https://api.github.com/")
-                    .context("unexpected check URL")?;
-                match pages(root, &format!("{path}/annotations"), None) {
-                    Ok(rows) => {
-                        for annotation in rows {
-                            evidence.extend(loss_evidence(
-                                annotation["message"].as_str().unwrap_or(""),
-                            ));
-                        }
-                    }
-                    Err(e) => out.missing.push(format!("job {job_id} annotations: {e}")),
-                }
-            }
-            if evidence.is_empty() {
-                match gh(
-                    root,
-                    &format!("repos/{repo}/actions/jobs/{job_id}/logs"),
-                    true,
-                ) {
-                    Ok(log) => evidence.extend(loss_evidence(&String::from_utf8_lossy(&log))),
-                    Err(e) => out.missing.push(format!("job {job_id} logs: {e}")),
-                }
-            }
-            evidence.sort();
-            evidence.dedup();
-            if !evidence.is_empty() {
-                let mut labels = labels;
-                labels.sort();
-                let name = job["name"]
-                    .as_str()
-                    .context("job name missing")?
-                    .to_string();
-                *out.by_job_and_runner_labels
-                    .entry(format!("{name} [{}]", labels.join(", ")))
-                    .or_default() += 1;
-                out.losses.push(Loss {
-                    job_id,
-                    run_id: id,
-                    job: name,
-                    runner_labels: labels,
-                    evidence,
-                });
-            }
         }
     }
     Ok(out)
 }
 
-fn pulls(root: &Path, repo: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<PullTiming>> {
+fn pulls(repo: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<PullTiming>> {
     let mut found = BTreeMap::new();
     for page in 1..=100 {
-        let rows = json(root, &format!(
+        let rows = json(&format!(
             "repos/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page={page}"
         ))?;
         let rows = rows.as_array().context("GitHub pull request collection missing")?;
@@ -684,7 +422,7 @@ fn pulls(root: &Path, repo: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Res
             let number = row["number"].as_u64().context("pull request number missing")?;
             let opened = row["created_at"].as_str().and_then(time).context("pull request creation missing")?;
             let head = row["head"]["sha"].as_str().context("pull request head missing")?;
-            let enqueued = pages(root, &format!("repos/{repo}/issues/{number}/timeline"), None)
+            let enqueued = pages(&format!("repos/{repo}/issues/{number}/timeline"), None)
                 .and_then(|events| events.iter()
                     .filter(|event| event["event"] == "added_to_merge_queue")
                     .map(|event| event["created_at"].as_str().and_then(time).context("queue entry timestamp missing"))
@@ -698,74 +436,13 @@ fn pulls(root: &Path, repo: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Res
     }
     bail!("GitHub pull request pagination did not reach the window")
 }
-fn issues(root: &Path, repo: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<IssueDays> {
-    // Updated >= start covers older issues closed during the window too. The
-    // REST endpoint includes PRs, which must never enter the issue denominator.
-    let rows = pages(
-        root,
-        &format!(
-            "repos/{repo}/issues?state=all&since={}&sort=created&direction=asc",
-            from.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-        ),
-        None,
-    )?;
-    let mut days = BTreeMap::<String, IssueDay>::new();
-    let mut day = from.date_naive();
-    while day.and_hms_opt(0, 0, 0).unwrap().and_utc() < to {
-        days.insert(day.to_string(), IssueDay::default());
-        day = day.succ_opt().context("date overflow")?;
-    }
-    for row in rows {
-        if row.get("pull_request").is_some() {
-            continue;
-        }
-        if let Some(at) = row["created_at"]
-            .as_str()
-            .and_then(time)
-            .filter(|at| in_window(*at, from, to))
-        {
-            let day = days.entry(at.date_naive().to_string()).or_default();
-            day.opened += 1;
-            if row["labels"]
-                .as_array()
-                .is_some_and(|labels| labels.iter().any(|l| l["name"] == "agent-reported"))
-                || row["body"].as_str().is_some_and(|body| {
-                    body.contains(
-                        "*Reported by agent via `mcp__cas__system action=report_cas_bug`*",
-                    )
-                })
-            {
-                day.agent_filed += 1;
-            }
-        }
-        if let Some(at) = row["closed_at"]
-            .as_str()
-            .and_then(time)
-            .filter(|at| in_window(*at, from, to))
-        {
-            days.entry(at.date_naive().to_string()).or_default().closed += 1;
-        }
-    }
-    for day in days.values_mut() {
-        day.agent_filed_share =
-            (day.opened > 0).then(|| day.agent_filed as f64 / day.opened as f64);
-    }
-    Ok(IssueDays {
-        repo: repo.into(),
-        days,
-        agent_evidence: "agent-reported label or Cassy filing signature; share of opens".into(),
-    })
-}
-
 #[derive(Serialize, Deserialize)]
 struct Capture {
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     captured_at: DateTime<Utc>,
     actions_repo: Option<String>,
-    issues_repo: Option<String>,
-    runners: Measure<RunnerLosses>,
-    issues: Measure<IssueDays>,
+    runners: Measure<Jobs>,
     #[serde(default)]
     pulls: Option<Measure<Vec<PullTiming>>>,
     #[serde(default)]
@@ -852,177 +529,45 @@ pub(super) fn recorded_deliveries(root: &Path, from: DateTime<Utc>, to: DateTime
     })
 }
 
-pub(super) fn external(
-    root: &Path,
-    from: Option<DateTime<Utc>>,
-    to: Option<DateTime<Utc>>,
-    offline: bool,
-    out: &mut Sensors,
-) {
-    out.github_captured_at = None;
-    out.github_window_end = None;
-    let Some(from) = from else { return };
-    let end = to.unwrap_or_else(Utc::now);
-    let config = crate::config::Config::load(root).ok();
-    let actions_repo = crate::github_issue_attach::default_repo_for(root);
-    let issues_repo = config
-        .as_ref()
-        .and_then(|c| c.issue_repo_registry_for_project(root).project);
-    let path = root.join("ledger-sensors").join(format!(
-        "{}-{}.json",
-        from.timestamp(),
-        to.map_or_else(|| "current".into(), |at| at.timestamp().to_string())
-    ));
-    if offline {
-        match std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Capture>(&bytes).ok())
-        {
-            Some(c)
-                if c.from == from
-                    && to.is_none_or(|to| c.to == to)
-                    && c.actions_repo == actions_repo
-                    && c.issues_repo == issues_repo =>
-            {
-                out.github_captured_at = Some(c.captured_at);
-                out.github_window_end = Some(c.to);
-                out.hosted_runner_losses = c.runners;
-                out.daily_issues = c.issues;
-            }
-            _ => {
-                out.hosted_runner_losses = unknown(format!(
-                    "offline: no matching Actions capture at {}",
-                    path.display()
-                ));
-                out.daily_issues = unknown(format!(
-                    "offline: no matching issues capture at {}",
-                    path.display()
-                ));
-            }
-        }
-        return;
-    }
+/// Read this window's Actions jobs, workflow runs and merged pull requests from
+/// GitHub and retain them for the nightly window's timings.
+pub(super) fn capture(root: &Path, from: DateTime<Utc>, to: DateTime<Utc>) {
     let workflow_from = from - Duration::days(2);
+    let actions_repo = crate::github_issue_attach::default_repo_for(root);
     let (runners, workflows) = match actions_repo.as_deref() {
-        Some(repo) => match actions_runs(root, repo, workflow_from, end) {
+        Some(repo) => match actions_runs(repo, workflow_from, to) {
             Ok(runs) => (
-                runners(root, repo, from, end, &runs).map_or_else(|e| unknown(e.to_string()), Measure::Known),
-                Some(Measure::Known(workflow_timings(&runs, workflow_from, end))),
+                job_timings(repo, from, to, &runs)
+                    .map_or_else(|e| unknown(e.to_string()), |timings| Measure::Known(Jobs { timings: Some(timings) })),
+                Some(Measure::Known(workflow_timings(&runs, workflow_from, to))),
             ),
             Err(e) => (unknown(e.to_string()), Some(unknown(e.to_string()))),
         },
         None => (unknown("Actions repository not configured"), None),
     };
     let pulls = actions_repo.as_deref().map(|repo| {
-        pulls(root, repo, from, end).map_or_else(|error| unknown(error.to_string()), Measure::Known)
+        pulls(repo, from, to).map_or_else(|error| unknown(error.to_string()), Measure::Known)
     });
-    let issues = issues_repo.as_deref().map_or_else(
-        || unknown("project issues.repo not configured"),
-        |repo| {
-            issues(root, repo, from, end).map_or_else(|e| unknown(e.to_string()), Measure::Known)
-        },
-    );
-    let capture = Capture {
-        from,
-        to: end,
-        captured_at: Utc::now(),
-        actions_repo,
-        issues_repo,
-        runners,
-        issues,
-        pulls,
-        workflows,
+    let capture = Capture { from, to, captured_at: Utc::now(), actions_repo, runners, pulls, workflows };
+    let path = root.join("ledger-sensors").join(format!("{}-{}.json", from.timestamp(), to.timestamp()));
+    let write = || -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(&capture)?;
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path.with_extension("tmp"), bytes)?;
+        Ok(std::fs::rename(path.with_extension("tmp"), &path)?)
     };
-    if let Ok(bytes) = serde_json::to_vec_pretty(&capture) {
-        let write = || -> std::io::Result<()> {
-            std::fs::create_dir_all(path.parent().unwrap())?;
-            std::fs::write(path.with_extension("tmp"), bytes)?;
-            std::fs::rename(path.with_extension("tmp"), &path)
-        };
-        if let Err(e) = write() {
-            tracing::warn!(%e, "ledger sensor capture could not be retained");
-        }
+    if let Err(e) = write() {
+        tracing::warn!(%e, "ledger sensor capture could not be retained");
     }
-    out.github_captured_at = Some(capture.captured_at);
-    out.github_window_end = Some(capture.to);
-    out.hosted_runner_losses = capture.runners;
-    out.daily_issues = capture.issues;
 }
 
 pub(super) fn render(out: &mut String, sensors: &Sensors) {
     use std::fmt::Write;
     let _ = writeln!(out, "\nFriction sensors");
-    if let (Some(at), Some(end)) = (sensors.github_captured_at, sensors.github_window_end) {
-        let _ = writeln!(out, "  GitHub capture: {at}; input window ends {end}");
-    }
-    let _ = writeln!(
-        out,
-        "  Hosted runner losses: {}",
-        sensors.hosted_runner_losses.render(|r| format!(
-            "{} confirmed / {} jobs; {} missing inputs",
-            r.losses.len(),
-            r.jobs_examined,
-            r.missing.len()
-        ))
-    );
-    if let Measure::Known(r) = &sensors.hosted_runner_losses {
-        for (key, count) in &r.by_job_and_runner_labels {
-            let _ = writeln!(out, "    {key}: {count}");
-        }
-        for reason in &r.missing {
-            let _ = writeln!(out, "    unknown: {reason}");
-        }
-    }
-    let _ = writeln!(
-        out,
-        "  Daily project issues: {}",
-        sensors.daily_issues.render(|r| r.repo.clone())
-    );
-    if let Measure::Known(r) = &sensors.daily_issues {
-        for (date, d) in &r.days {
-            let _ = writeln!(
-                out,
-                "    {date} UTC: {} opened, {} closed, {} agent-filed ({})",
-                d.opened,
-                d.closed,
-                d.agent_filed,
-                d.agent_filed_share.map_or_else(
-                    || "no opens".into(),
-                    |s| format!("{:.1}% of opens", 100.0 * s)
-                )
-            );
-        }
-    }
-    let _ = writeln!(out, "  First park to train merge: {}", sensors.park_to_train_merge.render(|p|
+    let _ = writeln!(out, "  First park to merge: {}", sensors.park_to_train_merge.render(|p|
         format!("{}/{} merged, {} unmatched; median {}, p90 {} min (completed only; first-park cohort; capture {})", p.merged, p.first_parks, p.unmatched,
             p.median_minutes.map_or_else(|| "unknown: no matched merges".into(), |n| format!("{n:.1}")),
             p.p90_minutes.map_or_else(|| "unknown: no matched merges".into(), |n| format!("{n:.1}")), p.captured_at)));
-    let _ = writeln!(out, "  Cross-machine parks: {}", sensors.cross_machine_parks.render(|v|
-        format!("N={} min; {} cross-machine, {} seen in time, {} late, {} not observed by capture, {} unknown", v.threshold_minutes, v.observed_cross_machine,
-            v.seen_within_threshold, v.late.len(), v.not_observed_by_capture.len(), v.unmeasurable.len())));
-    if let Measure::Known(v) = &sensors.cross_machine_parks {
-        if !v.same_machine.is_empty() {
-            let _ = writeln!(out, "    {} park(s) examined; same machine: {}", v.examined,
-                v.same_machine.iter().map(|(machine, n)| format!("{machine} {n}")).collect::<Vec<_>>().join(", "));
-        }
-        for task in &v.late {
-            let _ = writeln!(
-                out,
-                "    {task}: observed after {} min deadline",
-                v.threshold_minutes
-            );
-        }
-        for task in &v.not_observed_by_capture {
-            let _ = writeln!(
-                out,
-                "    {task}: no retained merge-owner observation by {}; censored, not proof of loss",
-                v.captured_at
-            );
-        }
-        for reason in &v.unmeasurable {
-            let _ = writeln!(out, "    unknown: {reason}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1031,7 +576,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn first_park_cohort_replays_baseline_and_censors_visibility() {
+    fn first_park_cohort_replays_baseline_and_counts_merges_to_main() {
         let captured = time("2026-11-18T12:00:00Z").unwrap();
         let mut captured_parks = vec![];
         let mut merges = vec![];
@@ -1048,9 +593,6 @@ mod tests {
                     task_id: cols[1].into(),
                     parked_at: at,
                     source: "cas-15dd capture art-f72d6618".into(),
-                    origin_machine: None,
-                    owner_machine: None,
-                    seen: BTreeMap::new(),
                 });
             }
         }
@@ -1091,11 +633,10 @@ mod tests {
 ").unwrap();
         db.execute("INSERT INTO tasks VALUES('cas-x', ?)", [concat!(
             "[2026-11-18 10:00] Close rejected: test. Task parked as awaiting_merge; [CAS_PARK origin_machine=prowl parked_at=2026-11-18T10:00:00Z] merge_owner_machine=soundwave\n",
-            "[2026-11-18 10:20] [CAS_SYNC_STATUS] applied_status=awaiting_merge observer_machine=soundwave observed_at=2026-11-18T10:20:00Z\n",
             "[2026-11-18 11:00] Close rejected: repark. Task parked as awaiting_merge;"
         )]).unwrap();
         db.execute("INSERT INTO prompt_queue VALUES(7, ?)", ["<task-lifecycle transition=\"task_awaiting_merge\" task_id=\"cas-x\" occurrence=\"2026-11-18T10:00:25Z\">"]).unwrap();
-        let mut actual = parks(&db).unwrap();
+        let actual = parks(&db).unwrap();
         assert_eq!(actual.len(), 1);
         assert_eq!(actual[0].parked_at, time("2026-11-18T10:00:25Z").unwrap());
         let matched = latency(
@@ -1108,21 +649,24 @@ mod tests {
             captured,
         );
         assert_eq!(matched.median_minutes, Some(5.0));
-        let late = visibility(&actual, captured, 10);
-        assert_eq!(late.late, vec!["cas-x"]);
-        assert_eq!(visibility(&actual, captured, 30).seen_within_threshold, 1);
-        actual[0].seen.clear();
-        assert_eq!(
-            visibility(&actual, captured, 10).not_observed_by_capture,
-            vec!["cas-x"]
-        );
-        actual[0].origin_machine = None;
-        assert_eq!(visibility(&actual, captured, 10).unmeasurable.len(), 1);
+
+        // The incident: deliveries merged to main, the sensor counted epic merges
+        // only, and every release after the switch read "0 of N parks merged".
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        let mut task = cas_types::Task::new("cas-main".into(), "Delivered to main".into());
+        task.notes = "[2020-01-01 10:00] Close rejected: test. Task parked as awaiting_merge;".into();
+        crate::store::open_task_store(&root).unwrap().add(&task).unwrap();
+        crate::store::open_prompt_queue_store(&root).unwrap();
+        cas_store::record_observed_delivery_merge(&root, "cas-main", "factory/w", "main", "s1", "m1", "sup").unwrap();
+        let measured = local(&root, time("2020-01-01T00:00:00Z"), None);
+        let Measure::Known(parked) = measured.park_to_train_merge else { panic!("park history unread") };
+        assert_eq!((parked.first_parks, parked.merged), (1, 1));
     }
 
     #[cfg(unix)]
     #[test]
-    fn release_sensors_collect_evidence_and_replay_offline_without_fabricated_zeroes() {
+    fn a_capture_retains_job_and_delivery_timings() {
         use std::os::unix::fs::PermissionsExt;
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         let temp = tempfile::tempdir().unwrap();
@@ -1130,11 +674,10 @@ mod tests {
         env.set("CAS_ROOT", &root);
         let mut config = crate::config::Config::load(&root).unwrap();
         config.set("history.github_repo", "owner/code").unwrap();
-        config.set("issues.repo", "owner/issues").unwrap();
         config.save(&root).unwrap();
         let job = |id, labels, conclusion| {
             json!({"id":id,"name":"suite","runner_name":"GitHub Actions 9","labels":labels,
-            "status":"completed","conclusion":conclusion,"created_at":"2026-11-18T10:00:00Z","started_at":"2026-11-18T10:02:00Z","completed_at":"2026-11-18T10:07:00Z","head_sha":"aabbccdd","check_run_url":format!("https://api.github.com/repos/owner/code/check-runs/{id}")})
+            "status":"completed","conclusion":conclusion,"created_at":"2026-11-18T10:00:00Z","started_at":"2026-11-18T10:02:00Z","completed_at":"2026-11-18T10:07:00Z","head_sha":"aabbccdd"})
         };
         let fixtures = json!({
             "repos/owner/code/actions/runs": {"total_count":1,"workflow_runs":[{
@@ -1143,20 +686,12 @@ mod tests {
                 "event":"push","status":"completed","conclusion":"success","run_attempt":1}]},
             "repos/owner/code/actions/runs/10/jobs": {"total_count":5,"jobs":[job(11,json!(["ubuntu-latest"]),"failure"),job(12,json!(["ubuntu-latest"]),"cancelled"),
                 job(13,json!(["self-hosted"]),"failure"),job(14,json!(["ubuntu-latest"]),"failure"),job(15,json!(["ubuntu-latest"]),"success")]},
-            "repos/owner/code/check-runs/11/annotations":[{"message":"The runner has lost communication with the server."}],
-            "repos/owner/code/check-runs/12/annotations":[], "repos/owner/code/actions/jobs/12/logs":"Runner shutdown; process completed with exit code 143",
-            "repos/owner/code/check-runs/14/annotations":[], "repos/owner/code/actions/jobs/14/logs":"test assertion 143 failed with exit code 1",
             "repos/owner/code/pulls":[{
                 "number":17,"head":{"ref":"factory/fixture","sha":"aabbccdd","repo":{"full_name":"owner/code"}},
                 "created_at":"2026-11-18T10:09:00Z","merged_at":"2026-11-18T10:30:00Z"}],
             "repos/owner/code/issues/17/timeline":[
                 {"event":"added_to_merge_queue","created_at":"2026-11-18T10:10:00Z"},
-                {"event":"removed_from_merge_queue","created_at":"2026-11-18T10:30:00Z"}],
-            "repos/owner/issues/issues":[
-                {"created_at":"2026-11-18T10:00:00Z","labels":[{"name":"agent-reported"}],"closed_at":null},
-                {"created_at":"2026-11-17T10:00:00Z","labels":[],"closed_at":"2026-11-18T10:00:00Z"},
-                {"created_at":"2026-11-18T11:00:00Z","labels":[],"closed_at":"2026-11-19T00:00:00Z"},
-                {"created_at":"2026-11-18T12:00:00Z","labels":[],"pull_request":{},"closed_at":null}]
+                {"event":"removed_from_merge_queue","created_at":"2026-11-18T10:30:00Z"}]
         });
         let gh_path = temp.path().join("gh");
         std::fs::write(gh_path.with_extension("json"), fixtures.to_string()).unwrap();
@@ -1174,61 +709,19 @@ print(value if isinstance(value,str) else json.dumps(value))
         .unwrap();
         std::fs::set_permissions(&gh_path, std::fs::Permissions::from_mode(0o755)).unwrap();
         env.set(crate::github_issue_attach::GH_BIN_ENV, &gh_path);
-        let from = Some(time("2026-11-18T00:00:00Z").unwrap());
-        let to = Some(time("2026-11-19T00:00:00Z").unwrap());
-        let mut sensors = Sensors::default();
-        external(&root, from, to, false, &mut sensors);
-        let json = serde_json::to_value(&sensors).unwrap();
-        assert_eq!(
-            json["hosted_runner_losses"]["losses"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-        assert_eq!(json["hosted_runner_losses"]["jobs_examined"], 5);
-        let timing = super::super::time_sinks::ci(&root, (from.unwrap(),to.unwrap())).unwrap();
+        let from = time("2026-11-18T00:00:00Z").unwrap();
+        let to = time("2026-11-19T00:00:00Z").unwrap();
+        capture(&root, from, to);
+        let timing = super::super::time_sinks::ci(&root, (from, to)).unwrap();
         let timing = serde_json::to_value(timing).unwrap();
         assert_eq!(timing["jobs"], 5);
         assert_eq!(timing["queue_minutes"]["total"], 10.0);
         assert_eq!(timing["run_minutes"]["total"], 25.0);
         assert_eq!(timing["missing_queue"], 0);
         assert_eq!(timing["missing_run"], 0);
-        let observed = recorded_deliveries(&root, from.unwrap(), to.unwrap()).unwrap();
+        let observed = recorded_deliveries(&root, from, to).unwrap();
         assert_eq!(observed.workflows[0].id, 10);
         assert_eq!(observed.pulls[0].number, 17);
         assert_eq!(observed.pulls[0].enqueued, Measure::Known(vec![time("2026-11-18T10:10:00Z").unwrap()]));
-
-        assert_eq!(json["hosted_runner_losses"]["missing"], json!([]));
-        assert_eq!(json["daily_issues"]["days"]["2026-11-18"]["opened"], 2);
-        assert_eq!(json["daily_issues"]["days"]["2026-11-18"]["closed"], 1);
-        assert_eq!(
-            json["daily_issues"]["days"]["2026-11-18"]["agent_filed_share"],
-            0.5
-        );
-        assert_eq!(json["daily_issues"]["days"].as_object().unwrap().len(), 1);
-        std::fs::remove_file(&gh_path).unwrap();
-        let mut offline = Sensors::default();
-        external(&root, from, to, true, &mut offline);
-        assert_eq!(serde_json::to_value(&offline).unwrap(), json);
-        external(
-            &root,
-            from,
-            Some(time("2026-11-20T00:00:00Z").unwrap()),
-            true,
-            &mut offline,
-        );
-        assert!(matches!(
-            offline.hosted_runner_losses,
-            Measure::Unknown { .. }
-        ));
-        assert!(matches!(offline.daily_issues, Measure::Unknown { .. }));
-        let mut report = super::super::aggregate("v1.0.0".into(), true, from, to, &[]);
-        report.sensors = sensors;
-        let mut text = String::new();
-        render(&mut text, &report.sensors);
-        assert!(!text.is_empty());
-        let report_json = serde_json::to_value(report).unwrap();
-        assert_eq!(report_json["sensors"], json);
     }
 }

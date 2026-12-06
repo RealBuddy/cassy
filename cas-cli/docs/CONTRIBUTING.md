@@ -5537,9 +5537,9 @@ The window's `efficiency.time_sinks` object and text output report:
   task and execution minutes; cross-machine Cloud creation to local admission
   latency, with invalid clocks excluded. These are admission and execution
   measurements, not evidence that a person acted on a message.
-- CI queue and run minutes by job, for runs created in the window. The existing
-  online release report retains job timestamps in `ledger-sensors` captures;
-  nightly reports replay overlapping captures without fetching GitHub. Jobs
+- CI queue and run minutes by job, for runs created in the window. A
+  `--capture` run retains job timestamps in `ledger-sensors` captures; later
+  reports replay overlapping captures without fetching GitHub. Jobs
   deduplicate by ID using the newest capture. Coverage gaps, missing timestamps
   and capture time are shown; old captures without timestamps remain unknown.
 - Retained attributed tokens per bug with an observed main/master merge or
@@ -5596,30 +5596,20 @@ stage totals retain their release-time window; the dated review rows show the
 complete retained history of those deliveries. Wakes are also grouped by the
 authenticated queue notice kind. A missing stamp remains unknown.
 
-Release friction sensors are also present in text and JSON (`sensors`). Online
-reports paginate Actions runs/jobs plus failed-job annotations/logs, retaining
-confirmed hosted runner communication losses and exit-143 shutdown evidence by
-job and runner labels. Failed/cancelled conclusions alone are not runner losses.
-GitHub captures are retained in `.cas/ledger-sensors/`; `--offline` reuses a
-matching capture and names missing inputs. Capture time and covered interval
-remain visible. Actions and project issue repositories resolve separately.
-Daily issue counts use UTC days, exclude pull requests, count opens and the
-retained `closed_at` snapshot, and divide agent-labelled/signed opens by all
-opens. Reopened issues have no retained closure timestamp; these snapshots do
-not reconstruct every historical close/reopen event.
+The park-to-merge sensor is also present in text and JSON (`sensors`). Its
+cohort is the first parks in `[start, end)`: earliest canonical park notes
+refined by authenticated lifecycle relay timestamps, each paired with the first
+subsequent observed delivery merge on whichever branch the delivery targeted
+(`main` or an epic), including merges after the cohort end. Reparks count once.
+Median is the usual midpoint; p90 is nearest rank `ceil(0.9*n)`. Unmatched
+parks remain right-censored at capture. The local retained store is the
+coverage boundary; missing remote history is not inferred.
 
-Park-to-train-merge cohorts use first parks in `[start, end)`, earliest canonical
-park notes refined by authenticated lifecycle relay timestamps, and the first
-subsequent `epic/*` merge observation (including merges after the cohort end).
-Reparks count once. Median is the usual midpoint; p90 is nearest rank
-`ceil(0.9*n)`. Unmatched parks remain right-censored at capture. This is the
-original baseline definition, distinct from commit-to-main latency. The local
-retained store is the coverage boundary; missing remote history is not inferred.
-`--park-visibility-minutes N` (default ten) measures cross-machine observation
-delay without affecting gates. New park and sync notes retain origin, owner and
-observer machines/timestamps; older rows without these facts remain unknown.
-No retained owner observation by capture is censored, not proof of loss.
-
+Sensor health marks a reading BROKEN when its input is missing or the reading
+is impossible: no merge counted for a window that has first parks, or a single
+duration sample longer than a week. `cas scorecard --offline --check` exits 76
+and names each BROKEN sensor on stderr; `scripts/release.sh` runs it for the
+unreleased window and refuses to prepare a release on that status.
 
 `cas ledger backfill` reuses the existing verdict and native-turn readers.
 Immutable legacy rows receive detail companions; aggregation suppresses their
