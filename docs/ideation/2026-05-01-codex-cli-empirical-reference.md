@@ -122,6 +122,7 @@ status_message = "Checking command"
 **All matching hooks from all config layers run** — higher precedence does not replace lower; they all fire concurrently.
 
 **Caveats explicitly stated in docs:**
+
 - `PreToolUse` doesn't intercept `unified_exec` background terminals fully, nor `WebSearch` / non-shell-non-MCP tools.
 - `PreToolUse` `permissionDecision: "allow"`/`"ask"`, `updatedInput`, `additionalContext`, `continue: false` are "parsed but not supported yet, so they fail open." Use `permissionDecision: "deny"` or exit 2 + stderr to block.
 - `HookToolKind` is `Function | Custom | LocalShell | Mcp` — what Claude sends as `Bash` arrives as `LocalShell`. Tool-name pattern matchers need a translation table.
@@ -173,6 +174,7 @@ Two orthogonal axes:
 **Workspace-write network is off by default:** `[sandbox_workspace_write] network_access = true` to enable.
 
 **No Claude-Code-style allow/deny pattern list.** Closest equivalents:
+
 - Per-MCP-tool `[mcp_servers.<id>.tools.<tool>] approval_mode = "auto"|"prompt"|"approve"` (covers MCP surface).
 - Starlark `prefix_rule` files at `~/.codex/rules/*.rules`, `<repo>/.codex/rules/*.rules` — controls commands run **outside** the sandbox. Test with `codex execpolicy check --rules <file> -- <argv>`.
 - Named permission profiles (`default_permissions = ":workspace"`).
@@ -217,6 +219,7 @@ Plus enterprise `requirements.toml` (managed config) which can disallow specific
 `codex exec [PROMPT]` — equivalent of `claude -p`.
 
 **Key flags** (`codex-rs/exec/src/cli.rs:9-82`):
+
 - `--sandbox|-s read-only|workspace-write|danger-full-access`
 - `--ask-for-approval|-a never|on-request|untrusted`
 - `--profile|-p <name>`, `--cd|-C <path>`, `--add-dir <path>`
@@ -231,6 +234,7 @@ Plus enterprise `requirements.toml` (managed config) which can disallow specific
 - Resume: `codex exec resume --last "prompt"` or `codex exec resume <SESSION_ID>`
 
 **SDK alternatives:**
+
 - TypeScript: `npm install @openai/codex-sdk` → `new Codex().startThread().run("prompt")`
 - Python: experimental, JSON-RPC against local Codex app-server
 
@@ -270,6 +274,7 @@ Closed-set list of built-in items (`codex-rs/config/src/types.rs:631-636`): `mod
 ## 14. Migration crate (the gift)
 
 `codex-rs/external-agent-migration/src/lib.rs` is OpenAI's reference Claude → Codex importer:
+
 - `import_subagents(source_agents, target_agents)` — converts `.claude/agents/*.md` to Codex roles.
 - `import_commands` — converts `.claude/commands/*.md` to skills with prefix `source-command-`.
 - `count_missing_commands` — drift detection.
@@ -311,6 +316,7 @@ None own Cassy's full plane (memory + tasks + rules + skills + search + factory 
 **Driver/worker pattern** ([Fountain City blog](https://fountaincity.tech/resources/blog/codex-claude-code-harness-together/)): Claude Code drives, spawns Codex via `codex mcp-server`, re-plans on Codex output. Capability gains stack rather than average.
 
 **Cross-tool skill libraries:**
+
 - VoltAgent's `awesome-agent-skills` (1000+).
 - `alirezarezvani/claude-skills` (232+, native plugins for Claude/Codex/Gemini).
 - `agent-skill-creator` ("one SKILL.md, 14 tools" with auto-detect installer).

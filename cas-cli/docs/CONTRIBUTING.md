@@ -1,6 +1,7 @@
 # Contributing to Cassy
 
 ## Managed Slack file replies
+
 Never retry an uncertain reply with a new request ID.
 
 ## Approval registry stamps
@@ -264,7 +265,9 @@ The body is for rules that apply every session; everything else is one named
 command away.
 
 ## Releasing
+
 ### Version policy
+
 - **Patch** (x.y.Z): Bug fixes, doc updates, performance improvements.
 - **Minor** (x.Y.0): New features, new CLI commands, new MCP tools.
 - **Major** (X.0.0): Breaking changes — cloud protocol changes, CLI flag removals, MCP tool schema changes.

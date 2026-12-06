@@ -1,6 +1,6 @@
 ### Changed — Agent-facing docs
 
-- **Contributor and overview docs shrink to what only prose can say** — Was: `cas-cli/docs/CONTRIBUTING.md` was 371,921 bytes, most of it restating behaviour its owning code, `--help` or gate message already states, and `docs/PRODUCT_OVERVIEW.md` was 353,112 bytes of per-release fragments. Now: CONTRIBUTING is 22,270 bytes of policy and judgment plus a `Behaviour owners` table naming the owning code of each removed topic, and the overview is a 7,454 byte product map. `docs/branch-protection/README.md` went 16,905 to 9,479 bytes.
+- **Contributor and overview docs shrink to what only prose can say** — Was: `cas-cli/docs/CONTRIBUTING.md` was 371,921 bytes, most of it restating behaviour its owning code, `--help` or gate message already states, and `docs/PRODUCT_OVERVIEW.md` was 353,112 bytes of per-release fragments. Now: CONTRIBUTING is 22,273 bytes of policy and judgment plus a `Behaviour owners` table naming the owning code of each removed topic, and the overview is a 7,454 byte product map. `docs/branch-protection/README.md` went 16,905 to 9,479 bytes.
 
 ### Removed — Agent-facing docs
 
