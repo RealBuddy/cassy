@@ -158,7 +158,9 @@ fn shoot(browser: &Path, url: &str, (width, height): (u32, u32), out: &Path) -> 
     // The page is this build's own embedded specimen on loopback, so the
     // sandbox buys nothing, and Linux distros that restrict user namespaces
     // refuse to start Chrome with it.
-    command.args(["--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--virtual-time-budget=5000"]);
+    // Reduced motion zeroes the theme's motion tokens, so the dialog is
+    // already open and opaque when the page is photographed, not mid fade-in.
+    command.args(["--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--force-prefers-reduced-motion", "--virtual-time-budget=5000"]);
     if cfg!(target_os = "linux") {
         command.arg("--ozone-platform=headless");
     }
@@ -420,7 +422,7 @@ mod tests {
         assert_eq!(runs.len(), 4);
         for (size, scheme) in [("1280,800", "light"), ("1280,800", "dark"), ("390,844", "light"), ("390,844", "dark")] {
             let line = runs.iter().find(|line| line.contains(&format!("--window-size={size} ")) && line.contains(&format!("scheme={scheme}&"))).unwrap_or_else(|| panic!("{size} {scheme}: {runs:?}"));
-            assert!(line.contains("--headless=new") && line.contains("/commander/theme-specimen.html?") && line.contains("colourway=moss"), "{line}");
+            assert!(line.contains("--headless=new") && line.contains("--force-prefers-reduced-motion ") && line.contains("/commander/theme-specimen.html?") && line.contains("colourway=moss"), "{line}");
             assert!(line.ends_with("|display=unset|wayland=unset\n"), "{line}");
         }
 
