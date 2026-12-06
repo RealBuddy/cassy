@@ -594,6 +594,35 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
         await page.keyboard.press("Escape"); await expect(rail.getByRole("button", { name: "Focus epic…" })).toBeFocused();
       });
     });
+    // cas-9169: the sheet is one native dialog that outlives the shell. A catalog
+    // change rebuilds the whole shell and its context rail while the sheet is open.
+    for (const colorScheme of ["light", "dark"] as const) {
+      test(`HUB-J17 phone ${viewport.width}×${viewport.height} ${colorScheme}: the Tasks sheet stays open through a shell redraw`, journeyPart, async ({ page, journey }) => {
+        await page.emulateMedia({ colorScheme });
+        const { hub, agent } = await openPhoneFleet(page, journey);
+        const sheet = page.getByRole("dialog", { name: "Tasks & progress", exact: true });
+        await journey.stage("A redraw keeps the same modal dialog, its rows and focus", async () => {
+          await agent("swift-lark-3").getByRole("button", { name: "Actions for swift-lark-3" }).focus();
+          await page.evaluate(() => {
+            document.querySelector("dialog.context-sheet")!.setAttribute("data-before-redraw", "");
+            document.querySelector(".conversation-shell")!.setAttribute("data-before-redraw", "");
+          });
+          hub.machine("atlas").sessions.push({ name: "Accounting-calm-wren-4", supervisor: "calm-wren-4", project_dir: "/projects/Payroll", workers: [], liveness: "live" });
+          await hub.announceCatalog("atlas");
+          await expect(page.getByTestId("conversation-shell"), "the shell was rebuilt").not.toHaveAttribute("data-before-redraw");
+          await expect(sheet).toHaveAttribute("data-before-redraw", "");
+          expect(await sheet.evaluate((node) => (node as HTMLDialogElement).open && node.matches(":modal")), "the same node is still a modal dialog").toBe(true);
+          await expect(agent("swift-lark-3")).toBeVisible();
+          await expect(sheetWhere(page)).toBeVisible();
+          await expect.poll(() => sheet.evaluate((node) => node.contains(document.activeElement)), { message: "focus stays inside the sheet" }).toBe(true);
+        });
+        await journey.stage("Escape closes the sheet and returns to More", async () => {
+          await page.keyboard.press("Escape");
+          await expect(sheet).toBeHidden();
+          await expect(page.getByRole("button", { name: "More conversation actions", exact: true })).toBeFocused();
+        });
+      });
+    }
   });
 }
 
