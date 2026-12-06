@@ -48,6 +48,10 @@ It adds only what an SOW delivery needs and reuses the rest:
    environment. If it is missing or disagrees, refresh it with `design-spec`
    first. A report branded from stale tokens looks foreign to the client. Done
    when the tokens you will use match the live app.
+3. **Gap-check the DoD.** Write `GAP-CHECK.md` in the table format at the top
+   of [scripts/check-sow.py](scripts/check-sow.py): one row per atomic Outcome
+   requirement, `R1..Rn`, the SOW sentence quoted, a status, the evidence and
+   the owner or open decision. Use these statuses:
    - **Met (live)**: shown on the deployed app.
    - **Met (measured)**: measured on an experiment or a delivered artifact that
      is not in the deployed app. The client must never read it as shipped.
@@ -58,13 +62,16 @@ It adds only what an SOW delivery needs and reuses the rest:
      **Gap → PM** when the gap comes from ambiguity in the SOW itself, and
      take it to the PM first.
 
-3. **Open the round in `ROUNDS.md`.** Follow the format in
+4. **Open the round in `ROUNDS.md`.** Follow the format in
    [references/rounds.md](references/rounds.md). For `n > 1`, list every item
    from the client's bundled feedback with its estimate in hours (QA
    included), whether it is in scope, and its approval. Apply that file's
    threshold, small-SOW and PM-ping rules. Done when every item has an
    estimate, a scope call and an approval state, and every PM message those
    rules require is drafted.
+5. **Write and commit the shot list** `docs/qa/shots.json`, an array of
+   `{ "id": "R1", "path": "/admin/dashboard/", "viewport": [1280, 800],
+   "ready": "main", "locator": "main", "mask": [".email"] }` objects:
    - one shot per Met or Partial requirement whose evidence is visual;
    - one *after* shot per round item.
 
@@ -83,26 +90,34 @@ It adds only what an SOW delivery needs and reuses the rest:
    reconstructed *before* misstates history. Done when every visual
    requirement and every round item has a shot id, and every round item has a
    *before* source or that label.
+6. **Capture through the deliverables core.** Configure `[qa.capture]` in
+   `.cas/config.toml`: `serve` with a `{port}` placeholder for local revisions,
+   or `base_url` for a deployed environment; `shots` names the committed list.
+   Set `credentials_env` to an environment-variable name whose value is the
+   readable QA credential-file path (`email:` and `password:` lines). Set
+   `login_path` and an anchored `success_url`, for example
+   `^https://[^/]+/admin/`, plus the project's form selectors. Never put the
+   account secret in config or a report. Keep the session in memory.
 
    View every image and re-shoot loading states, errors, logged-out screens or
    empty data. Done when capture exits 0, every required shot has both sides
    with matching framing/masks, and every image has been viewed.
-4. **Write the markdown**
+7. **Write the markdown**
    `docs/sow/<sow-slug>/reports/<date>-<sow-slug>-round-<n>.md` to
    [references/report-contract.md](references/report-contract.md). Done when
    every DoD row and every round item appears exactly once.
-5. **Brief, render and finalize.** Write the `cas-ui-craft` brief. The default
+8. **Brief, render and finalize.** Write the `cas-ui-craft` brief. The default
    hero is the one in report-contract.md. Fill a copy of
    [references/report-skeleton.html](references/report-skeleton.html) with the
    markdown's content, keeping its brand marker, then run
-6. **Critique and view every page.** Run the strict visual QA from the
+9. **Critique and view every page.** Run the strict visual QA from the
    `cas-ui-craft` critique rubric on the final HTML. This is a public
    surface, so distinctiveness, fit and hierarchy must each score at least 4.
    Inspect every page PNG under `<artifacts_dir>/pdf` as
    `cas-release-report/references/pdf.md` describes. Done when visual QA
    prints PASS, the scored table is in the brief and you have viewed every
    page.
-7. **Commit the round** in one commit:
+10. **Commit the round** in one commit:
     - `GAP-CHECK.md` and `ROUNDS.md`;
     - the markdown, brief, HTML and PDF;
     - `visual-qa.md`;
@@ -111,7 +126,7 @@ It adds only what an SOW delivery needs and reuses the rest:
     These shots are the next round's *befores*. Keep the full-resolution PNGs
     in the task artifacts directory. Done when `git show --stat HEAD` lists
     all of them.
-8. **Draft the handoff** from [references/handoff.md](references/handoff.md)
+11. **Draft the handoff** from [references/handoff.md](references/handoff.md)
     into `docs/sow/<sow-slug>/reports/<date>-<sow-slug>-round-<n>-handoff.md`.
     Fill every slot from `DELIVERY.md` and this round. Done when
     `grep -c '{' <handoff>` is 0. Post only after the operator's go, through

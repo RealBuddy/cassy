@@ -19,8 +19,12 @@ For each learning ID from the queued prompt:
    - **Skill:** a multi-step procedure, code template, or domain workflow.
    - **Strengthen existing:** a similar rule exists and the learning adds nuance. Update that rule instead of creating a new one.
    - **Keep as learning:** project-specific, a one-time fix, already covered, or too vague.
+6. **Create or update:**
+   - New rule: `mcp__cas__rule action=create content="..." tags="from_learning,enforceable:lint" source_ids="<learning ID(s)>"`. Use the applicable mechanism tag only when the preceding check found a concrete mechanism; otherwise use `tags="from_learning"`. Retain every distinct source ID.
+   - Update a rule: `mcp__cas__rule action=update id=<existing> content="<improved>" source_ids="<all existing and new source IDs>" change_note="strengthened from <learning ID>"`.
    - New skill: `mcp__cas__skill action=create name="..." summary="..." description="..." invocation="<how to invoke it, e.g. /skill-name>" scope=project draft=true tags="from_learning" source_ids="<learning ID(s)>"`. A skill from a learning starts as a project-scoped draft; never publish it globally from this job.
    - Always pass the originating learning ID(s) in `source_ids`, comma-separated.
+7. **Mark reviewed:** `mcp__cas__memory action=mark_reviewed id=<id>`.
 
 ## Decision guide
 

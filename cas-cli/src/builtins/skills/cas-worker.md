@@ -16,6 +16,7 @@ Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, 
 - Never self-dispatch: `ready` and `available` are backlog visibility, not authorization.
 - One task at a time. Scope is frozen. Honor non-goals and layer boundaries; cite the plan section and its metric receipt at close when the brief links one.
 - The supervisor writes release notes; workers never draft them.
+- Never block the pane: run long commands in the background with a log.
 - Signal only PIDs you started; never `pkill`, `killall` or name matching.
 
 ## Phase references
@@ -32,6 +33,7 @@ Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, 
 | Detach or checkpoint | [reminders.md](../cas-supervisor/references/reminders.md) |
 | Human-facing output | [DESIGN.md first](../design-spec/references/design-md-first.md) |
 | Evidence, sync or resume | [details.md](references/details.md) |
+| Bug filing | [Routing](references/details.md#credentials-and-routing): Cassy defects go to `issues.components.cassy`, others to `issues.repo`, `issues.components.violet` or `issues.components.cloud` |
 
 ## Return contract
 

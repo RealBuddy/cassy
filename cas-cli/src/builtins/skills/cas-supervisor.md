@@ -46,3 +46,4 @@ Each turn, own the next action on the highest true rung:
 | Release or publish | [reporting and routing](references/reporting-and-routing.md) |
 | A recurring lesson | [ladder and tags](references/workflow.md#lessons-must-remove-causes) |
 | Schedule follow-up | [reminders](references/reminders.md) |
+| Bug filing | [issue registry](references/filing-cas-bugs.md): Cassy defects go to `issues.components.cassy`, others to `issues.repo`, `issues.components.violet` or `issues.components.cloud` |
