@@ -68,10 +68,11 @@ for (const [width, colorScheme, part] of [[1280, "light", false], [390, "dark", 
         const review = panel.getByRole("button", { name: "Review grant" });
         await review.click();
         await expect(folder).toHaveAttribute("aria-invalid", "true");
-        const alert = panel.locator(`[id="${await folder.getAttribute("aria-describedby")}"]`);
+        const [hintId, alertId] = (await folder.getAttribute("aria-describedby"))!.split(" ");
+        const alert = panel.locator(`[id="${alertId}"]`);
         await expect(alert).toHaveAttribute("role", "alert");
         await expect(alert).not.toBeEmpty();
-        await expect(folder).toHaveAccessibleDescription((await alert.textContent())!);
+        await expect(folder).toHaveAccessibleDescription(`${await panel.locator(`[id="${hintId}"]`).textContent()} ${await alert.textContent()}`);
         await expect(folder).toBeFocused();
         const announcedText = await alert.evaluateHandle(node => node.firstChild);
         await folder.press("Enter");

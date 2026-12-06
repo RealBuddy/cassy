@@ -38,7 +38,7 @@ test("HUB-J2 pair a link that grants factory:manage, and see a pairing without i
       await technicalSummary(dialog).click();
       await expect(dialog.getByRole("checkbox", { name: "factory:manage", exact: true })).toBeChecked();
     }
-    await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Daniel");
+    await dialog.getByRole("textbox", { name: "Your name" }).fill("Daniel");
   });
   await journey.stage("Pair, and the pairing holds factory:manage", async () => {
     await activate(page, dialog.getByRole("button", { name: "Pair", exact: true }));
@@ -91,7 +91,7 @@ for (const scheme of ["light", "dark"] as const) {
       const dialog = pairDialog(page);
       // Scroll probe only: the form is the dialog's scroller.
       const form = dialog.locator("#pair-form");
-      const name = dialog.getByRole("textbox", { name: "Your name (shown on the machine)" });
+      const name = dialog.getByRole("textbox", { name: "Your name" });
       const summary = technicalSummary(dialog);
 
       await journey.stage("Scroll the focused invitation form and tap Technical details", async () => {

@@ -4,6 +4,7 @@
  * paired device and posts a receipt into the conversation as an operator turn.
  */
 
+import { field } from "./field";
 import type { FleetTask } from "./fleet-ops";
 import { bindForm, fieldFeedback } from "./form-submit";
 import { WRITE_MODES, type WriteGrantState } from "./write-grant";
@@ -24,15 +25,6 @@ export interface WriteAccessContext {
 
 export const WRITE_ACCESS_TITLE = "Write access outside the worktree";
 const WRITE_ACCESS_TITLE_ID = "write-grant-title";
-
-export function labelled(document: Document, text: string, control: HTMLElement): HTMLLabelElement {
-  const label = document.createElement("label");
-  label.className = "write-grant-field";
-  const caption = document.createElement("span");
-  caption.textContent = text;
-  label.append(caption, control);
-  return label;
-}
 
 function button(document: Document, text: string, className: string, focusKey: string, onclick: (() => void) | null): HTMLButtonElement {
   const node = document.createElement("button");
@@ -84,54 +76,41 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
     confirm.append(question, cancel, go);
     panel.append(confirm);
   } else {
-    const task = document.createElement("select");
-    task.className = "write-grant-task";
-    task.required = true;
-    for (const item of context.tasks) task.append(new Option(`${item.title?.trim() || "Untitled task"} · ${item.id}`, item.id));
-    task.value = state.draft.task;
-    task.dataset.fleetFocus = "header:grant-task";
-    task.onchange = () => { state.draft.task = task.value; };
+    const task = field(document, {
+      kind: "select", label: "Task", name: "task", required: true, controlClass: "write-grant-task",
+      options: context.tasks.map(item => [item.id, `${item.title?.trim() || "Untitled task"} · ${item.id}`] as const),
+    });
+    task.control.value = state.draft.task;
+    task.control.dataset.fleetFocus = "header:grant-task";
+    task.control.onchange = () => { state.draft.task = task.control.value; };
 
-    const path = document.createElement("input");
-    path.className = "write-grant-path";
-    path.type = "text";
-    path.required = true;
-    path.placeholder = "~/folder/outside/the/worktree";
-    path.autocapitalize = "off";
-    path.spellcheck = false;
-    path.value = state.draft.path;
-    path.dataset.fleetFocus = "header:grant-path";
-    path.oninput = () => { state.draft.path = path.value; };
+    const path = field(document, {
+      kind: "identifier", label: "Folder", name: "path", enter: "go", required: true, value: state.draft.path,
+      hint: "A folder outside the worktree, such as ~/notes/requests.", controlClass: "write-grant-path",
+    });
+    path.control.dataset.fleetFocus = "header:grant-path";
+    path.control.oninput = () => { state.draft.path = path.control.value; };
 
-    const modes = document.createElement("fieldset");
-    modes.className = "write-grant-modes";
-    const legend = document.createElement("legend");
-    legend.textContent = "Allow";
-    modes.append(legend);
-    for (const mode of WRITE_MODES) {
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      box.className = "write-grant-mode";
-      box.value = mode;
-      box.checked = state.draft.modes.has(mode);
+    const modes = field(document, {
+      kind: "checkboxes", label: "Allow", name: "mode", required: true, controlClass: "write-grant-mode",
+      options: WRITE_MODES.map(mode => [mode, mode] as const), value: [...state.draft.modes],
+    });
+    const boxes = [...modes.root.querySelectorAll<HTMLInputElement>("input")];
+    WRITE_MODES.forEach((mode, index) => {
+      const box = boxes[index]!;
       box.dataset.fleetFocus = `header:grant-mode:${mode}`;
       box.onchange = () => {
         if (box.checked) state.draft.modes.add(mode);
         else state.draft.modes.delete(mode);
       };
-      const label = document.createElement("label");
-      label.append(box, ` ${mode}`);
-      modes.append(label);
-    }
+    });
 
-    const reason = document.createElement("input");
-    reason.className = "write-grant-reason";
-    reason.type = "text";
-    reason.required = true;
-    reason.placeholder = "Why: recorded on the task";
-    reason.value = state.draft.reason;
-    reason.dataset.fleetFocus = "header:grant-reason";
-    reason.oninput = () => { state.draft.reason = reason.value; };
+    const reason = field(document, {
+      kind: "prose", label: "Reason", name: "reason", enter: "go", required: true, value: state.draft.reason,
+      hint: "Recorded on the task.",
+    });
+    reason.control.dataset.fleetFocus = "header:grant-reason";
+    reason.control.oninput = () => { state.draft.reason = reason.control.value; };
 
     const actions = document.createElement("div");
     actions.className = "write-grant-actions";
@@ -139,14 +118,13 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
     review.type = "submit";
     const revoke = button(document, "Revoke…", "write-grant-revoke", "header:grant-revoke", () => {
       const issue = state.askRevoke();
-      if (issue) fieldFeedback(task).show(issue.message);
+      if (issue) fieldFeedback(task.control).show(issue.message);
       else on.reviewed();
     });
     actions.append(review, revoke);
-    panel.append(labelled(document, "Task", task), labelled(document, "Folder", path), modes, labelled(document, "Reason", reason), actions);
-    const firstMode = modes.querySelector<HTMLInputElement>("input")!;
-    const feedback = { task: fieldFeedback(task), path: fieldFeedback(path), modes: fieldFeedback(firstMode, modes), reason: fieldFeedback(reason) };
-    modes.addEventListener("change", feedback.modes.clear);
+    panel.append(task.root, path.root, modes.root, reason.root, actions);
+    const feedback = { task: fieldFeedback(task.control), path: fieldFeedback(path.control), modes: fieldFeedback(modes.control), reason: fieldFeedback(reason.control) };
+    modes.root.addEventListener("change", feedback.modes.clear);
     bindForm(panel, () => {
       const issue = state.review();
       if (issue) feedback[issue.field].show(issue.message);

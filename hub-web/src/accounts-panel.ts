@@ -2,6 +2,7 @@ import { AccountUsageChecks, type CheckAccountUsage } from "./account-usage-chec
 import { exclusionText, fillMeters, meterMarkup, NOT_ON_HUB, pickReason, readAge, readings, unreachableLine, type PickReason, type WindowReading } from "./account-meters";
 import "./accounts-panel.css";
 import { escapeHtml } from "./cloud-brand";
+import { fieldMarkup } from "./field";
 import { bindForm, fieldFeedback, isComposingKey } from "./form-submit";
 import { accountLoginCommand } from "./launch-session";
 import { menuButton, menuButtonAttributes, menuList, watchMenu } from "./menu";
@@ -122,7 +123,7 @@ export class AccountsSheet {
     if (this.dialog?.isConnected) return this.dialog;
     const dialog = this.doc.createElement("dialog");
     dialog.className = "accounts-sheet"; dialog.setAttribute("aria-labelledby", "accounts-title");
-    dialog.innerHTML = `<header class="accounts-heading"><div><h2 id="accounts-title">Accounts</h2><p>Logins, usage and where each one lives, on every paired machine.</p></div><button type="button" data-accounts-close aria-label="Close accounts">Close</button></header><p class="accounts-notice" role="status" aria-label="Accounts notice" aria-live="polite"></p><div class="accounts-machines"></div><form class="accounts-editor" data-testid="accounts-editor" novalidate hidden><h3></h3><p class="accounts-explanation"></p><label class="accounts-field"><span></span><input name="value" type="text" autocomplete="off" spellcheck="false"></label><div class="dialog-actions"><button type="button" data-accounts-cancel>Cancel</button><button type="submit" class="primary" data-accounts-confirm>Confirm</button></div></form>`;
+    dialog.innerHTML = `<header class="accounts-heading"><div><h2 id="accounts-title">Accounts</h2><p>Logins, usage and where each one lives, on every paired machine.</p></div><button type="button" data-accounts-close aria-label="Close accounts">Close</button></header><p class="accounts-notice" role="status" aria-label="Accounts notice" aria-live="polite"></p><div class="accounts-machines"></div><form class="accounts-editor" data-testid="accounts-editor" novalidate hidden><h3></h3><p class="accounts-explanation"></p>${fieldMarkup({ kind: "identifier", id: "accounts-value", name: "value", label: "Confirmation", enter: "done", required: true, fieldClass: "accounts-field" })}<div class="dialog-actions"><button type="button" data-accounts-cancel>Cancel</button><button type="submit" class="primary" data-accounts-confirm>Confirm</button></div></form>`;
     this.doc.body.append(dialog); this.dialog = dialog;
     this.form = dialog.querySelector<HTMLFormElement>(".accounts-editor")!;
     dialog.addEventListener("close", () => { this.usageChecks.reset(); this.loads.abort(); this.generation++; this.clearEditor(); this.host.returnFocus(); });
@@ -143,8 +144,6 @@ export class AccountsSheet {
         void this.host.copy(accountLoginCommand(account.provider, account.name)).then(() => this.notice("Login command copied. Run it on the named machine."), () => this.notice("Could not copy. Select the displayed command to copy it."));
       }
     });
-    this.input().required = true;
-    this.input().autocapitalize = "none";
     fieldFeedback(this.input());
     bindForm(this.form, () => { void this.submit(); });
     // Escape cancels the confirmation, not the whole sheet.
@@ -166,7 +165,6 @@ export class AccountsSheet {
     fieldFeedback(this.input()).clear();
     form.querySelector("h3")!.textContent = "";
     form.querySelector(".accounts-explanation")!.textContent = "";
-    form.querySelector(".accounts-field span")!.textContent = "";
     this.placeEditor();
   }
   /** Keep the editor inside the card, or right under the cleanup banner, it acts on, across redraws. */
@@ -343,7 +341,7 @@ export class AccountsSheet {
     form.querySelector("h3")!.textContent = `${ACTIONS[operation]} ${account.display_name}`;
     const rename = operation === "rename";
     form.querySelector(".accounts-explanation")!.textContent = operation === "remove" ? `Permanently remove ${account.key} on ${machine.label}. Shared base items stay intact. Active and main accounts are protected.` : operation === "disable" ? `Exclude ${account.key} from automatic selection. The login stays available for manual selection.` : `Choose a new alias for ${account.key} on ${machine.label}. Active and main accounts are protected.`;
-    form.querySelector(".accounts-field span")!.textContent = rename ? "New account alias" : `Type ${account.key} to ${CONFIRM_VERB[operation] ?? "confirm"} it`;
+    form.querySelector(".field-label span")!.textContent = rename ? "New account alias" : `Type ${account.key} to ${CONFIRM_VERB[operation] ?? "confirm"} it`;
     const input = this.input();
     input.value = rename ? account.name : "";
     this.placeEditor(); fieldFeedback(input).clear();
@@ -359,7 +357,7 @@ export class AccountsSheet {
     const form = this.editor(); form.hidden = false;
     form.querySelector("h3")!.textContent = `Clean up ${cleanup.length} account${cleanup.length === 1 ? "" : "s"} on ${machine.label}`;
     form.querySelector(".accounts-explanation")!.textContent = `Permanently remove ${cleanup.map(row => row.display_name).join(", ")}. The accounts they duplicate stay; shared base items stay intact.`;
-    form.querySelector(".accounts-field span")!.textContent = `Type ${CLEANUP_WORD} to remove them`;
+    form.querySelector(".field-label span")!.textContent = `Type ${CLEANUP_WORD} to remove them`;
     this.input().value = "";
     this.placeEditor(); fieldFeedback(this.input()).clear();
     this.input().focus();

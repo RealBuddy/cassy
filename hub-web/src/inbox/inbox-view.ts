@@ -9,6 +9,7 @@
 
 import { announce } from "../live-region";
 import { renderMarkdown } from "../markdown-renderer";
+import { field } from "../field";
 import { bindForm, fieldFeedback } from "../form-submit";
 import { relativeTimestamp } from "../time";
 import { commandStatusLabel } from "./commands";
@@ -232,10 +233,9 @@ export class InboxView {
       // cas-97d58 F21: one brand, and plainly who can read the messages.
       el("p", { class: "operator-inbox-disclosure", "data-testid": "operator-inbox-disclosure" }, "Your Cassy Cloud account approves this browser. Cassy Cloud keeps messages for 90 days, encrypted when stored and sent. It holds the keys, so Cassy Cloud can read them as well as you: this isn’t end-to-end encryption."),
     );
-    const label = el("label", {}, "Name this browser");
-    const input = el("input", { id: "operator-inbox-label", type: "text", maxlength: "80", value: this.deps.defaultLabel });
-    label.append(input);
-    section.append(label);
+    const name = field(document, { kind: "identifier", id: "operator-inbox-label", name: "label", label: "Name this browser", enter: "go", value: this.deps.defaultLabel, attrs: { maxlength: "80" } });
+    const input = name.control;
+    section.append(name.root);
     // QA F02: Enter in "Name this browser" signs in, like the button.
     const signIn = el("button", { id: "operator-inbox-signin", type: "submit", class: "primary" }, this.busy ? "Signing in…" : "Sign in");
     section.onsubmit = (event) => {
@@ -512,13 +512,13 @@ export class InboxView {
       }
       return form;
     }
-    const label = el("label", { for: "operator-inbox-reply" }, `Reply — ${machine.label ?? "the machine"} gets it when it’s back`);
-    const text = el("textarea", { id: "operator-inbox-reply", rows: "3", maxlength: "8000", required: "" });
+    const reply = field(document, { kind: "prose", id: "operator-inbox-reply", name: "reply", label: `Reply — ${machine.label ?? "the machine"} gets it when it’s back`, enter: "enter", lines: 3, required: true, attrs: { maxlength: "8000" } });
+    const text = reply.control;
     const draftKey = JSON.stringify([thread.hubId, thread.projectId, thread.sessionId]);
     text.value = this.replyDrafts.get(draftKey) ?? "";
     text.oninput = () => this.replyDrafts.set(draftKey, text.value);
     const send = el("button", { type: "submit", class: "primary", id: "operator-inbox-send" }, this.busy ? "Queuing…" : "Queue reply");
-    form.append(label, text, send);
+    form.append(reply.root, send);
     const feedback = fieldFeedback(text);
     bindForm(form, () => {
       const body = text.value.trim();

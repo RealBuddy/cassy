@@ -1060,7 +1060,7 @@ test("HUB-J12 network switch: re-pairing by code says plainly that starting sess
     hub.setScopes("atlas", [...SCOPES]);
     await dialog.getByRole("button", { name: "Create pairing code" }).click();
     await expect(dialog.getByRole("heading", { name: "Machine authorized" })).toBeVisible({ timeout: 15_000 });
-    await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Daniel");
+    await dialog.getByRole("textbox", { name: "Your name" }).fill("Daniel");
     await dialog.getByRole("button", { name: "Pair", exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(footerBadge(page)).toHaveText("Connected", { timeout: 30_000 });

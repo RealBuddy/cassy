@@ -6,6 +6,7 @@ import { ConversationView } from "./conversation-view";
 import { applePlatform, appearanceButtonMarkup, arrangeConversationShell, conversationNoMatchText, conversationSearchPlaceholder, conversationShellMarkup, dressComposer, fitMachineLine, hostMarkup, KEYBOARD_HINT_MEDIA_QUERY, paletteShortcutLabel } from "./conversation-shell";
 import { renderConversationFixture } from "../fixtures/conversations";
 import { projectName } from "./cloud-brand";
+import { composerMarkup } from "./composer-markup";
 import { cassyLoadedBadge } from "./machine-version";
 
 import { pendingSessionLabel, visibleCatalog } from "./worker-visibility";
@@ -702,7 +703,7 @@ describe('conversation evidence', () => {
   it('dresses the composer as Pebble: pill field, working attach clip, send in the accent naming the supervisor', () => {
     const app = document.createElement('div');
     const template = document.createElement('template');
-    template.innerHTML = '<div class="message"><h2><label for="message-text">Talk to x</label></h2><textarea id="message-text" placeholder="old"></textarea><div class="composer-actions"><button id="message-mic" type="button" aria-label="Start listening" aria-pressed="false"><svg class="mic-glyph" aria-hidden="true"></svg></button><button id="message-keyboard" type="button">Keyboard</button><button id="message-send" class="primary">Send message</button></div><p id="message-status" class="message-status" role="status" hidden></p></div>';
+    template.innerHTML = composerMarkup('x');
     const grid = document.createElement('section'); grid.id = 'conversation-stage';
     const attention = document.createElement('section'); attention.id = 'attention-panel'; attention.hidden = true;
     app.append(arrangeConversationShell(document, { selected: true, supervisor: 'patient-pelican-9', projectDir: '/projects/cas-src', machineId: 'atlas-linux', loaded: true, paired: true }, { grid, composer: template.content.firstElementChild as HTMLElement, attention }));
