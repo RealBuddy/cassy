@@ -210,7 +210,7 @@ fn log_tail(log: &mut File) -> String {
 }
 
 /// Removes all but the newest [`KEEP_PREVIEWS`] preview folders.
-fn prune(previews_dir: &Path) {
+pub(super) fn prune(previews_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(previews_dir) else { return };
     let mut folders: Vec<(SystemTime, PathBuf)> = entries
         .filter_map(Result::ok)

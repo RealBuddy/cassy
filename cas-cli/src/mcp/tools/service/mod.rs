@@ -13,6 +13,7 @@
 //! - cas_pattern: Personal patterns
 //! - cas_spec: Specifications
 //! - cas_artifact: Publish and inspect durable task artifacts
+//! - theme: Read, preview, set and revert Commander's theme
 //! - mcp_search: Search tools across connected upstream MCP servers
 //! - mcp_execute: Execute tool calls across connected upstream MCP servers
 
@@ -33,7 +34,8 @@ mod imports;
 pub use cas_mcp::{
     AgentRequest, ArtifactRequest, CoordinationRequest, ExecuteRequest, FactoryRequest,
     KnowledgeRequest, MemoryRequest, PatternRequest, RuleRequest, SearchContextRequest,
-    SkillRequest, SpecRequest, SystemRequest, TaskRequest, TeamRequest, VerificationRequest,
+    SkillRequest, SpecRequest, SystemRequest, TaskRequest, TeamRequest, ThemeRequest,
+    VerificationRequest,
 };
 
 // ============================================================================
@@ -958,6 +960,40 @@ impl CasService {
     }
 
     // ========================================================================
+    // theme - Commander themes the agent sees before it applies them
+    // ========================================================================
+
+    #[tool(
+        description = "Commander theme: read the current theme and vocabulary, preview a spec (captures and contrast report), set a preview you have seen, revert."
+    )]
+    pub async fn theme(
+        &self,
+        Parameters(req): Parameters<ThemeRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let this = self.clone();
+        panic_catch::dispatch_with_catch("theme", async move {
+            crate::ui::factory::record_supervisor_mcp_call();
+            let action = req.action.clone();
+
+            let result = match action.as_str() {
+                "read" => this.theme_read().await,
+                "preview" => this.theme_preview(req).await,
+                "set" => this.theme_set(req).await,
+                "revert" => this.theme_revert(req).await,
+                _ => Err(Self::error(
+                    ErrorCode::INVALID_PARAMS,
+                    format!("Unknown theme action: {action}. Valid: read, preview, set, revert"),
+                )),
+            };
+
+            crate::telemetry::track_mcp_tool("theme", &action, result.is_ok());
+
+            result
+        })
+        .await
+    }
+
+    // ========================================================================
     // cas_team - Team operations for multi-user collaboration
     // ========================================================================
 
@@ -1807,6 +1843,7 @@ pub(crate) use server_handler::potentially_mutating_call;
 /// cas-7c93 (GH #87): server_start / server_stop / server_list.
 mod server_ops;
 mod spec_ops;
+mod theme_ops;
 mod tool_schema;
 pub(crate) mod worker_liveness;
 mod worktree_verification_team_ops;
@@ -1969,6 +2006,7 @@ mod tests {
             "pattern",
             "spec",
             "artifact",
+            "theme",
         ] {
             assert!(
                 names.iter().any(|n| n == required),
@@ -2097,6 +2135,7 @@ mod tests {
             measure!(team, {"action": "list"}),
             measure!(pattern, {"action": "list"}),
             measure!(spec, {"action": "list"}),
+            measure!(theme, {"action": "read"}),
             measure!(mcp_search, {"code": ""}),
             measure!(mcp_execute, {"code": ""}),
         ];
