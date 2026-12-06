@@ -141,14 +141,8 @@ test("HUB-J7 actual options and truthful progress (cas-6e3a)", journeyPart, asyn
     const sent = hub.nextSend();
     await question.getByRole("button", { name: "Send for review", exact: true }).click();
     expect(await sent).toMatchObject({ text: "Send for review", in_reply_to: choice });
-    await expect(question).toMatchAriaSnapshot(`
-      - group "Question from ${PELICAN}":
-        - paragraph:
-          - text: Choose the
-          - strong: next step
-          - text: .
-        - text: Send for review
-    `);
+    await expect(question.getByRole("group", { name: "You replied: Send for review" })).toBeVisible();
+    await expect(question.locator("p strong")).toHaveText("next step");
     for (const [name, query, media] of [
       ["forced-colors", "(forced-colors: active)", { forcedColors: "active" }],
       ["reduced-motion", "(prefers-reduced-motion: reduce)", { reducedMotion: "reduce" }],

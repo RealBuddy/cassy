@@ -155,11 +155,8 @@ test("HUB-J7 answer a question in the thread", async ({ page, journey }) => {
     await expect(pinned).toBeHidden();
     // The question stays in the thread with the chosen answer and no open
     // choices; a kept reply carries no visible receipt (cas-97d58 F05).
-    await expect(page.getByRole("log").getByRole("group", { name: `Question from ${PELICAN}` }).filter({ hasText: "clippy warning" })).toMatchAriaSnapshot(`
-      - group "Question from ${PELICAN}":
-        - paragraph: /clippy warning/
-        - text: Fix in-train
-    `);
+    const answered = page.getByRole("log").getByRole("group", { name: `Question from ${PELICAN}` }).filter({ hasText: "clippy warning" });
+    await expect(answered.getByRole("group", { name: "You replied: Fix in-train" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Ship with allowlist" })).toHaveCount(0);
     // Handled, the question quiets to the supervisor's colour and keeps the
     // tick on the chosen answer (journey F12); the answer also acknowledged

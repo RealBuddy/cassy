@@ -137,6 +137,7 @@ export function setCodeFramePreview(pre: HTMLPreElement, preview: HTMLElement): 
     pre.hidden = !source;
     preview.hidden = source;
     toggle.textContent = source ? "Preview" : "Source";
+    toggle.dataset.showing = source ? "source" : "preview";
     toggle.setAttribute("aria-label", `Show ${source ? "preview" : "source"} from ${frame.querySelector(".code-frame-label")!.textContent}`);
   });
   actions.insertBefore(toggle, actions.querySelector('[data-action="expand"]'));
