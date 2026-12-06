@@ -1,7 +1,7 @@
 //! Measured reference classes and promises in the existing append-only ledger.
 use anyhow::{Context, Result, bail};
 use cas_store::{
-    CheckOutcome, CheckStage, EstimateReference, NewQualityEvent, QualityEvent, QualityPayload,
+    CheckOutcome, CheckStage, EstimateReference, NewQualityEvent, QualityPayload,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
@@ -438,57 +438,6 @@ pub(crate) fn complete(
             super::emit(root, &friction);
         }
     }
-}
-
-#[derive(Debug, Default, Serialize)]
-pub(crate) struct Calibration {
-    pub completed: usize,
-    pub hits: usize,
-    pub below_typical: usize,
-    pub hit_rate: Option<f64>,
-    pub misses: Vec<Miss>,
-}
-#[derive(Debug, Serialize)]
-pub(crate) struct Miss {
-    pub estimate_id: String,
-    pub subject: String,
-    pub actual_minutes: f64,
-    pub reason: String,
-}
-
-pub(crate) fn calibration(events: &[QualityEvent]) -> Calibration {
-    let mut result = Calibration::default();
-    let mut seen = std::collections::HashSet::new();
-    for event in events {
-        if let QualityPayload::EstimateOutcome {
-            estimate_id,
-            subject,
-            actual_minutes,
-            inside_range,
-            below_typical,
-            reason,
-        } = &event.payload
-        {
-            if !seen.insert((&event.project_id, estimate_id)) {
-                continue;
-            }
-            result.completed += 1;
-            result.hits += usize::from(*inside_range);
-            result.below_typical += usize::from(*below_typical);
-            if !inside_range {
-                result.misses.push(Miss {
-                    estimate_id: estimate_id.clone(),
-                    subject: subject.clone(),
-                    actual_minutes: *actual_minutes,
-                    reason: reason.clone(),
-                });
-            }
-        }
-    }
-    if result.completed > 0 {
-        result.hit_rate = Some(result.hits as f64 / result.completed as f64);
-    }
-    result
 }
 
 /// Recover facts, never retroactively invent a promise.

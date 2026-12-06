@@ -146,6 +146,9 @@ enum PendingSpawn {
         /// Recovery of a registry-dead worker must never stop a live successor.
         dead_worker_recovery: bool,
         stopped: bool,
+        /// Set when a pending close or draining build first refused the stop:
+        /// the request waits silently for that owner until this instant.
+        hold_until: Option<Instant>,
     },
     /// Spawn a shell pane
     Shell { name: String, shell: Option<String> },

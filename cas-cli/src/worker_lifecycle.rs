@@ -228,9 +228,11 @@ fn reconcile_context(
                 .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
         });
         if checkpointed && clean {
-            // A live detached run refuses the recycle, and every refusal used to
-            // queue the next request from here. Hold until its process exits,
-            // then queue once.
+            // A pending close or a live detached run refuses the recycle, and
+            // every refusal used to queue the next request from here. Hold
+            // until that owner finishes, then queue once.
+            let Some(_close_guard) = crate::mcp::tools::service::close_continuation::try_shutdown_guard(root, &worker.id)
+                .map_err(crate::error::CasError::Other)? else { return Ok(()) };
             if crate::factory_worker_runs::snapshot(root, &worker.name, None, chrono::Utc::now())
                 .is_ok_and(|runs| runs.running)
             {
@@ -596,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn a_live_detached_run_holds_the_checkpoint_recycle_until_it_exits_cas_4e18() {
+    fn a_pending_close_or_live_detached_run_holds_the_checkpoint_recycle_cas_4e18() {
         let mut env = TestEnvGuard::temp_home();
         let (root, worker, task) = fixture(&mut env, "claude");
         let project = root.parent().unwrap();
@@ -626,9 +628,19 @@ mod tests {
         std::fs::File::options().write(true).open(&handoff).unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
 
+        // cas-8a12: the worker's close holds its lock shared until CLOSE_OUTCOME.
+        let close = crate::mcp::tools::service::close_continuation::shutdown_guards(
+            &root, [worker.id.as_str()],
+        ).unwrap();
+        fs2::FileExt::lock_shared(&close[0]).unwrap();
+        let spawns = crate::store::open_spawn_queue_store(&root).unwrap();
+        for _ in 0..3 {
+            reconcile_context(&root, &worker, &task, Some(&transcript)).unwrap();
+            assert!(spawns.peek(100).unwrap().is_empty(), "no recycle while the close is pending");
+        }
         let run = crate::factory_worker_runs::attend(&root, project, None, std::process::id(), chrono::Utc::now())
             .unwrap().expect("the run belongs to the worker");
-        let spawns = crate::store::open_spawn_queue_store(&root).unwrap();
+        drop(close);
         for _ in 0..3 {
             reconcile_context(&root, &worker, &task, Some(&transcript)).unwrap();
             assert!(spawns.peek(100).unwrap().is_empty(), "no recycle while the run owns the build");

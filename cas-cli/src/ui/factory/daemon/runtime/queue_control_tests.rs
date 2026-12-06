@@ -270,6 +270,7 @@ async fn cas_08e6_refused_recycle_preserves_existing_pane_grace() {
         spec: None,
         dead_worker_recovery: false,
         stopped: false,
+        hold_until: None,
     }), false)
     .await;
 }
@@ -1283,6 +1284,7 @@ async fn failed_inject_during_recycle_keeps_mail_for_the_successor_gh_1731() {
                 spec: Some(cas_mux::WorkerSpec::builtin_default()),
                 dead_worker_recovery: false,
                 stopped: true,
+                hold_until: None,
             });
         }
         daemon.finish_direct_delivery(
