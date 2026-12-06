@@ -33,7 +33,7 @@ export function presentFleetSheet(container: HTMLElement, options: FleetSheetOpt
   // cas-4cf2: a panel may name its own close ("Close write access").
   close.setAttribute("aria-label", content.dataset.closeLabel ?? "Close actions"); close.textContent = "×";
   close.onclick = () => dismissModal(sheet);
-  bindModal(sheet, { afterDismiss: options.leave });
+  bindModal(sheet, { afterDismiss: options.leave, escapeFromSearch: true });
   content.before(sheet);
   sheet.append(close, ...(title ? [title] : []), content);
   openModal(sheet, { replaces: options.replaces, fallbackOpener: options.returnTo && `[data-fleet-focus="${options.returnTo.replace(/["\\]/g, "\\$&")}"]` });

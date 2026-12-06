@@ -29,6 +29,8 @@ export interface BindModalOptions {
   readonly beforeDismiss?: () => boolean | void;
   /** Runs once after a dismissal has closed the dialog; a close that is not a dismissal skips it. */
   readonly afterDismiss?: () => void;
+  /** Escape in a search field dismisses the dialog; the browser would only clear the field. */
+  readonly escapeFromSearch?: boolean;
 }
 
 interface ModalState {
@@ -36,6 +38,7 @@ interface ModalState {
   fallbackOpener?: string;
   beforeDismiss?: () => boolean | void;
   afterDismiss?: () => void;
+  escapeFromSearch?: boolean;
   skipRestore: boolean;
   bound: boolean;
 }
@@ -62,6 +65,12 @@ function bind(dialog: HTMLDialogElement, state: ModalState): void {
     event.preventDefault();
     dismissModal(dialog);
   });
+  dialog.addEventListener("keydown", (event) => {
+    if (!state.escapeFromSearch || event.key !== "Escape" || event.defaultPrevented) return;
+    if (!(event.target instanceof HTMLInputElement) || event.target.type !== "search") return;
+    event.preventDefault();
+    dismissModal(dialog);
+  });
   dialog.addEventListener("close", () => {
     const skip = state.skipRestore;
     state.skipRestore = false;
@@ -74,6 +83,7 @@ export function bindModal(dialog: HTMLDialogElement, options: BindModalOptions =
   const state = stateOf(dialog);
   if ("beforeDismiss" in options) state.beforeDismiss = options.beforeDismiss;
   if ("afterDismiss" in options) state.afterDismiss = options.afterDismiss;
+  if ("escapeFromSearch" in options) state.escapeFromSearch = options.escapeFromSearch;
   bind(dialog, state);
 }
 
