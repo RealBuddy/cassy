@@ -7,12 +7,12 @@
 use super::*;
 use std::path::PathBuf;
 
-/// Extensions a supervisor must leave to workers. Docs, config and data files
-/// (`md`, `json`, `toml`, `yaml`) stay writable: the supervisor keeps notes and
-/// settings, workers write code.
+/// Extensions a supervisor must leave to workers. Docs, config, data and shell
+/// files (`md`, `json`, `toml`, `yaml`, `sh`) stay writable: the supervisor keeps
+/// notes, settings and one-off operator scripts, workers write code.
 const SOURCE_EXTENSIONS: &[&str] = &[
     "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "java", "kt", "swift", "c", "h", "cc",
-    "cpp", "hpp", "cs", "rb", "php", "sh", "bash", "sql", "css", "scss", "vue", "svelte",
+    "cpp", "hpp", "cs", "rb", "php", "sql", "css", "scss", "vue", "svelte",
 ];
 
 /// Worktree-relative first components a worker may touch with no task: local
@@ -63,19 +63,6 @@ pub(super) fn supervisor_source_edit_denial(input: &HookInput, cas_root: &Path) 
     ))
 }
 
-/// `Some(true)` when an in-progress task is assigned to this agent, `None` when
-/// the task store cannot be read (the gate then lets the call through).
-fn has_started_task(stores: &mut ToolHookStores<'_>, input: &HookInput) -> Option<bool> {
-    let tasks = stores.tasks()?.list(Some(cas_types::TaskStatus::InProgress)).ok()?;
-    let agent_id = current_agent_id(input);
-    let agent_name = std::env::var("CAS_AGENT_NAME").ok().filter(|name| !name.trim().is_empty());
-    Some(tasks.iter().any(|task| {
-        task.assignee
-            .as_deref()
-            .is_some_and(|assignee| assignee == agent_id || agent_name.as_deref() == Some(assignee))
-    }))
-}
-
 // gate[H-54 pre-tool]: Worker file edit before task start
 pub(super) fn worker_edit_before_start_denial(stores: &mut ToolHookStores<'_>, input: &HookInput) -> Option<String> {
     if !crate::harness_policy::is_factory_agent(input) || !crate::harness_policy::is_worker(input) {
@@ -99,7 +86,7 @@ pub(super) fn worker_edit_before_start_denial(stores: &mut ToolHookStores<'_>, i
                 .is_some_and(|first| !UNTRACKED_PREFIXES.contains(&first))
         })
     })?;
-    if has_started_task(stores, input)? {
+    if !agent_active_tasks(stores, input).is_empty() {
         return None;
     }
     let prefix = crate::harness_policy::own_tool_prefix();
