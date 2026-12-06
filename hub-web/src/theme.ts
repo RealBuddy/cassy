@@ -9,9 +9,9 @@ import { allowedProperty, customActive, ROLES, type Role, type ThemeProperties }
 
 export type Intent = "manual" | "requested" | "mood";
 export interface Author { name: string; role: string }
-export type Shadow = "none" | "soft" | "standard" | "firm";
-export type Pace = "still" | "brisk" | "standard";
-export type Easing = "standard" | "gentle";
+type Shadow = "none" | "soft" | "standard" | "firm";
+type Pace = "still" | "brisk" | "standard";
+type Easing = "standard" | "gentle";
 export interface SolvedTheme {
   solver: number;
   name: string;

@@ -28,7 +28,7 @@ export const allowedProperty = (name: string, value: unknown): value is string =
   typeof value === "string" && RULES.some(([names, values]) => names.test(name) && values.test(value));
 
 /** The allowed entries of a stored map, or undefined unless every colour role is present. */
-export function checkedProperties(map: unknown): ThemeProperties | undefined {
+function checkedProperties(map: unknown): ThemeProperties | undefined {
   if (typeof map !== "object" || map === null || Array.isArray(map)) return undefined;
   const kept = Object.fromEntries(Object.entries(map).filter(([name, value]) => allowedProperty(name, value)));
   return Object.keys(kept).filter(name => /^--(?:light|dark)-/.test(name)).length === COLOUR_COUNT ? kept as ThemeProperties : undefined;
