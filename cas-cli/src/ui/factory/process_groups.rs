@@ -206,6 +206,24 @@ pub(crate) fn status(record: &TrackedProcessGroup) -> ProcessGroupStatus {
     }
 }
 
+pub(crate) fn may_be_live(record: &TrackedProcessGroup) -> bool {
+    match status(record) {
+        ProcessGroupStatus::Live => true,
+        ProcessGroupStatus::Gone | ProcessGroupStatus::FingerprintMismatch => false,
+        ProcessGroupStatus::Unverifiable => {
+            #[cfg(unix)]
+            if let Ok(pgid) = libc::pid_t::try_from(record.pgid)
+                && pgid > 1
+                && unsafe { libc::killpg(pgid, 0) } == -1
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                return false;
+            }
+            true
+        }
+    }
+}
+
 fn group_identity(record: &TrackedProcessGroup) -> GroupIdentity {
     #[cfg(target_os = "linux")]
     {
