@@ -636,6 +636,49 @@ pub struct KnowledgeRequest {
     pub limit: Option<usize>,
 }
 
+/// Commander theme request: read, preview, set and revert.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct ThemeRequest {
+    /// Action to perform
+    #[schemars(
+        schema_with = "crate::actions::theme_action_schema",
+        description = "Operation. preview renders four captures of a spec; set applies only a preview you received."
+    )]
+    pub action: String,
+
+    /// Theme spec for preview.
+    #[schemars(
+        description = "preview: {name, seeds:{canvas,accent}, roles?, radius?, shadow?, motion?}; read lists the bounds"
+    )]
+    #[serde(default)]
+    pub spec: Option<serde_json::Value>,
+
+    /// Preview to apply (set).
+    #[schemars(description = "set: preview_id from a preview made in the last 30 minutes")]
+    #[serde(default)]
+    pub preview_id: Option<String>,
+
+    /// History entry to re-apply (set).
+    #[schemars(description = "set: id of a history entry from read")]
+    #[serde(default)]
+    pub history_id: Option<String>,
+
+    /// Built-in colourway to apply (set).
+    #[schemars(description = "set: built-in colourway key from read")]
+    #[serde(default)]
+    pub colourway: Option<String>,
+
+    /// Why the theme is being set (set).
+    #[schemars(description = "set: requested (the operator asked) or mood (your own)")]
+    #[serde(default)]
+    pub intent: Option<String>,
+
+    /// Revert target.
+    #[schemars(description = "revert: previous (default) or default")]
+    #[serde(default)]
+    pub to: Option<String>,
+}
+
 /// Unified team operations request
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct TeamRequest {

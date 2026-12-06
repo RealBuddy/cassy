@@ -363,7 +363,7 @@ Stopped-session draft regression (cas-45b8): type in two conversations, leave on
 
 - **Entry:** an open conversation in the light theme
 - **Goal:** I switch to dark and the choice sticks
-- **Touches:** `hub-web/src/scheme.ts`, `hub-web/src/appearanceFonts.ts`, `hub-web/src/cloud-brand.ts`, `hub-web/scripts/generate-tokens.mjs`
+- **Touches:** `hub-web/src/scheme.ts`, `hub-web/src/theme.ts`, `hub-web/src/theme-paint.ts`, `hub-web/src/appearance-panel.ts`, `hub-web/src/appearanceFonts.ts`, `hub-web/src/cloud-brand.ts`, `hub-web/scripts/generate-tokens.mjs`
 - **Suite:** `hub-web/e2e/journeys/dark-theme.journey.ts`
 - **Gaps:** none
 
@@ -375,6 +375,13 @@ Stopped-session draft regression (cas-45b8): type in two conversations, leave on
 4. The choice survives a reload — dark is still applied
 5. High contrast keeps the open conversation and Send marked — with forced colours on, in dark and light, the open row is filled with Highlight (under the pointer and with focus too) and Send is a filled button with an edge
 6. Printing from dark keeps dark ink on the white page — a print from dark asks for the light colour scheme, the reply, the title, the message and the Raw output transcript carry the same ink as a print from light, and the reply and the transcript are at least 4.5:1 on white paper (the transcript on its well too)
+7. Two windows open the same machine — two browser windows share one hub theme store and both hear its changes
+8. Choosing a colourway in one window repaints the other — Moss from the palette lands on both windows and the hub keeps the operator as its author
+9. An agent's theme repaints both and names its author — both windows carry the custom theme with its canvas, and the header chip names the supervisor
+10. Revert in one window repaints the other — the chip's Revert brings the previous colourway back on both and the chip goes away
+11. Reduced motion zeroes every duration, an agent theme's too — chrome moves in 120ms under an agent's standard pace and reads 0s once reduced motion is asked for
+12. Ctrl+Alt+0 restores the default with the hub unreachable — the default look is on screen at once, and the machine takes it when it returns
+13. An agent theme and the Appearance sheet run under the hosted policy — the adopted sheet paints and the sheet opens with no policy violation
 
 #### Expected experience
 

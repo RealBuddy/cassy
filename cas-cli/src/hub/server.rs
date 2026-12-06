@@ -42,6 +42,9 @@ mod local_image;
 
 #[path = "dismissed_sessions.rs"]
 mod dismissed_sessions;
+#[path = "theme_routes.rs"]
+mod theme_routes;
+pub use theme_routes::watch_theme;
 
 const MACHINE_PROTOCOL_VERSION: u32 = 2;
 const MACHINE_PROTOCOL_MAGIC: &[u8; 4] = b"CAS2";
@@ -215,6 +218,8 @@ pub fn router<R: SessionReadModel>(state: HubState<R>) -> Router {
         .route("/v1/accounts/operations", post(account_routes::operate::<R>).options(preflight::<R>))
         .route("/v1/machine", get(machine::<R>).options(preflight::<R>))
         .route("/v1/machine/restart", post(restart_machine_hub::<R>).options(preflight::<R>))
+        .route("/v1/theme", get(theme_routes::read::<R>).put(theme_routes::write::<R>).options(preflight::<R>))
+        .route("/v1/theme/revert", post(theme_routes::revert::<R>).options(preflight::<R>))
         .route(
             "/v1/launch/profiles",
             get(launch_profiles::<R>).options(preflight::<R>),
@@ -360,12 +365,41 @@ fn commander_asset(bytes: &'static [u8], content_type: &'static str) -> Response
 const COMMANDER_CHUNKS: &[(&str, &[u8])] =
     include!(concat!(env!("OUT_DIR"), "/commander_chunks.rs"));
 
+/// cas-5c55: the theme specimen page, built into `dist/` by `vite.specimen.config.ts`.
+/// `None` when this binary was built from a `dist/` that predates it.
+const COMMANDER_THEME_SPECIMEN: Option<&[u8]> =
+    include!(concat!(env!("OUT_DIR"), "/commander_theme_specimen.rs"));
+
+/// cas-5c55: the files the headless capture renderer serves from its loopback
+/// listener, by name under `/commander/`: the specimen page, its chunks and the
+/// two font files. Embedded bytes only; nothing is read from disk.
+pub(crate) fn commander_capture_asset(name: &str) -> Option<(&'static [u8], &'static str)> {
+    if name == "theme-specimen.html" {
+        return COMMANDER_THEME_SPECIMEN.map(|bytes| (bytes, "text/html; charset=utf-8"));
+    }
+    if let Some(mime) = super::chunk_assets::content_type(name) {
+        return COMMANDER_CHUNKS.iter().find(|(asset, _)| *asset == name).map(|(_, bytes)| (*bytes, mime));
+    }
+    COMMANDER_BRAND_ASSETS
+        .iter()
+        .find(|(path, _, _)| path.strip_prefix("/commander/") == Some(name))
+        .map(|&(_, bytes, content_type)| (bytes, content_type))
+}
+
 async fn commander_chunk(OriginalUri(uri): OriginalUri) -> Response {
     // Use the original, encoded path: Path<String> would decode forbidden `%`
     // sequences before validation. Never consult the filesystem at runtime.
     let Some(name) = uri.path().strip_prefix("/commander/") else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // cas-ffab: the specimen is embedded dist like the chunks, and the candidate
+    // build's web check fetches every dist file from the hub.
+    if name == "theme-specimen.html" {
+        return match commander_capture_asset(name) {
+            Some((bytes, mime)) => commander_asset(bytes, mime),
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
     let Some(mime) = super::chunk_assets::content_type(name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -580,7 +614,7 @@ async fn preflight<R: SessionReadModel>(
     output.insert("vary", HeaderValue::from_static("Origin"));
     output.insert(
         "access-control-allow-methods",
-        HeaderValue::from_static("GET, HEAD, POST, DELETE, OPTIONS"),
+        HeaderValue::from_static("GET, HEAD, POST, PUT, DELETE, OPTIONS"),
     );
     output.insert(
         "access-control-allow-headers",

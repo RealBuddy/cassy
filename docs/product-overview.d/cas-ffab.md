@@ -1,0 +1,3 @@
+## Core Concepts
+
+A supervisor or standard session restyles Commander through the deferred `theme` MCP tool: `read` returns the current theme, the last ten looks, the bounds and an example spec; `preview` solves a spec for contrast and returns four headless captures of the specimen page (desktop and phone, light and dark) with a contrast report; `set` accepts only a preview made in the last 30 minutes, a history entry or a shipped colourway, and records the author and intent (`requested` or `mood`); `revert` steps back one look. Worker sessions are refused (`role_refused`), and every refusal has a stable code. `cas theme read` and `cas theme revert` are the terminal escape for the same state.

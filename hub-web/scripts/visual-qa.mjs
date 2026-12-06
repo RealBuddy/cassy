@@ -58,7 +58,14 @@ export const FIXTURE_NAMES = [
   "accounts-read-only",
   "accounts-gateway",
   "accounts-gateway-unreachable",
+  "appearance",
+  "appearance-agent-theme",
+  "theme-specimen",
 ];
+
+// cas-5c55: the specimen is every built-in colourway's strict-gate fixture, so a
+// colourway that fails a pair on a themed role fails here, not in an agent's preview.
+export const SPECIMEN_COLOURWAYS = ["petrol", "graphite", "midnight", "moss"];
 
 export const REQUIRED_SCHEMES = ["light", "dark"];
 export const REQUIRED_VIEWPORTS = [
@@ -148,7 +155,10 @@ export async function runFixtureVisualQa({ artifactDir = defaultArtifactDir, bro
   await buildFixtureSite(outputDir);
   const { server, origin } = await serveDirectory(outputDir);
   try {
-    const urls = FIXTURE_NAMES.map((name) => `${origin}/?fixture=${name}${broken ? "&broken=1" : ""}`);
+    const urls = [
+      ...FIXTURE_NAMES.map((name) => `${origin}/?fixture=${name}${broken ? "&broken=1" : ""}`),
+      ...SPECIMEN_COLOURWAYS.map((colourway) => `${origin}/?fixture=theme-specimen&colourway=${colourway}`),
+    ];
     try {
       return await runVisualQa({
         urls,
@@ -191,7 +201,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       process.exitCode = 0;
     } else {
       const result = await runFixtureVisualQa(options);
-      if (result.status === "PASS") console.log(`PASS ${FIXTURE_NAMES.length} fixtures x ${REQUIRED_SCHEMES.length} schemes x ${REQUIRED_VIEWPORTS.length} viewports`);
+      if (result.status === "PASS") console.log(`PASS ${FIXTURE_NAMES.length} fixtures + ${SPECIMEN_COLOURWAYS.length} specimen colourways x ${REQUIRED_SCHEMES.length} schemes x ${REQUIRED_VIEWPORTS.length} viewports`);
       else for (const finding of result.findings) console.log(`FAIL ${finding.type} ${finding.elementPath} (${finding.url} · ${finding.scheme} · ${finding.viewport.name})`);
       process.exitCode = result.exitCode;
     }

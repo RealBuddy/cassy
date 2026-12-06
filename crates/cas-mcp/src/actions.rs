@@ -258,6 +258,8 @@ pub const ARTIFACT_ACTIONS: &[&str] = &["publish", "show", "list", "fetch", "pos
 
 pub const KNOWLEDGE_ACTIONS: &[&str] = &["search", "read", "write", "list", "status"];
 
+pub const THEME_ACTIONS: &[&str] = &["read", "preview", "set", "revert"];
+
 pub const TEAM_ACTIONS: &[&str] = &["list", "show", "members", "sync"];
 
 pub const PATTERN_ACTIONS: &[&str] = &[
@@ -358,6 +360,10 @@ pub fn artifact_action_schema(_: &mut SchemaGenerator) -> Schema {
 
 pub fn knowledge_action_schema(_: &mut SchemaGenerator) -> Schema {
     string_enum(KNOWLEDGE_ACTIONS)
+}
+
+pub fn theme_action_schema(_: &mut SchemaGenerator) -> Schema {
+    string_enum(THEME_ACTIONS)
 }
 
 pub fn team_action_schema(_: &mut SchemaGenerator) -> Schema {

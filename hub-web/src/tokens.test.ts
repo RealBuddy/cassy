@@ -18,8 +18,12 @@ function scopes() {
   }));
 }
 
+// Written onto <html> at run time by theme.ts; tokens.css reads each with a house fallback, so the static set never defines them.
+const RUNTIME = new Set(["--theme-motion-chrome", "--theme-motion-reveal", "--theme-motion-easing"]);
+
 function assertResolved(properties: Record<string, string>, names: string[], chain: string[] = []) {
   for (const name of names) {
+    if (RUNTIME.has(name)) continue;
     if (!properties[name]) throw new Error(`Undefined token: ${name}`);
     if (chain.includes(name)) throw new Error(`Cyclic token: ${[...chain, name].join(" -> ")}`);
     assertResolved(properties, refs(properties[name]), [...chain, name]);
@@ -43,7 +47,7 @@ it("defines every CSS and TypeScript token consumer in both schemes and dark wel
   const consumed = refs([read("src/styles.css"), ...runtimeSources.map((path) => read(`src/${path}`))].join("\n"));
   expect(consumed.length).toBeGreaterThan(800);
   const blocks = scopes();
-  const roles = blocks.find((block) => block.selector === "html")!.properties;
+  const roles = Object.assign({}, ...blocks.filter((block) => block.selector === "html").map((block) => block.properties)) as Record<string, string>;
   const light = { ...roles, ...blocks.find((block) => block.selector === 'html[data-scheme="light"]')!.properties };
   const dark = { ...roles, ...blocks.find((block) => block.selector === 'html[data-scheme="dark"]')!.properties };
   expect(Object.keys(light).sort()).toEqual(Object.keys(dark).sort());
