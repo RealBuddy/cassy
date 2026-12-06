@@ -128,7 +128,7 @@ test("HUB-J4 inspect images in a turn without leaving the conversation", journey
     await expect(dialog).toHaveAttribute("data-state", "ready");
     await dialog.getByRole("button", { name: "Next image" }).click();
     await expect(dialog.getByRole("status", { name: "Image load" })).toBeVisible();
-    const retry = dialog.getByRole("button", { name: "Try image again" });
+    const retry = dialog.getByRole("button", { name: "Try again" });
     for (const colorScheme of ["light", "dark"] as const) {
       await page.setViewportSize({ width: 390, height: 844 }); await page.emulateMedia({ colorScheme });
       await expect(retry).toBeInViewport({ ratio: 1 });
@@ -256,7 +256,7 @@ test("HUB-J4 copy real tables as Markdown and spreadsheet CSV", journeyPart, asy
   await hub.socketOpen(PELICAN);
   hub.supervisorSays(PELICAN, `# Evidence ready to reuse\n\n${markdown}\n\n~~~txt\n| literal | source |\n| --- | --- |\n~~~`);
   const log = page.getByRole("log");
-  const table = log.getByRole("table", { name: "Evidence", exact: true }).filter({ has: page.getByRole("columnheader", { name: "Item", exact: true }) });
+  const table = log.getByRole("table").filter({ has: page.getByRole("columnheader", { name: "Item", exact: true }) });
   // The evidence sheet: the table with its Copy buttons and copy status.
   const sheet = log.getByTestId("evi").filter({ has: page.getByRole("columnheader", { name: "Item", exact: true }) });
   await journey.stage("Read a native table with escaped pipes and copy its two formats", async () => {
@@ -401,9 +401,9 @@ test("HUB-J4 headings and labeled caveats stay distinct from actionable cards", 
         await bubble.screenshot({ path: `${process.env.HIERARCHY_QA}/hierarchy-${width}-${name}.png` });
         writeFileSync(`${process.env.HIERARCHY_QA}/hierarchy.html`, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${readFileSync("dist/app.css", "utf8")}</style><body><main class="thread"><div class="bub">${await bubble.innerHTML()}</div></main></body></html>`);
       }
-      expect.soft(await bubble.getByRole("heading", { level: 1, name: "Release is ready" }).count()).toBe(1);
-      expect.soft(await bubble.getByRole("heading", { level: 2, name: "Evidence" }).count()).toBe(1);
-      expect.soft(await bubble.getByRole("heading", { level: 3, name: "Checks" }).count()).toBe(1);
+      expect.soft(await bubble.getByRole("heading", { level: 3, name: "Release is ready" }).count()).toBe(1);
+      expect.soft(await bubble.getByRole("heading", { level: 4, name: "Evidence" }).count()).toBe(1);
+      expect.soft(await bubble.getByRole("heading", { level: 5, name: "Checks" }).count()).toBe(1);
       expect.soft(await bubble.getByRole("complementary", { name: "Note", exact: true }).count()).toBe(1);
       expect.soft(await bubble.getByRole("complementary", { name: "Warning", exact: true }).count()).toBe(1);
       expect.soft(await bubble.getByRole("complementary", { name: "Caution", exact: true }).count()).toBe(1);

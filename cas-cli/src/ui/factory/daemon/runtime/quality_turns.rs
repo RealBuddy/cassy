@@ -195,28 +195,40 @@ fn launch_context(prompt: &str) -> bool {
             && prompt.ends_with("</environment_context>"))
 }
 
-/// cas-d511: a turn with no authenticated queue row. A harness background-task
-/// notification is the agent's own work resuming, and CAS's fixed spawn and
-/// watchdog texts are the daemon's. Anything else arrived as pane input. None
-/// of these makes a reply an answer.
-fn unqueued_wake(prompt: &str, origin: Option<&str>, agent: &Agent) -> WakeChannel {
-    if origin == Some("task-notification") {
-        return match agent.role {
-            AgentRole::Supervisor => WakeChannel::Supervisor,
-            AgentRole::Worker => WakeChannel::Worker,
-            AgentRole::Director => WakeChannel::Director,
-            _ => WakeChannel::Terminal,
-        };
-    }
+/// CAS's own fixed texts: the spawn briefs, the delivery watchdog's nudge and
+/// the context checkpoint. They name the daemon whether the input has no queue
+/// row or an unstamped one (cas-08a5).
+fn daemon_text(prompt: &str) -> Option<&'static str> {
     let prompt = prompt.trim_start();
     if prompt.starts_with(cas_pty::WORKER_STARTUP_BRIEF_PREFIX)
         || prompt.starts_with(cas_pty::CODEX_WORKER_STARTUP_PREFIX)
-        || prompt.contains(super::queue_and_events::DELIVERY_WATCHDOG_NUDGE)
+    {
+        Some("factory_startup")
+    } else if prompt.contains(super::queue_and_events::DELIVERY_WATCHDOG_NUDGE)
         || prompt.contains(super::queue_and_events::LEGACY_DELIVERY_WATCHDOG_NUDGE)
     {
-        return WakeChannel::Daemon;
+        Some("delivery_watchdog")
+    } else if prompt.contains(crate::worker_lifecycle::CHECKPOINT_NUDGE) {
+        Some("context_checkpoint")
+    } else {
+        None
     }
-    WakeChannel::Terminal
+}
+
+/// cas-d511: a turn with no authenticated queue row. A harness background-task
+/// notification is the agent's own work resuming, and CAS's fixed texts are the
+/// daemon's. Anything else arrived as pane input. None of these makes a reply
+/// an answer.
+fn unqueued_wake(prompt: &str, origin: Option<&str>, agent: &Agent) -> (WakeChannel, &'static str) {
+    if origin == Some("task-notification") {
+        return match agent.role {
+            AgentRole::Supervisor => (WakeChannel::Supervisor, "harness_notification"),
+            AgentRole::Worker => (WakeChannel::Worker, "harness_notification"),
+            AgentRole::Director => (WakeChannel::Director, "harness_notification"),
+            _ => (WakeChannel::Terminal, "terminal_input"),
+        };
+    }
+    daemon_text(prompt).map_or((WakeChannel::Terminal, "terminal_input"), |kind| (WakeChannel::Daemon, kind))
 }
 
 /// IDs inside a Teams envelope or a pointer select only authenticated queue
@@ -247,18 +259,14 @@ fn wake(
                     && row.origin == Some(QueueOrigin::Daemon))
         })
     else {
-        let channel = unqueued_wake(prompt, origin, agent);
-        let notice = match channel {
-            WakeChannel::Terminal => Some("terminal_input"),
-            WakeChannel::Operator => Some("operator_input"),
-            _ if origin == Some("task-notification") => Some("harness_notification"),
-            WakeChannel::Daemon if prompt.starts_with(cas_pty::WORKER_STARTUP_BRIEF_PREFIX)
-                || prompt.starts_with(cas_pty::CODEX_WORKER_STARTUP_PREFIX) => Some("factory_startup"),
-            WakeChannel::Daemon => Some("delivery_watchdog"),
-            _ => None,
-        };
-        return (channel, false, notice.map(str::to_string), None);
+        let (channel, notice) = unqueued_wake(prompt, origin, agent);
+        return (channel, false, Some(notice.to_string()), None);
     };
+    // cas-08a5: an unstamped row proves no sender, but CAS's fixed text in the
+    // durable row (not the transcript's copy) still names the daemon.
+    if row.origin.is_none() && let Some(notice) = daemon_text(&row.prompt) {
+        return (WakeChannel::Daemon, false, Some(notice.to_string()), Some(row.id));
+    }
     let channel = match &row.origin {
         Some(QueueOrigin::PairedDevice { .. }) => WakeChannel::Operator,
         Some(QueueOrigin::Daemon) if row.source == super::teams::DIRECTOR_AGENT_NAME => {

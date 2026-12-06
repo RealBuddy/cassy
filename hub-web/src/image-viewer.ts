@@ -24,8 +24,9 @@ export function openImageViewer(opener: HTMLElement, images: readonly GalleryIma
     <div class="image-viewer-canvas" role="region" aria-label="Image inspection" aria-describedby="image-viewer-help" tabindex="0"><img alt="" draggable="false" referrerpolicy="no-referrer"></div>
     <p class="image-viewer-status" role="status" aria-label="Image load"></p>
     <footer><div class="image-viewer-gallery"><button type="button" aria-label="Previous image">← Previous</button><button type="button" aria-label="Next image">Next →</button></div><div class="image-viewer-zoom"><button type="button" aria-label="Zoom out">−</button><output aria-label="Image zoom">Fit</output><button type="button" aria-label="Zoom in">+</button><button type="button" aria-label="Fit image">Fit</button></div></footer>
-    <p id="image-viewer-help">← → images · + − zoom · Shift + arrows pan · 0 fit · Escape close</p><button type="button" class="image-viewer-retry" aria-label="Try image again" hidden>Try again</button>`;
+    <p id="image-viewer-help">← → images · + − zoom · Shift + arrows pan · 0 fit · Escape close</p><button type="button" class="image-viewer-retry" hidden>Try again</button>`;
   const button = (name: string) => dialog.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+  const retry = dialog.querySelector<HTMLButtonElement>(".image-viewer-retry")!;
   const canvas = dialog.querySelector<HTMLElement>(".image-viewer-canvas")!;
   const image = dialog.querySelector<HTMLImageElement>("img")!;
   const status = dialog.querySelector<HTMLElement>('[role="status"]')!;
@@ -66,14 +67,14 @@ export function openImageViewer(opener: HTMLElement, images: readonly GalleryIma
     button("Previous image").disabled = index === 0;
     button("Next image").disabled = index === images.length - 1;
     if (document.activeElement instanceof HTMLButtonElement && dialog.contains(document.activeElement) && document.activeElement.disabled) canvas.focus({ preventScroll: true });
-    button("Try image again").hidden = true;
+    retry.hidden = true;
     draw();
     const current = () => !closed && request === generation;
     const fail = () => {
       if (!current()) return;
       dialog.dataset.state = "failed"; image.hidden = true;
       status.textContent = `Couldn't load ${entry.file.name}. Try again or choose another image.`;
-      button("Try image again").hidden = false; draw();
+      retry.hidden = false; draw();
     };
     try {
       const result = await entry.fetchView();
@@ -113,7 +114,7 @@ export function openImageViewer(opener: HTMLElement, images: readonly GalleryIma
   button("Zoom in").onclick = () => setZoom(zoom + 0.5);
   button("Zoom out").onclick = () => setZoom(zoom - 0.5);
   button("Fit image").onclick = () => setZoom(1);
-  button("Try image again").onclick = () => { canvas.focus({ preventScroll: true }); void load(); };
+  retry.onclick = () => { canvas.focus({ preventScroll: true }); void load(); };
   dialog.addEventListener("keydown", event => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.shiftKey && event.key.startsWith("Arrow")) {

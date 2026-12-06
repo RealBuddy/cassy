@@ -262,7 +262,7 @@ for (const [width, colorScheme] of [[390, "light"], [1280, "dark"]] as const) {
       });
 
       await journey.stage(`Interrupt by keyboard at ${width} in ${colorScheme}`, async () => {
-        if (phone) await page.getByRole("button", { name: "‹ Conversations", exact: true }).focus();
+        if (phone) await page.getByRole("button", { name: "Conversations", exact: true }).focus();
         else await page.getByRole("searchbox", { name: "Search conversations" }).focus();
         await tabTo(page, interrupt);
         await page.keyboard.press("Enter");
@@ -276,7 +276,7 @@ for (const [width, colorScheme] of [[390, "light"], [1280, "dark"]] as const) {
         hub.holdLease(PELICAN, "Studio iPad");
         // The page re-reads who holds control when it reloads.
         await page.reload();
-        const back = page.getByRole("button", { name: "‹ Conversations", exact: true });
+        const back = page.getByRole("button", { name: "Conversations", exact: true });
         // Phone startup restores the conversation asynchronously. Wait for
         // Back instead of sampling visibility before the phone shell is ready.
         if (phone) await back.click();

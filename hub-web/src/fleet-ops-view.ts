@@ -174,10 +174,10 @@ function confirmation(document: Document, context: FleetOpsViewContext, rowKey: 
 function menu(document: Document, context: FleetOpsViewContext, rowKey: string, actions: readonly FleetAction[], label: string) {
   const popup = document.createElement("div");
   popup.className = "fleet-ops-menu";
-  popup.setAttribute("aria-label", label);
+  popup.setAttribute("role", "group"); popup.setAttribute("aria-label", label);
   const list = document.createElement("div");
   list.className = "fleet-ops-menu-items";
-  list.setAttribute("aria-label", label);
+  list.setAttribute("role", "menu"); list.setAttribute("aria-label", label);
   popup.append(list);
   const items = gatedItems(actions, context.scopes, context.origin);
   // Destructive items come last, after a separator.
@@ -214,7 +214,7 @@ function picker(document: Document, context: FleetOpsViewContext, rowKey: string
   }
   const panel = document.createElement("div");
   panel.className = "fleet-ops-picker";
-  panel.setAttribute("aria-label", label);
+  panel.setAttribute("role", "group"); panel.setAttribute("aria-label", label);
   const title = document.createElement("h2"); title.textContent = label;
   panel.append(title);
   if (subject) {
@@ -278,7 +278,7 @@ export function taskControls(document: Document, context: FleetOpsViewContext, t
     wrap.append(trigger);
     if (open) {
       const list = document.createElement("div"); list.className = "fleet-ops-panel fleet-ops-task-action";
-      list.setAttribute("aria-label", `Actions for ${task.id}`);
+      list.setAttribute("role", "group"); list.setAttribute("aria-label", `Actions for ${task.id}`);
       const parked = awaitingMerge(task);
       const item = button(document, parked ? "Ask supervisor to merge" : "Assign…", "fleet-ops-item", `${rowKey}:item:task`, () => parked ? context.on.openPreview(rowKey, task) : context.on.toggleAssign(rowKey));
       const gate = fleetControlGate(context.scopes, parked ? "ask-merge" : "assign-task", context.origin);

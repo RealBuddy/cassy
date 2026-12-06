@@ -108,7 +108,7 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       for (const [selector, controls] of [
-        ["#conversation-back", page.getByRole("button", { name: "‹ Conversations", exact: true })],
+        ["#conversation-back", page.getByRole("button", { name: "Conversations", exact: true })],
         ["#conversation-attention", badge],
         [".conversation-identity", page.getByTestId("conversation-identity")],
         // includeHidden: every header action, as the CSS listed them, must be on screen.

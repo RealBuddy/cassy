@@ -326,7 +326,7 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     await expect(conversationRow(page, "cas-src on ").getByLabel("1 unread")).toHaveCount(0);
     // The list is on screen beside the thread, so there is no back step (F17):
     // moving to another conversation is one click on its row.
-    await expect(page.getByRole("button", { name: "‹ Conversations", exact: true })).toBeHidden();
+    await expect(page.getByRole("button", { name: "Conversations", exact: true })).toBeHidden();
     await conversationRow(page, "gabber-studio on ").click();
     await expect(page.getByRole("button", { name: "Send to the gabber-studio supervisor", exact: true })).toBeVisible();
     hub.supervisorSays(PELICAN, "The staging deploy finished; nothing needs you yet.", { kind: "status" });
@@ -440,7 +440,7 @@ test("HUB-J3 find the conversation that needs me", async ({ page, journey }) => 
     await expect(chip).toHaveCSS("outline-style", "solid");
     await page.screenshot({ path: join(RECEIPTS, journey.id, "long-machine-focused.png") });
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("button", { name: "‹ Conversations", exact: true }).click();
+    await page.getByRole("button", { name: "Conversations", exact: true }).click();
     await expect(chip).toBeVisible();
     await expectOneRowHeading();
     expect(await clearOfRows()).toEqual({ whole: true, contained: true, separate: true });

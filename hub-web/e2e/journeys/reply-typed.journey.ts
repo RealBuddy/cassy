@@ -132,7 +132,7 @@ test("HUB-J5 Send again delivers without taking pane control (cas-d402)", journe
     await page.clock.fastForward(30_000);
     await expect.poll(() => taken || page.evaluate(() => document.querySelector(".conversation-send-again") !== null)).toBe(true);
     const resent = hub.nextSend();
-    await page.getByRole("button", { name: "Send this message again" }).click();
+    await page.getByRole("button", { name: "Send again: this message" }).click();
     expect((await resent).text).toBe("Did the Mac tests start?");
     expect(taken, "Send again does not acquire pane control").toBe(false);
     hub.deliverLatest(PELICAN);

@@ -1149,7 +1149,7 @@ export class ConversationView {
     const text = document.createElement("span"); text.className = "pinned-bar-text"; appendEmojiText(document, text, askLine(ask.message));
     const glyph = document.createElement("template"); glyph.innerHTML = CHEVRON_UP;
     jump.append(label, " ", text, glyph.content.firstElementChild!);
-    jump.title = "Go to the question";
+    jump.title = "Go to the question"; jump.setAttribute("aria-description", "Go to the question");
     jump.onclick = () => {
       this.following = false;
       this.window.show(`reply:${ask.notification_id}`);
@@ -1767,7 +1767,7 @@ export class ConversationView {
       if (this.options.retryMessage) {
         const actions = document.createElement("div"); actions.className = "conversation-actions conversation-actions-quiet";
         const again = document.createElement("button"); again.type = "button"; again.className = "conversation-send-again"; again.textContent = "Send again";
-        again.setAttribute("aria-label", "Send this message again");
+        again.setAttribute("aria-label", "Send again: this message");
         again.onclick = () => this.options.retryMessage?.(send);
         actions.append(again);
         bubble.append(actions);
@@ -1802,7 +1802,6 @@ export class ConversationView {
       if (run?.last) {
         const less = document.createElement("div"); less.className = "conversation-actions conversation-actions-quiet";
         const close = document.createElement("button"); close.type = "button"; close.className = "conversation-review-less conversation-send-again"; close.textContent = "Show less";
-        close.setAttribute("aria-label", `Show ${run.count} messages not confirmed as one notice`);
         close.setAttribute("aria-expanded", "true");
         close.onclick = () => this.toggleUnconfirmedReview(run, false);
         less.append(close);
@@ -2082,7 +2081,7 @@ export function renderBody(document: Document, reply: OperatorReply, context?: T
     const status = document.createElement("span"); status.className = "evi-status"; status.setAttribute("role", "status"); status.setAttribute("aria-atomic", "true");
     let copyStatusTimer: ReturnType<typeof setTimeout> | undefined;
     const scroll = document.createElement("div"); scroll.className = "evi-scroll"; scrollRegion(scroll, { role: "region", name: "Scrollable evidence table" });
-    const native = document.createElement("table"); native.className = "evi-body"; native.setAttribute("aria-label", "Evidence");
+    const native = document.createElement("table"); native.className = "evi-body";
     const columns = Math.max(block.table.header?.length ?? 0, ...block.table.rows.map((row) => row.length));
     table.dataset.columns = String(columns);
     // Intrinsic table layout shares column widths across rows, preserving each

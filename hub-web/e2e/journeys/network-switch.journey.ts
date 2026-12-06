@@ -1130,7 +1130,7 @@ test("HUB-J12 network switch: three unconfirmed messages read as one notice (cas
     await expect(log.getByRole("button", { name: "Retry sending" })).toHaveCount(3);
     await expect(log.getByRole("button", { name: "Retry sending" }).first()).toBeFocused();
     await expect(log.getByRole("button", { name: "Dismiss this notice", exact: true })).toHaveCount(3);
-    await log.getByRole("button", { name: /^Show 3 messages not confirmed as one notice$/ }).click();
+    await log.getByRole("button", { name: "Show less", exact: true }).click();
     await expect(review).toBeFocused();
     // Nothing was sent twice.
     expect(hub.sends).toHaveLength(3);

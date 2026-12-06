@@ -499,6 +499,7 @@ describe('conversation evidence', () => {
     const header = document.createElement('div');
     header.innerHTML = conversationShellMarkup({ selected: true, supervisor: 'calm-otter-4', host: 'Atlas · Linux', machineId: 'a', loaded: true, paired: true });
     expect(header.querySelector('.conversation-identity h1')?.textContent).toBe('calm-otter-4');
+    expect(header.querySelectorAll('h1')).toHaveLength(1);
     expect(header.querySelector('.host-where')?.textContent).toBe('Atlas · Linux');
 
     expect(filterConversationRows([{ supervisor: 'calm-otter-4', host: 'Atlas · Linux' }], 'unavailable')).toEqual([]);
@@ -676,7 +677,6 @@ describe('conversation evidence', () => {
     expect(header.querySelector('#conversation-raw-output')?.getAttribute('aria-label')).toBeTruthy();
     expect(header.querySelector('#conversation-interrupt')?.textContent).toBeTruthy();
     expect(header.querySelector('#conversation-interrupt')?.getAttribute('aria-label')).toContain("cas-src");
-    expect(header.querySelector('#conversation-back')?.getAttribute('aria-label')).toBeTruthy();
     expect(header.querySelector('#conversation-back .back-glyph')?.textContent).toBe('‹');
     expect(header.querySelector('#conversation-back .back-label')?.textContent).toBeTruthy();
     expect(header.querySelector('.conversation-avatar')?.textContent).toBe('A');
@@ -696,9 +696,13 @@ describe('conversation evidence', () => {
     expect(header.querySelector('.conversation-title-line > #conversation-connection.status-chip')).not.toBeNull();
     expect(header.querySelector('#conversation-connection')).not.toBeNull();
     expect(main.querySelector('.conversation-identity h1')).not.toBeNull(); expect(main.querySelectorAll('h1')).toHaveLength(1);
-    const view = new ConversationView(document, new ConversationHistory(), { supervisor: 'patient-pelican-9', machine: 'Atlas', project: 'cas-src', header: false });
+    const history = new ConversationHistory();
+    const view = new ConversationView(document, history, { supervisor: 'patient-pelican-9', machine: 'Atlas', project: 'cas-src', header: false });
     shell.querySelector('#conversation-pane-slot')!.append(view.element);
+    history.reply({ notification_id: 1, reply_to: null, message: '# Release is ready\n\n## Evidence\n\n### Checks', summary: '', device_id: 'd', kind: 'status' }, Date.now()); view.update();
     expect(shell.querySelectorAll('.thead')).toHaveLength(1);
+    expect([...shell.querySelectorAll('.markdown-heading')].map((heading) => heading.localName)).toEqual(['h3', 'h4', 'h5']);
+    expect(shell.querySelectorAll('h1')).toHaveLength(1);
   });
   it('dresses the composer as Pebble: pill field, working attach clip, send in the accent naming the supervisor', () => {
     const app = document.createElement('div');

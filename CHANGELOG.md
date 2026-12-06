@@ -7,6 +7,51 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.78.0] - 2026-12-06
+
+### Fixed — Verification tier
+
+- **A delivery's tier counts only its own change** — Was: the tier compared the delivered tip with the commit recorded at task start, so a guard file changed on the target after that start was charged to the delivery; a UI-only card was escalated to Tier 2 with an extra verifier and an adversarial probe. Now: the tier reads the delivery's own effect, measured from its merge-base with the current target, so only a delivery that itself changes guard, hook, CI, release or close-gate code is Tier 2. Unmerged work stacked under a delivery on the same lane still counts until it lands.
+
+### Added — Delivery identity
+
+- **One module measures a delivery against its current target** — Was: each merge gate worked out a delivery's changed paths against its own base. Now: `delivery_identity` gives the delivery's own changed paths and a fingerprint of the rendered surface its merge produces, which stays the same when the target moves without touching that surface. The tier classifier is its first consumer.
+
+### Fixed — Pre-merge verification
+
+- **The verifier finds a stacked batch walk** — Was: the verifier matched a published batch walk by merging each delivery's own tip onto the walked base, which drops the other lanes of the stack, so a delivery the walk had really seen still asked the supervisor for visual evidence. Now: it matches the walked build the receipt names against the delivery's landed surface, so a walk of the whole stack satisfies each of its deliveries, and a delivery reworked or a rendered file changed since the walk is still refused.
+- **The verifier finds the batch walk that saw the delivery** — Was: the verifier asked the supervisor for visual evidence whenever the task's own evidence folder was empty, even when a published strict batch walk had seen the same rendered surface, and a verdict on a tip the worker had already replaced reached the supervisor as a rejection. Now: evidence is matched by delivery identity, so that walk satisfies it, and a rejection of a superseded tip is discarded and the current tip is reviewed.
+- **Close accepts a delivery landed through a stack PR** — Was: a delivery whose reviewed source entered main through a nested merge was refused with G-65 even though its content was on main. Now: it closes when its content is present on the target.
+
+### Fixed — Commander
+
+- **New session refusals and an unavailable machine read as cards again** — Was: with the amber border gone, the refusal and the unavailable-machine card had the same fill as the sheet, so only their words and buttons marked them. Now: each is a card one tone step from the sheet in every colourway, light and dark, and keeps its border in more-contrast and forced-colors modes.
+- **Fields keep what you type on a phone, with a label you can see** — Was: each field wrote its own label and keyboard hints, so a phone keyboard could capitalise or correct an account key, folder, machine name or search word (the Accounts confirmation then never matched), the composer's Enter key read "return" though it sends, text fields were 13 to 15px (iOS Safari zooms the page under 16px), several fields had only a placeholder for a label, nothing marked a required field, and a pasted secret could not be checked before saving. Now: one helper builds every such field with a visible label, a hint under the control, a "(required)" or "(optional)" mark, the right keyboard hints for its kind and an Enter key that names what it does; on a phone or touch screen text fields are 16px and 48px tall; a secret has a Show value button; "How many" workers is four radios.
+- **Printing a conversation from the dark scheme reads on the white page** — Was: print drops backgrounds but kept the dark scheme's pale ink, so reply text was close to invisible on bare paper (about 1.2:1) and the header title nearly vanished. Now: print always uses the light colour set on white, so a conversation printed from dark carries the same ink as one printed from light (reply at least 4.5:1); code blocks keep their dark syntax colours to the screen only. Raw output prints in one dark ink on its light well, so its text no longer comes out pale on the well or on bare paper.
+- **A scrolling box is one named Tab stop, and only while it scrolls** — Was: Raw output gave every line of a terminal diagram its own Tab stop with the same label (20 stops for a 20-row box), and code blocks, opened work details and the conversation thread were Tab stops without a role or a name, even when nothing scrolled. Now: a diagram is one stop named "Terminal diagram", and every scrollable box takes focus, a role and a name from one shared helper only while its content overflows.
+- **A project card's blocked count means blocked tasks someone must act on** — Was: the card printed the largest "N blocked" any supervisor reported for its whole board beside the worker count, so a parked backlog read as ten blocked workers in red. Now: it counts the blocked tasks in the train the card draws, each task once across machines, and says "blocked tasks".
+- **A closing confirmation leaves the screen reader at once** — Was: a dialog that was closing stayed in the page, still announced as an alert dialog, through its fade, so a confirmation opened right after Cancel showed two. Now: a dialog is hidden from assistive technology and blocked from focus the moment it closes, so the new one is the only one.
+- **Every dialog opens on a control, closes the same way and hands focus back** — Was: each dialog focused, trapped Tab, restored focus and animated by its own code, so some opened on a container, some had no heading, a drawer faded in but vanished on close, and the Paired machines register reopened on every redraw. Now: one shared module opens and closes them all: focus lands on a control, Escape and the close button leave by the same path, focus returns to the button that opened it, and one stylesheet block fades every dialog in, and out where the browser supports it.
+- **Supervisor commands confirm in a real modal** — Was: Clear, Exit, Finish and the other confirmations sat in a menu panel, with the page behind them still reachable. Now: they are a modal dialog that opens on Cancel; Tab stays inside and Escape cancels.
+- **Write access confirmation reads its question** — Was: a screen reader heard "Confirm write access" and then a button, without which task or folder. Now: the confirmation is described by its question.
+
+### Fixed — Release gate
+
+- **The installer reads the whole release receipt** — Was: the Scoped Validation journey-catalog row installs the released cas, and its receipt reader stopped at the first match. On a loaded runner (pipe closed, SIGPIPE ignored) the stage feeding it failed, so a valid receipt was reported as "no valid SHA-256" and every journey-touching lane went red intermittently. Now: no stage of the receipt reader stops early, so a valid receipt always yields its asset digest; a fixture replays an oversized receipt with the selected asset first.
+
+<!-- ci-jobs-removed: probe -->
+
+### Changed — Commander
+
+- **New session is three steps, and still two presses** — Was: one long form with Projects and Browse tabs, a typed worker count, and refusals on a separate sheet with a command to copy. Now: project, supervisor and workers are three steps under a rail that states the plan in a word each. Start is ready as soon as a project is chosen; Next is only for changing the account or the workers. The worker count is a stepper. A refusal stays on its step with a button (Sign in, Use another account, Use direct, Pair again) and no command text. Browsing folders or moving along the supervisor strip no longer drops a choice. Checking an account's usage stays in Accounts.
+- **One flat visual language, held by a lint rule** — Was: the interface still carried per-rule leftovers from the older look: accent bars down the left edge of asks, callouts, replies and lanes, 47 hand-typed corner radii, gradient fades and page bands, hand-typed shadows, card borders, and serif titles. Now: those sites use the Strata tokens. State is a word with a dot (needs-you is a square, an offline machine is a dashed ring), tags, counts, key hints and fields (both composers, search, dialog fields) take the 6px tag radius, bubbles the control and container radii, an unavailable machine and a refusal in New session are a plain card with an amber dot instead of an amber border, buttons and dots stay round, cards have no border (a contrast or forced-colours setting restores one), and lists of facts are ruled. `npm test` in `hub-web` now runs `stylelint` first, and it fails on a left-edge accent bar, `backdrop-filter`, a gradient, a literal radius, a literal colour, a serif font or a hand-typed shadow, so none can come back.
+
+### Fixed — Merge gates
+
+- **A delivery's intact effect is not called dropped because later work rewrote its neighbours** — Was: a delivery that only removed lines (or changed a binary or trivial lines) was judged by re-applying its whole patch to the target, so a later edit to the lines beside it refused the close as "delivery content dropped" although its effect stood. Now: the delivery-identity module judges the lines the delivery moved and accepts it while the target keeps each on the delivered side; a truly reverted effect is still refused.
+- **Production carry-forward reads the delivery identity** — Was: the carry-forward gate diffed the walked base against the moved base by itself. Now: it asks the delivery-identity module which rendered paths the delivery's merge changes between the two bases; behaviour is unchanged for a base that moved without touching the rendered surface.
+- **An approved parked delivery already in its target is closed by `worktree_merge`** — Was: `worktree_merge` answered "Already contained" and recorded nothing, while close sent the supervisor back to `worktree_merge`. Now: it records the target tip as the merge outcome and Cassy closes the delivery under its existing approval; without an approved review nothing changes.
+
 ## [4.77.0] - 2026-12-06
 
 ### Fixed — Production batch QA

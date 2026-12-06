@@ -18,7 +18,7 @@ export async function activate(page: Page, control: Locator): Promise<void> {
 export async function showConversationList(page: Page): Promise<void> {
   const list = page.getByRole("navigation", { name: "Choose a supervisor" });
   if (!await list.isVisible()) {
-    const back = page.getByRole("button", { name: "‹ Conversations", exact: true });
+    const back = page.getByRole("button", { name: "Conversations", exact: true });
     await expect(back).toBeVisible();
     await activate(page, back);
   }
@@ -121,7 +121,7 @@ export async function phoneSwitch(page: Page, journey: Journey): Promise<void> {
   const composer = page.getByRole("textbox", { name: "Your message" });
   await journey.stage("Start a draft on Atlas with the list replaced by the phone conversation", async () => {
     await journey.open(); await openConversation(page, "cas-src");
-    await expect(page.getByRole("button", { name: "‹ Conversations", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Conversations", exact: true })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Choose a supervisor" })).toBeHidden();
     await composer.fill("Draft for Atlas only");
   });

@@ -3462,6 +3462,26 @@ bug_families:
     tasks: [cas-4aaf]
     invariants: [HUB-J9-GOAL, HUB-J27-RELOAD-PROOF]
     journeys: [HUB-J9, HUB-J27]
+  commander-field-helper:
+    title: A Commander field's label, hint and phone keyboard hints come from one helper, so an exact value arrives as typed and a text field never drops under 16px on a phone
+    tasks: [cas-29a9]
+    invariants: [HUB-J9-GOAL]
+    journeys: [HUB-J9]
+  print-from-dark-scheme:
+    title: Print is always the light colour set, so a conversation printed from the dark scheme is dark ink on white paper
+    tasks: [cas-66a2]
+    invariants: [HUB-J10-GOAL]
+    journeys: [HUB-J10]
+  project-card-blocked-count:
+    title: A project card's blocked count covers the supervisor's train, each task once across machines, never the parked backlog
+    tasks: [cas-c071]
+    invariants: [HUB-J17-SUPERVISOR-SCOPE]
+    journeys: [HUB-J17]
+  release-receipt-large-body:
+    title: The portable installer verifies a valid release receipt however large the response, so the gate that installs the released cas never rejects a good receipt
+    tasks: [cas-5d04]
+    invariants: [CLI-RELEASE-INSTALLED-RECONCILER]
+    journeys: [CLI-RELEASE]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

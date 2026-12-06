@@ -74,10 +74,10 @@ export async function openInstallationInventory(doc: Document, machine: StoredMa
     list.replaceChildren();
     say(machine.scopes.includes("hub-admin") ? `${devices.length} installations. ${devices.filter((device) => device.account_enrollment?.state === "enrolled").length} in your operator inbox.` : "This browser's access. Viewing other installations requires hub admin permission.");
     devices.sort((a, b) => Number(b.device_id === machine.deviceId) - Number(a.device_id === machine.deviceId));
-    for (const device of devices) {
+    for (const [index, device] of devices.entries()) {
       const row = doc.createElement("section"); row.className = "installation-inventory-row"; row.dataset.testid = "installation-inventory-row";
       const label = device.device_label.trim() || "Unnamed browser";
-      const heading = doc.createElement("h3"); heading.textContent = `${label} · ${device.device_id === machine.deviceId ? "This browser" : "Another browser"}`;
+      const heading = doc.createElement("h3"); heading.id = `installation-title-${index}`; heading.textContent = `${label} · ${device.device_id === machine.deviceId ? "This browser" : "Another browser"}`;
       const summary = doc.createElement("dl"); summary.className = "pair-details installation-summary";
       detailRow(doc, summary, "Used by", device.operator_label.trim() || "Not recorded");
       const access = detailRow(doc, summary, "Access", device.revoked_at ? "Revoked" : "Active");
@@ -85,7 +85,7 @@ export async function openInstallationInventory(doc: Document, machine: StoredMa
       detailRow(doc, summary, "Last used", installationTime(doc, device.last_used_at));
       detailRow(doc, summary, "Account", accountEnrollmentLabel(device.account_enrollment));
       const technical = doc.createElement("details"); technical.className = "installation-technical";
-      const disclosure = doc.createElement("summary"); disclosure.textContent = "Technical details";
+      const disclosure = doc.createElement("summary"); disclosure.textContent = "Technical details"; disclosure.setAttribute("aria-describedby", heading.id);
       const details = doc.createElement("dl"); details.className = "pair-details";
       const id = doc.createElement("code"); id.textContent = device.device_id;
       detailRow(doc, details, "Installation ID", id).dataset.field = "device_id";
