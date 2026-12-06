@@ -469,7 +469,6 @@ export function renderConversationFixture(app: HTMLElement, state: string): void
   applyActionAvailability(app.querySelector<HTMLButtonElement>('#conversation-interrupt'), app.querySelector<HTMLElement>('#conversation-interrupt-reason'), reasons.interrupt);
   // The host line is fitted to the header's room exactly as main.ts does after every render and resize.
   if (state === 'conversation-cassy-badge-long-machine') {
-    // cas-b8668: a loaded build's badge beside a machine name too long for the header, as syncCassyBadge mounts it.
     const host = app.querySelector<HTMLElement>('.conversation-identity .conversation-host')!;
     const parts = cassyLoaded('9.99.2', '2026-11-23T22:44:00Z')!;
     const badge = document.createElement('span');
