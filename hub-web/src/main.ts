@@ -4814,7 +4814,8 @@ function render(captureDraft = true, stoppedSelection = false): void {
   // The sheet's dialog stays open through the redraw; the rail it held is
   // replaced, and the new one is seated by renderRegions (cas-9169).
   const openSheet = sheetHost(document);
-  if (openSheet) seatedRail(openSheet)?.remove();
+  const openRail = openSheet && seatedRail(openSheet);
+  if (openRail) { sheetScroll = openRail.scrollTop; openRail.remove(); }
   const currentGrid = document.querySelector<HTMLElement>("#conversation-stage");
   const priorHeaderMenu = document.querySelector<HTMLElement>("#conversation-more-menu");
   const keepHeaderMenu = Boolean(typeof priorHeaderMenu?.showPopover === "function" && selectedThreadKey
@@ -4969,6 +4970,7 @@ function renderRegions(context: RegionContext): void {
   renderAttention();
   renderStatus(context.status);
   syncConversationContext();
+  restoreSheetScroll();
   restoreSheetFocus();
   applyLiveRegions(document, context.liveRegions);
   syncTeamView(context.status, context.liveRegions.staleNotice);
@@ -5454,6 +5456,8 @@ function syncProgressSheetWhere(): void {
 let sheetFocus: HTMLElement | undefined;
 /** The same control's redraw-proof key (cas-a5c6 QA F03). */
 let sheetFocusKey: string | undefined;
+/** Where the rail a redraw replaced was scrolled to, owed to the new one (cas-9169). */
+let sheetScroll: number | undefined;
 /**
  * The sheet's one native dialog (cas-9169). It is made once and never rebuilt:
  * a shell redraw replaces the rail seated in it, not the dialog, so a redraw
@@ -5499,6 +5503,13 @@ function applyAttentionSheet(): void {
  * the Tasks rows exist only then, and a control that is not there yet would
  * send focus to Close for good (cas-9169).
  */
+function restoreSheetScroll(): void {
+  const top = sheetScroll;
+  sheetScroll = undefined;
+  const host = sheetHost(document);
+  const rail = host && seatedRail(host);
+  if (rail && top !== undefined) rail.scrollTop = top;
+}
 function restoreSheetFocus(): void {
   const host = sheetHost(document);
   if (!host?.open || !contextSheetOpen() || host.contains(document.activeElement) || modalAbove(host)) return;
