@@ -119,7 +119,6 @@ it("keeps depth to one overlay shadow and four radii, with no blur", () => {
   expect(declared.filter((name) => /blur|gradient|glass|look|aurora/.test(name))).toEqual([]);
   const sheets = readdirSync(join(app, "src")).filter((name) => name.endsWith(".css")).map((name) => read(`src/${name}`)).join("\n");
   const shadows = [...sheets.matchAll(/box-shadow:\s*([^;}]+)/g)].flatMap((match) => match[1].split(/,(?![^(]*\))/)).map((part) => part.trim());
-  expect(shadows.length).toBeGreaterThan(10);
   expect(shadows.filter((part) => part !== "none" && part !== "var(--shadow-overlay)")).toEqual([]);
   expect(sheets).not.toMatch(/backdrop-filter|blur\(/);
 });

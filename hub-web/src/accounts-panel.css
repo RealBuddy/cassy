@@ -76,7 +76,7 @@ code.accounts-sub { font-family: var(--font-mono); }
 .accounts-menu button { text-align: start; }
 /* The shared dialog form grid overrides the browser's [hidden] display. */
 .accounts-sheet .accounts-editor[hidden] { display: none; }
-.accounts-field input { width: 100%; box-sizing: border-box; border-radius: var(--radius-control); }
+.accounts-field input { width: 100%; box-sizing: border-box; border-radius: var(--radius-tag); }
 .accounts-sheet button:focus-visible, .accounts-field input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 @media (max-width: 600px) {
   .accounts-sheet { width: calc(100vw - var(--space-4)); max-height: calc(100dvh - var(--space-4)); padding: var(--space-4); }
