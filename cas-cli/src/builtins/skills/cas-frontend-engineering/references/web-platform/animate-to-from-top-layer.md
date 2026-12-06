@@ -4,11 +4,6 @@ Adapted by Cassy from Modern Web Guidance v1.0.3. See [NOTICE](NOTICE.md).
 
 ## Contents
 
-- [Implementation](#implementation)
-- [Example](#example)
-- [Constraints & Accessibility](#constraints--accessibility)
-- [Fallback strategies](#fallback-strategies)
-
 Elements that render in the "top layer" (like `<dialog>`, elements with the `popover` attribute, or tooltips) have historically been difficult to animate because they toggle between `display: none` and a visible state. Modern CSS provides `@starting-style`, `transition-behavior: allow-discrete`, and the `overlay` property to enable smooth entry and exit transitions for these elements. Note that native CSS nesting is used in the examples below.
 
 ## Implementation
@@ -96,15 +91,6 @@ dialog[open]::backdrop,
   }
 }
 ```
-
-## Constraints & Accessibility
-
-- Include `overlay` in your `transition` list for any element moving into or out of the top layer.
-- Use `transition-behavior: allow-discrete` when transitioning `display` and `overlay`.
-- **DO NOT**: Use `allow-discrete` in the `transition` shorthand — it will make older browsers ignore the entire `transition` declaration. Except in use cases where that is desirable, use a separate `transition-behavior: allow-discrete` declaration.
-- Respect user preferences for reduced motion by applying transforms only inside `@media (prefers-reduced-motion: no-preference)` and shortening the transition duration inside `@media (prefers-reduced-motion: reduce)`, so users who prefer reduced motion get a short fade.
-- **DO**: Place the `@starting-style` block inside or after the "open" state selector to ensure proper cascading.
-- **DO NOT**: Use `@starting-style` for exit animations; exit animations are defined by the transition to the base (closed) state.
 
 ## Fallback strategies
 
@@ -207,47 +193,3 @@ dialog.addEventListener('cancel', (event) => {
 ```
 
 Popover light dismiss and `popovertarget` toggles cannot be intercepted (`beforetoggle` is only cancelable when opening), so in browsers that need the fallback those exits are instant. Provide an explicit close control that calls `closeTopLayer()` if the exit animation matters.
-
-### Fallbacks & browser support for Popover
-
-Baseline status for Popover: Newly available. It's been Baseline since 2025-01-27.
-Supported by: Chrome 116 (Aug 2023), Edge 116 (Aug 2023), Firefox 125 (Apr 2024), Safari 17 (Sep 2023), and Safari iOS 18.3 (Jan 2025).
-
-The Popover API is mostly **progressive enhancement**, but its defining behaviors — top-layer promotion, light-dismiss, and `popovertarget` invocation — have no CSS-only equivalent. Older browsers need a polyfill, or a manual fallback if you would rather not ship one.
-
-**Polyfill:** To support the `popover` attribute in older browsers, conditionally load [`@oddbird/popover-polyfill`](https://github.com/oddbird/popover-polyfill). Feature detect by checking for the `popover` property on `HTMLElement.prototype`, and load the polyfill **only** when native support is missing — do NOT load it unconditionally.
-
-With a bundler or import map:
-
-```js
-if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
-  import("@oddbird/popover-polyfill");
-}
-```
-
-Caveats when using the polyfill:
-
-- Do NOT use the `popover` IDL attribute for any code that may run before the polyfill is fully loaded. It will not be mirrored as an attribute, the popover will not be picked up by the polyfill, and the property will be shadowing the accessor the polyfill adds forever. Use `setAttribute()`/`removeAttribute()` instead.
-- **Styling caveat:** The polyfill cannot define the real `:popover-open` pseudo-class, so it applies a `.\:popover-open` class instead. Combine the two with `:is()` or `:where()`, otherwise browsers that lack `:popover-open` discard the entire rule:
-
-```css
-[popover]:is(:popover-open, .\:popover-open) {
-  display: block;
-}
-```
-
-The polyfill patches `querySelector`, `querySelectorAll`, `matches`, and `closest` on documents and elements to match the `.\:popover-open` class when `:popover-open` is queried, so you do not need to list both.
-
-```js
-const isOpen = element.matches(':popover-open');
-```
-
-To prevent popovers from showing before the polyfill loads, hide them with CSS:
-
-```css
-@supports not selector(:popover-open) {
-  [popover]:not(.\:popover-open) {
-    display: none;
-  }
-}
-```

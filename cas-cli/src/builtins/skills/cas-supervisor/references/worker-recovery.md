@@ -1,10 +1,6 @@
 # Worker Recovery — Triage and Failure Modes
 
-Contents: [Authoritative liveness](#authoritative-liveness) · [Is the worker actually dead?](#is-the-worker-actually-dead) · [Verify lifecycle notifications](#verify-lifecycle-notifications-before-acting) · [Retry policy](#retry-policy-by-failure-mode) · [Failure modes](#worker-failure-recovery)
-
 ## Authoritative liveness
-
-`worker_status`, `agent_list` and the FACTORY pane share one classifier and print its evidence. A live OS harness process outranks a stale heartbeat: do not shut down, unregister or respawn that worker. Never act on `Workers: None active` or `Filtered stale` alone; a false-empty roster can hide a live worker mid-turn. Purge dead registry rows with `gc_cleanup`.
 
 For a poisoned prompt queue, run `gc_report` first, then `factory action=gc_cleanup force=true older_than_secs=86400`, which abandons only pending prompts older than a day; without `older_than_secs`, `force=true` prunes only terminal rows past `factory.prompt_retention_days`.
 
@@ -15,10 +11,6 @@ If the supervisor's harness exits on its own while worker panes remain, the fact
 - **Installed build or context pressure:** keep working. Cassy refreshes the supervisor at an idle boundary under context pressure and resumes from the saved handoff. The supervisor loads the installed build in its next session; workers update between tasks.
 - **An intentional harness change:** record a handoff with `memory action=remember entry_type=handoff`, then run `factory action=restart_supervisor`. The daemon starts a new session with the factory's boot harness, model and effort; workers keep their tasks, panes and leases, and a `/model` change does not carry over.
 - **The factory daemon itself has stopped:** follow interrupted-worker recovery below. Reattaching can replace a supervisor only while the original daemon is still running.
-
-## Disposable verification and walk checkouts
-
-Create review scratch with `cas factory scratch-checkout --cas-root <root> --task-id <task-id> --head <full SHA>` (add `--dispatch-id` for a dispatch) and use the printed path, not an ad-hoc clone. Run named Rust tests with `cas factory verifier-test` and the same owner arguments. `gc_cleanup force=true dry_run=false` removes idle checkouts two hours after their task or dispatch ends; live leases and process users keep theirs.
 
 ## Is the worker actually dead?
 
@@ -54,8 +46,6 @@ Classify the failure before you retry. The same brief on the same cause fails th
 | Model tool errors | The worker keeps mis-calling or looping on a tool | Respawn the same brief on a different model. |
 | Wrong approach | Wrong problem solved, design rejected, brief misread | Rewrite the brief to name what was wrong; use a fresh worker. |
 | Environment or tooling | Missing binary, denied path, broken worktree, stale Cassy binary, CI infrastructure | Fix the environment first; no retry fixes it. |
-| Pre-merge rejection | The first rejection with a blocking finding in a delivery work cycle | Cassy automatically reopens it to its assignee and sends the findings directly, once per work cycle, whatever the category or triage. A live assignee is woken; a dead or retired one is relaunched under its own name and the finding prompt follows it. Rejections with no blocking finding, no reachable assignee, recorded failing tests with no class audit, or a repeat rejection hold for the supervisor. The dispatch-bound portable receipt consumes the budget across the corrective delivery; another rejection holds for the supervisor. An unchanged or unprovable source cannot start another review through a merge or completion receipt. Receipt-path returns require the current rejected dispatch and its exact failed transaction; other blocked deliveries remain held. |
-| Red PR lane or queue ejection | A required PR-lane check fails on a parked delivery, or the merge queue ejects it | Cassy returns the task Open to its delivering worker with the failing run and wakes it (a dead or retired worker is relaunched first); no `request_changes` is needed. One automatic return per task for a red lane, one repair cycle for a queue ejection; a later failure, a repeat-review hold or a supervisor-owned PR stays with the supervisor. |
 | Second live failure of the same fix | A retry fails the same way | One independent review of that flow before the next patch. Unrelated work keeps moving; shelve non-critical work after the third rejection. |
 
 After a second rejection of the same delivery, attack the premise before another patch: write one sentence naming the assumption both attempts shared, and a test that fails if that assumption is false (adapted from pstack by Lauren Tan, MIT).
@@ -83,10 +73,6 @@ coordination action=message target=<worker> urgent=true summary="Task <id> assig
 ```
 
 Keep the worker: there is no evidence of a dead process or dirty worktree.
-
-### Stalled Spawn Queue
-
-On `SPAWN QUEUE STALLED`, `FACTORY DAEMON LOOP WEDGED` or `SPAWN IN FLIGHT FOR`, run `factory action=restart_spawn_queue`. It keeps the session and every pane and messages you what to re-issue. If `worker_status` still shows the loop wedged, file a CAS bug quoting the phase and wait channel it names.
 
 ### Context pressure
 

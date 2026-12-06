@@ -12,7 +12,7 @@ filing bugs. This skill is the reconciliation loop between that intake and the
 Cassy task graph: **every open issue ends the sweep either closed, deduped, or
 pointing at a live Cassy task.**
 
-Run all six steps in order. **If no step changed anything, end the turn without
+Run every step in order. **If no step changed anything, end the turn without
 a report** — a silent sweep is the success case, and a "nothing to do" summary
 every hour is noise.
 
@@ -49,10 +49,6 @@ project, the Cassy component key for runtime/hooks/MCP/factory/skill defects,
 the Violet key for Slack hub defects, and the Cloud key for sync,
 relay, or pairing defects. If you hit a bug during operation, find or file a ticket in the matching repo before moving on; do not infer a destination from git remotes.
 
-The code-history document index has a separate source setting. Configure
-`history.github_repo` for an override, or leave it empty to use the checkout's
-GitHub `origin`; never set `issues.repo` to make history indexing work.
-
 ## 1. List open issues
 
 Fetch the open issues with their bodies **and comment counts**. An issue whose
@@ -64,7 +60,7 @@ new, and step 4 must not task it again. Build the working set:
 | Duplicate | Same defect as another open issue | Step 2 |
 | Claims fixed | Body or comments assert the fix shipped | Step 3 |
 | New | Real, unduplicated, untasked | Step 4 |
-| Already tasked | Comment names a live Cassy task | Step 5 |
+| Already tasked | Comment names a live Cassy task | None |
 
 ## 2. Dedupe double-filings
 
@@ -146,43 +142,7 @@ Keep the tracker link, then state the concrete outcome; a bare ID leaves the rep
 The commit that fixes the issue should carry `Fixes #<n>` so GitHub closes it
 on merge.
 
-## 5. Unblock chained tasks whose lane merged
-
-Issues get tasked into lanes that block each other. When a lane merges, its
-dependents stay blocked until someone says so — that someone is this sweep.
-
-```text
-task action=blocked
-```
-
-For each blocked task, check whether its blocker actually landed:
-
-```bash
-git log --oneline origin/main -20        # or the project's integration branch
-gh pr list --state merged --limit 20 --json number,title,mergedAt
-```
-
-If the blocker is closed **and merged**, drop the edge:
-
-```text
-task action=dep_remove id=<blocked task> to_id=<merged blocker>
-```
-
-Merged is the bar, not closed. A closed-but-unmerged blocker still blocks —
-removing that edge sends a worker at a base that does not contain the fix.
-
-## 6. File issues for defects you observed
-
-Anything you hit since the last sweep that is a real defect belongs in the
-tracker, even if you already worked around it. Find or file: search open issues
-and open tasks first — the duplicate you create is the duplicate you have to
-dedupe next hour. On a match, comment the new evidence and +1 there instead of
-filing. Cassy-system defects go through `system action=report_cas_bug` with the
-verbatim refusal leading `actual`, which does this match for you:
-
-```bash
-gh issue list --state all --search "<distinctive symptom>" --limit 20
-```
+## 5. File issues for defects you observed
 
 If it is genuinely new, file it with the standard body — six headings, in this
 order, every one filled in:
@@ -196,29 +156,9 @@ order, every one filled in:
 | **Impact** | Who is blocked and how badly. This is what sets the priority in step 4. |
 | **Suggested fix** | Where you think it lives (file:line if you found it) — or "unknown", which is a legitimate answer. |
 
-```bash
-gh issue create --title "<surface>: <what goes wrong>" --body-file /tmp/issue.md
-```
-
-Write the body to a file rather than splicing a multi-line string through the
-shell. Then task it in step 4's format if it is actionable now.
-
 ## Why you may be here: the unfiled-reports banner
 
 `docs/requests/` is **deprecated for new outbound actionable requests**. Do not create a new file there: file directly on the receiving team's issue board and save a Cassy memory receipt (issue URL, one-line ask, date). This skill still sweeps pre-existing staged legacy files so they are not lost; history and inbound `RESPONSE-*.md` files remain readable. Prose-heavy specifications and design documents may remain there until cross-project task proposals ship.
-
-Cassy emits a SessionStart banner when `BUG-*.md` / `FEATURE-*.md` files are
-staged at the `docs/requests/` root — reports the write-first flow wrote but
-never pushed, so nobody outside that checkout can see them. Sweeping those
-staged files into GitHub is part of this skill's job: read each one, search for
-an existing issue (step 6's dedupe check applies), file it with `gh issue
-create --body-file docs/requests/<file>`, and delete the staged file only after
-the issue URL is known. The banner clears when the directory root is empty.
-
-A companion banner fires when `[issues] repo` is unset while `docs/requests/`
-exists. It names `cas config set issues.repo owner/repo` and deliberately
-suggests no value — use the tracker the receiving team specified, never one
-derived from the `origin` remote.
 
 ## The recurring sweep
 
@@ -231,21 +171,3 @@ So: if you are reading this skill because someone asked "is the sweep still
 running?", check the job is there and has fired recently (`lastFiredAt`), and
 **recreate it if it expired**. A sweep nobody re-armed is the failure mode this
 whole loop has — it degrades to silence, which is also what success looks like.
-
-## Ending the sweep
-
-- **Something changed** — report only the deltas: issues closed, tasks created
-  (with IDs), edges dropped, issues filed. No restating the whole backlog.
-- **Nothing changed** — end the turn silently. No message.
-
-## Rules
-
-1. **Never task into a closed epic.** Create the successor first.
-2. **Never close on a claim.** Step 3 closes on evidence you gathered, or not
-   at all.
-3. **Dedupe before tasking.** Two tasks for one defect means two workers in the
-   same files.
-4. **Every tasked issue gets a comment with its task ID.** That comment is how
-   the next sweep knows the issue is not new.
-5. **Merged, not closed**, is the bar for unblocking.
-6. **Silence is a valid sweep result.**

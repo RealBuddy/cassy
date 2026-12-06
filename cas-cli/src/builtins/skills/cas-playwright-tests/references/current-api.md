@@ -5,8 +5,6 @@ metadata:
 
 # Current Playwright authoring APIs
 
-Verify the latest stable package/lock and matching browser binaries using official release notes and the project's runtime. Keep Node as the default runner unless this project measures another supported runner.
-
 ## Locators and evidence
 
 - Use getByRole(role, { name, description }) when accessible descriptions distinguish same-named controls; prefer a container when that represents the contract.
@@ -45,12 +43,6 @@ await expect.poll(async () => {
 ```
 
 Matching every terminal status ends the wait early on failure. Copy the names from the backend code: a guessed `completed` for a real `analysis_complete` polls until the timeout. Then assert success separately: the final status plus the domain result. For a UI completion promise, also observe the page's own terminal poll. To prove polling cannot block input, hold every poll request until the input assertion completes, then release in finally; a fixed delay proves only that delay.
-
-## Reports and iteration
-
-Use the failures console reporter with complete structured journey reports. --add-reporter adds a diagnostic reporter without replacing configured reporters. ['html', { onlyFailures: true, open: 'never' }] and onlyFailures on JSON/JUnit are for non-journey reports without success-evidence obligations only.
-
-Run --only-changed for local iteration, then the affected selection required by the project. For a flake investigation, use --repeat-each and --shuffle <seed> on the named selection, preserve the original failure and report failures/executions with seed and worker count. Banned: retries as a fix; do not infer that one pass/fail disproves a flake.
 
 ## Locks
 

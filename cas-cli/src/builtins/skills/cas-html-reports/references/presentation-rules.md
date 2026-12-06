@@ -14,11 +14,6 @@ argument readable, not the goal. Within a report and across successive editions,
 color, a scenario keeps its fill, a status keeps its glyph and position, and a reader who learns the
 notation once never relearns it. A report that satisfies this constraint and has no hero has failed.
 
-## Form
-
-Choose every form from `cas-ui-craft/references/form-vocabulary.md`, the one form table, and write
-the reason in the brief. The rules below cover how a chosen form is drawn.
-
 ## Scenario encoding (actual / plan / forecast)
 
 Fill carries the scenario; color carries the series. Never the other way around.

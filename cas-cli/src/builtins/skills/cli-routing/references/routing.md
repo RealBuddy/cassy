@@ -11,10 +11,6 @@ blocker.
 
 ## Codex first
 
-[cas-codex-exec](../../cas-codex-exec/SKILL.md) owns the canonical `codex exec`
-recipe — the invocation, the sandbox flag, the model default, closing stdin, and
-redirecting long output to a file. Use it as written; do not restate it here.
-
 What routing adds on top of that recipe: reads stay `-s read-only`; a small
 write needs a narrowly scoped prompt and `-s workspace-write` (add
 `--add-dir <dir>` for each extra writable directory). Never use
@@ -39,14 +35,6 @@ probe the exact profile that would make the call:
 ```bash
 CLAUDE_CONFIG_DIR="$HOME/.claude-alt" \
   claude auth status --json < /dev/null | jq '{loggedIn, authMethod, apiProvider, email, subscriptionType}'
-```
-
-Which accounts are approved is operator policy, held in configuration rather
-than in this skill:
-
-```bash
-cas config get release.claude_account_allowlist
-cas config set release.claude_account_allowlist "ops@example.com,release@example.com"
 ```
 
 The gate passes only when the probe reports `loggedIn: true`, `authMethod:
@@ -77,20 +65,3 @@ status=$?
 If the probe is ambiguous or the call reports a rate/capacity failure, do not
 try another Claude profile. Return to Codex when it remains usable; otherwise
 report blocked with both captured receipts.
-
-## Posting release notes
-
-The trigger is automatic on every merge to `main` or `staging`. Use
-[cas-release-notes](../../cas-release-notes/SKILL.md) and the project's rubric for
-channel, message shape and ordering; a project with no rubric and no channel
-posts nowhere.
-
-Use only the Violet hub/bot through
-[violet](../../violet/SKILL.md). Never use Claude.ai Slack or a personal
-connector; the non-Slack account gate above does not authorize Slack transport.
-The hub skill owns authenticated `tools/list`, bounded `violet_read` dedupe,
-ordered `violet_post` calls, and message/file integrity receipts. A one-shot
-without a live proxy uses the same hub's registered direct route, as described
-in its registration reference. If that route cannot complete publication,
-save the draft and partial receipts and report the measured failure to the
-supervisor; handoff does not change the transport.

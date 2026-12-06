@@ -31,11 +31,10 @@ The durable output is a **requirements document** stored at `docs/brainstorms/YY
 These exist because Cassy agents have a documented tendency to dump multiple questions at once and lead with solutions. Do not skip them.
 
 1. **Ask one frontier per round.** Each round, ask only the questions whose prerequisites are settled, numbered, each with a recommended answer (usually one question). Never add an unrelated or dependent question to the round; if you find yourself writing "Also,..." or "And another thing:", stop. Wait for the answers, then ask the next frontier.
-2. **Use the `AskUserQuestion` tool for blocking questions.** It is the platform's blocking question tool. Use it instead of presenting numbered options in chat whenever possible. Numbered chat options are a fallback only. In factory mode AskUserQuestion is blocked — ask the questions in plain text and end your turn; the director relays answers.
-3. **Prefer single-select multiple choice.** Single-select is faster for the user than open-ended prose questions. Use it when picking one direction, one priority, or one next step.
-4. **Use multi-select rarely and intentionally.** Only for compatible sets like goals, constraints, or non-goals that can all coexist. If prioritization matters, follow up by asking which selected item is primary.
-5. **Ask what the user is thinking BEFORE offering ideas.** This surfaces hidden context and prevents the user from anchoring on AI-generated framings. "What have you already considered?" is more valuable than "Here are 5 options."
-6. **Broad before narrow.** Start with problem, users, and value. Only narrow to constraints, exclusions, and edge cases after the big picture is clear.
+2. **Prefer single-select multiple choice.** Single-select is faster for the user than open-ended prose questions. Use it when picking one direction, one priority, or one next step.
+3. **Use multi-select rarely and intentionally.** Only for compatible sets like goals, constraints, or non-goals that can all coexist. If prioritization matters, follow up by asking which selected item is primary.
+4. **Ask what the user is thinking BEFORE offering ideas.** This surfaces hidden context and prevents the user from anchoring on AI-generated framings. "What have you already considered?" is more valuable than "Here are 5 options."
+5. **Broad before narrow.** Start with problem, users, and value. Only narrow to constraints, exclusions, and edge cases after the big picture is clear.
 
 ## Frontier-round mechanics
 
@@ -46,7 +45,6 @@ Facts are agent work: inspect the codebase, Cassy context, tools, or delegated r
 ## Output Guidance
 
 - **Keep outputs concise.** Short sections, brief bullets, only enough detail to support the next decision.
-- **Use repo-relative paths.** When referencing files, use paths relative to the repo root (e.g., `cas-cli/src/cli.rs`), never absolute paths.
 - **Today's date is in the system prompt.** Use it when dating requirements documents.
 
 ## Feature Description
@@ -71,13 +69,8 @@ Check for an existing requirements document on this topic:
 ls docs/brainstorms/ 2>/dev/null
 ```
 
-Also check Cassy for prior brainstorms or tasks:
-
-```
-search action=search query="<topic keywords>" doc_type=entry limit=5
-```
-
 If a recent matching `*-requirements.md` file exists, or the user references prior work:
+
 - Read the document
 - Confirm with the user (one question, `AskUserQuestion`): "Found an existing requirements doc for [topic]. Continue from this, or start fresh?"
 - If resuming, summarize the current state, continue from existing decisions and outstanding questions, and update the existing document instead of duplicating it.
@@ -85,6 +78,7 @@ If a recent matching `*-requirements.md` file exists, or the user references pri
 #### 0.2 Assess Whether Brainstorming Is Even Needed
 
 **Clear-requirements indicators:**
+
 - Specific acceptance criteria already provided
 - Existing pattern referenced to follow
 - Exact expected behavior described
@@ -125,7 +119,8 @@ Match depth to scope:
 **Standard and Deep** — Two passes:
 
 *Constraint Check* — Read project instruction files (`CLAUDE.md`, `AGENTS.md` if present) for workflow, product, or scope constraints that affect the brainstorm. Search Cassy for prior decisions:
-```
+
+```text
 search action=search query="<topic>" doc_type=entry
 task action=list status=closed
 ```
@@ -145,11 +140,13 @@ If nothing obvious appears after a short scan, say so and continue.
 Before generating approaches, challenge the request to catch misframing. **This step has the greatest effect on the result.** Match depth to scope:
 
 **Lightweight:**
+
 - Is this solving the real user problem?
 - Are we duplicating something that already covers this?
 - Is there a clearly better framing with near-zero extra cost?
 
 **Standard:**
+
 - Is this the right problem, or a proxy for a more important one?
 - What user or business outcome actually matters here?
 - What happens if we do nothing?
@@ -158,23 +155,13 @@ Before generating approaches, challenge the request to catch misframing. **This 
 - Use the result to *sharpen* the conversation, not bulldoze the user's intent.
 
 **Deep** — Standard questions plus:
+
 - What durable capability should this create in 6-12 months?
 - Does this move the product toward that, or is it only a local patch?
 
 **You don't have to ask all of these out loud.** Most should be silent self-checks. Surface the ones that produce real tension with the request.
 
 #### 1.3 Collaborative Dialogue
-
-This is the heart of the skill. Follow the Interaction Rules above. **Use `AskUserQuestion` for questions whenever possible.**
-
-**Guidelines:**
-- Ask what the user is already thinking before offering your own ideas
-- Start broad (problem, users, value) → narrow (constraints, exclusions, edge cases)
-- Clarify the problem frame, validate assumptions, ask about success criteria
-- Make requirements concrete enough that planning won't need to invent behavior
-- Surface dependencies or prerequisites only when they materially affect scope
-- Resolve product decisions here; leave technical implementation choices for planning
-- Bring ideas, alternatives, and challenges — don't just interview
 
 **Exit condition:** Continue until the idea is clear OR the user explicitly wants to proceed.
 
@@ -183,6 +170,7 @@ This is the heart of the skill. Follow the Interaction Rules above. **Use `AskUs
 If multiple plausible directions remain, propose **2-3 concrete approaches** based on research and conversation. If one approach is clearly best and alternatives are not meaningful, skip the menu and state the recommendation directly.
 
 **Use at least one non-obvious angle.** The first approaches that come to mind are usually variations on the same axis. Force diversity:
+
 - **Inversion** — what if we did the opposite?
 - **Constraint removal** — what if X weren't a limitation?
 - **Analogy** — how does another domain solve this?
@@ -192,6 +180,7 @@ If multiple plausible directions remain, propose **2-3 concrete approaches** bas
 When useful, include one deliberately **higher-upside challenger** option — an adjacent reframing that would most increase usefulness or compounding value without disproportionate carrying cost. Present it alongside the baseline, not as the default. Omit it when the baseline is clearly the right move.
 
 For each approach:
+
 - Brief description (2-3 sentences)
 - Pros and cons
 - Key risks or unknowns
@@ -200,6 +189,7 @@ For each approach:
 After presenting all approaches, state your recommendation and explain why. Prefer simpler solutions when added complexity creates real carrying cost, but don't reject low-cost, high-value polish.
 
 If relevant, call out whether the choice is:
+
 - Reuse an existing pattern
 - Extend an existing capability
 - Build something net new
@@ -211,28 +201,3 @@ Write or update a requirements document only when the conversation produced dura
 Read `references/requirements-capture.md` for the document template, formatting rules, completeness checks, and the requirements grouping rule.
 
 For **Lightweight** brainstorms, keep the document compact. Skip document creation entirely when the user only needs brief alignment and no durable decisions need to be preserved.
-
-After writing the document, also store the topic and key decisions in Cassy memory so future brainstorms can find them:
-
-```
-memory action=remember title="Brainstorm: <topic>" content="<1-paragraph summary + decisions + path to doc>" tags=brainstorm,<topic>
-```
-
-### Phase 4: Handoff
-
-Read `references/handoff.md` for the option logic, blocked-handoff pattern, and closing summary format.
-
-**The blocked-handoff pattern is critical:** if the requirements doc has any items under `Resolve Before Planning`, you must NOT offer "Proceed to planning" or "Proceed directly to work". Either ask the blocking questions now (one at a time), or pause the brainstorm with an explicit blocked status. This prevents accumulating unknowns that blow up during implementation.
-
----
-
-## Anti-Patterns (do not do these)
-
-- ❌ Dumping 5 questions in one message
-- ❌ Leading with a recommendation before the user has seen alternatives
-- ❌ Inventing requirements the user didn't state instead of asking
-- ❌ Adding a heavy ceremony pass to a one-line bug fix
-- ❌ Putting implementation details (libraries, schemas, endpoints) in the requirements doc
-- ❌ Closing the brainstorm with `Resolve Before Planning` items still unanswered, then handing off to planning anyway
-- ❌ Claiming something is missing from the codebase without grepping for it first
-- ❌ Asking all the questions you can think of "just to be thorough" instead of the questions that actually unblock the next decision

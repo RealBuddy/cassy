@@ -2,10 +2,6 @@
 
 Write a concise session summary (under 500 words) that lets the next session resume quickly.
 
-## Input
-
-The queued job prompt names the Cassy session ID and its transcript path. This job runs in a separate one-shot process with no agent identity of its own, so "my tasks" would describe the wrong caller. Work from the transcript and the store instead.
-
 ## Process
 
 1. **Read the transcript** at the path in the queued prompt. If it is unavailable, say so in the summary and rely on the steps below.
@@ -31,8 +27,6 @@ The queued job prompt names the Cassy session ID and its transcript path. This j
    ### Next Session Should
    1. [most important first action]
    ```
-
-5. **Store it:** `mcp__cas__memory action=remember content="<summary>" title="Session Summary - [Date] ([session ID])" entry_type=context tags="session,summary"`.
 
 ## Guidelines
 

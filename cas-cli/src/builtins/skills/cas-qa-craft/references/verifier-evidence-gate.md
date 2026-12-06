@@ -1,43 +1,15 @@
 # Verifier evidence gate
 
-The task-verifier applies Code review procedure and Quality checklist to every
-review. The demo and measurable-claim gates apply when the task or a child of its
-epic has that requirement, and run before the close reason is read.
-
-## Demo-statement evidence mode
-
-Fetch the task with `task action=show` and inspect fields and notes
-before reading the close reason. A non-empty `demo_statement` requires Step
-0A. For `task_type=epic`, first enumerate ParentChild children with
-`task action=dep_list id=<epic-id>` and fetch every child, including
-closed children: **any child** with a non-empty `demo_statement` requires the
-epic evidence gate below, even when the epic's own demo is empty. Only tasks
-with no demo and epics with neither their own nor any child demo skip Step 0A.
-
-### Epic evidence prerequisites
+## Epic evidence prerequisites
 
 For an epic with child demos, use `verification_type=epic` for every verdict.
-Before Step 0A, require the release `batch_receipt` ledger at
+Before reading the delivery evidence, require the release `batch_receipt` ledger at
 `<artifacts_root>/<project-key>/<epic-id>/LEDGER.md` for the reviewed tip; reject missing evidence with
 `QA evidence required: epic has child demo_statement but no batch_receipt LEDGER.md`.
 Require coverage of every child demo; reject a missing, running, other-tip or
-incomplete receipt and list omitted demos as owed work. Apply Step 0A to this one
+incomplete receipt and list omitted demos as owed work. Judge the delivery evidence as this one
 combined matrix, not per child; a cross-child contradiction in the captures is a
 defect. Never rerun QA or substitute the children's ledgers for the batch round.
-
-### Step 0A: Read delivery evidence
-
-Fixture and integration receipts are sufficient proof of changed behavior.
-Read the available ledger and captures, check cited contracts, and use
-`cas qa ledger check <path> --task <id> --json` when a ledger is supplied.
-A delivery does not require a real-build walk, browser rows or a supervisor
-call for missing captures. Reject an observed behavioral defect or unmet
-acceptance criterion; record missing or misleading evidence honestly.
-
-List `NOT EXERCISED` rows with their reasons and proof owners in the verdict.
-They do not require a supervisor decision. Release batch QA owns live journey
-walks; the independent review examines available screenshots. Missing
-screenshots warn. Epic release evidence follows the prerequisites above.
 
 ## Measurable claims: same-command baseline and treatment
 
@@ -55,26 +27,6 @@ count, rate), with or without a demo:
    input hides the delta). `VERIFIED` meets the criterion, and so does
    `NOT VERIFIED` when the close names an owner by design. Reject the rest,
    naming the claim and the missing or ambiguous run.
-
-Ownership rule: test execution belongs to `worktree_merge`'s green-tip gate, which
-refuses a tip whose lane CI is pending or red. You judge code against the criteria
-and never wait for, request or reject for missing test receipts or lane CI status.
-
-## Candidate fixture isolation
-
-Before running a candidate `serve` or any stateful command, isolate it in a
-disposable fixture as [evidence-ledger.md](evidence-ledger.md#candidate-fixture-isolation)
-describes (fixture `.cas`, `CAS_ROOT`, `HOME`, `XDG_CONFIG_HOME`, recorded store
-path). Scope these overrides to candidate subprocesses so your reviewer MCP
-session keeps its factory binding.
-
-## Counted verifier lane
-
-Running tests is never required of you. To reproduce one yourself, use the counted verifier lane at the dispatch's bound head, never plain Cargo: `cas factory verifier-test --cas-root <cas root> --task-id <task-id> --dispatch-id <dispatch-id> --head <full bound head SHA> -- nextest run -p <crate> [--lib|--test <harness>] -E 'test(module::name)'`. Omit `--dispatch-id` only if the task has no dispatch. A "Waiting for build admission" refusal means retry later; if it persists, mark the item NOT VERIFIED with that reason instead of building another way.
-
-## Rule candidates
-
-For a lesson backed by at least two independent incidents from different tasks, run `rule action=check_similar content="<lesson>"`, then `rule action=observe content="<lesson>" tags="category:<cat>" source_ids="<task-id>:<verification-id>,<other-task-id>:<other-verification-id>"`, adding `id=<candidate-id>` for the same lesson. Cite completed verdicts belonging to those tasks; Cassy validates the links and records the bundle atomically before raising it to the supervisor and operator. Never create or promote the rule yourself.
 
 ## Code review procedure
 
@@ -136,7 +88,6 @@ Record one explicit `PLAN-FIT:` line in the verdict summary:
 - **NOT VERIFIED**: the delivery or card is narrower than its assigned plan scope, a planned field or behaviour is omitted, or an applicable plan target was missed. Set `status=rejected` for missing behavior or a false/lost signal, name every such omission or missed target as blocking; PLAN-FIT style differences alone are improvements, and include a supervisor decision question: restore the planned scope/outcome, or obtain an authorized plan revision? Do not broaden the worker's assignment yourself. An owner, follow-up or non-blocking label does not excuse a known plan miss.
 - **INCONCLUSIVE**: the referenced plan cannot be read, the assigned slice is ambiguous, or outcome evidence is unavailable. State the missing source or proof and ask the supervisor to resolve it; use `status=supervisor_call` only if no known rejection condition applies. Never approve by assuming plan fit.
 - **NOT APPLICABLE**: no parent epic, referenced plan or applicable plan target exists after checking dependencies and evidence. State that reason; do not invent a plan.
-
 
 ## Rule-reference procedure
 
@@ -215,35 +166,12 @@ INCONCLUSIVE with the missing contract and proof owner. Only a question reserved
 to the supervisor needs `status=supervisor_call`. Include RULING-FIT and FAKE-SEAM
 in the summary; fixture fidelity without behavior or proof impact does not block.
 
-
 ## Epic verification
 
-When `task_type=epic`, use `verification_type=epic` and check, in order:
-
-0. **Child-demo evidence first:** Step 0 when any child has a demo statement.
 1. **All subtasks closed:** every child from `task action=dep_list id=<epic-id>` is `closed`, with no open blockers.
 2. **Plan outcome:** apply Plan conformance to the assembled epic's full planned scope and measurable targets, with receipts. A missed target or omitted behaviour is `PLAN-FIT: NOT VERIFIED` even if every child's card passed; follow-ups cannot excuse it.
 3. **Close reason covers the whole epic**, not only the last child; future-epic follow-ups may not defer this epic's obligations.
-4. **Verify on the epic branch**, not a worker worktree.
 
 ## Verdict recording
 
-One template; set `status`, `summary`, `confidence` and `issues` for the outcome:
-
-```text
-verification action=add task_id=<id> dispatch_id=<dispatch-id> status=<approved|rejected|error> confidence=<0.0-1.0> files="file1,file2" summary="<verdict>\n\nBlocking:\n- <file:line: what must be done>\n\nImprovements (non-blocking):\n- <file:line: suggestion>" issues='[{"file":"src/file","line":42,"severity":"blocking","category":"stub","code":"<snippet>","problem":"<what is missing>","suggestion":"<exact fix>","triage":{"reach":"secondary","repro":"<command or steps and observed wrong output>"}}]'
-```
-
-- Each issue declares `impact`: `correctness`, `safety`, `signal`, `user_experience` (blocking), or `improvement` (warning). Legacy issues without impact retain their severity. Cassy records improvements as one follow-up per original task.
-- A blocking issue blocks only with `triage.repro` and `triage.reach` `main` or `secondary`. Without a reproduction it is theoretical: Cassy approves the merge and files one follow-up task per delivery, only for a `correctness`, `missing_edge_case` or `missing_validation` finding in a production source file; every other finding stays in the verdict.
 - Categories describe the defect, not whether it blocks: `correctness`, `todo_comment`, `temporal_shortcut`, `placeholder`, `stub`, `dead_code`, `incomplete_close_reason`, `code_duplication`, `error_handling`, `performance`, `security`, `naming`, `pattern_inconsistency`, `missing_edge_case`, `readability`, `unnecessary_complexity`, `missing_validation`, `resource_leak`. Issue severity stays `blocking` or `warning`; put the impact rating in the problem text.
-
-## Delivery checkout
-
-The task record names the delivery: `deliverables.files_changed`, `deliverables.commit_hash`, and the target branch (`Target: … @ <branch>`). In factory mode, inspect the delivery in a managed disposable checkout:
-
-```bash
-cas factory scratch-checkout --cas-root <cas root> --task-id <task-id> --dispatch-id <dispatch-id> --head <full bound head SHA>
-```
-
-Use the printed checkout path as your working directory for review; Cassy reclaims it after the verdict. Omit `--dispatch-id` only when the task has no dispatch. Publish durable logs and captures to the task artifacts directory.

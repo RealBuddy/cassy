@@ -61,9 +61,3 @@ operator for a test account that can.
 | `logo` | `<<path to the SVG logo the report header uses>>` |
 | `fonts` | `<<paths to font files to embed, or system>>` |
 | `report_author` | `<<name stamped as the PDF author, e.g. the agency>>` |
-
-## Report locations
-
-- SOW documents: `docs/sow/<sow-slug>/SOW.md`
-- Gap check and rounds: `docs/sow/<sow-slug>/GAP-CHECK.md`, `ROUNDS.md`
-- Reports: `docs/sow/<sow-slug>/reports/`

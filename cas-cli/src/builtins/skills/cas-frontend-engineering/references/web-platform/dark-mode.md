@@ -4,15 +4,6 @@ Adapted by Cassy from Modern Web Guidance v1.0.3. See [NOTICE](NOTICE.md).
 
 ## Contents
 
-- [Implementation](#implementation)
-- [Fine-grained browser UI customization](#fine-grained-browser-ui-customization)
-- [4. Varying images for light and dark mode](#4-varying-images-for-light-and-dark-mode)
-- [JS-based theme detection](#js-based-theme-detection)
-- [OPTIONAL: Implementing a color-scheme toggle](#optional-implementing-a-color-scheme-toggle)
-- [OPTIONAL: Component-specific overrides](#optional-component-specific-overrides)
-- [Known issues to be aware of](#known-issues-to-be-aware-of)
-- [Fallback strategies](#fallback-strategies)
-
 The `color-scheme` property indicates which color schemes (such as light or dark) your page supports. This informs the browser that it can automatically theme native UI elements—like scrollbars, form controls, and the default canvas background—to match your site's design and help minimize white flashes during initial loading.
 
 ## Implementation
@@ -72,7 +63,6 @@ OPTIONAL: A number of system colors are available, which also automatically adap
 Even when overriding the system default, it can be useful to use the `prefers-color-scheme` media query to define **different** color pairs that take into account the colors of the browser and OS chrome around the page (or of the surrounding page, when the page is used as an iframe).
 
 For example, use a slightly dimmer light theme when the system setting is `dark`, or a more contrasting dark theme when the system setting is `light`, so the page is not visually overpowered by the surrounding UI.
-
 
 ## Fine-grained browser UI customization
 

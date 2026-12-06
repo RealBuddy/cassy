@@ -5,15 +5,7 @@ metadata:
 
 # Handoff
 
-This content is loaded when Phase 4 begins — after the requirements document is written (or skipped, for lightweight brainstorms).
-
----
-
-## 4.1 Present Next-Step Options
-
-Present next steps using `AskUserQuestion`. Otherwise, present numbered options in chat and end the turn waiting for the user.
-
-### Blocked-handoff pattern (CRITICAL)
+## Blocked-handoff pattern (CRITICAL)
 
 If the requirements document has any items under `Resolve Before Planning`:
 
@@ -99,10 +91,4 @@ Planning is blocked by:
 - [Blocking question 2]
 
 Resume by re-invoking cas-brainstorm when ready to resolve these before planning.
-```
-
-Also store a Cassy memory pointing at the doc and the blockers, so future sessions can find them:
-
-```text
-memory action=remember title="Brainstorm paused: <topic>" content="Doc: <path>. Blocked by: <list>." tags=brainstorm,blocked,<topic>
 ```

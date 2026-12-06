@@ -30,16 +30,6 @@ subprocess, not as a replacement for a factory worker or the current agent.
 See [routing.md](references/routing.md) for runnable probes, one-shot examples,
 strict Codex output schemas, and the account-gate procedure.
 
-## Release-note posting
-
-Every merge to `main` or `staging` needs the existing
-[cas-release-notes](../cas-release-notes/SKILL.md) flow and the project's content/channel
-rubric. Slack uses only the Violet hub/bot through
-[violet](../violet/SKILL.md); never use Claude.ai Slack or a personal
-connector. The account gate above authorizes non-Slack CLI work only. If the
-hub is unavailable, save the draft and report the measured failure; a supervisor
-handoff must use the same hub route.
-
 ## Do not trigger
 
 Do not use for ordinary coding, interactive CLI sessions, routine model choice,

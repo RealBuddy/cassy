@@ -6,19 +6,6 @@ explicitly unwired references in [providers.md](providers.md).
 
 ## Routing and presets
 
-All rows use Nano Banana. Pick NB2 for a draft or iteration and NB Pro for a
-final, cover, or dense in-image copy. Request the shape with the helper's
-`--aspect` and `--size` flags shown in the Suggested output column; the helper
-does not resize, so crop an exact pixel target (1200x630, A4) from the returned
-master and check it in the output review.
-
-Vector-suitable rows are the exception to the raster default. Read
-[svg-web-assets.md](svg-web-assets.md) before choosing a medium: the
-agent-authored SVG route is preferred for geometric, flat, limited-palette
-assets, while raster-to-vector is reserved for approved organic marks that
-cannot be expressed cleanly as simple paths. `author-directly` means write the
-SVG in the repository; it does not mean ask Nano Banana for SVG output.
-
 | Asset | Tier | Suggested output | Prompt emphasis |
 |---|---|---|---|
 | SVG icon / icon set | author-directly | `icon.svg` or an SVG set on a 24px grid | geometric, flat, limited palette; follow [svg-web-assets.md](svg-web-assets.md) |
