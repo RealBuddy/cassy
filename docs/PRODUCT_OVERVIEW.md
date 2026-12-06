@@ -1553,6 +1553,8 @@ Commander announces status through one helper (`hub-web/src/live-region.ts`, `an
 
 The scorecard's park-to-merge sensor pairs each first park with the delivery's merge on whichever branch it targeted, `main` or an epic. Sensor health marks a reading BROKEN when it is impossible: no merge counted for a window that has first parks, or a duration sample longer than a week. `cas scorecard --offline --check` exits 76 and names each BROKEN sensor, and release preparation refuses on that status. Hosted runner losses, daily issue counts, cross-machine park visibility, the estimates tally, the hold-notice, release-held and idle-with-ready-work scorers and `--park-visibility-minutes` are removed; `--capture` still retains CI and delivery timings for the date-window scorecard.
 
+Commander's scrollable boxes (the conversation thread, code blocks, opened work details, evidence tables and Raw output diagrams) are Tab stops only while their content overflows, and then carry a role and a name; consecutive terminal-diagram lines in Raw output share one stop.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1823,6 +1825,14 @@ Paired Commander devices can preview PNG, JPEG, WebP and GIF attachments publish
 After a macOS update, Cassy attempts to reload running factory sessions whose project stores are ready before starting the host-wide project refresh. Re-exec keeps the daemon PID and adopts its existing panes. A request from a pinned provisioner selects the installed executable on PATH.
 
 Commander shows validation errors beside the fields they apply to. A typed account confirmation can be submitted to see what did not match without changing the account; correcting the field clears the error.
+
+Commander builds its labelled fields with one helper (`hub-web/src/field.ts`). Each field has a visible label, a hint under the control and a "(required)" or "(optional)" mark. The field's kind sets its phone keyboard: names, keys, paths and search words arrive as typed, without capitalisation or correction, and the Enter key says what it does. On a phone or a touch screen, text fields are 16px and 48px tall, so the page keeps its zoom when a field takes focus. A requested secret can be shown before it is saved.
+
+New session in Commander is three steps under a rail: project, supervisor and workers. The rail states the plan in a word per step. Start is ready as soon as a project is chosen and uses the machine's default supervisor, the recommended account and no workers; Next walks the other two steps only to change them. A running project is opened, not started again, and folders outside the list are reached through Browse folders without losing the chosen project. The worker count is a stepper from 0 to 16; with workers and a route on offer, the step asks whether their model traffic goes through the home gateway or direct. A refused start stays on the form: the step that caused it (or the machine line) shows one sentence and a button, and the rail marks it. Sign in, Open Accounts and Start the gateway open the Accounts panel; Pair again and Check machine open Pair a machine. The sheet shows no command to copy, and the machine's own message sits behind a closed details line on machine refusals only. Checking an account's usage is done in Accounts.
+
+Commander has one visual language across the project list, new session, a thread, Accounts and dialogs, in light and dark. Cards have no border, lists of facts are ruled, and a state is a word with a dot: needs-you is a square, an offline machine is a dashed ring, and no state draws a bar or an outline down a card's edge. Tags, counts, key hints and fields share one 6px corner; bubbles use the control and container corners; buttons and dots stay round. A contrast or forced-colours setting restores a border on cards. `hub-web/.stylelintrc.json` fails `npm test` on any left-edge accent bar, `backdrop-filter`, gradient, literal radius, literal colour, serif font or hand-typed shadow.
+
+A project card's blocked count covers the blocked tasks in the train the card draws, counted once when several supervisors report the same task. Blocked work parked outside that train stays in Tasks & progress and does not turn the card red.
 
 ## Authoritative Sources
 
