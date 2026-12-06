@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Reports accessible-name and structure violations in the markup Commander builds.
 import ts from 'typescript';
 import { JSDOM } from 'jsdom';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -34,11 +33,9 @@ const words = (text) => ` ${norm(text)} `;
 const contains = (haystack, needle) => words(haystack).includes(words(needle));
 const STATE_WORD = /\b(pressed|expanded|collapsed|checked|unchecked|selected|on|off)\b/i;
 const CONTROL_ROLES = new Set(['button', 'link', 'tab', 'menuitem', 'menuitemradio', 'menuitemcheckbox', 'checkbox', 'radio', 'switch', 'option', 'treeitem']);
-// Elements and roles that ARIA gives no name to: aria-label on them is ignored or read instead of the text.
 const UNNAMEABLE_TAGS = new Set(['div', 'span', 'p', 'b', 'i', 'em', 'strong', 'small', 'code', 'time', 'mark', 'u', 's', 'pre', 'label']);
 const UNNAMEABLE_ROLES = new Set(['none', 'presentation', 'generic', 'paragraph']);
 const STATE_ATTRIBUTES = ['aria-pressed', 'aria-expanded', 'aria-checked', 'aria-selected'];
-// Arrows, guillemets and crosses drawn as text: a screen reader speaks each one.
 const GLYPH = /[\u00ab\u00bb\u00d7\u2039\u203a\u2190-\u21ff\u2715\u2713]/u;
 const SENTENCE_WORDS = 4;
 const ITEM_KEY = /^data-(?:machine|account|task|session|device|worker|release|project|row|item|index|id|key)(?:-|$)/;

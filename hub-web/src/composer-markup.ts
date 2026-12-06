@@ -77,7 +77,6 @@ export function micPresentation(state: MicState): MicPresentation {
   return state.listening ? "listening" : "idle";
 }
 
-/** One name in every state: the button already says whether it is pressed, and why it is off in its description. */
 const MIC_NAME = "Voice input";
 
 /**
