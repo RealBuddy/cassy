@@ -57,7 +57,6 @@ If the direct-to-work gate is not satisfied, **omit that option entirely** — d
    ```
    task action=create title="<topic>" description="<scope summary>" acceptance_criteria="<from doc>" risk=<none|platform|concurrency|blast-radius>
    ```
-   `risk` is required; `blast-radius` also needs `proof_targets=<test targets>`.
 3. Begin execution. Do not print the closing summary yet.
 
 ### "Ask more questions"

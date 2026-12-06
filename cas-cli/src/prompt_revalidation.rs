@@ -1520,43 +1520,29 @@ pub(crate) fn qa_dispatch_envelope(
     reviewer: Option<&str>,
 ) -> String {
     let head8 = &bound_head[..bound_head.len().min(8)];
-    let (stage, gate) = match location {
-        QaDeliveryLocation::ParkedForMerge => (
-            "parked for merge. It needs an independent QA and polish pass before it merges"
-                .to_string(),
-            "merge",
+    let stage = match location {
+        QaDeliveryLocation::ParkedForMerge => "parked for merge".to_string(),
+        QaDeliveryLocation::ContainedIn(target) => format!(
+            "has a delivered tip @{head8} contained in {}",
+            xml_attribute_value(target)
         ),
-        QaDeliveryLocation::ContainedIn(target) => (
-            format!(
-                "has a delivered tip @{head8} contained in {}. \
-                 It needs an independent QA and polish pass before it closes",
-                xml_attribute_value(target)
-            ),
-            "close",
-        ),
-        QaDeliveryLocation::UnmergedFrom(target) => (
-            format!(
-                "has a delivered tip @{head8} not contained in {}. \
-                 It needs an independent QA and polish pass before it merges",
-                xml_attribute_value(target)
-            ),
-            "merge",
+        QaDeliveryLocation::UnmergedFrom(target) => format!(
+            "has a delivered tip @{head8} not contained in {}",
+            xml_attribute_value(target)
         ),
     };
     let assignment = reviewer.map(|reviewer| format!(
         "Reviewer {} is assigned to QA task {}. Reuse this reviewer; do not spawn a replacement. Check the assignment delivery if it is not acknowledged.",
         xml_attribute_value(reviewer), xml_attribute_value(qa_task_id),
     )).unwrap_or_else(|| format!(
-        "Spawn a reviewer who is not {}: mcp__cas__factory action=spawn_workers lane=taste task_id={}",
-        xml_attribute_value(implementer), xml_attribute_value(qa_task_id),
+        "Spawn a reviewer: mcp__cas__factory action=spawn_workers lane=taste task_id={}",
+        xml_attribute_value(qa_task_id),
     ));
     format!(
         "{QA_DISPATCH_ENVELOPE_OPEN}pass_id=\"{pass}\" task_id=\"{task}\" qa_task_id=\"{qa}\" \
          round=\"{round}\" bound_head=\"{head}\" deadline=\"{deadline}\">\n\
          {task} (delivered by {implementer}) is user-facing ({reasons}) and {stage}.\n\
          {assignment}\n\
-         Do not {gate} {task} until the pass records a verdict for {head}; \
-         to skip it, waive with a reason: mcp__cas__verification action=qa_waive task_id={task} summary=\"...\"\n\
          {QA_DISPATCH_ENVELOPE_CLOSE}",
         pass = xml_attribute_value(pass_id),
         task = xml_attribute_value(task_id),

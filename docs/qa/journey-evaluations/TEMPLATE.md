@@ -1,8 +1,5 @@
 # Journey evaluation — hub-web/dist <tree8>
 
-<!-- Copy to <date>-hub-web-<tree8>.md. The receipt lines are machine-read by
-scripts/check-journey-evaluation.sh: keep their `key: value` shape. -->
-
 ## Receipt
 
 - hub_web_dist: <40-hex output of `git rev-parse HEAD:hub-web/dist`>

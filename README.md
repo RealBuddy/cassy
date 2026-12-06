@@ -335,7 +335,7 @@ One binary crate (`cas-cli`) plus 16 libraries under `crates/`:
 
 Built with Rust, SQLite, Tantivy, Ratatui, Ghostty VT and rmcp.
 
-Deeper material: [ARCHITECTURE.md](cas-cli/docs/ARCHITECTURE.md) (crates, stores, hook scoring, search reality check) · [CONTRIBUTING.md](cas-cli/docs/CONTRIBUTING.md) (adding commands, MCP tools, migrations, tests) · [CODEMAP.md](.claude/CODEMAP.md) (module-level navigation) · [CHANGELOG.md](CHANGELOG.md).
+Deeper material: [ARCHITECTURE.md](cas-cli/docs/ARCHITECTURE.md) (crates, stores, hook scoring, search reality check) · [CONTRIBUTING.md](cas-cli/docs/CONTRIBUTING.md) (adding commands, MCP tools, migrations, tests) · [CODEMAP.md](.claude/CODEMAP.md) (module-level navigation).
 
 Trace retention: [TRACE-ARCHIVES.md](docs/TRACE-ARCHIVES.md) describes the
 30-day live window, compressed archive format, finite byte cap, read API, and

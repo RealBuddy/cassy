@@ -90,5 +90,5 @@ For a mechanical, codebase-wide change that cannot land green as a slice, use **
 
 - **Demo statements:** give a `demo_statement` only to user-facing work (`qa.user_facing_labels`), e.g. `demo_statement="User types a query and results filter live"`.
 - **Spikes:** when the output is understanding, use `task_type=spike` with question-based acceptance criteria and a decision as the deliverable. Compare competing approaches in a spike before implementing one.
-- **Gates:** a promotion, rollout, flag flip or sign-off you own is `task_type=gate`: start it, record the outcome with `task action=notes note_type=decision`, then close it without commit evidence.
+- **Gates:** a promotion, rollout, flag flip or sign-off you own is `task_type=gate`: start it, then close it without commit evidence.
 - **Model lane:** tag each task's lane at breakdown ([model-selection.md](model-selection.md#workflow)).

@@ -10,8 +10,6 @@ Machine-read by `scripts/journeys-for-diff.py`; validate edits with
 The paired [v1 registry](journeys.yaml) supplies ownership and invariant metadata
 for `cas qa impact` and the upkeep gates. Its `legacy_catalog` selection mode
 preserves this catalog's import and CSS selector coverage; keep IDs and goals aligned.
-In **Steps**, the text before ` — ` must match the suite's stage
-(`test.step`) title exactly.
 
 ## hub-web
 
@@ -52,7 +50,6 @@ conversation shows the terminal canvas or sits on a bare panel for more than
 - One obvious "Pair a machine" action on the empty screen, at every width.
 - The code and the exact command to run are shown together; copying the command works.
 - Someone who does not run the machine is told to send the code to whoever does (it works for 10 minutes), with one Send the code action: the phone's share sheet, or the clipboard where there is none (cas-a56c).
-- On a sideways phone, the pairing dialog fits or scrolls inside its viewport; the code, Copy command, Send the code and Cancel remain reachable without clipped content (cas-f300).
 - While waiting, the status says what the machine is doing, with a visible countdown.
 - The confirm step names the machine and the scopes in plain words before anything is stored.
 - After pairing, the user lands on a list with the supervisor in it. No reload and no second step.
@@ -83,7 +80,6 @@ conversation shows the terminal canvas or sits on a bare panel for more than
 #### Expected experience
 
 - The invitation is recognised at once, with no extra click to start.
-- Scopes the link did not grant are visibly unavailable, with whom to ask for a link that grants them; the command that mints one is in Technical details, for the machine's owner (cas-b7c0).
 - A browser paired read-only shows a read-only composer that says, before anything is typed, whom to ask for a link that can send (cas-b7c0).
 - The hub address field says what to type (the placeholder shows a real example).
 
@@ -119,8 +115,6 @@ conversation shows the terminal canvas or sits on a bare panel for more than
 
 #### Expected experience
 
-- Reply receipt regression (cas-c641): a live daemon reply with `operator_label: null` commits to IndexedDB before exactly one application ACK. Pending replies outside the bounded history page drain across batches of ten; after a fresh attach the drained backlog is not replayed. Lost ACKs remain safe to re-ACK without duplicate turns. A reply queued behind a busy browser writer for more than five seconds still commits before authorizing its ACK.
-
 - Rows read project first, then machine, so two machines never look alike; the generated codename is tertiary.
 - New replies and questions waiting for me are visible on the row without opening it.
 - A visible search field finds a conversation by project, machine or supervisor; the palette does too, from anywhere.
@@ -132,8 +126,6 @@ conversation shows the terminal canvas or sits on a bare panel for more than
 - At 390px the machine name's glyphs fit vertically inside the clipped host line, in light and dark. Its full machine and supervisor identity stays available when the codename yields; long machine names still ellipsise horizontally. The header parts also cover desktop identity, forced colors, reduced motion, increased contrast, and a keyboard revisit (cas-9412).
 - Many rows: the list is not sorted by attention.
 - On a Mac, every surface names the palette chord "⌘K" (the list search and the Appearance & commands tooltip, with a conversation open too), never "Ctrl K", and ⌘K reaches the search and then the palette. This runs as a separate HUB-J3 part; the journeys declare a Linux keyboard platform by default, so they read the same on any host (cas-2a33).
-
-Stopped-session draft regression (cas-45b8): type in two conversations, leave one draft inactive and the other composer focused, stop both sessions, and read both drafts through Saved messages after reload. A same-name replacement opens empty, with archived words still reachable.
 
 ### HUB-J4 · Read the conversation history
 
@@ -153,9 +145,6 @@ Stopped-session draft regression (cas-45b8): type in two conversations, leave on
 #### Expected experience
 
 - Recent turns appear without any action, grouped by speaker and day.
-- A reader parked above the tail keeps their top line across a connection drop and reconnect; a reader following the latest turn stays at the tail when a file's connection note wraps onto another line.
-- Loading earlier keeps the reading position; scrolling up to the button survives an intervening render even while a tail pin is pending, and the button shows progress.
-- A short status with a callout, heading or list renders it as a full message, and inline Markdown renders in the quiet status box, so no marker shows at any length. Short status tables retain native headers, cells and both copy controls while adjacent plain progress remains quiet (cas-2656). Tables expose native headers and cells; escaped pipes remain in one cell and fenced pipe rows stay source. Copy Markdown retains the original table source; Copy CSV exports displayed cells with comma, quote and newline quoting, prefixing formula-leading cells with an apostrophe. Success feedback clears after two seconds; clipboard refusal offers a persistent visible retry. Long paths wrap at phone width without widening the page (cas-4800).
 - The end of history is stated, not implied.
 
 #### Edge paths

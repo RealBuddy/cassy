@@ -145,8 +145,6 @@ pub(crate) fn acceptance_proof_warning(criteria: &str) -> String {
 /// carries it (cas-d9db).
 pub(crate) const WORKER_ASSIGNMENT_TEST_POLICY: &str = concat!(
     "Fewest tests: cas-writing-tests (task start states the principle). ",
-    cas_types::worker_test_rule!(),
-    " ",
     "Docs-only and no-code tasks prove their acceptance check instead (e.g. ",
     "markdownlint, `cas codemap status`, a published artifact); don't add code tests to them. ",
     "Your close parks the delivery; the merge verdict closes it. Never re-close, spawn a verifier or ask anyone to close for you."

@@ -10,9 +10,3 @@
 
 Human layout, colors and path rendering are unchanged. Existing terminal layout
 findings remain tracked separately; this change repairs the JSON stream only.
-
-## Verification
-
-The integration_cli regressions drive both global --json positions, ordinary
-human output, and a local hub returning HTTP 401. Compilation and real-build
-terminal captures belong to supervisor assembly; no worker cargo run is authorized.

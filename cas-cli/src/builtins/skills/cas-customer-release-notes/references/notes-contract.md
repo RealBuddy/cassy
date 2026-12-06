@@ -27,8 +27,7 @@ otherwise the headline stays text.
   their tone from `DESIGN.md`'s Overview and Do's & Don'ts.
 - Every change is Was → Now. "Improved" and "enhanced" without a Was are not
   a change.
-- Each sentence states what a user can now do or no longer has to do. Never
-  write how the work was organised, who did it, or which tool helped.
+- Each sentence states what a user can now do or no longer has to do.
 - No numbers without a source: a measured speed-up names what was measured.
 
 ## Before/after pairs

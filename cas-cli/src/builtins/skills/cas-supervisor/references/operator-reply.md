@@ -48,7 +48,7 @@ gh run list --branch "main" --limit 3
 
 | Gate | Runs | Blocks main |
 |---|---|---|
-| Worker check | capped check and named tests | no |
+| Lane CI | checks on the exact tip | no |
 | CI on the merged tree | full suite and browser checks | yes |
 ````
 

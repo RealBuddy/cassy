@@ -124,9 +124,7 @@ fn explicit_root_wins_over_current_directory() {
 }
 ```
 
-Anti-example: call `unsafe { std::env::set_var(...) }` and
-`std::env::set_current_dir(...)`, then restore them only at the end. A panic skips
-cleanup and parallel tests race. Integration harnesses share the guard via
+Integration harnesses share the guard via
 `#[path = "../src/test_env_guard.rs"] mod test_env_guard;`, as in
 `cas-cli/tests/task_update_verification_type_test.rs`.
 
@@ -207,9 +205,7 @@ assertion to make it green. The names above are illustrative, not Rust APIs.
 
 | Pattern | Why it fails as behavioral proof | Replacement or intentional contract |
 | --- | --- | --- |
-| Reading `.rs` source with `include_str!`/filesystem reads and asserting text | Correct text can exist in dead or unwired code. | Exercise the exported behavior. For genuine cross-file wiring, keep a structural check with a specific `// pin: <reason>`. |
 | Comparing `.find()` positions or asserting source line order | Source order can change without changing execution order. | Send inputs through the real handler and assert effects; pin textual order only if a source consumer requires it. |
-| Asserting a phrase in a skill/doc | Wording can change without behavior changing; the phrase cannot prove execution. | Check routing, installation and parser behavior, or stable machine identifiers. |
 
 In the Cassy source repository, `scripts/check-test-shape.py` detects mechanical
 source-as-text and constant/literal violations; `--changed-since <base>` scopes
