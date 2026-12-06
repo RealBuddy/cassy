@@ -2132,9 +2132,9 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
   line-height: var(--line-ui);
   overflow-wrap: anywhere;
 }
-:where(.thread, .pinned-ask, .operator-inbox-bubble) h1.markdown-heading { font-size: var(--fs-lg); }
-:where(.thread, .pinned-ask, .operator-inbox-bubble) h2.markdown-heading { font-size: var(--fs-md); }
-:where(.thread, .pinned-ask, .operator-inbox-bubble) h3.markdown-heading { font-size: var(--fs-base); }
+:where(.thread, .pinned-ask, .operator-inbox-bubble) .markdown-heading--1 { font-size: var(--fs-lg); }
+:where(.thread, .pinned-ask, .operator-inbox-bubble) .markdown-heading--2 { font-size: var(--fs-md); }
+:where(.thread, .pinned-ask, .operator-inbox-bubble) .markdown-heading--3 { font-size: var(--fs-base); }
 :where(.thread, .pinned-ask, .operator-inbox-bubble) :is(.markdown-heading, .markdown-callout-label) strong { font-weight: inherit; }
 :where(.thread, .pinned-ask, .operator-inbox-bubble) .markdown-heading:first-child { margin-top: 0; }
 /* Authored caveats are unfilled prose, never actionable attention cards. */
@@ -3253,7 +3253,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .operator-inbox-command-state:is([data-state="rejected_by_machine"], [data-state="refused"], [data-state="expired"]) { color: var(--crit-bg); }
 .operator-inbox-command-state[data-state="cancelled"] { color: var(--ink-mid); font-weight: var(--weight-medium); }
 .operator-inbox-back { align-self: flex-start; min-height: 32px; padding: 0 12px; border-radius: var(--radius-pill); font: var(--weight-medium) 13px/1.2 var(--font-ui); }
-.operator-inbox-thread-view h3 { margin: 0; font: var(--weight-semibold) var(--fs-md)/1.25 var(--font-ui); color: var(--ink); }
+.operator-inbox-thread-view > h3 { margin: 0; font: var(--weight-semibold) var(--fs-md)/1.25 var(--font-ui); color: var(--ink); }
 /* QA F03: a withheld envelope is named once, quietly, above the list. */
 .operator-inbox-withheld { color: var(--ink-mid); font-size: var(--fs-xs); }
 @media (forced-colors: active) {
