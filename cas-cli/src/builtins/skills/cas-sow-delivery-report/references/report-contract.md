@@ -55,6 +55,7 @@ this variant instead of the completion report:
 - It goes to the PM alone. It reaches the client only when the PM decides so.
 
 ## Before/after pairs
+
 - Use at most one highlight per *after* image: an outline or numbered marker
   on the changed region, drawn in the brand's verdict colour as an SVG overlay
   on the image. Position it for that screenshot and check that no stroke crosses

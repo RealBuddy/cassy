@@ -48,6 +48,7 @@ The close gate (G7) enforces report form; the author and supervisor also review 
   re-brief that allows web fonts, skips the markdown or drops the critique contradicts the skill.
 
 ## Before relaying the report
+
 Then open the 1280 px and 390 px screenshots yourself and score the rubric's three floor dimensions.
 A visual-QA PASS proves the page renders. It does not prove the report is clear, branded or short.
 Relay the report only when your scores and the worker's critique both meet the floor.

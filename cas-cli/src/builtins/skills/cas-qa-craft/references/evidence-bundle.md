@@ -1,5 +1,7 @@
 # QA evidence by surface
+
 ## API surfaces
+
 Redact entire auth/cookie values; record sandbox reset and verified zero smoke
 rows inline. API-only evidence needs no screenshots, trace or `bundle.json`;
 mixed rendered changes still require the web bundle below.
@@ -143,6 +145,7 @@ test('cas-1234 demo: filter to no matches', async ({ page }) => {
 ```
 
 ## Supervisor review
+
 1. Drill into a doubtful step:
    - `npx playwright trace action <N>` shows its log and source line.
    - `npx playwright trace snapshot <N> --phase after` prints the aria tree at that moment.

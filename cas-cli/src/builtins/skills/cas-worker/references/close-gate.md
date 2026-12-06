@@ -64,6 +64,7 @@ The one independent review looks at screenshots of changed screens (phone/deskto
 light/dark). Missing screenshots warn.
 
 ## Conditional evidence
+
 - Human-facing output: put the `design:` line from
   [DESIGN.md first](../../design-spec/references/design-md-first.md#5-record-it)
   in the close reason.

@@ -71,6 +71,7 @@ These hold for every walk, task pass or [independent pass](references/independen
   phone and address fixtures, never reserved or example ranges.
 
 ## Close gate
+
 `<skills-dir>` is the harness skill directory (`.claude/skills`, `.codex/skills` or
 `.grok/skills`); use its existing evidence tools rather than a second format.
 

@@ -20,6 +20,7 @@ QA and CI as separate records.
 | Pure rebase | Compare source patch-ids and inspect base changes for affected inputs/integration; require current CI | Source review for an identical patch; runtime evidence only if relevant base/build inputs also stayed unchanged |
 
 ## Binding limits
+
 - **Implementer bundle:** `executed_head_sha` keeps the execution commit and
   `head_sha` names the delivered tip. Reuse needs the `doc_only_rebind`
   validator to accept it; a filename or an unchanged-runtime assertion is no

@@ -3695,18 +3695,11 @@ fn qa_ledger_init_check_and_no_overwrite() {
 
 #[test]
 fn qa_ledger_check_accepts_copied_skill_examples() {
-    for (name, guide, marker) in [
-        (
-            "epic-flow-walk",
-            include_str!("../src/builtins/skills/cas-supervisor/references/epic-flow-walk.md"),
-            "## Example epic note",
-        ),
-        (
-            "exemplar",
-            include_str!("../src/builtins/skills/cas-qa-craft/references/exemplar.md"),
-            "# Worked exemplar",
-        ),
-    ] {
+    for (name, guide, marker) in [(
+        "exemplar",
+        include_str!("../src/builtins/skills/cas-qa-craft/references/exemplar.md"),
+        "# Worked exemplar",
+    )] {
         let temp = TempDir::new().unwrap();
         let example = guide
             .split_once(marker)

@@ -7,15 +7,13 @@ metadata:
 
 # Manage MCP servers through Cassy
 
-Use Cassy's project-scoped MCP proxy as the source of truth. The procedure is:
+Use Cassy's project-scoped MCP proxy as the source of truth. Review `cas mcp import --dry-run` before using `--force`; never copy a plaintext secret into source control, a task, a prompt, or a worktree. The procedure is:
 
-   Review the dry-run before using `--force`; never copy a plaintext secret
-   into source control, a task, a prompt, or a worktree.
 1. **Verify capability, not just connectivity.** Discover the proxy surface
    with `mcp_search` using `server:<name>`, count the advertised
    tools, compare them with the expected set, then make one cheap read-only
    call through `mcp_execute`. A `denied by policy` answer means
-   the server allowlist is missing the route. A green connection with zero or one
+   step 3's allowlist is missing the route. A green connection with zero or one
    tool is a narrow-scope configuration, not a successful integration.
 
 ## Credential and scope rules

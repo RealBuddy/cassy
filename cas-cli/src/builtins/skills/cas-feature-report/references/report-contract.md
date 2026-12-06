@@ -38,6 +38,7 @@ lead with a paragraph, a stat row or a table of everything.
   it.
 
 ## Example views
+
 - Stack before then after at full content width, on screen and in the PDF,
   each with a caption: `Before` or `After`, the environment and the capture
   date. Keep each image with its caption.
@@ -45,6 +46,7 @@ lead with a paragraph, a stat row or a table of everything.
   brand's `--verdict` colour, never painted into the pixels.
 
 ## Audience
+
 - **Internal:** the same structure. Task or PR references may appear in
   `provenance`, never in place of the reader-facing statement.
 

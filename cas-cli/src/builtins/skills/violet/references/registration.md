@@ -17,6 +17,7 @@ the upstream also advertises deprecated aliases. `.cas/proxy_catalog.json` is a
 generated cache, not source configuration.
 
 ## Verify without leaking
+
 - A missing bearer must return HTTP 401 with no tool names. Separate an empty
   variable from a wrong one by recording header state only, as
   `Authorization: Bearer <set|unset>`.

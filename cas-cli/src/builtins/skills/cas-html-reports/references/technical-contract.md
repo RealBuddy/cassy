@@ -58,6 +58,7 @@ Contents: 1 One file · 2 JavaScript · 3 Semantic HTML · 4 Theme and design la
 - Respect `prefers-reduced-motion`; there should be little motion to begin with.
 
 ## 4. Theme and design language
+
 - **Colors are semantic roles, declared once in `:root`** by the token names — `bg`, `surface`,
   `surface-hero`, `line`, `line-strong`, `ink`, `ink-muted`, `verdict`, `verdict-soft`, `evidence`,
   `action`, `good`, `warning`, `danger` — and referenced everywhere; no rule carries a hex value the

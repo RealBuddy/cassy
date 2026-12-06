@@ -12,6 +12,7 @@ not RAM-backed temporary storage. For live inspection use a read-only URI such
 as `file:/abs/path/to/.cas/cas.db?mode=ro`. Workers never edit the shared database.
 
 ## Credentials and routing
+
 To read production data, do not ask: in a project with a production Neon branch,
 task start gives the line `. <worktree>/.env.cas-prod-ro && psql "$CAS_PROD_RO_URL"`.
 That login is a read-only Postgres role, so Postgres refuses every write; owner

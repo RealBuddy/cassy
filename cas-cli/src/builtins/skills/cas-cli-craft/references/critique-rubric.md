@@ -16,10 +16,12 @@ below 4 are defects fixed in the same change.
 | **Machine contract** — `--json`, exit codes, piped behaviour | `--json` mixed with log lines; progress redraws in a pipe | clean JSON but human render derived separately and drifting | one document, stable fields, exit code is the verdict, piped output appends |
 
 ## Procedure
-   **Fallback, stated once:** where the script cannot run, capture the command yourself at 80
-   and 120 columns, piped, with `NO_COLOR=1`, and with `LC_ALL=C`, check each mechanical zero by
-   eye, and write "terminal-qa unavailable: <reason>; checked by hand" in place of the receipt. A
-   factory close gate that demands the receipt still needs a supervisor override for that.
+
+The gate is `scripts/terminal-qa.mjs`. **Fallback, stated once:** where it cannot run, capture the command yourself at 80
+and 120 columns, piped, with `NO_COLOR=1`, and with `LC_ALL=C`, check each mechanical zero by
+eye, and write "terminal-qa unavailable: <reason>; checked by hand" in place of the receipt. A
+factory close gate that demands the receipt still needs a supervisor override for that.
+
 1. Open the 80-column HTML capture and read it on the light and the dark palette; then read the
    `.txt` capture as a pipe consumer would.
 2. Score each dimension against the anchors with one sentence of evidence naming a line of

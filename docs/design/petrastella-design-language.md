@@ -63,6 +63,7 @@ Every figure states its claim as its title, its population, window, unit, and so
 and carries a text alternative plus the numbers in a real table.
 
 ## 7. Inheriting and overriding
+
 - Override a role, keep its intent. A project may make `verdict` teal; it may not make `verdict`
   the same value as `danger`, and it may not give `warning` a job other than status.
 - The type pairing (serif argument, sans reading, mono numbers) survives every override. A project

@@ -77,5 +77,6 @@ Before scoring form, record `## Plan alignment` in the concept brief:
 - [ ] Emphasis is used sparingly enough to still mean something.
 
 ## 11. Provenance and source of truth
+
 - [ ] For client-facing reports: no internal ticket IDs, team names, tool names, or process narration
       anywhere in the HTML.

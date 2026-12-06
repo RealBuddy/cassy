@@ -5,7 +5,7 @@ metadata:
 
 # Handoff
 
-### Blocked-handoff pattern (CRITICAL)
+## Blocked-handoff pattern (CRITICAL)
 
 If the requirements document has any items under `Resolve Before Planning`:
 

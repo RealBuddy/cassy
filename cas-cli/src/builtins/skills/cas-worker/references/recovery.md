@@ -3,6 +3,7 @@
 Read for a rejection, blocked work, interruption or branch transition.
 
 ## MERGE REQUIRED
+
 1. The supervisor owns the merge venue, so never open or merge a PR yourself.
    Fix what the exact error names; never bypass close with `status=closed` or
    an invented verification record.
@@ -31,6 +32,7 @@ still holds an earlier PR starts on `factory/<name>-<task>` from the target and
 leaves the earlier branch alone.
 
 ## Blockers and review waits
+
 1. Wait for the reply and record its decision. For approved work in the same
    scope, run `task action=start id=<task-id>` directly from Blocked; omit
    `status=open`. Start resumes the worker without replacing an existing exact
@@ -40,6 +42,7 @@ leaves the earlier branch alone.
    invalidate it. Mark model action you did not observe NOT VERIFIED.
 
 ## Verification-required close
+
 Start no other task meanwhile; after five minutes without a needed response,
 read task state and send one follow-up.
 

@@ -6,11 +6,13 @@ transports, even read-only. When Violet cannot read a file, use the fallback
 below rather than a personal route.
 
 ## Route
+
 1. **Report what was not read.** List every skipped or unread file ID with its
    `skip_reason` or error code. Never conclude from the text alone when an
    attachment could not be read.
 
 ## What each failing route returns
+
 ## Slack Connect files
 
 In a Slack Connect channel, files uploaded by the external org are owned by

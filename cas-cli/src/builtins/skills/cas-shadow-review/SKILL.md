@@ -11,10 +11,11 @@ metadata:
 
 # Shadow review
 
-   Optional Rust proof uses the capped targeted runner: one package and an
-   explicit `-E 'test(module::name)'` filter, after the supervisor seeds that
-   review worktree's private target cache. An older runtime denial requires
-   supervisor proof; never bypass it with another compiling command.
+Optional Rust proof uses the capped targeted runner: one package and an
+explicit `-E 'test(module::name)'` filter, after the supervisor seeds that
+review worktree's private target cache. An older runtime denial requires
+supervisor proof; never bypass it with another compiling command.
+
 1. As supervisor, call `{"op":"show","round_id":"<round-id>"}`. Retain the
    exact legacy verdict alongside both separate axis reports, all fix SHAs,
    cross-check decisions and revert SHAs. A missing legacy verdict is pending

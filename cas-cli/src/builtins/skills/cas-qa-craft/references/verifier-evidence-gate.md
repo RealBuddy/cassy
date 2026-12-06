@@ -1,6 +1,6 @@
 # Verifier evidence gate
 
-### Epic evidence prerequisites
+## Epic evidence prerequisites
 
 For an epic with child demos, use `verification_type=epic` for every verdict.
 Before reading the delivery evidence, require the release `batch_receipt` ledger at
@@ -168,6 +168,7 @@ to the supervisor needs `status=supervisor_call`. Include RULING-FIT and FAKE-SE
 in the summary; fixture fidelity without behavior or proof impact does not block.
 
 ## Epic verification
+
 1. **All subtasks closed:** every child from `task action=dep_list id=<epic-id>` is `closed`, with no open blockers.
 2. **Plan outcome:** apply Plan conformance to the assembled epic's full planned scope and measurable targets, with receipts. A missed target or omitted behaviour is `PLAN-FIT: NOT VERIFIED` even if every child's card passed; follow-ups cannot excuse it.
 3. **Close reason covers the whole epic**, not only the last child; future-epic follow-ups may not defer this epic's obligations.

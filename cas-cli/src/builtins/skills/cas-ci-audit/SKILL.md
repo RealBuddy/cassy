@@ -15,6 +15,7 @@ metadata:
 - After a CI change has run for a few days, to confirm the number moved.
 
 ## Procedure
+
 1. **Confirm each finding before acting.** Open one named run or job from
    `--json` and check the log. The detectors are heuristics: a fan-in job is
    the job that starts after every other job finished; a "stale test" red is
