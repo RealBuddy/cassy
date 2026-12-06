@@ -673,6 +673,11 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await expect(dialog).toContainText("cas-src");
         await expect(dialog.getByRole("button", { name: "Exit", exact: true })).toBeVisible();
         await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+        // cas-3eeb: the arrow keys move between its choices as Tab does.
+        await page.keyboard.press("ArrowRight");
+        await expect(dialog.getByRole("button", { name: "Exit", exact: true })).toBeFocused();
+        await page.keyboard.press("ArrowLeft");
+        await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
         await page.keyboard.press("Tab");
         await expect(dialog.getByRole("button", { name: "Exit", exact: true })).toBeFocused();
         await page.keyboard.press("Enter");

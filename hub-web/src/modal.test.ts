@@ -89,4 +89,19 @@ describe("the shared modal path", () => {
     openModal(dialog);
     expect(dialog.hasAttribute("aria-hidden") || dialog.hasAttribute("inert")).toBe(false);
   });
+
+  it("moves between the action row's usable buttons with the arrow keys and leaves radios their own", () => {
+    document.body.innerHTML = `<dialog id="modal"><input type="radio" name="pick" id="pick"><footer class="dialog-actions"><button id="cancel">Cancel</button><button id="back" hidden>Back</button><button id="next">Next</button><button id="start" disabled>Start</button></footer></dialog>`;
+    const dialog = document.getElementById("modal") as HTMLDialogElement;
+    const press = (key: string) => { const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }); document.activeElement!.dispatchEvent(event); return event.defaultPrevented; };
+    openModal(dialog, { focus: "#cancel" });
+    press("ArrowRight");
+    expect(document.activeElement?.id).toBe("next");
+    press("ArrowDown");
+    expect(document.activeElement?.id).toBe("cancel");
+    press("ArrowUp");
+    expect(document.activeElement?.id).toBe("next");
+    (document.getElementById("pick") as HTMLInputElement).focus();
+    expect(press("ArrowDown")).toBe(false);
+  });
 });
