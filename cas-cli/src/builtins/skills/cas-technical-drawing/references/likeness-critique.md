@@ -5,10 +5,9 @@ Mechanical checks prove the projection is honest; they cannot tell whether the d
 ## Procedure
 
 1. **Ground truth.** The model names a reference (`reference.path`) and 3–5 identity features written at checkable resolution ("one trapezoidal notch between two flat feet", not "sculpted sides"). No reference → block the drawing; do not assess it.
-2. **Plain render.** `draft.mjs render model.json --only iso --plain --png --dpi 60` produces a caption-free sheet; crop or thumbnail it to about 200 px wide (`rsvg-convert -w 200 …-plain.svg`).
-3. **Cold look.** Give an agent with no context only the thumbnail and the reference-free question "What is this object, and which way up is it?" Record the answer verbatim. You cannot self-administer this step; your own context autocompletes the intended object.
-4. **Feature point-check.** On the full-size render, point to each identity feature in the pixels. Count present / total.
-5. **Compare against the reference side by side** and score the three axes below. Save the scorecard as `likeness.md` (or JSON) beside the drawings with the thumbnail, the cold-look answer and the feature count.
+2. **Cold look.** Give an agent with no context only the thumbnail and the reference-free question "What is this object, and which way up is it?" Record the answer verbatim. You cannot self-administer this step; your own context autocompletes the intended object.
+3. **Feature point-check.** On the full-size render, point to each identity feature in the pixels. Count present / total.
+4. **Compare against the reference side by side** and score the three axes below. Save the scorecard as `likeness.md` (or JSON) beside the drawings with the thumbnail, the cold-look answer and the feature count.
 
 ## Scorecard
 

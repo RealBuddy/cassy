@@ -30,15 +30,10 @@ artifacts, not suite members.
 
 Completion requires one already-run command whose redacted output proves it is
 red-capable, deterministic (or has a stated high repro rate), fast, and
-agent-runnable (human steps use the structured template). A factory worker runs a targeted Rust loop under `cas-worker` discipline:
-commit the reproducer red, then the fix green on the same named filter.
-Every changed Rust crate needs a capped test receipt at the delivered tip; a runner denial is a blocker, not a deferral.
 An already-run captured log, installed CLI or script that proves the exact symptom is a valid non-Rust loop.
 If no loop can be built, state
 what was tried and request the reproducing environment, a redacted capture, or
 approval for temporary instrumentation; do not hypothesize without a loop.
-Package-scoped compile checks use the capped runner but cannot supply red/green
-execution evidence; broad Rust builds and suites remain restricted.
 
 ## Phase 2 — Reproduce and minimize
 

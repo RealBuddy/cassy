@@ -228,12 +228,6 @@ Verify actual alpha and rendered silhouettes at 16px, 24px, 32px, 48px,
 transparency. Preserve the SVG master even when a framework also asks for
 `favicon.ico`.
 
-For OG/social cards, use the `OG / social card` row in
-[asset-playbook.md](asset-playbook.md) and the shared
-[output-checklist.md](output-checklist.md): the expected canvas is 1200x630,
-with copy inside a tested safe area and the project's contrast tokens. This
-reference does not repeat that review checklist.
-
 For generated raster sets, keep a reviewed PNG master and create WebP only
 when the local encoder is available:
 

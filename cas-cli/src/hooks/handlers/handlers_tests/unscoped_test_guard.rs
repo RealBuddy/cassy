@@ -155,7 +155,10 @@ fn binary_producing_cargo_refusal_names_the_candidate_route_gh_2597() {
     ] {
         let out = handle_pre_tool_use(&input(command, "worker"), None).expect("handler ok");
         let reason = deny_reason(&out).unwrap_or_else(|| panic!("expected deny for {command:?}"));
-        assert!(reason.contains("H-03") && reason.contains("candidate_request"), "{command}: {reason}");
+        // The refusal itself carries the whole typed request, so no skill repeats it.
+        for token in ["H-03", "factory action=candidate_request", "task_id=", "revision="] {
+            assert!(reason.contains(token), "{command}: {token}: {reason}");
+        }
     }
     for command in ["cargo test -p cas", "cargo clippy -p cas", "cargo nextest run -p cas -E 'all()'",
         "cargo check -p cas --lib --manifest-path ../Cargo.toml",

@@ -9,57 +9,6 @@ Keep these principles in mind throughout:
 - **Accessibility is the minimum, not the ceiling.** Conformance to standards is the floor; aim for genuine usability.
 - **Patterns are use-case specific.** No checklist replaces real testing — including testing with disabled users — to confirm a given implementation is actually accessible in context.
 
-Contents:
-
-- [1. Content Navigability and Structure](#1-content-navigability-and-structure)
-  - [Landmarks](#landmarks)
-  - [Headings](#headings)
-  - [Lists](#lists)
-  - [Tables](#tables)
-  - [Skip links](#skip-links)
-  - [Code example: good use of landmarks, headings, lists, tables, and a skip link](#code-example-good-use-of-landmarks-headings-lists-tables-and-a-skip-link)
-- [2. Semantic HTML and ARIA](#2-semantic-html-and-aria)
-  - [Prefer native HTML](#prefer-native-html)
-  - [ARIA roles and states](#aria-roles-and-states)
-- [3. Accessible Names and Descriptions](#3-accessible-names-and-descriptions)
-  - [Naming mechanisms](#naming-mechanisms)
-  - [Choosing the name](#choosing-the-name)
-  - [Descriptions](#descriptions)
-  - [Code Example: Visually Hidden Utility](#code-example-visually-hidden-utility)
-- [4. Document Metadata and Language](#4-document-metadata-and-language)
-  - [Language](#language)
-  - [Titles](#titles)
-  - [Iframes](#iframes)
-  - [Code Example: using the `<title>` and `<iframe>` elements](#code-example-using-the-title-and-iframe-elements)
-- [5. Keyboard and Focus Management](#5-keyboard-and-focus-management)
-  - [Tab order and focusability](#tab-order-and-focusability)
-  - [Keyboard handlers](#keyboard-handlers)
-  - [Focus indicators](#focus-indicators)
-  - [Target sizes](#target-sizes)
-- [6. Alternate Text and Media](#6-alternate-text-and-media)
-  - [Images](#images)
-  - [Inline SVGs](#inline-svgs)
-  - [Complex images and charts](#complex-images-and-charts)
-  - [Audio and video](#audio-and-video)
-  - [CSS generated content](#css-generated-content)
-  - [Content Visibility Decision Matrix](#content-visibility-decision-matrix)
-- [7. Forms and Input Controls](#7-forms-and-input-controls)
-  - [Labels and hints](#labels-and-hints)
-  - [Input assistance and validation](#input-assistance-and-validation)
-- [8. Live Regions](#8-live-regions)
-  - [Live Region Urgency Table](#live-region-urgency-table)
-  - [When to announce](#when-to-announce-live-regions)
-  - [Managing announcements](#managing-announcements)
-- [9. Color](#9-color)
-- [10. Typography](#10-typography)
-- [11. Motion and Preferences](#11-motion-and-preferences)
-- [12. Modals and Native Dialogs](#12-modals-and-native-dialogs)
-  - [Native `<dialog>`](#native-dialog)
-  - [Custom overlays](#custom-overlays)
-- [13. Testing Validations](#13-testing-validations)
-  - [Automated checks](#automated-checks)
-  - [Manual testing](#manual-testing)
-
 ## 1. Content Navigability and Structure
 
 ### Landmarks
@@ -514,38 +463,6 @@ Check text and control contrast in each theme and in forced colors mode. See [Da
 ## 10. Typography
 
 Check that user text-spacing overrides leave content legible and unclipped.
-
-## 11. Motion and Preferences
-
-See [top-layer animation](animate-to-from-top-layer.md) for reduced-motion handling.
-
-## 12. Modals and Native Dialogs
-
-Modern browsers provide native solutions for creating modal dialogs which avoid the need for focus traps, managing the accessibility of outside content, ensuring the content is on top, and dimming the background content — all of which are error prone and require heavy JavaScript event tracking to maintain.
-
-### Native `<dialog>`
-
-- **Use the native `<dialog>` element:** Invoke the dialog using the `.showModal()` method to open it in a modal state. When in a modal state, the browser sets outside content as inert (i.e. the outside content is hidden from the accessibility tree and cannot be interacted with nor be focused). (1.3.2 Meaningful Sequence (Level A), 2.4.3 Focus Order (Level A), 4.1.2 Name, Role, Value (Level A))
-  - **Note:** it is still possible to navigate to the browser chrome when using the `<dialog>` element.
-- **Don't implement focus traps for native modal dialogs:** When a `<dialog>` element is opened in a modal state, browsers set outside content as inert which is sufficient for ensuring only the dialog’s content can be focused. (Best Practice)
-
-#### Code Example: HTML & JavaScript: Native `<dialog>` with standard close events
-
-```html
-<button id="open-btn">Open Dialog</button>
-
-<dialog id="accessible-modal" aria-labelledby="title-id">
-  <h2 id="title-id">Account Settings</h2>
-  <p>Update your details here.</p>
-  <button onclick="this.closest('dialog').close()">Close Dialog</button>
-</dialog>
-
-<script>
-  document.getElementById('open-btn').addEventListener('click', () => {
-    document.getElementById('accessible-modal').showModal();
-  });
-</script>
-```
 
 ### Custom overlays
 

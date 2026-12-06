@@ -2,14 +2,6 @@
 
 Adapted by Cassy from Modern Web Guidance v1.0.3. See [NOTICE](NOTICE.md).
 
-## Contents
-
-- [Overview](#overview)
-- [Choose the overlay type](#choose-the-overlay-type)
-- [Choose how it can be dismissed](#choose-how-it-can-be-dismissed)
-- [Guidelines](#guidelines)
-- [Fallback strategies](#fallback-strategies)
-
 ## Overview
 
 Use the native `<dialog>` element for modal and non-modal dialogs. It provides the accessibility semantics, focus handling, top-layer rendering and `Esc` handling that custom overlays have to rebuild by hand.
@@ -108,11 +100,6 @@ The default depends on how the dialog is opened. If `closedby` is absent or inva
 - **DO** put `autofocus` on the safe action (such as Cancel or Keep) in a destructive confirmation.
 - **DON'T** write code to return focus on close. The browser returns it to the invoker.
 
-### Opening
-
-- **DO** open declaratively with `command="show-modal"` and `commandfor` on a `<button>`. See [declarative dialog popover control](declarative-dialog-popover-control.md).
-- **DO** use `dialog.showModal()` when opening from script.
-
 ### Closing
 
 - **DO** close with `<form method="dialog">` buttons or `command="close"`.
@@ -128,20 +115,12 @@ The default depends on how the dialog is opened. If `closedby` is absent or inva
 - **DO** tell the user why the dialog stayed open when `cancel` is prevented: show a visible message and reference it with `aria-describedby` from the control that receives focus (such as Discard), so a screen reader reads it when focus moves. Without it, focus moving to a new button announces only that button's name.
 - **DON'T** let the confirmation move controls under the pointer. Reserve the message's space (hide it with `visibility`, not `display` or `hidden`) and add the destructive button where existing buttons do not move (for example first in a right-aligned row), so a second click at the same spot cannot discard the user's changes.
 
-### Non-modal dialogs
-
-- **DO** use `<dialog popover>` (`auto` or `manual`) for a top-layer panel, and `dialog.show()` when you do not want the top layer.
-- **DO** include a visible close button in every non-modal dialog.
-
 ### Backdrop and styling
 
 - **DO** style `::backdrop` and use `dialog:modal` to target modal-only styles.
 - **DO** leave animation to [animate to from top layer](animate-to-from-top-layer.md).
 - **DON'T** set `display` on `dialog` unconditionally. It overrides the closed state. Scope it with `dialog[open]`.
 
-### Accessibility
-
-- **DON'T** add `role="dialog"`, `aria-modal`, a manual focus trap or `inert` toggling to a native modal.
 - **DO** use a native `<button>` with an accessible name for close controls.
 - **DO** use one consistent heading level for dialog titles.
 - **DO** use a level-1 heading for the main heading in modal dialogs, as it's the first heading in scope.

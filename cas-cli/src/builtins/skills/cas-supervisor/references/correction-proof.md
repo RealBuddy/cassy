@@ -19,10 +19,6 @@ QA and CI as separate records.
 | Documentation/ledger only | Review the document and validate any supported bundle rebind | Original execution when the rebind validator accepts ancestry and unchanged protected inputs; a catalog or rendered fixture edit is not exempt |
 | Pure rebase | Compare source patch-ids and inspect base changes for affected inputs/integration; require current CI | Source review for an identical patch; runtime evidence only if relevant base/build inputs also stayed unchanged |
 
-## Binding limits
-
-- **Source review:** follow [patch-id review](workflow.md#re-verify-a-rebased-lane-by-patch-id);
-  a new diff needs review of that delta only.
 - **Implementer bundle:** `executed_head_sha` keeps the execution commit and
   `head_sha` names the delivered tip. Reuse needs the `doc_only_rebind`
   validator to accept it; a filename or an unchanged-runtime assertion is no
@@ -44,14 +40,3 @@ QA and CI as separate records.
   The final integration gate (CI on the landing SHA) owns that proof; add no
   duplicate build or suite.
   <!-- cas-src:end -->
-
-## Share one immutable candidate
-
-Inspect the delivery's existing candidate receipt before requesting a build.
-One build owner supplies one immutable path to implementer and reviewer, with
-the commit, build command, binary path, version, SHA-256 and environment
-recorded in the task note or ledger header
-([binary evidence](../../cas-qa-craft/references/evidence-ledger.md)).
-Consumers verify identity and use that candidate instead of rebuilding the
-same inputs. A new candidate gets a new path; never relabel an old run as
-execution of a new tip. Missing or invalidated proof gets a named owner.

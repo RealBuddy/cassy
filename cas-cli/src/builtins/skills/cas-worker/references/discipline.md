@@ -1,17 +1,5 @@
 # Factory Worker — Discipline
 
-**Workers never build or run tests locally. Commit and push: branch CI builds once and runs the suite before merge; red CI comes back to you.** The capped-check guidance below is suspended.
-
-Capped check and test evidence, browser suites and capacity waits.
-
-## Scope and test design
-
-Run the tests that cover the code you touched; name each file or filter you ran.
-<!-- cas-src:begin -->
-`CONTRIBUTING` names the scoped commands.
-<!-- cas-src:else -->
-The project's CLAUDE.md or AGENTS.md names the scoped commands.
-<!-- cas-src:end -->
 Use [Fewest tests](../../cas-writing-tests/SKILL.md#fewest-tests) and
 [Test hygiene](../../cas-writing-tests/SKILL.md#test-hygiene) for test design and failing-first cases; scope determines existing tests to run, not new
 tests to add. Docs-only and no-code tasks prove their acceptance check instead
@@ -29,61 +17,6 @@ to the existing proof when they matter to the result, using the same evidence as
 [Fake seams](../../cas-qa-craft/references/verifier-evidence-gate.md#fake-seams).
 A hint is not a verdict and does not request another review.
 
-<!-- cas-src:begin -->
-Workers may run exactly `cargo check -p <crate> [-p <crate> ...] --lib` or
-the same command with `--tests`. Choose `--lib` for lib-only edits and `--tests`
-when test files changed; never combine the target flags. Select the affected
-crates, including consumers of changed shared interfaces. Commit first, then
-background long checks with a Git-ignored log:
-
-```bash
-mkdir -p target
-cargo check -p affected-crate --tests > target/worker-check.log 2>&1 &
-```
-
-Always background capped runs. The PreToolUse hook routes this through the
-capped runner, which uses your private target cache and queues behind the build
-guard and `max_concurrent_builders`: it starts when capacity frees and wakes you
-once with the result, so end your turn. Never bypass the queue with another
-toolchain, environment override, wrapper, broader flags or command. If a check runs as raw `cargo` (no
-`check: PASS` line), stop it and report a blocker. Success records
-`check: PASS <sha>` against the clean commit and close imports it; a changed
-tree needs a new check. Neither shape executes tests.
-
-Run targeted Rust tests through the same runner, one package and a positive
-named-test filter:
-
-```bash
-cargo nextest run -p affected-crate --lib -E 'test(module::name)' > target/worker-tests.log 2>&1 &
-```
-
-Select exactly one package and a mandatory positive named-test filterset:
-`test(name)` or `test(=module::name)`, optionally joined by `|` or `&`.
-Select `--lib` or one `--test <harness>` from the project's explicit Cargo
-harness inventory (`scripts/cas-test-targets.py` in cas-src). An omitted target
-means `--lib`. Empty, `all()`, glob/regex and negated filters, repeated packages,
-broad flags, unapproved environment prefixes and compound commands are refused.
-Named tests may use literal HOME, Cargo/Rustup home, CI and Git identity/config
-assignments or `env -u` for those inputs. The capped runner applies them only to
-the test child; its own identity, admission and receipts stay protected. Shell
-expansions and identity/build overrides remain refused.
-Commit first; zero matched tests fail. Success records
-`test: PASS <sha> <package> <filter> <count>`; close imports exact-delivery
-receipts. A failing-first run is optional; never stage a red baseline for proof.
-
-Rust example: `--lib -E 'test(close_ops::changed_fn)'`.
-<!-- cas-src:else -->
-In a Rust project, Cassy's capped runner admits only
-`cargo check -p <crate> --lib` (or `--tests`) and
-`cargo nextest run -p <crate> [--lib|--test <harness>] -E 'test(name)'`, each
-committed first and backgrounded with a Git-ignored log; the hook's refusal names
-the exact shapes. Otherwise run the project's own targeted test commands
-directly and record their exit status and test count.
-<!-- cas-src:end -->
-Green lane CI on the exact tip plus named tests is the proof. Park records
-missing local receipts as warnings. Run a selected test once; fix or delete a
-flaky release-path test. Never stage a red baseline or collect failing-first receipts.
-
 Before rewording user-facing text, grep the tests for the old wording. Measure
 a size or count claim on a real tree as well as a fixture. List each module run
 in the close reason.
@@ -98,25 +31,6 @@ Read receipts; never rerun a passing check. After a CI failure, rerun only the
 failing spec. Without a queue, the
 supervisor's run records `ASSEMBLY_PROOF: head=<tested sha> result=PASS command=<cmd> log=<path>`
 on the epic.
-
-## Capacity waits
-
-Waiting for builder slots, CPU/memory pressure or disk headroom is not a
-blocker. A backgrounded run queues and wakes you once when it finishes; end the
-turn, with no sleep or retry reminder. A foreground run is refused instead and
-names the backgrounded command to run once. Keep the task InProgress; do not set
-status=blocked or page the supervisor for capacity alone; Cassy reports long
-waits itself. Report an actual need for supervisor action through the ordinary
-blocker path.
-
-## Browser checks
-
-Workers run touched vitest files and tsc. Lane CI runs the journeys selected
-for hub-web diffs; green CI is the gate, with no separate journey receipt.
-Named-spec runs remain available for failure iteration.
-The hook denies workers `--full`, unfiltered Playwright and
-unfiltered journey npm scripts. A failure control runs only the failing spec
-with one worker and never reports that failure as PASS.
 
 ## Clean-CI environment
 

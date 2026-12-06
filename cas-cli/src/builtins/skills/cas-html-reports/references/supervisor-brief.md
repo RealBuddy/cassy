@@ -47,12 +47,6 @@ The close gate (G7) enforces report form; the author and supervisor also review 
 - **Restating the technical contract from memory.** Paste the workflow block as written. A
   re-brief that allows web fonts, skips the markdown or drops the critique contradicts the skill.
 
-## Before relaying the report
-
-First check the originating goal, criteria, evidence and plan verdict using
-[review-checklist.md section 0](review-checklist.md#0-plan-alignment-concept-brief-and-critique).
-An added author threshold cannot silently turn a met plan into a failed one; keep any further
-recommendation separate. Missing or contradictory alignment returns to the author before form review.
 Then open the 1280 px and 390 px screenshots yourself and score the rubric's three floor dimensions.
 A visual-QA PASS proves the page renders. It does not prove the report is clear, branded or short.
 Relay the report only when your scores and the worker's critique both meet the floor.

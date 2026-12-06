@@ -73,6 +73,4 @@ A proof is observable and deterministic: anyone re-running it on the same commit
 - **Spike / decision tasks** (`task_type=spike`): the proof is the decision note's existence and content.
 - **`execution_note=additive-only`**: verify presence of the new files (`ls`, `git status`); the close gate refuses modified or deleted files.
 
-Close does not parse a pasted proof; the close gate and the verifier are the mechanical layer, and they cite this skill when a close claims done without evidence.
-
 Done when every claim carries a verdict, a rung and a safety fact, and each proof ran after your last change with its result in a task note.

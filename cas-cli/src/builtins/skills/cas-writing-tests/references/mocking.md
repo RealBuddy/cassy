@@ -15,7 +15,6 @@ illustrate dependency design; they do not introduce production APIs.
 - [Keep owned behavior real](#keep-owned-behavior-real)
 - [Inject time and randomness without replacing behavior](#inject-time-and-randomness-without-replacing-behavior)
 - [Inject typed per-operation ports](#inject-typed-per-operation-ports)
-- [Predicate fakes](#predicate-fakes)
 - [Framework testing seams](#framework-testing-seams)
 
 ## Choose the boundary
@@ -121,10 +120,6 @@ service's responses. Add empty/error cases as separate learned slices. Keep the
 HTTP adapter responsible for URL/method details and test those details there.
 Use a protocol server instead when exercising reconnects, stream ordering or
 request encoding: canned per-operation responses cannot establish those promises.
-
-## Predicate fakes
-
-A fake update/count/query must evaluate the supplied predicates against fixture state. Return zero when no fixture row matches; model claimed ownership and transitions when concurrency is the promise. A canned `count: 1` can pass while the real predicate rejects every row. Use a real disposable database for uniqueness, transactions, locks and rollback; reject a non-disposable target before setup/cleanup.
 
 ## Framework testing seams
 

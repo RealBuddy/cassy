@@ -9,13 +9,6 @@ Replay the procedure on the actual release evidence, then look up current task
 states before filing. This example records the cut and follow-up backlog at
 cas-1997's start; later runs must honor tasks that have since closed.
 
-## Bind and read
-
-Resolve the configured release artifact base used by the cut (the train prints
-`run directory:`; `CAS_RELEASE_ARTIFACTS_ROOT` may override the base). Paths
-below are relative to that base; sibling task evidence is relative to the
-configured factory artifact base and may still be in its legacy task directory.
-
 - Final run: `v3.38.0-release-train-3380/`; published main SHA
   `a31c4bea9de390ad28cce15207969df6f6618052`. Read `run.env`, `gate.log`,
   `interventions.log`, `release-latency.receipt`, `host-update.json`,

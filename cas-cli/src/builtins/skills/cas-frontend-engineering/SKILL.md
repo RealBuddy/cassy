@@ -65,14 +65,6 @@ Check the [web platform index](references/web-platform/index.md) before hand-rol
    command and result, intentional deviations, and known gaps. End with the
    critique response: what changed, what remains, and who owns each follow-up.
 
-## Playwright acceptance
-
-Use [cas-playwright-tests](../cas-playwright-tests/SKILL.md) at step 7; its
-[accessibility reference](../cas-playwright-tests/references/locators-and-accessibility.md)
-owns the single browser acceptance table and CSS accessibility exception.
-When the task has a demo statement, retain evidence through
-[cas-qa-craft](../cas-qa-craft/SKILL.md); do not keep a second evidence format here.
-
 ## Framework notes
 
 - **Nuxt/Vue:** keep fetch/mutation ownership in a composable or page boundary;
@@ -82,7 +74,3 @@ When the task has a demo statement, retain evidence through
   render-time expressions or memoization only when measured, and make effect
   dependencies explicit. Preserve semantic HTML instead of wrapping every
   interaction in a custom component.
-
-Done means the brief-to-implementation checklist is complete, the hero journey
-passes, accessibility and performance evidence is attached, and critique gaps
-are either fixed or named with an owner and next check.

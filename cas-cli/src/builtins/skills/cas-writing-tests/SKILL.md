@@ -36,5 +36,3 @@ Factory workers follow [worker discipline](../cas-worker/references/discipline.m
 Use [tests.md](references/tests.md) for independent expectations, real Rust store/Git fixtures and one full-duration `TestEnvGuard` passed into helpers. Use [mocking.md](references/mocking.md) for predicate fakes, NestJS provider overrides and Nuxt composable Vitest seams. Keep the consumer real when replacing an external boundary.
 
 Adapted from mattpocock/skills `tdd`, MIT © 2026 Matt Pocock; retain [LICENSE](LICENSE).
-
-Done when the title's promise has an independent assertion and named passing tests; green CI on the exact tip is the proof.

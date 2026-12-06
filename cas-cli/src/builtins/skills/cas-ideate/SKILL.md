@@ -24,10 +24,6 @@ This skill produces a ranked ideation artifact at `docs/ideation/YYYY-MM-DD-<top
 3. **Route action into brainstorming** — Ideation identifies promising directions; `cas-brainstorm` defines the selected one precisely enough for planning. Do not skip to planning from ideation output.
 4. **Rejection is the point** — A good ideation run cuts more ideas than it keeps. If everything survives, you weren't being adversarial enough.
 
-## Interaction Method
-
-Use `AskUserQuestion` when asking the user a question. Ask one question at a time. Prefer concise single-select choices when natural options exist. In factory mode AskUserQuestion is blocked — ask the questions in plain text and end your turn; the director relays answers.
-
 ## Focus Hint
 
 If the user invoked the skill with an argument, interpret it as optional context. It may be:
@@ -100,13 +96,6 @@ Run two grounding steps in parallel (in the **foreground** — results are neede
 >
 > Focus hint: {focus_hint}
 
-**2. Cassy memory/learnings search** — run directly (not via sub-agent):
-
-```
-search action=search query="<focus or general pain points>" doc_type=entry limit=15
-search action=search query="<focus>" doc_type=rule limit=10
-```
-
 Pull out any bugfix memories, architecture notes, or feedback entries that suggest known friction, fragile subsystems, or recurring problems.
 
 **Consolidate into a short grounding summary:**
@@ -160,14 +149,3 @@ Assign each sub-agent a different **thinking frame** as a *starting bias, not a 
 Then read `references/post-ideation-workflow.md` for the adversarial filtering rubric, presentation format, artifact template, and handoff. **Do not load that file before Phase 2 completes** — it would anchor critique thinking during generation.
 
 ---
-
-## Anti-Patterns (do not do these)
-
-- ❌ Critiquing during generation — kills sibling ideas before they appear
-- ❌ Abstract product advice with no file/module/memory hook
-- ❌ Keeping every idea because "they all have merit" — the whole point is cutting
-- ❌ Skipping straight to planning from ideation output (always hand off via `cas-brainstorm`)
-- ❌ Tiering down the ideation sub-agents to a weaker model — creative work needs reasoning level
-- ❌ Loading `references/post-ideation-workflow.md` before Phase 2 completes
-- ❌ Stopping after the first obvious ideas — sub-agent prompts must push past them
-- ❌ Lowering the survivor bar when <5 survive — report honestly instead

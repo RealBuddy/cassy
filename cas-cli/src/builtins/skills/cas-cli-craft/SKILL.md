@@ -49,12 +49,6 @@ from one copyable command, and nothing wraps, clips, or disappears on a light or
 8. **Commit brief, renderer, captures, and snapshot tests together.** Name the snapshot rows in
    the commit message. Done when one commit carries all of them.
 
-## The first two lines
-
-Line one is the verdict: one glyph, one word a reader can repeat ("healthy", "2 warnings",
-"failed"), and the one number that justifies it. Line two is either the single remedy or the
-first group heading. A reader who stops here has not been misled; everything below is evidence.
-
 ## Exemplars
 
 Each carries its brief, the render at 80 columns, annotations on every decision, and its

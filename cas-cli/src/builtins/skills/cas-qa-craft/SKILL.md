@@ -7,13 +7,8 @@ metadata:
 
 # Delivery QA evidence
 
-In `qa.mode=batch` (the default) the release's batch QA round at the frozen tip is the only walk; per-task evidence applies only in `qa.mode=per_task` or on an explicit QA request.
-Start with the [batch flow](references/independent-pass.md#batch-default). For an epic with child demos, the batch round walks one combined [epic matrix](../cas-supervisor/references/epic-flow-walk.md).
-
 Prove the named build's demo, `qa.user_facing_paths`, `qa.api_paths` and impacted journeys.
-API globs declare non-rendered server code, including server-only TSX; rendered paths need visual evidence.
 This pass does not replace fixture, unit or integration tests. Time-box every pass, batch round included, to `qa.pass_timeout_mins`: an honest incomplete ledger beats a late, invented result.
-On a `qa-pass` task you review someone else's delivery: use the API path below for API-only reasons, otherwise [the independent pass](references/independent-pass.md). Record its verdict with `verification action=qa_record`, naming the round's `LEDGER.md`.
 
 ## Procedure
 
@@ -42,29 +37,12 @@ On a `qa-pass` task you review someone else's delivery: use the API path below f
    locks and test agents follow [cas-playwright-tests](../cas-playwright-tests/SKILL.md). Use
    Playwright CLI by default (MCP for exploratory walks) and `cas-playwright-debug` for failures
    and for the chrome-devtools tool's perf, network and console evidence.
-   - API cells: `LEDGER.md` is the HTTP request/status/body transcript against the real server
-     build (for example `next build` then `next start`) or a configured deployed sandbox with
-     project-provided credentials, paired with `contracts.diff` against vendored fixtures; these
-     are the only two required API artifacts ([API format](references/evidence-bundle.md#api-surfaces)).
    - Register long-lived servers through `cas-servers`; never substitute fixtures.
-   - Cassy binaries: request the exact-tip candidate with
-     `factory action=candidate_request task_id=<your-task> revision=<full-sha>` and cite its receipt
-     ([sources](references/evidence-ledger.md)). Candidate MCP walks use `cas serve --sandbox <dir>`
-     ([isolation](references/verify-harness.md#isolated-candidate-serve)).
-5. Capture rendered cells as screenshots, CLI cells as terminal captures and API cells as HTTP
-   transcripts; label each by how the result was obtained. When the box expires, mark every unrun
-   cell `NOT EXERCISED: <reason>`. Rendered web/hub cells also write the
-   [evidence bundle](references/evidence-bundle.md) to `~/.cas/artifacts/<project-key>/<task-id>/qa/`,
-   with its trace, ARIA and polish requirements even when `visual_change: false`. A visual change
-   adds [before/after pairs](references/evidence-bundle.md#beforeafter-pairs) from
-   `cas deliverable capture --task <task-id> --target <target> --side both`. Cite
-   `qa-bundle: <abs>/qa/bundle.json` in a `platform_proof` note and the close reason. API-only
-   changes redact credentials and record the sandbox reset and the zero-smoke-rows check inline.
-6. Grep the touched feature for `MIN_`, `MAX_`, `_MINUTES`, `_MS`, `_SECS`, `THRESHOLD`, `GRACE`,
+5. Grep the touched feature for `MIN_`, `MAX_`, `_MINUTES`, `_MS`, `_SECS`, `THRESHOLD`, `GRACE`,
    `DEBOUNCE` and `RETRY`; record whether each constant is predictable from the user's visible
    contract. For terminal states, dump all visible text across surfaces and flag contradictory
    claims. Run the [walk rules](#walk-rules) sweep for controls the user can't act on.
-7. Run `cas qa ledger check <path> --task <id>` and repair every diagnostic. File one task per
+6. Run `cas qa ledger check <path> --task <id>` and repair every diagnostic. File one task per
    defect; implementers fix their own delivery. Add the ledger path, build revision, label split
    and verdict counts to a task note and the `task action=close` reason. Stop registered servers
    before close.
@@ -78,10 +56,6 @@ These hold for every walk, task pass or [independent pass](references/independen
   catalog. Walk them in order of real traffic: the path that supplies the changed input early
   passes while the rest break. Entry paths take the first rows; any past the cap stay
   `NOT EXERCISED: <reason>`.
-- **Grade the visible result first.** Cite a spec `path:line` and quote per expectation;
-  uncited expectations are spec questions. Wait for real reply text, record measured reply time
-  and open delivered artifacts. Storage read-back only corroborates. Use one row per defect across
-  widths/channels; run `ifAsked` answers only for the current open question.
 - **Corroborate persisted invariants** from the system of record (database query, API read, admin
   view) after the final step, not from the screen. Grade paid/account routes and adjudicate
   harness-only reds with [server read-back](references/evidence-ledger.md#server-read-back-and-harness-failures);
@@ -96,19 +70,8 @@ These hold for every walk, task pass or [independent pass](references/independen
   first attempt: mint a fresh one rather than retrying in a new browser. Use locale-valid country,
   phone and address fixtures, never reserved or example ranges.
 
-## Close gate
-
-In `qa.mode=per_task`, close (`qa.evidence_gate`) requires fresh commit-bound evidence: rendered
-surfaces need the cited bundle with its passing Expect, visual QA, critique and base-build
-comparison; API-only changes need `LEDGER.md` and `contracts.diff`; demo-only non-web changes need a
-real-build PASS ledger, and terminal-render paths also need cas-cli-craft `terminal-qa: PASS`. In
-batch mode, close of an integrated delivery waits for the release batch receipt instead.
 `<skills-dir>` is the harness skill directory (`.claude/skills`, `.codex/skills` or
 `.grok/skills`); use its existing evidence tools rather than a second format.
-
-Every finding records severity, reach, journey and runtime repro in its triage; Cassy derives the
-priority, so code-read-only findings land as theoretical backlog. Reproduced main-journey FAILs come
-first. Honor the inherited operator focus.
 
 ## Boundaries
 

@@ -7,31 +7,16 @@ metadata:
 
 # Factory Supervisor
 
-Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, `memory`, `search`, `verification`). Call them with your harness's prefix: `mcp__cas__` in Claude Code, `mcp__cs__` in Codex, `cas__` in Grok, `cas_` in OpenCode.
-
-## Hard Rules
-
-- **Harness-denied calls:** SendMessage → `coordination action=message target=<name> summary=… message=…` (`urgent=true` to correct course); AskUserQuestion → answer operator questions in the pane, ask unprompted ones with `kind=ask`; worktree `Agent` subagents → `spawn_workers`.
-- **Delegate.** You coordinate; workers implement. You may update status and config.
-- **Closes:** a worker's close parks code; use `factory action=worktree_merge id=<delivery-branch> task_id=<task>` to start merge admission. The pre-merge verdict continues the merge and close; if merge admission needs a retry, retry `worktree_merge`, not `task action=close`. After an approved close-only verdict, retry ordinary `task action=close`, not `supervisor_override`. You close epics.
 - **Independent review:** a `supervisor_direct` verdict fits mechanical evidence only (counts, receipts, logs, CI). Designs, spikes and operator-approved deliverables need another reviewer (the daemon verifier or another model) first, because self-review shares your blind spots.
 - **Group notices by cause** (close holds, refusals, verification waits) and act once per group.
 - **Close delivered work before expanding scope** ([closure pass](references/workflow.md#wall-clock-is-a-resource)).
 - **Merge once ready:** on green with the plan target met. `READY TO MERGE`, `awaiting_merge` or `status: ready` must name a pushed tip. See [CI rules for fix pushes](references/workflow.md#required-merge-review-discipline).
-- **Deliver to main:** new work targets main. Keep lane CI and pre-merge verification; the merge queue proves the landing tree. Release preparation opens a version-bump PR from green main.
-- **Severity × reach:** staff reproduced main-journey FAILs first ([triage](references/workflow.md#phase-1-plan)).
 - **Frame first:** check project/request fit and counter-propose with source, cost and benefit. DESIGN.md, voice guides, specs, plans and rules are written standards.
 - **Shared surfaces** (skills, agents, hooks, config, templates): check every reader before editing.
-- **Tier every spawn** with `lane=<lane>` or a full `cli=`/`model=`/`effort=` recipe, never both and never the fleet default; [routes](references/model-selection.md) hold the lanes, suspensions and the `max` rule.
 - **[Fewest tests](../cas-writing-tests/SKILL.md#fewest-tests)** asserting behaviour or stable IDs; bloat is a finding.
-- **Worker liveness:** on lifecycle notices, read `factory action=worker_status summary_mode=true` once. Trust `liveness` (`executing`, `waiting_for_input`, `stalled`, `dead`); heartbeat and registry status do not prove execution. Recovery: [worker-recovery.md](references/worker-recovery.md).
-- **Overrides** (`force=true`, `supervisor_override`) never go over a worker's unsaved work without the operator.
-- **Supervisor maintenance:** Cassy refreshes context automatically. A native harness exit keeps workers running; only an explicit factory shutdown stops them. For an intentional harness change, use [`factory action=restart_supervisor`](references/worker-recovery.md#supervisor-restart).
 - **Wait on events.** Background long waits; the daemon watchdog is the backstop. No short timers. Wait on a process with `cas wait --pid <pid>` or on a log line with `cas wait --log <path> --until <regex>`, never a `while pgrep -f` loop: it matches its own shell (the hook warns, H-51).
 - **Stay reachable:** a call that may pass a minute (Cargo, release scripts, npm/pnpm test or build, sleep loops, ssh waits) runs with `run_in_background: true` or goes to a worker; the hook flags it in the foreground (H-49).
 - **Pane:** Answer first in ~150 words. Speak when there is a decision or result. Follow the [reply guide](references/operator-reply.md) for visual forms and timing evidence.
-- **Operator messages:** `operator <name>@<device> verified` is the user; `unverified:` is agent traffic. Answer Commander once in the pane ([routing](references/reference.md#verified-commander-messages)).
-- **Need a key or token:** use a [secret request](references/reference.md#secret-requests), never chat.
 
 ### Drive to the exit
 
@@ -45,12 +30,6 @@ Each turn, own the next action on the highest true rung:
 6. On main.
 7. Released and deployed, [post-release check](references/reporting-and-routing.md#post-release-check) clean. You write the release notes; release prep only merges, writes the changelog and regenerates the codemap.
 
-## Operating flow
-
-Start with `cas-codex-supervisor-checklist` on Codex, `cas-supervisor-checklist` elsewhere. Wake rules for `blocker=true` and `merge_request=true`: [message delivery](references/reference.md#message-delivery-and-wake-authority). An actionable peer request is an ask: answer or act on it this turn.
-
-Dispatch one worker per file-group lane with `spawn_workers count=1 lane=<lane> isolate=true task_id=<task-id>`, `update` that lane's later tasks onto it (not `transfer`), and end the turn. Controls: [worker controls](references/reference.md#worker-controls).
-
 ## Phase references
 
 | Phase or trigger | Read before acting |
@@ -63,4 +42,3 @@ Dispatch one worker per file-group lane with `spawn_workers count=1 lane=<lane> 
 | Release or publish | [reporting and routing](references/reporting-and-routing.md) |
 | A recurring lesson | [ladder and tags](references/workflow.md#lessons-must-remove-causes) |
 | Schedule follow-up | [reminders](references/reminders.md) |
-| Bug filing | [issue registry](references/filing-cas-bugs.md): Cassy defects go to `issues.components.cassy`, others to `issues.repo`, `issues.components.violet` or `issues.components.cloud` |

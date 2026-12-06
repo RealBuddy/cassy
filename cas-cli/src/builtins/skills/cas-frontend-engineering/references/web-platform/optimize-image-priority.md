@@ -55,14 +55,7 @@ The `loading=lazy` attribute prevents images from being downloaded at all when s
      width="400" height="300">
 ```
 
-## Best practices
-
-- Always apply `fetchpriority="high"` to the LCP image.
 - Only use `fetchpriority="high"` on at most 1-2 critical images to avoid network contention and diluting the priority boost.
-- Use `fetchpriority="low"` for images that are technically "above the fold" but initially hidden (e.g., hidden carousel slides, mega menu images).
-- **Do not** use `fetchpriority="low"` on standard below-the-fold images that are already using `loading="lazy"`. These images should load at normal priority once they enter the viewport.
-- **RECOMMENDED**: Avoid using `fetchpriority="auto"`. If you want the default priority, omit the attribute entirely to keep your HTML clean.
-- **DO NOT** combine `fetchpriority="high"` with `loading="lazy"`.
 - **DO NOT** use the deprecated `importance` attribute. It has been replaced by `fetchpriority` and is not supported by any browser.
 - **DO NOT** use the deprecated `loading="auto"` value. It was initially supported by Chrome but has been removed and is not supported by any browser.
 

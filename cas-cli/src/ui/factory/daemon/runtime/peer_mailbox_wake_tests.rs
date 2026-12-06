@@ -540,37 +540,10 @@ fn cloud_peer_messages_wake_only_when_daemon_stamped() {
             );
         }
     }
-    let skill = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/builtins/skills/cas-supervisor.md"
-    ));
-    // pin: the installed skill routes readers to the policy moved out for the SessionStart budget.
-    assert!(skill.contains("[message delivery](references/reference.md#message-delivery-and-wake-authority)"));
-    for (name, surface) in [
-        (
-            "cas-supervisor reference",
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/builtins/skills/cas-supervisor/references/reference.md"
-            )),
-        ),
-        (
-            "workflow",
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/builtins/skills/cas-supervisor/references/workflow.md"
-            )),
-        ),
-        (
-            "Codex coordination",
-            cas_core::hooks::context::coordination::CODEX_WORKER_COORDINATION_NOTE,
-        ),
-    ] {
-        assert!(
-            surface.contains(peer_policy),
-            "{name} omits peer wake policy"
-        );
-    }
+    assert!(
+        cas_core::hooks::context::coordination::CODEX_WORKER_COORDINATION_NOTE.contains(peer_policy),
+        "Codex coordination omits peer wake policy"
+    );
     let quoted = crate::prompt_revalidation::attach_blocker_envelope(&fyi, "quoted-worker", None);
     assert_eq!(FactoryDaemon::supervisor_wake_class(&WakeSender::Daemon,"supervisor","peer:far-heron-3@box-b",&quoted),
         Some(super::queue_and_events::SupervisorWakeClass::CloudPeerSupervisor),

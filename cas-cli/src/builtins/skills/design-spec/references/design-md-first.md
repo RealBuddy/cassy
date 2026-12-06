@@ -12,15 +12,6 @@ checkout you run in. A status report on a client app wears the client's
 brand, even when a Cassy worker writes it. When the brief names no other
 project, the target is the current project.
 
-## 2. Resolve its DESIGN.md
-
-Use the nearest `DESIGN.md` to the surface: the app root for UI in one package
-(for example `web/DESIGN.md`), otherwise the repo root. A delivery profile
-such as `docs/sow/DELIVERY.md` may name the file instead, and so may the
-`project_<slug>_designmd` memory pointer. Follow its `inherits:` key when it
-names another `DESIGN.md`. Take the revision with
-`git -C <repo> log -1 --format=%h -- <path>`.
-
 ## 3. Use all four parts
 
 - **Tokens:** colours, spacing and radii by the role names in the frontmatter

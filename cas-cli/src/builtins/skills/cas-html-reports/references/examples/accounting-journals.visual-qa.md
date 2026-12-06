@@ -27,7 +27,3 @@ None.
 - [rc-builtins-skills-cas-html-reports-references-examples-accounting-journals-html-light-phone.png](rc-builtins-skills-cas-html-reports-references-examples-accounting-journals-html-light-phone.png) — cas-cli/src/builtins/skills/cas-html-reports/references/examples/accounting-journals.html · light · phone
 - [rc-builtins-skills-cas-html-reports-references-examples-accounting-journals-html-dark-desktop.png](rc-builtins-skills-cas-html-reports-references-examples-accounting-journals-html-dark-desktop.png) — cas-cli/src/builtins/skills/cas-html-reports/references/examples/accounting-journals.html · dark · desktop
 - [rc-builtins-skills-cas-html-reports-references-examples-accounting-journals-html-dark-phone.png](rc-builtins-skills-cas-html-reports-references-examples-accounting-journals-html-dark-phone.png) — cas-cli/src/builtins/skills/cas-html-reports/references/examples/accounting-journals.html · dark · phone
-
-## Method
-
-Headless Chromium rendered each URL under the requested color schemes and viewports. Text nodes were checked for effective WCAG contrast, clipping, overlap, visibility, viewport escape, and fixed-size truncation.

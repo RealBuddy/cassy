@@ -408,7 +408,8 @@ fn verifier_rust_build_denial(what: &str, cas_root: Option<&Path>) -> String {
     format!(
         "🚫 VERIFIER RUST BUILD: `{what}` would build outside the host builder cap and PSI admission. \
          Run the task's named tests at the verification's bound head through the counted verifier lane: \
-         `cas factory verifier-test --cas-root {root} --task-id <task-id> --head <full bound head SHA> -- nextest run -p <crate> [--lib|--test <harness>] -E 'test(module::name)'`. \
+         `cas factory verifier-test --cas-root {root} --task-id <task-id> --dispatch-id <dispatch-id> --head <full bound head SHA> -- nextest run -p <crate> [--lib|--test <harness>] -E 'test(module::name)'` \
+         (omit --dispatch-id only when the task has no dispatch). \
          A \"Waiting for build admission\" refusal means retry later; it is not a test failure."
     )
 }
@@ -8479,7 +8480,10 @@ mod workspace_contract_tests {
         )
         .unwrap();
         let rendered = serde_json::to_string(&output).unwrap();
-        assert!(rendered.contains("deny") && rendered.contains("cas factory verifier-test"), "{rendered}");
+        // The refusal itself carries the counted lane's full invocation.
+        for token in ["deny", "cas factory verifier-test", "--task-id", "--dispatch-id", "--head"] {
+            assert!(rendered.contains(token), "{token}: {rendered}");
+        }
         // cas-cd6b: a quoted substitution or `eval` is still that build.
         for hidden in ["echo \"$(cargo test -p cas)\"", "eval \"cargo test -p cas\"", "eval eval eval eval 'cargo test -p cas'"] {
             let output = handle_pre_tool_use_inner(&verifier(hidden), Some(root.path()), root.path()).unwrap();

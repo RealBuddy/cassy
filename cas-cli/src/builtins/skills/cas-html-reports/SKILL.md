@@ -19,12 +19,6 @@ figure above the fold before reading a sentence of prose. `cas-ui-craft` owns th
 this skill consumes — the concept brief, the form vocabulary, and the critique rubric. Read it once;
 this skill tells you where each of those lands in a report.
 
-## The workflow
-
-A supervisor briefs a report task from [references/supervisor-brief.md](references/supervisor-brief.md),
-never from memory. A worker that receives a report brief without that template follows this
-workflow anyway.
-
 1. **Write the markdown first.** `docs/<area>/YYYY-MM-DD-<topic>.md`. Get the analysis right in plain
    text before any presentation decision. Judge the originating goal against its stated criteria
    using `references/review-checklist.md` section 0; keep added bars separate from the plan verdict.
@@ -65,12 +59,6 @@ workflow anyway.
    markdown source is a provenance failure; a markdown report whose HTML is stale is worse than no
    HTML at all; a rendered report without its brief cannot be critiqued.
 
-**The close gate enforces report form.** For an `.html` under `docs/` beside a same-basename `.md`, the
-close gate (G7) refuses the task and lists each gap: the brief and its audience, the critique floor,
-the brand tokens, network fetches, the verdict, the height budget and, for business readers, task
-ids and jargon. Authors and supervisors judge plan alignment; G7 does not evaluate the reasoning.
-Client findings use `cas-client-report`; release, feature, SOW and customer-update deliverables keep their own skills.
-
 ## What counts as a report
 
 A deliverable is a report when **all three** hold:
@@ -110,38 +98,6 @@ the detail runs. Same data, different lead: an executive gets the decision as a 
 practitioner gets the evidence and the method; an external reader gets the outcome with no internal
 vocabulary. Explanatory types (product showcase, system explainer) lead with a capability map or a
 system flow, never a manufactured decision. The matrix is `references/report-types.md`.
-
-## The invariant technical contract and presentation rules
-
-Every type, audience, and domain obeys `references/technical-contract.md`: one file (No CDN, no
-framework, no build step), vanilla JS only as progressive enhancement, semantic accessible HTML,
-Print-ready, Provenance per figure, copyable numbers, and the design language by default — the
-target project's `DESIGN.md`, resolved by [DESIGN.md first](../design-spec/references/design-md-first.md). Encodings, scales, and
-number formatting are in `references/presentation-rules.md`; chart construction follows
-`cas-dataviz`.
-
-## Accounting entries
-
-Any bookkeeping entry follows [references/accounting-entries.md](references/accounting-entries.md):
-one dated transaction block, exact ledger account identities, Account/Debit/Credit grid, debit
-rows then indented credit rows, numeric amount cells, balanced totals and a memo below. Run its
-local validator **before emitting the report**; an unbalanced or unsourced actual entry fails the
-render. Label illustrations/void views, audit revisions, and keep recommendations outside grids.
-The reference includes simple and compound before/after examples.
-
-## Worked examples
-
-Each exemplar ships with a `.why.md` sidecar holding its concept brief, its critique scores, and the
-decisions that make it work. Read the sidecars; open the HTML source only for the form you chose.
-
-- `references/examples/investigation-annotated-timeline.html` — investigation, practitioner audience.
-  Hero: an annotated timeline that places the regression, the deploy, and the fix on one axis.
-- `references/examples/executive-variance-brief.html` — financial report, executive audience. Hero: a
-  signed variance ladder against plan, with forecast hatched; the ask is the closing figure.
-- `references/examples/benchmark-small-multiples.html` — comparison, practitioner audience. Hero:
-  small multiples on one shared scale, with the crossover condition annotated.
-- Before/after: `cas-ui-craft/references/exemplars/before-after.html` renders the same data the old
-  way and this way, each scored on the rubric.
 
 ## Sources
 

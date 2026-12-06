@@ -110,10 +110,6 @@ Every line must fail this test:
 
 Every token value in the frontmatter must be **copied from the token source**, not remembered or inferred. If you cannot find a value, omit the key and note the gap in Overview.
 
-## After writing the doc
-
-Follow [../codemap/references/doc-hygiene.md](../codemap/references/doc-hygiene.md) for the three steps this skill shares with `codemap` and `project-overview`: keep-block preservation on re-runs, the thin pointer memory, and the commit. This skill's specifics:
-
 - **Keep-blocks** most often wrap `## Do's & Don'ts` rules the team wrote by hand (`❌ Never use Quasar's --q-* variables; the theme only wires --g-*.`). Put them back in the section they came from.
 - **Pointer memory title:** `project_<slug>_designmd` (slug = lowercase kebab-case of project name). Body example: ``See [apps/frontend/DESIGN.md](apps/frontend/DESIGN.md) — Quasar dark-first `--g-*` theme, Playfair/Inter, 8pt grid.``
 - **Lint:** `npx @google/design.md lint DESIGN.md` (schema, broken token references, WCAG contrast). Done when it is clean, or each remaining warning is listed in Overview with its reason.
@@ -127,12 +123,3 @@ Follow [../codemap/references/doc-hygiene.md](../codemap/references/doc-hygiene.
 - **Drift:** the token source has commits newer than `DESIGN.md`'s last commit → regenerate; keep-blocks survive. You have to look; nothing announces it.
 - **Manual:** user invokes `/design-spec` or asks for a design spec / DESIGN.md.
 - **After a re-theme:** palette, type stack, or spacing unit changed.
-
-## Anti-patterns
-
-- Copying values from an existing prose design doc instead of the live token file. That doc is why this skill exists.
-- Inventing plausible hex values or a "standard" type scale when the project's real values are unreadable. Omit and flag instead.
-- Generic advice in Components ("modals should be dismissible"). Name the project's actual pattern and its file.
-- Documenting every component. 5–10 canonical ones set the language; the rest follow.
-- Skipping the keep-block check on regeneration. Destroying hand-edits is a trust breaker.
-- Forgetting the memory pointer or forgetting to commit `DESIGN.md`.

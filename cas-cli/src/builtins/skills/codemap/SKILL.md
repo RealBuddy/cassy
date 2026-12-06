@@ -103,7 +103,6 @@ Follow [references/doc-hygiene.md](references/doc-hygiene.md) for the three step
 
 - **Keep-blocks** most often wrap `## Cross-cutting` notes (hot paths, migration gotchas). Put them back in the section they came from.
 - **Pointer memory title:** `project_<slug>_codemap` (slug = lowercase kebab-case of project name). Body example: ``See [.claude/CODEMAP.md](.claude/CODEMAP.md) — Rust workspace + TS frontend; CLI lives in `cas-cli/`, hooks in `crates/cas-core/`.``
-- **Commit** `.claude/CODEMAP.md`. The freshness check (SessionStart hook + `cas codemap status`) uses **git history** as the sole authority, so the commit is what resets the signal. Verify with `cas codemap status` → `Status: up to date`. No manual `cas codemap clear` is required.
 - **Report back:** (a) total line count, (b) how many top-level subsystems are mapped, (c) anything notable about the layout (workspace? monorepo? polyglot?).
 
 ### Seed the knowledge store
@@ -118,20 +117,12 @@ else
 fi
 ```
 
-The command is deliberately best effort. If it returns a non-zero exit status, record the durable receipt in task notes with the command and exit status, then continue with the CODEMAP commit and `cas codemap status` proof; a failed build is non-blocking and may leave the knowledge page stale or missing. Rust enforces one 90-second wall-clock deadline across the complete build, stops later completions after exhaustion, and terminates/reaps the active provider process group, so a stalled build leaves no ordinary orphan descendant.
-
-Do not detach or background the build, run a manual polling loop, or wait beyond the 90-second bound. This is one bounded invocation observed once. It costs at most five model calls. Confirm it landed:
-
 ```bash
 cas knowledge search "codemap"
 ```
 
 If the store is not initialized in this project, the command says so and there is nothing to fix — the doc on disk is still the artifact of record.
 
-## When to run
-
-- **Missing:** `.claude/CODEMAP.md` does not exist → SessionStart fires a `severity="high"` banner. Nothing is blocked. Generate from scratch.
-- **Stale:** SessionStart reports structural changes since CODEMAP.md was last updated → regenerate at the next release prep; keep-blocks survive. Nothing is blocked.
 - **Release prep:** the supervisor regenerates the map once on the release branch before the cut. Factory deliveries never edit `.claude/CODEMAP.md`, so parallel work cannot conflict on it.
 - **Manual:** user invokes `/codemap` or asks to refresh the codemap.
 - **After refactors:** modules were added, removed, or renamed across more than a handful of files.
@@ -140,9 +131,3 @@ If the store is not initialized in this project, the command says so and there i
 
 - Listing every file in the repo. This is a map, not an inventory. If a directory has 50 files, name the directory and 1–3 representative files.
 - Drifting into product/domain content (personas, journeys, business concepts). That's `project-overview`'s job.
-- Generic one-liners that just restate the path (`tests/ — tests`). Cut the line or write a real one.
-- Skipping the keep-block check on regeneration. Destroying hand-edits is a trust breaker.
-- Forgetting to commit `.claude/CODEMAP.md`, or to write the memory pointer.
-- Regenerating from scratch without checking `cas knowledge search` first. A current page is a draft you should be reconciling, not discarding.
-- Forgetting `cas knowledge build` after writing the doc. The store then keeps serving a stale page to every agent that queries it.
-- Including `target/`, `node_modules/`, `dist/`, `vendor/` as if they were source. They aren't — skip them.

@@ -2,12 +2,6 @@
 
 Review accumulated learnings and promote valuable ones to rules or skills.
 
-## Input
-
-The queued job prompt supplies the complete list of unreviewed learning IDs for this run. Process exactly those IDs. Do not discover a different set by listing the store, and do not silently skip an ID.
-
-Your job is incomplete until you call `mcp__cas__memory action=mark_reviewed id=<id>` for every learning ID from the queued prompt. The "reviewed" tag is not enough; only `mark_reviewed` removes a learning from the unreviewed list.
-
 ## Process
 
 List the existing skills once, before the loop: `mcp__cas__skill action=list_all`.
@@ -25,12 +19,8 @@ For each learning ID from the queued prompt:
    - **Skill:** a multi-step procedure, code template, or domain workflow.
    - **Strengthen existing:** a similar rule exists and the learning adds nuance. Update that rule instead of creating a new one.
    - **Keep as learning:** project-specific, a one-time fix, already covered, or too vague.
-6. **Create or update:**
-   - New rule: `mcp__cas__rule action=create content="..." tags="from_learning,enforceable:lint" source_ids="<learning ID(s)>"`. Use the applicable mechanism tag only when the preceding check found a concrete mechanism; otherwise use `tags="from_learning"`. Retain every distinct source ID.
-   - Update a rule: `mcp__cas__rule action=update id=<existing> content="<improved>" source_ids="<all existing and new source IDs>" change_note="strengthened from <learning ID>"`.
    - New skill: `mcp__cas__skill action=create name="..." summary="..." description="..." invocation="<how to invoke it, e.g. /skill-name>" scope=project draft=true tags="from_learning" source_ids="<learning ID(s)>"`. A skill from a learning starts as a project-scoped draft; never publish it globally from this job.
    - Always pass the originating learning ID(s) in `source_ids`, comma-separated.
-7. **Mark reviewed:** `mcp__cas__memory action=mark_reviewed id=<id>`.
 
 ## Decision guide
 
@@ -48,4 +38,3 @@ For each learning ID from the queued prompt:
 - Be selective: quality over quantity. Batch similar learnings into one rule.
 - If it takes more than 3 sentences, it is probably a skill, not a rule.
 - Archive low-value learnings: `mcp__cas__memory action=archive id=<id>`.
-- Mark every learning reviewed, including those you do not promote.

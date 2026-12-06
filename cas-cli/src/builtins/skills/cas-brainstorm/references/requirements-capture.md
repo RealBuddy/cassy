@@ -5,13 +5,7 @@ metadata:
 
 # Requirements Capture
 
-This content is loaded when Phase 3 begins — after the collaborative dialogue (Phases 0-2) has produced durable decisions worth preserving.
-
----
-
 The requirements document behaves like a lightweight PRD without PRD ceremony. Include what planning needs to execute well, and skip sections that add no value for the scope.
-
-The requirements document is for **product definition and scope control**. Do **not** include implementation details such as libraries, schemas, endpoints, file layouts, or code structure unless the brainstorm is inherently technical and those details are themselves the subject of the decision.
 
 ## Required content for non-trivial work
 

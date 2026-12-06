@@ -1,18 +1,5 @@
 # Feature file template
 
-One filled example of a `docs/qa/features/<feature>.md` file. Copy the five
-H2 headings exactly; the static check (`scripts/check-feature-map.mjs`)
-refuses a file missing any of them. Keep each file short enough to read
-before a QA pass.
-
-Conventions the check relies on:
-
-- **Touches**: one bullet per source glob, in backticks, relative to the
-  project root. Every glob must match at least one file.
-- **Driving it**: routes and selectors in backticks (`/settings/profile`,
-  `[data-testid="save-profile"]`, `#email`). The check warns when one no
-  longer appears in the Touches files. Commands containing spaces are not
-  checked.
 - **How to get to it**: every entry point on its own bullet. Each is a
   separate matrix row in a QA pass.
 
@@ -53,10 +40,4 @@ A signed-in user edits their display name, email and avatar.
 - `src/app/settings/profile/**`
 - `src/components/ProfileForm.tsx`
 - `src/server/api/profile.ts`
-```
-
-## Index line in `docs/qa/features/README.md`
-
-```markdown
-- [Profile settings](profile-settings.md): name, email and avatar editing
 ```
