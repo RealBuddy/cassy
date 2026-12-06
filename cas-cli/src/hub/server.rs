@@ -2879,6 +2879,12 @@ async fn visual_page_ticket<R: SessionReadModel>(
     response
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct PageQuery {
+    /// The scheme Commander shows around the frame: `light` or `dark`.
+    theme: Option<String>,
+}
+
 /// Serve a visual reply page, or a passive asset it references by artifact
 /// id, under the sandbox policy (cas-3aff). Bytes come through the shared
 /// session artifact path with the minting device's context, rechecked live;
@@ -2886,13 +2892,17 @@ async fn visual_page_ticket<R: SessionReadModel>(
 async fn visual_page<R: SessionReadModel>(
     State(state): State<HubState<R>>,
     Path((ticket, artifact)): Path<(String, String)>,
+    Query(query): Query<PageQuery>,
     headers: HeaderMap,
 ) -> Response {
-    use super::visual_pages::{PAGE_MIME_ALLOWLIST, SUB_ASSET_MIME_ALLOWLIST, page_csp};
+    use super::visual_pages::{
+        PAGE_MIME_ALLOWLIST, SUB_ASSET_MIME_ALLOWLIST, declare_scheme, page_csp, page_scheme,
+    };
     let Some(held) = state.pages.resolve(&ticket, Instant::now()) else {
         return generic_not_found();
     };
-    let allowlist = if artifact == held.page {
+    let is_page = artifact == held.page;
+    let allowlist = if is_page {
         PAGE_MIME_ALLOWLIST
     } else {
         SUB_ASSET_MIME_ALLOWLIST
@@ -2911,6 +2921,15 @@ async fn visual_page<R: SessionReadModel>(
     .await;
     // A page is navigated to, never read by script: no origin may read it.
     response.headers_mut().remove("access-control-allow-origin");
+    // cas-56ad: a frame names the scheme Commander is showing. Only the whole
+    // page takes it; a ranged read or a sibling asset keeps its stored bytes.
+    if let Some(scheme) = query.theme.as_deref().and_then(page_scheme)
+        && response.status() == StatusCode::OK
+        && is_page
+        && !headers.contains_key("range")
+    {
+        response = declare_scheme(response, scheme).await;
+    }
     if response.status().is_success() {
         let svg = response.headers().get("content-type").is_some_and(|mime| {
             mime.to_str()

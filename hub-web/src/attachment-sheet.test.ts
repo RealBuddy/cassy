@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { artifactHref, attachmentSize, attachmentTypeMark, installAttachmentSheet, renderAttachmentSheet, setAttachmentNote, clearTransientAttachmentNotes, restateAttachmentNotes } from "./attachment-sheet";
+import { artifactHref, attachmentSize, attachmentTypeMark, installAttachmentSheet, renderAttachmentSheet, renderVisualPage, setAttachmentNote, clearTransientAttachmentNotes, restateAttachmentNotes } from "./attachment-sheet";
 import { inlineAttachment, retryAttachmentPreviews } from "./rich-attachment";
 import { ConversationHistory } from "./conversation-history";
 import { ConversationView, registerTurnRenderer } from "./conversation-view";
@@ -130,6 +130,25 @@ describe("a page attachment shows inline in a sandboxed frame (cas-3aff)", () =>
       expect(view.element.querySelector("iframe")).toBe(frame);
       expect(asked).toHaveLength(2);
     } finally { uninstall(); }
+  });
+});
+
+describe("a framed page is told the scheme Commander shows (cas-56ad)", () => {
+  it("carries it on the frame's URL, and only when the scheme is known", async () => {
+    const framed = async () => {
+      const figure = renderVisualPage(document, card, renderAttachmentSheet(document, card, "atlas-sup"), async () => "https://atlas.test/v1/pages/T/card?x=1");
+      await Promise.resolve(); await Promise.resolve();
+      return new URL(figure.querySelector("iframe")!.src);
+    };
+    document.documentElement.dataset.scheme = "dark";
+    try {
+      const url = await framed();
+      expect([url.origin, url.pathname, url.searchParams.get("x"), url.searchParams.get("theme")]).toEqual(["https://atlas.test", "/v1/pages/T/card", "1", "dark"]);
+      document.documentElement.dataset.scheme = "light";
+      expect((await framed()).searchParams.get("theme")).toBe("light");
+      delete document.documentElement.dataset.scheme;
+      expect((await framed()).searchParams.has("theme")).toBe(false);
+    } finally { delete document.documentElement.dataset.scheme; }
   });
 });
 
