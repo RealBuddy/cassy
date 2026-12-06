@@ -1,0 +1,124 @@
+{
+  "docs": [
+    ".claude/agents/macos-onboarding-reviewer.md",
+    "AGENTS.md",
+    "CAS-DEEP-DIVE.md",
+    "CLAUDE.md",
+    "CODING_STANDARDS.md",
+    "CONTRIBUTING.md",
+    "DESIGN.md",
+    "README.md",
+    "cas-cli/docs/ARCHITECTURE.md",
+    "cas-cli/docs/CLIENT_CAPABILITIES.md",
+    "cas-cli/docs/CONTRIBUTING.md",
+    "cas-cli/docs/MANY_AGENT_LOAD_HARNESS.md",
+    "cas-cli/docs/MIGRATIONS.md",
+    "cas-cli/docs/PROXY_SETUP.md",
+    "cas-cli/docs/RELEASE_REPORT.md",
+    "cas-cli/docs/TUI_TEST_FRAMEWORK_DESIGN.md",
+    "cas-cli/docs/design/cli/violet-credentials.brief.md",
+    "cas-cli/docs/design/cli/violet-hub-probe.brief.md",
+    "cas-cli/docs/design/cli/violet-json.brief.md",
+    "cas-cli/docs/design/cli/violet-thread.brief.md",
+    "cas-cli/tests/integration/README.md",
+    "docs/ESTIMATES.md",
+    "docs/RELEASE_INVENTORY.md",
+    "docs/RELEASE_SLACK_RUBRIC.md",
+    "docs/RULE_REFERENCES.md",
+    "docs/SLACK_POSTING_RUNBOOK.md",
+    "docs/TRACE-ARCHIVES.md",
+    "docs/branch-protection/README.md",
+    "docs/ci/install-path-proof.md",
+    "docs/ci/release-fast-publication.md",
+    "docs/ci/self-hosted-runner-pilot.md",
+    "docs/ci/test-impact.md",
+    "docs/design/hub-web/pairing-verification.md",
+    "docs/design/petrastella-design-language.md",
+    "docs/factory/cas-src-factory-notes.md",
+    "docs/factory/cas-src-worker-notes.md",
+    "docs/onboarding/macbook-from-zero.md",
+    "docs/qa/batch-qa.md",
+    "docs/qa/close-gate-timing.md",
+    "docs/qa/docs-upkeep.md",
+    "docs/qa/fast-lane.md",
+    "docs/qa/impact.md",
+    "docs/qa/journey-evaluation.md",
+    "docs/qa/journey-evaluations/TEMPLATE.md",
+    "docs/qa/journey-evaluator-brief.md",
+    "docs/qa/journey-registry.md",
+    "docs/qa/journeys.md",
+    "docs/qa/pairing-feedback.brief.md",
+    "docs/qa/real-hub-journey.md",
+    "docs/qa/triage.md",
+    "docs/release-actions-outage-runbook.md",
+    "docs/release-notes/RUBRIC.md",
+    "docs/status-words.md",
+    "hub-web/DESIGN.md",
+    "hub-web/src/work-rows.brief.md",
+    "cas-cli/src/builtins/**/*.md",
+    "cas-cli/src/builtins/**/*.toml"
+  ],
+  "shipped": [
+    "cas-cli/src/builtins/**"
+  ],
+  "shipped_roots": [
+    "cas-cli",
+    "crates",
+    "hub-web",
+    ".github"
+  ],
+  "rust": [
+    "cas-cli/src/**/*.rs",
+    "crates/*/src/**/*.rs"
+  ],
+  "exclude": [
+    {
+      "glob": "cas-cli/tests/**",
+      "reason": "test fixtures name paths and commands on purpose"
+    },
+    {
+      "glob": "cas-cli/src/builtins/skills/cas-html-reports/references/examples/accounting-journals.visual-qa.md",
+      "reason": "a recorded sample report; its screenshot files are not shipped"
+    }
+  ],
+  "ignore_path_prefixes": [
+    ".claude/rules/",
+    ".claude/skills/",
+    ".claude/settings",
+    ".codex/",
+    ".cas/",
+    "hub-web/node_modules"
+  ],
+  "allow": [
+    {
+      "class": "path",
+      "identifier": "cas-cli/src/cli.rs",
+      "origin": "cas-cli/src/builtins/skills/cas-brainstorm/SKILL.md",
+      "reason": "example path in a shipped skill, not a claim about this repo"
+    },
+    {
+      "class": "config",
+      "identifier": "release.published",
+      "origin": "docs/ci/install-path-proof.md",
+      "reason": "GitHub's release event name, not a config key"
+    },
+    {
+      "class": "path",
+      "identifier": "docs/qa/custom.yaml",
+      "origin": "docs/qa/journey-registry.md",
+      "reason": "example registry path in the user's project"
+    },
+    {
+      "class": "path",
+      "identifier": "docs/qa/bug-families/",
+      "origin": "docs/qa/journey-registry.md",
+      "reason": "the user's project layout that qa_registry.rs reads"
+    },
+    {
+      "class": "path",
+      "identifier": "docs/qa/bug-families/workspace-claim.yaml",
+      "origin": "docs/qa/journey-registry.md",
+      "reason": "example family file in the user's project"
+    }
+  ]
+}

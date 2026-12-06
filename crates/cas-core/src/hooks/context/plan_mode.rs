@@ -203,7 +203,7 @@ pub fn build_plan_context_with_stores(
                                 tree.lines().take(15).collect::<Vec<_>>().join("\n");
                             context_parts.push(truncated);
                             context_parts.push(
-                                "... (truncated, use `cas task dep list` for full view)"
+                                "... (truncated, use `mcp__cas__task` (action: dep_list) for full view)"
                                     .to_string(),
                             );
                             total_tokens += 100;
@@ -251,7 +251,7 @@ pub fn build_plan_context_with_stores(
                     context_parts.push(format!("- **{}** {}", item.id, rule.content));
                 } else {
                     context_parts.push(format!(
-                        "- **{}** {} [{}] `cas show {}`",
+                        "- **{}** {} [{}] `mcp__cas__rule` (action: show, id: {})",
                         item.id,
                         item.summary,
                         token_display(item.tokens),
