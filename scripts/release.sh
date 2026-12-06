@@ -108,6 +108,12 @@ if [[ "$print_only" != true ]]; then
     crown_status=0
     crown_refusal="$("$cas_bin" factory crown require "release cut" 2>&1)" || crown_status=$?
     (( crown_status != 75 )) || die "$crown_refusal"
+    # Only the dedicated status refuses: an installed cas older than the check
+    # exits otherwise, and prep says so and continues.
+    sensor_status=0
+    sensor_refusal="$(CAS_ROOT="$release_store_root" "$cas_bin" scorecard --offline --check 2>&1 >/dev/null)" || sensor_status=$?
+    (( sensor_status != 76 )) || die "$sensor_refusal"
+    (( sensor_status == 0 )) || say "sensor health check did not run (cas scorecard --check exited $sensor_status)"
 fi
 
 version_at() {

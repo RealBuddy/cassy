@@ -41,10 +41,13 @@ pub struct ScorecardArgs {
     /// Refresh GitHub sensor rows for this bounded window before replaying it.
     #[arg(long, requires = "since", conflicts_with = "offline")]
     capture: bool,
-    /// Measurement deadline for cross-machine park visibility (never a gate).
-    #[arg(long, default_value_t = 10)]
-    park_visibility_minutes: u32,
+    /// Exit 76 and name each BROKEN sensor when the report cannot be trusted
+    #[arg(long, conflicts_with = "since")]
+    check: bool,
 }
+
+/// `cas scorecard --check` exit status when a sensor is BROKEN; release prep refuses on it.
+const BROKEN_SENSOR_EXIT: i32 = 76;
 
 #[derive(Args)]
 pub struct LedgerArgs {
@@ -94,9 +97,9 @@ enum LedgerCommand {
 pub fn execute_scorecard(args: &ScorecardArgs, cli: &Cli, cas_root: &Path) -> Result<()> {
     if let (Some(since), Some(until)) = (args.since, args.until) {
         if args.capture && since < until {
-            sensors::external(cas_root, Some(since), Some(until), false, &mut sensors::Sensors::default());
+            sensors::capture(cas_root, since, until);
         }
-        let report = window::build(cas_root, since, until, args.park_visibility_minutes)?;
+        let report = window::build(cas_root, since, until)?;
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else {
@@ -109,15 +112,21 @@ pub fn execute_scorecard(args: &ScorecardArgs, cli: &Cli, cas_root: &Path) -> Re
     }
     let repo = cas_root.parent().unwrap_or(cas_root);
     let mut report = build_report(cas_root, repo, args.release.as_deref())?;
-    if args.park_visibility_minutes != 10 {
-        report.sensors = sensors::local(cas_root, report.from, report.to, args.park_visibility_minutes);
-    }
-    sensors::external(cas_root, report.from, report.to, args.offline, &mut report.sensors);
     report.health = health::assess(&report);
     if cli.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print!("{}", render(&report));
+    }
+    if args.check {
+        let broken: Vec<_> = report.health.iter().filter(|h| h.state == health::Health::Broken).collect();
+        if !broken.is_empty() {
+            eprintln!("scorecard: {} sensor(s) BROKEN for {}", broken.len(), report.release);
+            for h in broken {
+                eprintln!("  {}: {}", h.sensor, h.reason);
+            }
+            std::process::exit(BROKEN_SENSOR_EXIT);
+        }
     }
     Ok(())
 }
@@ -872,8 +881,6 @@ struct LedgerReport {
     features: BTreeMap<String, FeatureRow>,
     excluded_unscoped_measurements: usize,
     friction: Vec<FrictionRow>,
-    estimates: crate::quality_ledger::estimates::Calibration,
-    estimate_trend: Vec<(String,crate::quality_ledger::estimates::Calibration)>,
 }
 
 /// `(from, to]` for a release. A release ends at its release event, or at its tag
@@ -949,8 +956,8 @@ fn build_report(cas_root: &Path, repo: &Path, release: Option<&str>) -> Result<L
     report.reviews = review_rows(&reviews);
     report.slips = slips::compute(&history, slips::read(cas_root), repo,
         |at| from.is_none_or(|from| at > from) && to.is_none_or(|to| at <= to));
-    report.scorers = scorers::score(cas_root, repo, &report);
-    report.sensors = sensors::local(cas_root, report.from, report.to, 10);
+    report.scorers = scorers::score(cas_root, &report);
+    report.sensors = sensors::local(cas_root, report.from, report.to);
     let actors = crate::store::open_agent_store(cas_root).ok().and_then(|s| s.list(None).ok());
     let superseded: std::collections::BTreeSet<_> = events.iter().filter_map(|e| match &e.payload {
         QualityPayload::Turn { supersedes, .. } => supersedes.as_ref().map(|id| (e.project_id.clone(), id.clone())), _ => None,
@@ -989,18 +996,6 @@ fn build_report(cas_root: &Path, repo: &Path, release: Option<&str>) -> Result<L
         Ok((from, to)) => gate_changes(repo, &from, &to),
         Err(reason) => unknown(reason),
     };
-    let mut grouped=BTreeMap::<String,Vec<QualityEvent>>::new();
-    let releases=cas_store::quality_release_events(cas_root)?;
-    for event in history.into_iter().filter(|e| matches!(e.payload,QualityPayload::EstimateOutcome {..})) {
-        let version=event.release_version.clone().or_else(|| releases.iter()
-            .filter(|r| r.occurred_at>=event.occurred_at).min_by_key(|r|r.occurred_at)
-            .and_then(|r| r.release_version.clone())).unwrap_or_else(||"unreleased".into());
-        grouped.entry(version).or_default().push(event);
-    }
-    let mut grouped:Vec<_>=grouped.into_iter().collect();
-    grouped.sort_by_key(|(_,events)|events.iter().map(|e|e.occurred_at).max());
-    report.estimate_trend=grouped.into_iter().map(|(release,events)|
-        (release,crate::quality_ledger::estimates::calibration(&events))).collect();
     Ok(report)
 }
 
@@ -1155,8 +1150,6 @@ fn aggregate(
         features: BTreeMap::new(),
         excluded_unscoped_measurements: 0,
         friction: Vec::new(),
-        estimates: crate::quality_ledger::estimates::calibration(events),
-        estimate_trend: Vec::new(),
     };
     let superseded: std::collections::BTreeSet<_> = events.iter().filter_map(|e| match &e.payload {
         QualityPayload::CheckRun { review: Some(r), .. } => r.supersedes.as_deref().map(|id| (e.project_id.as_str(), id)),
@@ -1572,13 +1565,6 @@ fn render(report: &LedgerReport) -> String {
 
     sensors::render(&mut out, &report.sensors);
 
-    let estimates=&report.estimates;
-    let _ = writeln!(out,"\nEstimates: {} completed, {} hits, {} misses, {} below typical",
-        estimates.completed,estimates.hits,estimates.misses.len(),estimates.below_typical);
-    let _ = writeln!(out,"  hit rate: {}",estimates.hit_rate.map_or_else(||"uncalibrated: no completed estimates".into(),|r|format!("{:.0}%",r*100.0)));
-    for miss in &estimates.misses { let _=writeln!(out,"  {}: {:.1} min ({}, estimate {})",miss.subject,miss.actual_minutes,miss.reason,miss.estimate_id); }
-    for (release,row) in &report.estimate_trend { let _=writeln!(out,"  {release}: {}/{} hits, {} below typical",row.hits,row.completed,row.below_typical); }
-
     let _ = writeln!(out, "\nFeature feedback");
     if report.excluded_unscoped_measurements > 0 {
         let _ = writeln!(out,
@@ -1613,8 +1599,8 @@ fn render(report: &LedgerReport) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn estimate_outcomes_link_and_report_hits_without_early_friction() {
-        use crate::quality_ledger::estimates::{estimate,complete,calibration};
+    fn estimate_outcomes_link_to_their_promise_without_early_friction() {
+        use crate::quality_ledger::estimates::{estimate,complete};
         let mut env=crate::test_support::TestEnvGuard::temp_home();
         let temp=tempfile::tempdir().unwrap();
         let root=crate::store::init_cas_dir(temp.path()).unwrap();
@@ -1663,18 +1649,12 @@ mod tests {
             );
         }
         let events = cas_store::quality_events_between(&root, None, None).unwrap();
-        let tally = calibration(&events);
-        assert_eq!(
-            (
-                tally.completed,
-                tally.hits,
-                tally.below_typical,
-                tally.hit_rate
-            ),
-            (2, 1, 1, Some(0.5))
-        );
-        assert_eq!(tally.misses[0].estimate_id, late.estimate_id.unwrap());
-        assert!(events.iter().any(|e| matches!(&e.payload,QualityPayload::EstimateOutcome { estimate_id,inside_range:true,below_typical:true,.. } if Some(estimate_id)==early.estimate_id.as_ref())));
+        let outcomes = |id: &Option<String>| events.iter().filter_map(|e| match &e.payload {
+            QualityPayload::EstimateOutcome { estimate_id, inside_range, below_typical, .. } if Some(estimate_id) == id.as_ref() => Some((*inside_range, *below_typical)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(outcomes(&early.estimate_id), [(true, true)], "a repeated completion settles the promise once");
+        assert_eq!(outcomes(&late.estimate_id), [(false, false)]);
         assert_eq!(
             events
                 .iter()
@@ -1682,9 +1662,6 @@ mod tests {
                 .count(),
             1
         );
-        let report=super::aggregate("v1.2.3".into(),true,None,None,&events);
-        let text=super::render(&report);
-        assert!(text.contains("hit rate: 50%") && text.contains("above_p90"));
     }
 
     use super::*;
@@ -2303,9 +2280,8 @@ mod tests {
         let health = health::assess(&report);
         let state = |name: &str| health.iter().find(|h| h.sensor == name).map(|h| h.state).unwrap();
         assert_eq!(state("turn_spend"), health::Health::Ok);
-        assert_eq!(state("estimates"), health::Health::Empty);
         assert_eq!(state("feature_feedback"), health::Health::Empty);
-        assert_eq!(state("hosted_runner_losses"), health::Health::Broken, "an unread sensor is not a zero");
+        assert_eq!(state("park_to_train_merge"), health::Health::Broken, "an unread sensor is not a zero");
     }
 
     #[test]
@@ -2313,16 +2289,21 @@ mod tests {
         let run = |minutes| QualityEvent { payload: QualityPayload::CheckRun { review: None, check_id: "task_duration:epic".into(),
             stage: cas_store::CheckStage::Lane, outcome: CheckOutcome::Pass, sha: None, minutes: Some(minutes) },
             ..turn("domdms", None, None, 0, None) };
-        let mut report = aggregate("v9.99.0".into(), true, None, None, &[run(120_000.0), run(500.0)]);
-        let mut missing = sensors::RunnerLosses::default();
-        missing.jobs_examined = 100;
-        missing.missing = vec!["job 1: hosted runner allocation not retained".into(); 6];
-        report.sensors.hosted_runner_losses = Measure::Known(missing);
+        let mut report = aggregate("v9.99.0".into(), true, None, None, &[run(8.0 * 24.0 * 60.0), run(500.0)]);
         let states = |report: &LedgerReport| health::assess(report).into_iter().map(|h| (h.sensor, h.state)).collect::<BTreeMap<_, _>>();
-        assert_eq!(states(&report)["durations"], health::Health::Broken, "a 83-day sample is impossible");
-        assert_eq!(states(&report)["hosted_runner_losses"], health::Health::Broken);
-        if let Measure::Known(r) = &mut report.sensors.hosted_runner_losses { r.missing.truncate(5); }
-        assert_eq!(states(&report)["hosted_runner_losses"], health::Health::Ok, "5 of 100 is within tolerance");
+        assert_eq!(states(&report)["durations"], health::Health::Broken, "no single check runs for eight days");
+
+        // The incident: 28 first parks, none counted as merged, and the row read OK.
+        let parks = |merged| {
+            let mut parks = sensors::ParkLatency::default();
+            parks.first_parks = 28;
+            parks.merged = merged;
+            Measure::Known(parks)
+        };
+        report.sensors.park_to_train_merge = parks(0);
+        assert_eq!(states(&report)["park_to_train_merge"], health::Health::Broken);
+        report.sensors.park_to_train_merge = parks(27);
+        assert_eq!(states(&report)["park_to_train_merge"], health::Health::Ok);
     }
 
     #[test]

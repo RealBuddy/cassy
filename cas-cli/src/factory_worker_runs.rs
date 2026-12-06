@@ -281,6 +281,13 @@ pub(crate) fn recycle_waits_for_build(root: &Path, worker: &str, session: &str) 
     Ok(false)
 }
 
+/// A recycle refusal whose owner (a pending close, a draining detached build)
+/// finishes by itself. The daemon keeps the request and retries; it reports
+/// only an owner that outlives the hold.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct TransientOwner(pub(crate) String);
+
 /// Stop the registered producer before recycle can kill its worker cgroup.
 /// Cargo may be in a sibling scope, so killing only the producer strands its
 /// inherited target lease. The producer's TERM handler drains that tree first.
@@ -330,7 +337,9 @@ pub(crate) async fn stop_before_recycle(root: &Path, workers: &[&cas_types::Agen
                     || !crate::mcp::daemon::pid_matches_fingerprint(pid, fingerprint)
                 { break; }
                 if std::time::Instant::now() >= deadline {
-                    bail!("Detached run {} (pid {pid}) still owns its build; recycle refused before worker teardown", run.id);
+                    return Err(TransientOwner(format!(
+                        "Detached run {} (pid {pid}) still owns its build; recycle refused before worker teardown", run.id,
+                    )).into());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }

@@ -76,14 +76,14 @@ struct Issues {
     closures_in_reconcile_receipts: Measure<usize>,
 }
 
-pub(super) fn build(root: &Path, since: DateTime<Utc>, until: DateTime<Utc>, visibility: u32) -> Result<WindowReport> {
+pub(super) fn build(root: &Path, since: DateTime<Utc>, until: DateTime<Utc>) -> Result<WindowReport> {
     ensure!(since < until, "--since must precede --until");
     let mut events = cas_store::quality_events_between(root, Some(since - Duration::seconds(1)), Some(until))?;
     events.retain(|row| row.occurred_at >= since && row.occurred_at < until);
     let mut ledger = aggregate("window".into(), false, Some(since), Some(until), &events);
     ledger.slips = super::slips::compute(&cas_store::quality_events_between(root, None, None)?, super::slips::read(root), root.parent().unwrap_or(root),
         |at| at >= since && at < until);
-    ledger.sensors = sensors::local(root, Some(since), Some(until), visibility);
+    ledger.sensors = sensors::local(root, Some(since), Some(until));
     ledger.health = health::assess(&ledger);
     let db = Connection::open_with_flags(root.join("cas.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let merges = cas_store::observed_delivery_merges(root).map(|rows| rows.into_iter()
@@ -291,7 +291,7 @@ mod tests {
             };
             ReleaseOperation::open(root, key).unwrap().save(&serde_json::to_value(receipt).unwrap()).unwrap();
         }
-        let report = build(root, since, until, 10).unwrap();
+        let report = build(root, since, until).unwrap();
         assert_eq!(serde_json::to_value(&report).unwrap()["efficiency"]["refusals"]["by_actor"],
             json!({"actor":1,"other-actor":1,"unknown":1}));
         let text = render(&report.efficiency);
@@ -311,9 +311,9 @@ mod tests {
         assert_eq!(i.closures_in_reconcile_receipts, Measure::Known(1));
         assert!(matches!(i.closed_in_window, Measure::Unknown { .. }));
         assert_eq!(report.ledger.events, 2);
-        assert!(build(root, until, since, 10).is_err());
+        assert!(build(root, until, since).is_err());
         db.execute_batch("DROP TABLE supervisor_message_wakes; DROP TABLE release_reconcile_operations; DROP TABLE events;").unwrap();
-        let missing = build(root, since, until, 10).unwrap();
+        let missing = build(root, since, until).unwrap();
         assert!(matches!(missing.efficiency.refusals, Measure::Unknown { .. }));
         assert!(matches!(missing.efficiency.supervisor_wakes_by_harness, Measure::Unknown { .. }));
         assert!(matches!(missing.efficiency.issues.closures_in_reconcile_receipts, Measure::Unknown { .. }));

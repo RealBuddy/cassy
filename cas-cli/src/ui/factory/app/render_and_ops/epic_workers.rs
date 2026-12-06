@@ -3990,7 +3990,11 @@ impl FactoryApp {
 
         let _close_guards = crate::mcp::tools::service::close_continuation::shutdown_guards(
             &cas_dir, matching_agents.iter().map(|agent| agent.id.as_str()),
-        ).map_err(anyhow::Error::msg)?;
+        ).map_err(|refusal| if refusal.contains("code=worker_close_pending") {
+            anyhow::Error::new(crate::factory_worker_runs::TransientOwner(refusal))
+        } else {
+            anyhow::Error::msg(refusal)
+        })?;
 
         if preserve_worktree {
             crate::factory_worker_runs::stop_before_recycle(

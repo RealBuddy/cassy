@@ -19,7 +19,8 @@ is a version-bump PR from green `main`, through that same queue.
    `9.99.x` in tests.
 2. Run `scripts/release.sh --notes <draft>` from `main` (`--hotfix` chooses the next
    patch). The command requires green CI at the exact fetched main SHA before
-   creating `release/v<version>`. It bumps versions, builds Commander, folds doc
+   creating `release/v<version>`, and refuses while `cas scorecard --offline --check`
+   reports a BROKEN ledger sensor for the unreleased work. It bumps versions, builds Commander, folds doc
    and changelog fragments, commits and pushes the version branch, then opens its
    PR to main and requests auto-merge. It checks singleton queue admission once
    and returns. `--dry-run` prepares locally; `--no-watch` remains an alias.

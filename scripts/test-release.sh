@@ -83,6 +83,7 @@ cat >"$tmp/bin/cas" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FAKE_CAS_LOG:?}"
 [[ -z "${FAKE_CROWN_REFUSED:-}" || "$1 $2 $3" != 'factory crown require' ]] || exit 75
+[[ -z "${FAKE_SENSOR_BROKEN:-}" || "$1" != scorecard ]] || { echo 'scorecard: 1 sensor(s) BROKEN' >&2; exit 76; }
 [[ "$1 $2" == 'gates record-refusal' ]]
 EOF
 chmod +x "$tmp/bin/cas"
@@ -218,6 +219,11 @@ fixture "$tmp/crown"
 status=0
 FAKE_CROWN_REFUSED=1 run "$tmp/crown" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/crown.log" 2>&1 || status=$?
 check '[[ "$status" != 0 ]] && ! git -C "$tmp/crown" show-ref --verify --quiet refs/heads/release/v9.99.1' 'a supervisor without the project crown cannot cut a release'
+
+fixture "$tmp/sensor"
+status=0
+FAKE_SENSOR_BROKEN=1 run "$tmp/sensor" --dry-run --hotfix --notes "$tmp/notes.md" >"$tmp/sensor.log" 2>&1 || status=$?
+check '[[ "$status" != 0 ]] && ! git -C "$tmp/sensor" show-ref --verify --quiet refs/heads/release/v9.99.1' 'release prep refuses while a ledger sensor is broken'
 
 fixture "$tmp/release"
 main="$(git -C "$tmp/release" rev-parse HEAD)"
