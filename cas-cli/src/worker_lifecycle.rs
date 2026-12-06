@@ -5,6 +5,9 @@ use cas_types::{Agent, AgentRole, Task, TaskStatus, TaskType};
 pub(crate) const INPUT_LIMIT: u64 = 200_000;
 const TASK_BINDING: &str = "worker_task_id";
 const CHECKPOINT_REQUEST: &str = "worker_checkpoint_requested_at";
+/// The checkpoint's queue row carries no origin; the turn ledger names its wake
+/// by this fixed text in the durable row.
+pub(crate) const CHECKPOINT_NUDGE: &str = "latest-call input tokens (worker limit";
 
 pub(crate) fn ensure_assignment(
     tasks: &dyn cas_store::TaskStore,
@@ -252,7 +255,7 @@ fn reconcile_context(
     }
     let prefix = cli.backend().capabilities().tool_prefix;
     let prompt = format!(
-        "Cassy measured {} latest-call input tokens (worker limit {INPUT_LIMIT}). Checkpoint task {} now: commit your work, push unless local_merge, write the current state and next steps to {}, then send {prefix}coordination action=message target=supervisor kind=respawn task_id={} summary=Checkpoint message=<return-contract>. End the turn. Cassy will restart this worker on the same task after the checkpoint; your worktree stays intact.",
+        "Cassy measured {} {CHECKPOINT_NUDGE} {INPUT_LIMIT}). Checkpoint task {} now: commit your work, push unless local_merge, write the current state and next steps to {}, then send {prefix}coordination action=message target=supervisor kind=respawn task_id={} summary=Checkpoint message=<return-contract>. End the turn. Cassy will restart this worker on the same task after the checkpoint; your worktree stays intact.",
         usage.input_tokens,
         task.id,
         handoffs[0].display(),

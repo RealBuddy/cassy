@@ -1,0 +1,3 @@
+### Fixed — Turn ledger
+
+- **A worker's context-checkpoint wake has a notice kind** — Was: the checkpoint request queues an urgent row with no stamped origin, so a turn it woke was recorded as woken by `unknown` with no notice kind, and `cas scorecard --check` reported the wake-classification sensor as broken. Now: the turn ledger recognises CAS's fixed checkpoint text in the durable queue row and records the wake as `daemon` / `context_checkpoint`, the same way it already names startup briefs and the delivery watchdog. `cas ledger backfill` re-derives older checkpoint turns from their retained transcripts and supersedes the unclassified rows.
