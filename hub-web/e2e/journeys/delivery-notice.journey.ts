@@ -223,6 +223,14 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
   await journey.stage("A palette opened over the sheet closes first", async () => {
     const sheet = page.getByRole("dialog", { name: "Attention for this session" });
     const palette = page.getByRole("dialog", { name: "Commands", includeHidden: true });
+    // A phone turned sideways: the sheet is short and scrolls, and it keeps its place under the palette.
+    await page.setViewportSize({ width: 844, height: 390 });
+    const scroller = sheet.locator(".conversation-context");
+    const scrolled = () => scroller.evaluate((node) => Math.round(node.scrollTop));
+    await expect(sheet).toBeVisible();
+    await scroller.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    const before = await scrolled();
+    expect(before, "the sheet is scrolled down").toBeGreaterThan(0);
     // QA F02: the topmost layer owns Escape.
     await page.keyboard.press("ControlOrMeta+k");
     if (!(await palette.evaluate((node) => (node as HTMLDialogElement).open))) await page.keyboard.press("ControlOrMeta+k");
@@ -233,6 +241,8 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
     await expect(sheet).toBeVisible();
     // Focus is back in the sheet, on the control it left (Dismiss notice).
     await expect(sheet.getByRole("button", { name: /^Dismiss \w+ event$/ })).toBeFocused();
+    await expect.poll(scrolled, { message: "the sheet keeps its scroll through the palette" }).toBe(before);
+    await page.setViewportSize({ width: 390, height: 844 });
   });
 
   await journey.stage("Close it and keep reading", async () => {

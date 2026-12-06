@@ -634,6 +634,17 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
           await expect.poll(scrolled, { message: "the sheet keeps its scroll position through the palette" }).toBe(before);
           await expect(trigger, "the control is on screen").toBeInViewport();
         });
+        await journey.stage("A redraw never moves a sheet scrolled away from the control it left focused", async () => {
+          await sheet.locator(".conversation-context").evaluate((node) => { node.scrollTop = node.scrollHeight; });
+          before = await scrolled();
+          expect(before, "the sheet is scrolled to the bottom").toBeGreaterThan(0);
+          await expect(trigger, "the focused control is out of view").not.toBeInViewport();
+          hub.machine("atlas").sessions.push({ name: "Accounting-quiet-otter-3", supervisor: "quiet-otter-3", project_dir: "/projects/Ledger", workers: [], liveness: "live" });
+          await hub.announceCatalog("atlas");
+          await expect(sheet).toBeVisible();
+          await expect(trigger, "focus stays on the control").toBeFocused();
+          await expect.poll(scrolled, { message: "the redraw leaves the sheet where it was" }).toBe(before);
+        });
         await journey.stage("Escape closes the sheet and returns to More", async () => {
           await page.keyboard.press("Escape");
           await expect(sheet).toBeHidden();
