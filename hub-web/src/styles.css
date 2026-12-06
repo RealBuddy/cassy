@@ -3980,6 +3980,8 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 }
 :root .conversation-identity .conversation-model { flex: none; margin-inline-end: var(--space-2); color: var(--ink); font: var(--weight-medium) var(--fs-meta)/1.25 var(--font-ui); }
 :root .conversation-identity .conversation-host { position: relative; min-width: 0; }
+/* cas-8526: the short landscape header keeps its host line as a 1px clipped absolute box; the relative above must not undo it. */
+@media (max-height: 30rem) { :root .conversation-identity .conversation-host { position: absolute; } }
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
   :root .conversation-identity .conversation-host > .conversation-model { position: absolute; width: var(--line-width); height: var(--line-width); min-width: 0; margin: 0; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; }
 }

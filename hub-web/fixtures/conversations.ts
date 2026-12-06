@@ -7,7 +7,8 @@ import { ProjectNavigation } from '../src/project-navigation';
 import { ConversationHistory } from '../src/conversation-history';
 import { ConversationView } from '../src/conversation-view';
 import { DEFAULT_EXPLORER_ORIGIN, explorerUrl } from '../src/app-switcher';
-import { applyActionAvailability, applyKeyboardViewport, conversationListState, conversationShellMarkup, conversationSkeletonMarkup, dressComposer, ensureConversationStage, fitConversationHost, keyboardViewportHeight, rawOutputDrawerMarkup } from '../src/conversation-shell';
+import { cassyLoaded } from '../src/machine-version';
+import { applyActionAvailability, applyKeyboardViewport, conversationListState, conversationShellMarkup, conversationSkeletonMarkup, dressComposer, ensureConversationStage, fitConversationHost, keyboardViewportHeight, loadedBadgeContent, rawOutputDrawerMarkup } from '../src/conversation-shell';
 import { CONVERSATION_OPENING, fatalConnectionRecovery, lostConnectionBanner, pairingControlsReason, renderConnectionSurfaceInto } from '../src/connection-state-view';
 import { TranscriptView, type TranscriptSource } from '../src/transcript-view';
 import type { TranscriptCell, TranscriptColor, TranscriptRow } from '../src/transcript';
@@ -141,6 +142,8 @@ export function renderConversationFixture(app: HTMLElement, state: string): void
   // empty.html.
   const machine = state === 'conversation-evidence'
     ? { id: 'studio-mac', label: 'Studio Mac', host: 'Studio Mac · macOS', projectDir: '/projects/gabber-studio', project: 'gabber-studio' }
+    : state === 'conversation-cassy-badge-long-machine'
+      ? { id: 'bench-1', label: 'Build Server Rack Seven Downstairs Annex · Windows', host: 'Build Server Rack Seven Downstairs Annex · Windows', projectDir: '/projects/cas-src', project: 'cas-src' }
     : state === 'conversation-empty'
       ? { id: 'bench-1', label: 'Bench', host: 'Bench · Linux', projectDir: '/projects/cas-hub-static', project: 'cas-hub-static' }
     // cas-1451 / cas-6b75: an empty session on a machine with a long name, as
@@ -465,6 +468,15 @@ export function renderConversationFixture(app: HTMLElement, state: string): void
   applyActionAvailability(app.querySelector<HTMLButtonElement>('#conversation-raw-output'), app.querySelector<HTMLElement>('#conversation-raw-output-reason'), reasons.rawOutput);
   applyActionAvailability(app.querySelector<HTMLButtonElement>('#conversation-interrupt'), app.querySelector<HTMLElement>('#conversation-interrupt-reason'), reasons.interrupt);
   // The host line is fitted to the header's room exactly as main.ts does after every render and resize.
+  if (state === 'conversation-cassy-badge-long-machine') {
+    const host = app.querySelector<HTMLElement>('.conversation-identity .conversation-host')!;
+    const parts = cassyLoaded('9.99.2', '2026-11-23T22:44:00Z')!;
+    const badge = document.createElement('span');
+    badge.id = 'conversation-cassy'; badge.dataset.testid = 'conversation-cassy';
+    badge.className = 'supervisor-version loaded'; badge.dataset.badge = `cassy ${parts.version} · loaded ${parts.time} ET`; badge.title = badge.dataset.badge;
+    badge.replaceChildren(...loadedBadgeContent(document, parts));
+    host.append(badge);
+  }
   fitConversationHost(document);
   window.addEventListener('resize', () => fitConversationHost(document), { passive: true });
   // The app's own composer region, dressed the way arrangeConversationShell dresses it; the pinned ask mounts above it.

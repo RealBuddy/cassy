@@ -423,6 +423,19 @@ export function fitMachineLine(line: HTMLElement | null | undefined, available: 
   if (machine.scrollWidth + gap + codenameNeeds > available - 2) line.classList.add("codename-squeezed");
 }
 
+/**
+ * What the loaded-build badge holds: the version, then the Eastern load time
+ * that steps aside in a brief header (`.badge-brief`). Screen readers get the
+ * words the shorthand drops.
+ */
+export function loadedBadgeContent(doc: Document, parts: { version: string; time: string }): (Node | string)[] {
+  const spoken = (words: string): HTMLElement => { const span = doc.createElement("span"); span.className = "sr-only"; span.textContent = words; return span; };
+  const time = doc.createElement("span");
+  time.className = "conversation-cassy-time";
+  time.append(" · ", spoken("loaded "), parts.time, spoken(" ET"));
+  return [spoken("cassy "), parts.version, time];
+}
+
 /** Fit the supporting host line to the identity's available width. */
 export function fitConversationHost(root: ParentNode): void {
   const identity = root.querySelector<HTMLElement>(".conversation-identity");
