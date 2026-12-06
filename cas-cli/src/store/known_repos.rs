@@ -491,7 +491,7 @@ pub fn register_repo(repo_path: &Path) {
 ///
 /// A repo under a scratch root is a throwaway checkout, so it is not recorded
 /// (`Ok` without a row). Rows recorded under one before this guard existed are
-/// forgotten here, which is the one-time prune (cas-ad27).
+/// forgotten here, which is the one-time prune.
 pub fn register_repo_strict(repo_path: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         is_project_root(repo_path),
@@ -519,12 +519,6 @@ pub fn register_repo_strict(repo_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Directories that hold disposable repos on this host: `~/.cas/scratch` plus
-/// every absolute `[factory]`/`[staging]` `scratch_root` that the host config or
-/// a registered project declares. The registry is host-wide while a scratch
-/// root is configured per project, and a throwaway repo's own config never
-/// names the root it sits in, so the registered projects are the source of
-/// truth.
 pub(crate) fn host_scratch_roots(registered: &[cas_store::KnownRepo]) -> Vec<PathBuf> {
     let home = dirs::home_dir();
     let mut roots = vec![crate::temp_hygiene::scratch_root_base()];
@@ -544,7 +538,6 @@ pub(crate) fn host_scratch_roots(registered: &[cas_store::KnownRepo]) -> Vec<Pat
                     .and_then(|table| table.get("scratch_root"))
                     .and_then(toml::Value::as_str),
             );
-            // A root holding HOME would classify every project as scratch.
             if let Some(root) = root
                 && !home.as_deref().is_some_and(|home| home.starts_with(&root))
                 && !roots.contains(&root)
@@ -556,7 +549,6 @@ pub(crate) fn host_scratch_roots(registered: &[cas_store::KnownRepo]) -> Vec<Pat
     roots
 }
 
-/// The scratch root, if any, that `path` lies at or below.
 pub(crate) fn scratch_root_of(roots: &[PathBuf], path: &Path) -> Option<PathBuf> {
     let candidates = path_spellings(path);
     roots
@@ -940,10 +932,6 @@ mod tests {
         });
     }
 
-    /// cas-ad27: New session listed `p1`, `proj-v460` and friends because every
-    /// `cas serve` inside a throwaway checkout under the project's configured
-    /// `scratch_root` registered it. The checkout's own config never names the
-    /// root, so the registered project that declares it is the source of truth.
     #[test]
     fn registration_skips_scratch_roots_and_forgets_recorded_rows_cas_ad27() {
         TestEnvGuard::run_with_temp_home(|_| {
@@ -975,7 +963,6 @@ mod tests {
             register_repo_strict(&throwaway).unwrap();
             assert_eq!(recorded(), [real.canonicalize().unwrap()]);
 
-            // A row written before the guard existed goes on the next registration.
             open_host_known_repo_store()
                 .unwrap()
                 .upsert(&throwaway.canonicalize().unwrap())

@@ -360,8 +360,6 @@ mod tests {
             let real = fixtures.path().join("real-repo");
             let fixture = home.join(".cas/artifacts/cas-1bfb/fresh-proxy");
             let sandbox = home.join(".cas/scratch/probe");
-            // cas-ad27: a pinned repo under a configured `scratch_root` is
-            // throwaway too, not only the default `~/.cas/scratch`.
             let configured = fixtures.path().join("scratch/probe2");
             for root in [&real, &fixture, &sandbox, &configured] {
                 std::fs::create_dir_all(root.join(".cas")).unwrap();
@@ -388,7 +386,6 @@ mod tests {
                 ("a.json", &real),
                 ("b.json", &fixture),
                 ("c.json", &sandbox),
-                ("d.json", &configured),
             ] {
                 std::fs::write(
                     sessions_dir.join(name),
@@ -396,6 +393,21 @@ mod tests {
                 )
                 .unwrap();
             }
+            let configured_dir = configured.to_string_lossy();
+            let metadata = crate::ui::factory::session::create_metadata(
+                "scratch-probe",
+                std::process::id(),
+                "supervisor",
+                &[],
+                None,
+                Some(&*configured_dir),
+                None,
+            );
+            std::fs::write(
+                sessions_dir.join("d.json"),
+                serde_json::to_string(&metadata).unwrap(),
+            )
+            .unwrap();
 
             let report = seed(false).unwrap();
 
