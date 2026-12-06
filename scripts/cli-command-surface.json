@@ -945,6 +945,12 @@
         }
       }
     },
+    "theme": {
+      "subcommands": {
+        "read": {},
+        "revert": {}
+      }
+    },
     "tools": {
       "subcommands": {
         "init": {}
