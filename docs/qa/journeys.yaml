@@ -3502,6 +3502,7 @@ owner_groups:
     - hub-web/src/modal.ts
     - hub-web/src/status-refresh.ts
     - hub-web/src/styles.css
+    - hub-web/src/theme-apply.ts
     - hub-web/src/types.ts
     - hub-web/src/terminal*
     - hub-web/index.html

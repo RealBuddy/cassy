@@ -89,4 +89,22 @@ describe("the shared modal path", () => {
     openModal(dialog);
     expect(dialog.hasAttribute("aria-hidden") || dialog.hasAttribute("inert")).toBe(false);
   });
+
+  it.each([
+    ["New session's footer in a dialog", (buttons: string) => `<dialog open><footer class="dialog-actions">${buttons}</footer></dialog>`],
+    ["the desktop rail's inline Stop confirmation", (buttons: string) => `<div class="fleet-ops-confirm" role="group"><p>Stop?</p><div class="fleet-ops-confirm-actions">${buttons}</div></div>`],
+    ["the inline write-access alertdialog", (buttons: string) => `<div class="fleet-ops-confirm write-grant-confirm" role="alertdialog"><p>Grant?</p>${buttons}</div>`],
+  ])("moves between the usable buttons of %s with the arrow keys and leaves radios their own", (_name, row) => {
+    document.body.innerHTML = `<input type="radio" name="pick" id="pick">${row(`<button id="cancel">Cancel</button><button id="back" hidden>Back</button><button id="next">Next</button><button id="start" disabled>Start</button>`)}`;
+    const press = (key: string) => { const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }); document.activeElement!.dispatchEvent(event); return event.defaultPrevented; };
+    document.getElementById("cancel")!.focus();
+    press("ArrowRight");
+    expect(document.activeElement?.id).toBe("next");
+    press("ArrowDown");
+    expect(document.activeElement?.id).toBe("cancel");
+    press("ArrowUp");
+    expect(document.activeElement?.id).toBe("next");
+    (document.getElementById("pick") as HTMLInputElement).focus();
+    expect(press("ArrowDown")).toBe(false);
+  });
 });

@@ -6,6 +6,7 @@
 //! current choice, history and mood settings. The hub routes, the MCP `theme`
 //! tool and `cas theme` all call this module and nothing else.
 
+pub mod capture;
 mod color;
 mod contrast;
 mod solver;

@@ -22,7 +22,15 @@ describe("production dist", () => {
       ["chunk-graph-Ab12%00d3.js", false], ["chunk-graph-Ab12_cd3\0.js", false],
     ] as const) expect(chunkName.test(name), name).toBe(accepted);
     const built = readdirSync(dist).filter((name) => !name.startsWith("."));
-    expect(built.filter((name) => !chunkName.test(name)).toSorted()).toEqual([...new Set(embedded)].toSorted());
+    // cas-5c55: build.rs embeds the capture specimen when the build produced it
+    // (a source-only lane's committed dist predates it), so it is expected only then.
+    const specimen = "theme-specimen.html";
+    const expected = [...new Set(embedded), ...(built.includes(specimen) ? [specimen] : [])];
+    expect(built.filter((name) => !chunkName.test(name)).toSorted()).toEqual(expected.toSorted());
+    if (built.includes(specimen)) {
+      const entry = /src="\/commander\/(chunk-theme-specimen-[^"]+\.js)"/.exec(readFileSync(new URL(specimen, dist), "utf8"))?.[1];
+      expect(entry && built.includes(entry), "the specimen's entry chunk ships beside it").toBe(true);
+    }
     // pin: The embedded hub serves the entry stylesheet only at /commander/app.css.
     expect(readFileSync(new URL("index.html", dist), "utf8")).toContain('href="/commander/app.css"');
     const globalStyles = readFileSync(new URL("app.css", dist), "utf8");
