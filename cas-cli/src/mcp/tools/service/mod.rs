@@ -964,7 +964,7 @@ impl CasService {
     // ========================================================================
 
     #[tool(
-        description = "Commander theme: read the current theme and vocabulary, preview a spec (captures and contrast report), set a preview you have seen, revert."
+        description = "Commander theme: read the current theme and vocabulary, preview a spec (captures and contrast report), set a preview you have seen, revert. Read the cas-commander-themes skill before your first change."
     )]
     pub async fn theme(
         &self,

@@ -499,7 +499,7 @@ pub enum Commands {
     #[command(subcommand)]
     Tools(tools_cmd::ToolsCommands),
 
-    /// Commander's theme: read it, or revert an agent's change
+    /// Commander's theme: read it, or revert an agent's change (agents: skill cas-commander-themes)
     #[command(subcommand)]
     Theme(theme_cmd::ThemeCommands),
 }
