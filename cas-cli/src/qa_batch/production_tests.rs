@@ -23,6 +23,28 @@ pub(crate) fn write_sweep(dir: &Path, revision: &str) -> String {
     format!("visual-qa/{name}")
 }
 
+/// The ledger the no-code walk task `owner` publishes in `dir` for build `build`, covering
+/// `covering`: citing the sweep capture `cited`, or a row not run. Its path and artifact id.
+pub(crate) fn publish_walk(
+    artifacts: &cas_store::SqliteArtifactStore, root: &Path, dir: &Path, owner: &Task, covering: &str, build: &str, cited: Option<&str>,
+) -> (std::path::PathBuf, String) {
+    let ledger = dir.join("LEDGER.md");
+    let (counts, row) = match cited {
+        Some(path) => ("PASS=1; NOT EXERCISED=0", format!("| M01 | /ranking/ [expanded] | Ranking visible (src/index.html:1) | visible: Ranking | PASS | real-build | {path} | - |")),
+        None => ("PASS=0; NOT EXERCISED=1", "| M01 | /ranking/ [expanded] | Ranking visible (src/index.html:1) | not run | NOT EXERCISED: browser unavailable | real-build | - | - |".into()),
+    };
+    std::fs::write(&ledger, format!(
+        "schema: 2\nbuild: {build}\ncovers: {covering}\ncells=1; FAIL=0; {counts}\nlabels: real-build=1\n{}\n{row}\n", crate::qa_ledger::HEADER,
+    )).unwrap();
+    let context = crate::artifacts::PublishContext {
+        store: artifacts,
+        roots: crate::artifacts::paths::PublishRoots::new(root, &dir.join("artifacts"), &owner.id),
+        task_id: owner.id.clone(), cloud: None,
+    };
+    let artifact = crate::artifacts::publish(&context, &ledger).unwrap().artifact;
+    (ledger, artifact.id)
+}
+
 #[test]
 fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing() {
     let mut env = crate::test_support::TestEnvGuard::temp_home();
@@ -90,23 +112,10 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     let sweep = |revision: &str| write_sweep(repo, revision);
     let code = |error: String| error.split_ascii_whitespace().next().unwrap().to_owned();
     let receive_for = |covering: &str, head: &str, build: &str, cited: Option<&str>| {
-        let ledger = repo.join("LEDGER.md");
-        let (counts, row) = match cited {
-            Some(path) => ("PASS=1; NOT EXERCISED=0", format!("| M01 | /ranking/ [expanded] | Ranking visible (src/index.html:1) | visible: Ranking | PASS | real-build | {path} | - |")),
-            None => ("PASS=0; NOT EXERCISED=1", "| M01 | /ranking/ [expanded] | Ranking visible (src/index.html:1) | not run | NOT EXERCISED: browser unavailable | real-build | - | - |".into()),
-        };
-        std::fs::write(&ledger, format!(
-            "schema: 2\nbuild: {build}\ncovers: {covering}\ncells=1; FAIL=0; {counts}\nlabels: real-build=1\n{}\n{row}\n", crate::qa_ledger::HEADER,
-        )).unwrap();
-        let context = crate::artifacts::PublishContext {
-            store: &artifacts,
-            roots: crate::artifacts::paths::PublishRoots::new(&root, &repo.join("artifacts"), &owner.id),
-            task_id: owner.id.clone(), cloud: None,
-        };
-        let artifact = crate::artifacts::publish(&context, &ledger).unwrap().artifact;
+        let (ledger, artifact) = publish_walk(&artifacts, &root, repo, &owner, covering, build, cited);
         let receipt = prepare_receipt(
             &root, &recorder, "external-reviewer", &[covering.to_owned()], head,
-            &artifact.id, &ledger, cas_store::QA_BATCH_RECEIPT_SCHEMA,
+            &artifact, &ledger, cas_store::QA_BATCH_RECEIPT_SCHEMA,
         );
         // cas-0d3a: before publishing, `cas qa ledger check` refuses the ledger exactly when the
         // receipt for the candidate it names would.
