@@ -2881,7 +2881,6 @@ async fn visual_page_ticket<R: SessionReadModel>(
 
 #[derive(Debug, Default, Deserialize)]
 struct PageQuery {
-    /// The scheme Commander shows around the frame: `light` or `dark`.
     theme: Option<String>,
 }
 

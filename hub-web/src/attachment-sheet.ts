@@ -199,19 +199,29 @@ export function isVisualPage(attachment: Pick<ArtifactRef, "mime">): boolean {
   return attachment.mime.split(";")[0]!.trim().toLowerCase() === "text/html";
 }
 
-/**
- * The page's URL for the frame, with the scheme on screen (cas-56ad). Safari
- * hands a framed page the device's scheme, not Commander's, and a page with no
- * script can't be told otherwise; the machine reads `theme` and sets it on a
- * page that supports both schemes. A tab opened from the card gets the plain
- * URL: no Commander around it.
- */
 function framedPageUrl(document: Document, url: string): string {
   const scheme = document.documentElement.dataset.scheme;
   if (scheme !== "light" && scheme !== "dark") return url;
   const framed = new URL(url, document.baseURI);
   framed.searchParams.set("theme", scheme);
   return framed.href;
+}
+
+const framedPages = new WeakMap<HTMLIFrameElement, () => Promise<string | undefined>>();
+const followingScheme = new WeakSet<Document>();
+
+function followScheme(document: Document): void {
+  const view = document.defaultView;
+  if (!view || followingScheme.has(document)) return;
+  followingScheme.add(document);
+  new view.MutationObserver(() => {
+    for (const iframe of document.querySelectorAll<HTMLIFrameElement>(".visual-frame > iframe")) {
+      void framedPages.get(iframe)?.().then((url) => {
+        const next = url && framedPageUrl(document, url);
+        if (next && next !== iframe.src && iframe.isConnected) iframe.src = next;
+      }, () => {});
+    }
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-scheme"] });
 }
 
 /**
@@ -247,6 +257,8 @@ export function renderVisualPage(document: Document, attachment: ArtifactRef, sh
       iframe.setAttribute("allow", "");
       iframe.title = `${attachment.name}, a page from the supervisor`;
       iframe.src = framedPageUrl(document, url);
+      framedPages.set(iframe, pageUrl);
+      followScheme(document);
       status.remove();
       frame.append(iframe);
     }, () => { status.textContent = "This page can't be shown here. Open the file above to try it in a tab."; });

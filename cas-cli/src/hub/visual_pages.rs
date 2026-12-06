@@ -63,10 +63,8 @@ pub(crate) const SUB_ASSET_MIME_ALLOWLIST: &[&str] =
 
 const SCHEME_SNIFF_BYTES: usize = 16 * 1024;
 
-/// The most of a page held to answer for a scheme; a larger one is served as stored.
 const SCHEME_PAGE_LIMIT: usize = 4 * 1024 * 1024;
 
-/// A longer prelude is not a media query list.
 const MEDIA_PRELUDE_LIMIT: usize = 512;
 
 /// The scheme Commander showed the page under, from the frame URL's `theme`.
@@ -84,18 +82,11 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// `page` with `scheme` made its colour scheme on screen (cas-56ad).
-///
-/// Safari gives a framed page the device's scheme, not the embedder's, and a
-/// page without script can't be told. A page that declares both schemes
-/// therefore gets, after its doctype so the document keeps its rendering mode,
-/// a screen-only `color-scheme` rule for `light-dark()`, and each media query
-/// in its own `<style>` elements that tests `prefers-color-scheme` answers for
-/// `scheme` on screen (see [`queries_for_scheme`]). In print every query is what
-/// the page wrote, so paper keeps the page's own palette under either scheme.
-/// A page that declares one scheme or none is left alone: forcing dark on a
-/// page that styles only its background would hand it light text on that
-/// background. `None` means untouched.
+/// `page` with `scheme` as its colour scheme on screen: a screen-only
+/// `color-scheme` rule after the doctype, and each `prefers-color-scheme`
+/// media query in its own `<style>` elements answering for `scheme` on screen
+/// and as written in print. `None` for a page that does not declare both
+/// schemes, which is served as stored.
 pub(crate) fn with_scheme(page: &[u8], scheme: &str) -> Option<Vec<u8>> {
     let lower = page.to_ascii_lowercase();
     let sniff = &lower[..lower.len().min(SCHEME_SNIFF_BYTES)];
@@ -144,8 +135,6 @@ pub(crate) fn with_scheme(page: &[u8], scheme: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// `css` with each `@media` list that tests `prefers-color-scheme` rewritten by
-/// [`queries_for_scheme`].
 fn follow_scheme(css: &[u8], scheme: &str) -> Vec<u8> {
     let lower = css.to_ascii_lowercase();
     let mut out = Vec::with_capacity(css.len());
@@ -172,7 +161,6 @@ fn follow_scheme(css: &[u8], scheme: &str) -> Vec<u8> {
     out
 }
 
-/// The tokens of one media query: words and whole parenthesised groups.
 fn query_tokens(query: &str) -> Option<Vec<&str>> {
     let mut tokens = Vec::new();
     let mut depth = 0usize;
@@ -209,8 +197,6 @@ fn query_tokens(query: &str) -> Option<Vec<&str>> {
     Some(tokens)
 }
 
-/// A media query as its media type, if it names one, and its `(feature)` groups
-/// joined by `and`. `None` for any other shape.
 fn query_parts<'a>(tokens: &[&'a str]) -> Option<(Option<String>, Vec<&'a str>)> {
     let mut rest = tokens;
     let mut kind = None;
@@ -241,7 +227,6 @@ fn query_parts<'a>(tokens: &[&'a str]) -> Option<(Option<String>, Vec<&'a str>)>
     Some((kind, groups))
 }
 
-/// The scheme a `(prefers-color-scheme: …)` group tests.
 fn tested_scheme(group: &str) -> Option<&'static str> {
     let squeezed: String = group.chars().filter(|ch| !ch.is_whitespace()).collect();
     match squeezed.to_ascii_lowercase().as_str() {
@@ -251,12 +236,6 @@ fn tested_scheme(group: &str) -> Option<&'static str> {
     }
 }
 
-/// The queries of an `@media` list with each one that tests `prefers-color-scheme`
-/// answering for `scheme` on screen and as written in print. `screen and
-/// (prefers-color-scheme: dark)` becomes `screen` under dark and `not all` under
-/// light; a bare `(prefers-color-scheme: dark)` becomes `screen, print and
-/// (prefers-color-scheme: dark)` under dark. `None` means nothing to change: no
-/// query tests it, or one has a shape this doesn't read (`or`, `not`, nesting).
 fn queries_for_scheme(prelude: &str, scheme: &str) -> Option<String> {
     if !prelude
         .to_ascii_lowercase()
@@ -349,7 +328,6 @@ pub(crate) async fn declare_scheme(response: Response, scheme: &str) -> Response
                 .headers
                 .insert("content-length", HeaderValue::from(grown));
         }
-        // Offsets into this rewritten body mean nothing to the stored page.
         parts.headers.remove("accept-ranges");
     }
     let first = Bytes::from(rewritten.unwrap_or(held));
