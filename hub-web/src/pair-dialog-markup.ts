@@ -158,7 +158,7 @@ export function pairDialogMarkup(state: PairDialogState): string {
     // page cannot yet prove a reload will not see it again. There is no way
     // back to the invitation from here, only forward through the cleanup.
     const copy = cleanupStepCopy(pairingCleanupContext);
-    return `<dialog id="pair-dialog" aria-labelledby="pair-cleanup-title">${cloudBrand()}<section class="pair-flow pair-cleanup" aria-labelledby="pair-cleanup-title"><h2 id="pair-cleanup-title">${escapeHtml(copy.title)}</h2><p>${escapeHtml(copy.discarded)} ${escapeHtml(copy.outstanding)}</p><p>${escapeHtml(copy.next)}</p>${pairStatusMarkup(pairingStatus)}<div class="dialog-actions" data-testid="dialog-actions"><button id="pair-close" type="button" data-role="cleanup">Close</button><button id="pair-cleanup-retry" type="button" class="primary" autofocus>Retry cleanup</button></div></section></dialog>`;
+    return `<dialog id="pair-dialog" aria-labelledby="pair-cleanup-title">${cloudBrand()}<section class="pair-flow pair-cleanup"><h2 id="pair-cleanup-title">${escapeHtml(copy.title)}</h2><p>${escapeHtml(copy.discarded)} ${escapeHtml(copy.outstanding)}</p><p>${escapeHtml(copy.next)}</p>${pairStatusMarkup(pairingStatus)}<div class="dialog-actions" data-testid="dialog-actions"><button id="pair-close" type="button" data-role="cleanup">Close</button><button id="pair-cleanup-retry" type="button" class="primary" autofocus>Retry cleanup</button></div></section></dialog>`;
   }
   if (pendingPairing?.kind === "relay-request") {
     const scopes = pendingPairing.requestedScopes;

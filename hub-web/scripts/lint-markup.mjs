@@ -21,6 +21,7 @@ export const EXCEPTIONS = [
   { file: 'image-viewer.ts', rule: 'alt-text', count: 1, reason: 'the artifact carries only its name; a markdown caption already arrives as that name (reply-images.ts)' },
   { file: 'rich-media.ts', rule: 'alt-text', count: 1, reason: 'the artifact carries only its name; a markdown caption already arrives as that name (reply-images.ts)' },
   { file: 'conversation-shell.ts', rule: 'label-in-name', count: 1, reason: 'the label is interruptLabel(), which always opens with the shown word Interrupt' },
+  { file: 'conversation-shell.ts', rule: 'heading', match: '<h1><b title=', count: 1, reason: 'the conversation title is the page heading while a thread is open; the list title steps down to h2 beside it' },
   { file: 'main.ts', rule: 'region', count: 1, reason: 'Saved messages is a landmark the operator is taken to by name' },
   { file: 'team-view.ts', rule: 'region', count: 1, reason: 'Needs you is a landmark the operator jumps to by name' },
   { file: 'paired-machines.ts', rule: 'repeated-name', count: 1, reason: 'one Remove per paired machine, inside that machine\'s own headed section; not in the sweep list' },
@@ -68,7 +69,7 @@ function labelMissing(label, shown) {
   return shown.split(HOLE).map(norm).filter(Boolean).find(chunk => !contains(label, chunk));
 }
 
-function lintFragment(root, { looped, line, shell }) {
+function lintFragment(root, { looped, line, steps }) {
   const found = [];
   const add = (rule, el, message) => found.push({ rule, line, message: `${message} (<${el.localName}${el.id ? `#${el.id}` : ''}>)` });
   const all = [...root.querySelectorAll('*')];
@@ -77,7 +78,8 @@ function lintFragment(root, { looped, line, shell }) {
     const named = label !== null || el.hasAttribute('aria-labelledby');
     const role = roleOf(el);
     if (named && UNNAMEABLE_TAGS.has(el.localName) && (!role || UNNAMEABLE_ROLES.has(role))) add('label-needs-role', el, 'aria-label on an element with no role that can be named');
-    if (el.localName === 'section' && label !== null && !role) add('region', el, 'aria-label turns a section into a region landmark; the heading already names it');
+    const inDialog = el.closest('dialog, [role="dialog"]') !== null;
+    if (el.localName === 'section' && !role && (label !== null || (inDialog && el.hasAttribute('aria-labelledby')))) add('region', el, 'a section named by aria-label, or by aria-labelledby inside a dialog, is a region landmark; its heading already names it');
     if (isControl(el) && label !== null) {
       const missing = labelMissing(label, visibleText(el));
       if (missing) add('label-in-name', el, `aria-label "${label}" lacks the visible text "${missing.trim()}"`);
@@ -97,7 +99,7 @@ function lintFragment(root, { looped, line, shell }) {
       const name = nameOf(el);
       if (norm(name) && !name.includes(HOLE)) add('repeated-name', el, `"${name.trim()}" is built once per item and names none of them`);
     }
-    if (el.localName === 'h1' && !shell) add('heading', el, 'a second page heading; only the conversation shell owns the h1');
+    if (el.localName === 'h1' && !steps) add('heading', el, `a second page heading: ${el.outerHTML.slice(0, 48)}`);
     if (el.localName === 'table' && !el.querySelector('th')) add('table-header', el, 'a table without header cells reads as a bare grid');
   }
   const headings = all.filter(el => /^h[1-6]$/.test(el.localName));
@@ -146,6 +148,9 @@ function elementFacts(tag, node) {
 }
 
 const createdTag = (expression) => {
+  while (expression && (ts.isParenthesizedExpression(expression) || (ts.isBinaryExpression(expression) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(expression.operatorToken.kind)))) {
+    expression = ts.isParenthesizedExpression(expression) ? expression.expression : expression.right;
+  }
   if (!expression || !ts.isCallExpression(expression)) return undefined;
   const callee = expression.expression;
   const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : '';
@@ -175,7 +180,7 @@ function lintBuilt(file, sf) {
     const named = facts.label !== undefined || facts.labelDynamic;
     if (known && named) {
       if (UNNAMEABLE_TAGS.has(facts.tag) && (!role || UNNAMEABLE_ROLES.has(role))) add('label-needs-role', 'aria-label on an element with no role that can be named');
-      if (facts.tag === 'section' && !role) add('region', 'aria-label turns a section into a region landmark; the heading already names it');
+      if (facts.tag === 'section' && !role) add('region', 'a section named by aria-label is a region landmark; its heading already names it');
     }
     if (known && control && facts.label !== undefined && facts.text !== undefined) {
       const missing = labelMissing(facts.label, facts.text);
@@ -193,7 +198,7 @@ function lintBuilt(file, sf) {
       const name = facts.label ?? (control ? facts.text : undefined);
       if (name !== undefined && norm(name) && !name.includes(HOLE)) add('repeated-name', `"${name.trim()}" is built once per item and names none of them`);
     }
-    if (facts.tag === 'h1') add('heading', 'a second page heading; only the conversation shell owns the h1');
+    if (facts.tag === 'h1') add('heading', 'a second page heading: createElement("h1")');
     if (facts.altFrom) add('alt-text', `alt text "${facts.altFrom}" is a file name; prefer the caption the supervisor wrote`);
   };
 
@@ -276,6 +281,18 @@ function lintBuilt(file, sf) {
   return found.map(violation => ({ file, ...violation }));
 }
 
+const holeAsHeaderRow = (html) => html.replace(/(<thead[^>]*>)\s*\uFFFC/gi, '$1<tr><th>\uFFFC</th></tr>');
+
+const pageHeading = (node) => /^<h([12])\b[^>]*>([^<]*)<\/h\1>$/.exec(stringOf(node) ?? '');
+
+const stepsDownToH2 = (node) => {
+  if (!ts.isConditionalExpression(node.parent)) return false;
+  const other = node.parent.whenTrue === node ? node.parent.whenFalse : node.parent.whenTrue;
+  const mine = pageHeading(node);
+  const theirs = pageHeading(other);
+  return mine?.[1] === '1' && theirs?.[1] === '2' && mine[2] === theirs[2];
+};
+
 /** Every violation in one TypeScript source, as `{ file, line, rule, message }`. */
 export function lintSource(text, file = 'source.ts') {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
@@ -284,10 +301,9 @@ export function lintSource(text, file = 'source.ts') {
     const value = stringOf(node);
     if (value !== undefined && /<[a-z][\w-]*[\s>/]/i.test(value) && value.includes('>')) {
       const template = document.createElement('template');
-      // A hole straight inside a thead is the header row, which the parser would throw out of the table.
-      template.innerHTML = value.replace(/(<thead[^>]*>)\s*\uFFFC/gi, '$1<tr><th>\uFFFC</th></tr>');
+      template.innerHTML = holeAsHeaderRow(value);
       const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-      for (const violation of lintFragment(template.content, { looped: isLooped(node), line, shell: /(?:^|\/)conversation-shell\.ts$/.test(file) })) found.push({ file, ...violation });
+      for (const violation of lintFragment(template.content, { looped: isLooped(node), line, steps: stepsDownToH2(node) })) found.push({ file, ...violation });
     }
     ts.forEachChild(node, visit);
   };
@@ -308,11 +324,9 @@ function sourceFiles(dir) {
 export function checkTree(dir = src, exceptions = EXCEPTIONS) {
   const violations = sourceFiles(dir).flatMap(path => lintSource(readFileSync(path, 'utf8'), relative(dir, path)));
   const errors = [];
-  const key = (file, rule) => `${file}\0${rule}`;
-  const allowed = new Map(exceptions.map(entry => [key(entry.file, entry.rule), entry]));
   const seen = new Map();
   for (const violation of violations) {
-    const entry = allowed.get(key(violation.file, violation.rule));
+    const entry = exceptions.find(item => item.file === violation.file && item.rule === violation.rule && (!item.match || violation.message.includes(item.match)));
     if (entry) { seen.set(entry, [...(seen.get(entry) ?? []), violation]); continue; }
     errors.push(`${violation.file}:${violation.line}: ${violation.rule}: ${violation.message}`);
   }
