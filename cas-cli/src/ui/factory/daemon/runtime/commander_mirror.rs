@@ -1485,6 +1485,10 @@ mod tests {
             let mut f = TurnFixture::new(cli);
             let startup = f.queue.enqueue_urgent_with_outcome("cas-startup", "turn-worker", "You are a worker.", None,
                 None, None, false, Some(&cas_store::QueueOrigin::Daemon)).unwrap().id();
+            // cas-08a5: the context checkpoint's urgent row carries no origin.
+            let checkpoint_text = "Cassy measured 202838 latest-call input tokens (worker limit 200000). Checkpoint task cas-27dc now: commit your work, push unless local_merge, write the current state and next steps to /artifacts/cas-27dc/HANDOFF.md, then send mcp__cas__coordination action=message target=supervisor kind=respawn task_id=cas-27dc summary=Checkpoint message=<return-contract>. End the turn.";
+            let checkpoint = f.queue.enqueue_urgent("director", "turn-worker", checkpoint_text, Some("factory-1"),
+                Some("Worker context checkpoint"), Some(cas_store::NotificationPriority::High), true).unwrap();
             let mut cases = vec![
                 ("typed", "lots of supervisor mistakes today".to_string(), "terminal"),
                 ("brief", format!("{}\"/repo/.cas/cas-worker-abc\"", cas_pty::WORKER_STARTUP_BRIEF_PREFIX), "daemon"),
@@ -1492,6 +1496,7 @@ mod tests {
                 ("watchdog", format!("Message from lifecycle-wake:delivery-watchdog: {}",
                     super::super::queue_and_events::DELIVERY_WATCHDOG_NUDGE), "daemon"),
                 ("startup", format!("[cas #{startup} agent-authored 0s first]\nYou are a worker."), "daemon"),
+                ("checkpoint", format!("[cas #{checkpoint} director-generated 0s first] [11:03 PM ET]\n\n{checkpoint_text}"), "daemon"),
             ];
             if cli == cas_mux::SupervisorCli::Claude {
                 cases.push(("notification", "<task-notification>\n<task-id>b1</task-id>\n</task-notification>".into(), "worker"));
@@ -1513,6 +1518,7 @@ mod tests {
                     "startup" => Some("cas_startup"),
                     "notification" => Some("harness_notification"),
                     "watchdog" => Some("delivery_watchdog"),
+                    "checkpoint" => Some("context_checkpoint"),
                     _ => None,
                 };
                 assert_eq!(f.rows().last().unwrap()["notice_kind"].as_str(), expected_notice, "{cli:?} {id}");
