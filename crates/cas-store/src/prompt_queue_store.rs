@@ -3078,6 +3078,7 @@ pub trait PromptQueueStore: Send + Sync {
         factory_session: &str,
         supervisor_aliases: &[&str],
         older_than_secs: i64,
+        draft_hold: Option<(&str, i64)>,
         limit: usize,
     ) -> Result<Vec<QueuedPrompt>>;
 
@@ -7898,6 +7899,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         factory_session: &str,
         supervisor_aliases: &[&str],
         older_than_secs: i64,
+        draft_hold: Option<(&str, i64)>,
         limit: usize,
     ) -> Result<Vec<QueuedPrompt>> {
         let aliases: Vec<String> = supervisor_aliases
@@ -7909,10 +7911,14 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             return Ok(Vec::new());
         }
         let now = Utc::now();
-        let cutoff = now
-            .checked_sub_signed(chrono::Duration::seconds(older_than_secs.max(0)))
-            .unwrap_or(now)
-            .to_rfc3339();
+        let cutoff = |seconds: i64| {
+            now.checked_sub_signed(chrono::Duration::seconds(seconds.max(0)))
+                .unwrap_or(now)
+                .to_rfc3339()
+        };
+        let (draft_detail, draft_cutoff) = draft_hold.map_or((None, None), |(detail, seconds)| {
+            (Some(detail.to_string()), Some(cutoff(seconds)))
+        });
         let stale_cutoff =
             (now - chrono::Duration::seconds(PROMPT_QUEUE_STALE_TTL_SECS)).to_rfc3339();
         let alias_slots = vec!["?"; aliases.len()].join(", ");
@@ -7935,7 +7941,9 @@ impl PromptQueueStore for SqlitePromptQueueStore {
              WHERE q.factory_session = ?
                AND ((q.source LIKE 'lifecycle-wake:%' {NOT_NOTICE_DIGEST_Q_SQL}) {worker_rows})
                AND lower(q.target) IN ({alias_slots})
-               AND (q.created_at <= ? OR q.highest_stage = 'abandoned')
+               AND (q.created_at <= ? OR q.highest_stage = 'abandoned'
+                    OR (q.last_pending_detail = ? AND q.created_at <= ?
+                        AND q.origin_kind IS NOT 'paired_device' AND q.urgent = 0))
                AND q.created_at >= ?
                AND q.transport_delivered_at IS NULL
                AND q.acked_at IS NULL
@@ -7954,12 +7962,14 @@ impl PromptQueueStore for SqlitePromptQueueStore {
              ORDER BY q.id ASC
              LIMIT ?"
         );
-        let mut values: Vec<Box<dyn rusqlite::ToSql>> = Vec::with_capacity(aliases.len() + 4);
+        let mut values: Vec<Box<dyn rusqlite::ToSql>> = Vec::with_capacity(aliases.len() + 6);
         values.push(Box::new(factory_session.to_string()));
         for alias in aliases {
             values.push(Box::new(alias));
         }
-        values.push(Box::new(cutoff));
+        values.push(Box::new(cutoff(older_than_secs)));
+        values.push(Box::new(draft_detail));
+        values.push(Box::new(draft_cutoff));
         values.push(Box::new(stale_cutoff));
         values.push(Box::new(limit as i64));
         let mut stmt = conn.prepare(&sql)?;
@@ -13421,6 +13431,7 @@ mod tests {
                     "factory-a",
                     &["Cosmic-Bear-43", "supervisor"],
                     9 * 60,
+                    None,
                     50,
                 )
                 .unwrap()
@@ -13480,7 +13491,7 @@ mod tests {
             .unwrap();
         }
         let rows = store
-            .undelivered_supervisor_lifecycle_relays("live-session", &["supervisor"], 9 * 60, 10)
+            .undelivered_supervisor_lifecycle_relays("live-session", &["supervisor"], 9 * 60, None, 10)
             .unwrap();
         assert_eq!(
             rows.iter().map(|row| row.id).collect::<Vec<_>>(),
@@ -22701,7 +22712,7 @@ mod cas_bf890_notice_digest_tests {
             EnqueueIdempotentResult::Created(id) => id,
             _ => unreachable!(),
         };
-        let alertable = store.undelivered_supervisor_lifecycle_relays(SESSION, &["supervisor"], 0, 50).unwrap();
+        let alertable = store.undelivered_supervisor_lifecycle_relays(SESSION, &["supervisor"], 0, None, 50).unwrap();
         assert_eq!(alertable.iter().map(|row| row.id).collect::<Vec<_>>(), vec![action], "digest rows must not become operator watchdog pages");
         store.conn.lock().unwrap().execute("UPDATE prompt_queue SET created_at=?", [(Utc::now() - chrono::Duration::seconds(61)).to_rfc3339()]).unwrap();
         assert_eq!(store.list_undelivered_lifecycle_relays(50).unwrap().iter().map(|row| row.prompt_id).collect::<Vec<_>>(), vec![action]);

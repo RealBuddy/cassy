@@ -28,6 +28,8 @@ pub(crate) struct AppHandoff {
     supervisor_boot_brief_digest: Option<[u8; 32]>,
     session_to_pane: HashMap<String, String>,
     operator_draft_hold: bool,
+    #[serde(default)]
+    wake_draft_hold: bool,
 }
 
 /// Shared metadata shape for daemon queues and app-owned jobs. Missing clocks
@@ -136,6 +138,7 @@ impl FactoryApp {
             supervisor_boot_brief_digest: self.supervisor_boot_brief_digest,
             session_to_pane: self.session_to_pane.clone(),
             operator_draft_hold: self.operator_draft_hold,
+            wake_draft_hold: self.wake_draft_hold,
         })
     }
 
@@ -183,6 +186,7 @@ impl FactoryApp {
         app.supervisor_boot_brief_digest = state.supervisor_boot_brief_digest;
         app.session_to_pane = state.session_to_pane.clone();
         app.operator_draft_hold = state.operator_draft_hold;
+        app.wake_draft_hold = state.wake_draft_hold;
         Ok(app)
     }
 }

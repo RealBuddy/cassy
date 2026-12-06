@@ -3931,6 +3931,7 @@ const INBOX_DRAIN_TURN_WINDOW: std::time::Duration = std::time::Duration::from_s
 /// after this long is escalated to the operator. The check rides the 60s
 /// prompt sweep, so the operator hears within 10 minutes of the relay.
 pub(super) const RELAY_OPERATOR_ESCALATION_AFTER_SECS: i64 = 9 * 60;
+const SUPERVISOR_DRAFT_HOLD_AFTER_SECS: i64 = 2 * 60;
 
 /// Operator-facing summary and message for one relay the supervisor never
 /// received (GH #894). Plain language: the operator reads this in Commander
@@ -4008,7 +4009,7 @@ pub(super) fn escalate_undelivered_supervisor_relays(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<RelayOperatorAlert> {
     let candidates =
-        undelivered_supervisor_relay_candidates(cas_dir, queue, factory_session, supervisor_name);
+        undelivered_supervisor_relay_candidates(cas_dir, queue, factory_session, supervisor_name, false);
     record_undelivered_relay_alerts(
         queue,
         factory_session,
@@ -4016,6 +4017,7 @@ pub(super) fn escalate_undelivered_supervisor_relays(
         supervisor_harness,
         now,
         candidates,
+        false,
     )
 }
 
@@ -4027,11 +4029,13 @@ pub(super) fn undelivered_supervisor_relay_candidates(
     queue: &dyn cas_store::PromptQueueStore,
     factory_session: &str,
     supervisor_name: &str,
+    supervisor_draft: bool,
 ) -> Vec<cas_store::QueuedPrompt> {
     let candidates = match queue.undelivered_supervisor_lifecycle_relays(
         factory_session,
         &[supervisor_name, "supervisor"],
         RELAY_OPERATOR_ESCALATION_AFTER_SECS,
+        supervisor_draft.then_some((COMPOSER_HOLD_DETAIL, SUPERVISOR_DRAFT_HOLD_AFTER_SECS)),
         20,
     ) {
         Ok(candidates) => candidates,
@@ -4102,9 +4106,19 @@ pub(super) fn record_undelivered_relay_alerts(
     supervisor_harness: &str,
     now: chrono::DateTime<chrono::Utc>,
     candidates: Vec<cas_store::QueuedPrompt>,
+    supervisor_draft: bool,
 ) -> Vec<RelayOperatorAlert> {
     let mut alerts = Vec::new();
     for queued in candidates {
+        let pending_detail = queue.message_delivery_report(queued.id).ok().flatten()
+            .and_then(|report| report.pending_detail);
+        let held_by_draft = supervisor_draft && pending_detail.as_deref() == Some(COMPOSER_HOLD_DETAIL);
+        if !held_by_draft
+            && queued.processed_at.is_none()
+            && (now - queued.created_at).num_seconds() < RELAY_OPERATOR_ESCALATION_AFTER_SECS
+        {
+            continue;
+        }
         // cas-2961: the alarm's wake. A worker message CAS filed as a digest
         // goes back to ordinary delivery, which wakes the idle supervisor once
         // with the whole message; the alert's dedupe keeps the alarm single.
@@ -4119,10 +4133,10 @@ pub(super) fn record_undelivered_relay_alerts(
             supervisor_harness,
             now,
         );
-        if let Ok(Some(report)) = queue.message_delivery_report(queued.id) {
-            if let Some(detail) = report.pending_detail {
-                message.push_str(&format!(" Current delivery hold: {detail}."));
-            }
+        if held_by_draft {
+            message.push_str(" An unsent draft is holding this update. Send or clear the draft in the supervisor pane.");
+        } else if let Some(detail) = pending_detail {
+            message.push_str(&format!(" Current delivery hold: {detail}."));
         }
         let payload = match serde_json::to_string(&crate::ui::factory::OperatorReplyPayload {
             schema_version: 2,
@@ -5311,6 +5325,7 @@ impl FactoryDaemon {
         let cas_dir = self.app.cas_dir().to_path_buf();
         let session = self.session_name.clone();
         let supervisor_name = self.app.supervisor_name().to_string();
+        let supervisor_draft = self.app.mux.pane_composer_dirty(&supervisor_name);
         let notice_ids: Vec<i64> = self.open_operator_notices.keys().copied().collect();
         self.relay_jobs.submit_read(&mut self.queue_jobs, Relay::Escalation, move || {
             let queue = match crate::store::open_prompt_queue_store(&cas_dir) {
@@ -5338,6 +5353,7 @@ impl FactoryDaemon {
                     queue.as_ref(),
                     &session,
                     &supervisor_name,
+                    supervisor_draft,
                 ),
             }
         });
@@ -5362,6 +5378,7 @@ impl FactoryDaemon {
         let session = self.session_name.clone();
         let supervisor_name = self.app.supervisor_name().to_string();
         let harness = format!("{:?}", self.app.harness_for(&supervisor_name));
+        let supervisor_draft = self.app.mux.pane_composer_dirty(&supervisor_name);
         self.relay_jobs
             .submit_write(&mut self.queue_jobs, "escalation", Some(basis), move || {
                 let alerts = match crate::store::open_prompt_queue_store(&cas_dir) {
@@ -5377,6 +5394,7 @@ impl FactoryDaemon {
                             &harness,
                             chrono::Utc::now(),
                             candidates,
+                            supervisor_draft,
                         )
                     }
                     Err(error) => {
@@ -8726,7 +8744,7 @@ impl FactoryDaemon {
                     "composer protected: input readiness changed during delivery; rechecking"
                 };
                 if detail == COMPOSER_HOLD_DETAIL {
-                    self.note_operator_draft_hold(&queued, &pane_target);
+                    self.note_supervisor_draft_hold(&queued, &pane_target);
                 }
                 self.queue_jobs.inline_parked.insert(queued.id, (queued.clone(), chrono::Utc::now()));
                 self.queue_jobs.stamp(
@@ -9394,13 +9412,18 @@ impl FactoryDaemon {
             .insert(target.to_string(), Instant::now());
     }
 
-    /// cas-062b: show the operator, outside the composer, that his own
-    /// unsubmitted supervisor-pane draft is holding a Commander message.
-    fn note_operator_draft_hold(&mut self, queued: &cas_store::QueuedPrompt, pane_target: &str) {
-        if pane_target == self.app.supervisor_name()
-            && self.wake_sender_for(queued.origin.as_ref()) == WakeSender::Operator
-        {
+    fn note_supervisor_draft_hold(&mut self, queued: &cas_store::QueuedPrompt, pane_target: &str) {
+        if pane_target != self.app.supervisor_name() {
+            return;
+        }
+        let sender = self.wake_sender_for(queued.origin.as_ref());
+        if sender == WakeSender::Operator {
             self.app.operator_draft_hold = true;
+        } else if !queued.urgent
+            && (chrono::Utc::now() - queued.created_at).num_seconds() >= SUPERVISOR_DRAFT_HOLD_AFTER_SECS
+            && Self::row_is_supervisor_wake(&sender, pane_target, &queued.source, &queued.prompt)
+        {
+            self.app.wake_draft_hold = true;
         }
     }
 
@@ -9574,11 +9597,9 @@ impl FactoryDaemon {
             supervisor_state,
         } = selection;
         replacement_workers.extend(self.pending_worker_replacements());
-        // cas-062b: a cleared or submitted draft ends the pane's hold notice.
-        if self.app.operator_draft_hold
-            && !self.app.mux.pane_composer_dirty(self.app.supervisor_name())
-        {
+        if !self.app.mux.pane_composer_dirty(self.app.supervisor_name()) {
             self.app.operator_draft_hold = false;
+            self.app.wake_draft_hold = false;
         }
         // Reuse the hook's message-class seam for inline operator/peer labels.
         // The roster arrived from QueueSelect; there is no loop-thread read.
@@ -11180,6 +11201,8 @@ impl FactoryDaemon {
                     self.queue_jobs.carry_claimed_row(queued.clone(), facts.clone());
                     continue;
                 }
+                let standby_denied = !queued.urgent && pane_target == self.app.supervisor_name()
+                    && self.standby_denies(&wake_sender, &queued.source, &queued.prompt);
                 let normal_wake = if !queued.urgent {
                     let is_supervisor_target = pane_target == self.app.supervisor_name();
                     // cas-45c4: every recipient's pane is sampled now — the
@@ -11195,8 +11218,7 @@ impl FactoryDaemon {
                     let wake_slot_available = !supervisor_wake_sent;
                     // cas-9e81: keep the REASON, not just the verdict — it is
                     // persisted as the row's wake_attempt_detail below.
-                    let wake_decision = if is_supervisor_target
-                        && self.standby_denies(&wake_sender, &queued.source, &queued.prompt) {
+                    let wake_decision = if standby_denied {
                         WakeDecision::deny("supervisor is on standby: only the operator and CAS lifecycle events wake it")
                     } else if inline_supervisor_body
                         && (self.app.mux.pane_inject_busy(&pane_target)
@@ -11279,14 +11301,12 @@ impl FactoryDaemon {
                     && let Some((_, pane_state, wake_decision, false)) = normal_wake {
                     // Keep the actionable draft explanation that PTY transport
                     // deferral used before this gate moved ahead of admission.
-                    let pending_detail = if pane_state.composer_dirty {
+                    let pending_detail = if pane_state.composer_dirty && !standby_denied {
+                        self.note_supervisor_draft_hold(&queued, &pane_target);
                         COMPOSER_HOLD_DETAIL.to_string()
                     } else {
                         wake_decision.status_detail()
                     };
-                    if pane_state.composer_dirty {
-                        self.note_operator_draft_hold(&queued, &pane_target);
-                    }
                     // cas-73f7: the in-memory re-offer below decides on the
                     // transcript snapshot taken at this decline, so it never
                     // sees the turn end. A declined wake comes back to fresh
