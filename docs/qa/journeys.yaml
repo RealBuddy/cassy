@@ -468,7 +468,7 @@ bug_families:
     invariants: [HUB-J17-WORKER-NAME]
     journeys: [HUB-J17]
   launch-sheet-phone-touch-targets:
-    title: New session's project tabs and its Cancel and Start actions are 44px touch targets on a phone
+    title: New session's project rows, step buttons (Cancel, Back, Next) and Start are 44px touch targets on a phone
     tasks: [cas-59e5]
     journeys: [HUB-J13]
   late-close-committed-park:
@@ -3478,6 +3478,7 @@ owner_groups:
     globs:
     - hub-web/src/main.ts
     - hub-web/src/form-submit.ts
+    - hub-web/src/field.ts
     - hub-web/src/status-refresh.ts
     - hub-web/src/styles.css
     - hub-web/src/types.ts
@@ -5861,6 +5862,7 @@ journeys:
   owners:
   - hub-web/src/conversation-shell.ts
   - hub-web/src/transcript-view.ts
+  - hub-web/src/scroll-region.ts
   - hub-web/src/raw-output.ts
   - hub-web/src/connection-state-view.ts
   - hub-web/src/connection.ts
@@ -6128,6 +6130,7 @@ journeys:
   owners:
   - hub-web/src/markdown-renderer.ts
   - hub-web/src/code-frame.ts
+  - hub-web/src/scroll-region.ts
   - hub-web/src/code-frame.css
   - hub-web/src/object-frame.brief.md
   - hub-web/src/rich-code.ts

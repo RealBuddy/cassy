@@ -94,7 +94,7 @@ export interface ConversationRow {
   canEnd?: boolean;
   /** The question a waiting ask puts to the operator (cas-da546). */
   operatorQuestion?: string;
-  /** Train split and blocked count from this session's status, when read (cas-da546). */
+  /** Train split and its blocked tasks from this session's status, when read (cas-da546). */
   statusLine?: ProjectStatusLine;
   /** Another session of this project runs on the same machine: the row names its codename. */
   showCodename?: boolean;

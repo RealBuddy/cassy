@@ -1,0 +1,4 @@
+title: A Commander field's label, hint and phone keyboard hints come from one helper, so an exact value arrives as typed and a text field never drops under 16px on a phone
+tasks: [cas-29a9]
+invariants: [HUB-J9-GOAL]
+journeys: [HUB-J9]

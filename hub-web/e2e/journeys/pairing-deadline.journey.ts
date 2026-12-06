@@ -30,7 +30,7 @@ test("HUB-J1 approved pairing health check has a deadline and keeps its invitati
   });
   await journey.stage("The same approved invitation pairs once the route works", async () => {
     block = false; await held!.abort("failed").catch(() => {});
-    await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Operator");
+    await dialog.getByRole("textbox", { name: "Your name" }).fill("Operator");
     await dialog.getByRole("button", { name: "Pair", exact: true }).click();
     await expect(dialog).toBeHidden(); expect(hub.exchanges).toHaveLength(1);
     await expect(conversationRow(page)).toBeVisible();
@@ -48,7 +48,7 @@ test("HUB-J2 unanswered pairing exchange times out safely and can be retried (ca
   const dialog = pairDialog(page);
   const token = "q3VbXo8Zt1nA4wLr9cYp2KdJ6sHf0uEiMgTxBvNyRaQ";
   await page.goto(`./#pair=${token}&hub=atlas&hub_url=https%3A%2F%2Fatlas.test&machine=Atlas&scopes=machine:read,session:read,pane:read`);
-  await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Operator");
+  await dialog.getByRole("textbox", { name: "Your name" }).fill("Operator");
   await journey.stage("A browser-held exchange has a finite wait", async () => {
     await dialog.getByRole("button", { name: "Pair", exact: true }).click();
     await expect.poll(() => Boolean(held)).toBe(true);

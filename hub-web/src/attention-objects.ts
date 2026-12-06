@@ -1,4 +1,5 @@
 import { sentMessageLabel } from "./sent-attachments";
+import { field } from "./field";
 import { fieldFeedback, isComposingKey } from "./form-submit";
 import { BLOCKER_HINT } from "./context-rail";
 import { registerTurnRenderer, renderBody, type SecretAutoDelete, type TurnRenderContext } from "./conversation-view";
@@ -209,29 +210,18 @@ export function renderSecretObject(reply: OperatorReply, context: TurnRenderCont
   } else {
     object.dataset.answered = "false";
     // No <form> and no submit: a password field submitted in a form is what
-    // browsers offer to save. The ignore attributes keep 1Password, LastPass,
-    // Bitwarden and Dashlane from offering to store or fill it.
+    // browsers offer to save.
     const form = document.createElement("div"); form.className = "secret-form";
-    const input = document.createElement("input");
-    input.type = "password"; input.className = "secret-value";
-    input.required = true;
-    input.autocomplete = "off"; input.spellcheck = false;
-    input.setAttribute("autocapitalize", "off"); input.setAttribute("autocorrect", "off");
-    for (const [name, value] of [["data-1p-ignore", ""], ["data-lpignore", "true"], ["data-bwignore", "true"], ["data-form-type", "other"]]) input.setAttribute(name!, value!);
-    input.setAttribute("aria-label", `Value for ${name}`);
-    input.placeholder = "Paste the value";
+    const value = field(document, { kind: "secret", label: `Value for ${name}`, name: "value", enter: "done", required: true, controlClass: "secret-value" });
+    const input = value.control;
     // cas-2f55: deleting the saved file is opt-in; the first choice follows
     // the project's secrets.auto_delete, which keeps the file by default.
-    const expiry = document.createElement("select"); expiry.className = "secret-auto-delete";
-    expiry.setAttribute("aria-label", `After saving ${name}`);
-    for (const [value, label] of SECRET_AUTO_DELETE_CHOICES) {
-      const option = document.createElement("option"); option.value = value; option.textContent = label;
-      expiry.append(option);
-    }
+    const after = field(document, { kind: "select", label: `After saving ${name}`, name: "auto_delete", controlClass: "secret-auto-delete", options: SECRET_AUTO_DELETE_CHOICES });
+    const expiry = after.control;
     const save = document.createElement("button"); save.type = "button"; save.className = "chip secret-save"; save.textContent = "Save securely";
     const decline = document.createElement("button"); decline.type = "button"; decline.className = "chip secret-decline"; decline.textContent = "Decline";
     const status = document.createElement("p"); status.className = "secret-status"; status.setAttribute("role", "status");
-    const controls = [input, expiry, save, decline];
+    const controls = [input, value.root.querySelector<HTMLButtonElement>(".field-reveal")!, expiry, save, decline];
     if (!context.answerSecret) for (const control of controls) control.disabled = true;
     const send = async (answerWith: Parameters<NonNullable<TurnRenderContext["answerSecret"]>>[1]): Promise<void> => {
       if (!context.answerSecret) return;
@@ -261,8 +251,8 @@ export function renderSecretObject(reply: OperatorReply, context: TurnRenderCont
     save.onclick = submit;
     input.onkeydown = (event) => { if (event.key === "Enter" && !isComposingKey(event)) { event.preventDefault(); submit(); } };
     decline.onclick = () => { void send({ decline: true }); };
-    form.append(input, expiry, save, decline);
-    fieldFeedback(input, form.lastElementChild!);
+    form.append(value.root, after.root, save, decline);
+    fieldFeedback(input);
     foot.append(form, status);
   }
   object.append(body, foot);

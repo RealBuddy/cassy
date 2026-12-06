@@ -165,7 +165,7 @@ test(
         const dialog = page.locator("#pair-dialog");
         await expect(dialog).toBeVisible();
         await dialog
-          .getByRole("textbox", { name: "Your name (shown on the machine)" })
+          .getByRole("textbox", { name: "Your name" })
           .fill("Disposable journey");
         await dialog.getByRole("button", { name: "Pair", exact: true }).click();
         await expect(dialog).toBeHidden();
@@ -580,7 +580,7 @@ test("HUB-J7 real ask choices survive reload and the phone answer names its ques
     await page.addInitScript(() => localStorage.setItem("cas-commander:dormant", "1"));
     // Pair outside the trace so invitation and installation keys are not captured.
     await page.goto(pairing.href);
-    await page.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Disposable choices QA");
+    await page.getByRole("textbox", { name: "Your name" }).fill("Disposable choices QA");
     await page.getByRole("button", { name: "Pair", exact: true }).click();
     await expect(page.locator("#pair-dialog")).toBeHidden();
     // Pairing opens the only conversation on a phone. Its list is then
@@ -654,7 +654,7 @@ test("HUB-J24 real hub composer decodes a local raster preview and stores the pi
     await page.addInitScript(() => localStorage.setItem("cas-commander:dormant", "1"));
     const documentResponse = await page.goto(pairing.href);
     expect(documentResponse!.headers()["content-security-policy"]).toContain("default-src 'none'");
-    await page.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Disposable upload QA");
+    await page.getByRole("textbox", { name: "Your name" }).fill("Disposable upload QA");
     await page.getByRole("button", { name: "Pair", exact: true }).click();
     await expect(page.locator("#pair-dialog")).toBeHidden();
     await expect(page.locator("#conversation-connection")).toHaveAttribute("data-phase", "live"); await expect(page.locator("#conversation-connection")).toHaveAttribute("data-degraded", "false");
@@ -785,7 +785,7 @@ test("HUB-J13 real hub starts a supervisor and carries a conversation", {
     // Pair outside the trace, as with the other real-hub parts.
     await page.goto(pairing.href);
     const dialog = page.locator("#pair-dialog");
-    await dialog.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Launch journey");
+    await dialog.getByRole("textbox", { name: "Your name" }).fill("Launch journey");
     await dialog.getByRole("button", { name: "Pair", exact: true }).click();
     await expect(dialog).toBeHidden();
     await context.tracing.start({ screenshots: false,
@@ -793,7 +793,7 @@ test("HUB-J13 real hub starts a supervisor and carries a conversation", {
     tracing = true;
     await page.getByRole("button", { name: "New session", exact: true }).click();
     const sheet = page.getByRole("dialog", { name: "New session" });
-    await sheet.getByRole("tab", { name: "Browse" }).click();
+    await sheet.getByRole("button", { name: "Browse folders", exact: true }).click();
     await sheet.getByRole("radio", { name: /^project/ }).check();
     await page.screenshot({ path: join(directory, "J01-choose-project.png") });
     await sheet.getByRole("button", { name: "Start", exact: true }).click();
@@ -874,7 +874,7 @@ test("HUB-J14 real hub hides stopped sessions and recovers running sessions", {
     const pairing = new URL(fixture!.pairUrl); pairing.pathname = "/commander/";
     secrets.push(fixture!.pairUrl, new URLSearchParams(pairing.hash.slice(1)).get("pair") ?? "");
     await page.goto(pairing.href);
-    await page.getByRole("textbox", { name: "Your name (shown on the machine)" }).fill("Session lifecycle QA");
+    await page.getByRole("textbox", { name: "Your name" }).fill("Session lifecycle QA");
     await page.getByRole("button", { name: "Pair", exact: true }).click();
     await expect(page.locator("#pair-dialog")).toBeHidden();
     await context.tracing.start({ screenshots: false, snapshots: { dom: true, aria: true, screen: true }, sources: true });

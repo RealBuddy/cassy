@@ -27,6 +27,12 @@ const MARKS: Readonly<Partial<Record<Harness, string>>> = {
   grok: `<g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M17.6 6.9A8 8 0 1 0 18.9 15"/><path d="M4.5 20.5L20.5 3.5"/></g>`,
 };
 
+/** A harness's bare mark for a surface that draws no avatar disc; empty when it has none. */
+export function providerMark(harness: Harness, className: string): string {
+  const mark = MARKS[harness];
+  return mark ? `<svg class="${className}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${mark}</svg>` : "";
+}
+
 /**
  * The header's model label: "Claude Opus 5.5 · high" from a model ID such as
  * claude-opus-5-5, or the harness name when no model is reported (DESIGN.md
@@ -65,10 +71,8 @@ export function providerAvatarMarkup(options: { harness?: string | null; fallbac
   // No harness on a surface with its own avatar class: that avatar, unchanged.
   const testId = options.className ? ` data-testid="${options.className}"` : "";
   if (!harness && options.className) return `<span class="${options.className}"${testId}><span aria-hidden="true">${escapeHtml(options.fallback)}</span>${dot}</span>`;
-  const mark = harness ? MARKS[harness] : undefined;
-  const face = mark
-    ? `<svg class="provider-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${mark}</svg>`
-    : `<span class="provider-letters" aria-hidden="true">${escapeHtml(harness ? avatarLetters(HARNESS_PROVIDER[harness]) : options.fallback)}</span>`;
+  const face = (harness && providerMark(harness, "provider-mark"))
+    || `<span class="provider-letters" aria-hidden="true">${escapeHtml(harness ? avatarLetters(HARNESS_PROVIDER[harness]) : options.fallback)}</span>`;
   const classes = ["provider-avatar", options.size === "lane" ? "provider-avatar--lane" : "", harness ? "harness-mark" : "", options.className ?? ""].filter(Boolean).join(" ");
   return `<span class="${classes}"${testId}${harness ? ` data-harness="${harness}" title="${HARNESS_PROVIDER[harness]}"` : ""}>${face}${dot}</span>`;
 }

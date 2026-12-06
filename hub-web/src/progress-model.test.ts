@@ -24,7 +24,7 @@ it("does not turn an explicitly empty session into a project-wide worker list", 
 });
 
 it("scopes server-shaped project epics to the supervisor and keeps the full board reachable", async () => {
-  const { releaseProgress, taskGroups } = await import("./progress-model");
+  const { projectStatusLine, releaseProgress, taskGroups } = await import("./progress-model");
   const tasks = [
     { id: "merge", epic_id: "release", status: "AwaitingMerge" },
     { id: "blocked", epic_id: "release", status: "Blocked" },
@@ -55,6 +55,10 @@ it("scopes server-shaped project epics to the supervisor and keeps the full boar
   expect(releaseProgress(epics, "closed", tasks, supervisors)?.id).toBe("release");
   expect(releaseProgress(epics.filter(epic => ["other", "closed", "cancelled"].includes(epic.id)), null, tasks, supervisors)).toBeUndefined();
   expect(taskGroups(tasks, [], [], false, supervisors).flatMap(group => group.tasks)).toEqual([]);
+  // cas-c071: the card's blocked count is the train's; a parked backlog is not its alarm.
+  const board = [...tasks, { id: "parked", epic_id: "other", status: "Blocked" }, { id: "loose", status: "Blocked" }];
+  expect(projectStatusLine({ epics, focused_epic: "release", tasks_in_progress: board }, supervisors)?.blocked).toEqual(["blocked"]);
+  expect(projectStatusLine({ epics: epics.filter(epic => epic.id === "other"), tasks_in_progress: board }, supervisors)?.blocked).toEqual([]);
 });
 
 

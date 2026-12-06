@@ -57,6 +57,7 @@ it.each(["remove", "disable", "rename", "enable", "set_default"])("performs %s w
     if (operation === "remove") {
       expect(input.closest(".accounts-row")!.querySelector(`[data-account="${row.key}"]`)).not.toBeNull();
       expect(input.required).toBe(true);
+      expect([input.getAttribute("autocapitalize"), input.getAttribute("autocorrect")]).toEqual(["none", "off"]);
       expect(confirm.disabled).toBe(false);
       input.value = "cancelled confirmation";
       click("[data-accounts-cancel]");
