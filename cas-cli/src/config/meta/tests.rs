@@ -132,3 +132,43 @@ fn test_is_modified() {
     assert!(!meta.is_modified("true"));
     assert!(meta.is_modified("false"));
 }
+
+/// `(key, default)` of every row in a doc's `| Config key | Default |` tables.
+fn doc_config_rows(doc: &str) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    let mut in_table = false;
+    for line in doc.lines() {
+        if line.starts_with("| Config key | Default |") {
+            in_table = true;
+        } else if !line.starts_with('|') {
+            in_table = false;
+        } else if in_table && !line.starts_with("| ---") {
+            let cells: Vec<&str> = line.trim_matches('|').split('|').map(|cell| cell.trim().trim_matches('`')).collect();
+            rows.push((cells[0].to_string(), cells[1].to_string()));
+        }
+    }
+    rows
+}
+
+/// Keys whose documented default differs from the registry or from `Config::default()`, or that no registry entry names.
+fn doc_config_mismatches(doc: &str) -> Vec<String> {
+    let registry = ConfigRegistry::new();
+    let config = crate::config::Config::default();
+    doc_config_rows(doc)
+        .into_iter()
+        .filter(|(key, default)| {
+            registry.get(key).map(|meta| meta.default) != Some(default.as_str())
+                || config.get(key).as_deref() != Some(default.as_str())
+        })
+        .map(|(key, _)| key)
+        .collect()
+}
+
+#[test]
+fn contributing_config_defaults_match_the_registry_and_config() {
+    let doc = include_str!("../../../docs/CONTRIBUTING.md");
+    assert!(doc_config_rows(doc).len() >= 4);
+    assert_eq!(Vec::<String>::new(), doc_config_mismatches(doc));
+    let wrong = "| Config key | Default |\n| --- | --- |\n| `factory.build_guard.max_load_ratio` | `9.0` |\n| `factory.no_such_key` | `1` |\n";
+    assert_eq!(vec!["factory.build_guard.max_load_ratio", "factory.no_such_key"], doc_config_mismatches(wrong));
+}

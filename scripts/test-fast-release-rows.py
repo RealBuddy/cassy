@@ -112,7 +112,7 @@ class FastRows(unittest.TestCase):
                        "check-builtin-doc-hygiene.py", "check-design-paths.py", "builtin-doc-hygiene.json",
                        "check-test-env.py", "rust_test_source.py",
                        "journeys-for-diff.py", "check-builtin-skill-limits.py",
-                       "check-migration-registry.py", "check-communication-slos.py", "ci-script-tests-for-diff.py", "check-call-shapes.py",
+                       "check-migration-registry.py", "check-communication-slos.py", "ci-script-tests-for-diff.py", "check-call-shapes.py", "check-removed-terms.py",
                        "mcp-call-surface.json", "fast-rows-pre-push.sh", "worker-run.sh", "release-train-announce.py", "classify-web-inputs.py",
                        "release-diary-thread.py", "doc-fragments.py", "check-workflow-job-graph.py",
                        "ci-retry.sh", "ci_download.py"):
@@ -757,6 +757,10 @@ esac
                                  '  remind_message="CI finished"\n')
         self.refused_at_park("call-shapes", {"cas-cli/src/builtins/skills/example/SKILL.md": skill},
                              "cas-cli/src/builtins/skills/example/SKILL.md:6: coordination action=remind: missing remind_message")
+
+    def test_a_retired_term_in_an_agent_facing_doc_is_refused_with_its_line_cas_fd6e(self):
+        self.refused_at_park("call-shapes", {"CONTRIBUTING.md": "# Contributing\n\nThe release train cuts it.\n"},
+                             "CONTRIBUTING.md:3:")
 
     def push(self, **env):
         fixture_env = {key: value for key, value in os.environ.items() if key != "ZERO_BASE_REF"}
