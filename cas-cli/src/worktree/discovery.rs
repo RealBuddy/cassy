@@ -89,6 +89,8 @@ pub fn seed(include_home_scan: bool) -> Result<SeedReport> {
     let mut already: std::collections::HashSet<PathBuf> =
         registered.iter().map(|r| r.path.clone()).collect();
 
+    let scratch = crate::store::known_repos::host_scratch_roots(&registered);
+
     let mut candidates: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
 
     // Source 1: sessions.cwd on host DB.
@@ -118,6 +120,11 @@ pub fn seed(include_home_scan: bool) -> Result<SeedReport> {
                 reason = %skip.reason(),
                 "seed skipped a non-project root",
             );
+            report.skipped_disposable.push((cand, skip.reason()));
+            continue;
+        }
+        if let Some(base) = crate::store::known_repos::scratch_root_of(&scratch, &cand) {
+            let skip = crate::store::known_repos::RegistrySkip::Scratch(base);
             report.skipped_disposable.push((cand, skip.reason()));
             continue;
         }

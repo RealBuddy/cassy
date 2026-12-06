@@ -488,6 +488,10 @@ pub fn register_repo(repo_path: &Path) {
 /// [`ensure_host_schema`] first if the caller is the bootstrap site.
 /// Registration requires a real project root. Discovery applies its additional
 /// disposable-root policy when it sweeps the registry.
+///
+/// A repo under a scratch root is a throwaway checkout, so it is not recorded
+/// (`Ok` without a row). Rows recorded under one before this guard existed are
+/// forgotten here, which is the one-time prune (cas-ad27).
 pub fn register_repo_strict(repo_path: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         is_project_root(repo_path),
@@ -495,9 +499,67 @@ pub fn register_repo_strict(repo_path: &Path) -> anyhow::Result<()> {
         repo_path.display()
     );
     let store = open_host_known_repo_store()?;
-    let target = registered_path_for_inode(repo_path, &store.list()?);
-    store.upsert(&target)?;
+    let rows = store.list()?;
+    let scratch = host_scratch_roots(&rows);
+    let (stale, rows): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|row| scratch_root_of(&scratch, &row.path).is_some());
+    for row in &stale {
+        forget_known_repo_row_exact(&row.path)?;
+    }
+    if let Some(base) = scratch_root_of(&scratch, repo_path) {
+        debug!(
+            path = %repo_path.display(),
+            scratch = %base.display(),
+            "not registering a scratch repo",
+        );
+        return Ok(());
+    }
+    store.upsert(&registered_path_for_inode(repo_path, &rows))?;
     Ok(())
+}
+
+/// Directories that hold disposable repos on this host: `~/.cas/scratch` plus
+/// every absolute `[factory]`/`[staging]` `scratch_root` that the host config or
+/// a registered project declares. The registry is host-wide while a scratch
+/// root is configured per project, and a throwaway repo's own config never
+/// names the root it sits in, so the registered projects are the source of
+/// truth.
+pub(crate) fn host_scratch_roots(registered: &[cas_store::KnownRepo]) -> Vec<PathBuf> {
+    let home = dirs::home_dir();
+    let mut roots = vec![crate::temp_hygiene::scratch_root_base()];
+    let stores = std::iter::once(host_cas_dir())
+        .chain(registered.iter().map(|repo| repo.path.join(".cas")));
+    for store in stores {
+        let Some(config) = std::fs::read_to_string(store.join("config.toml"))
+            .ok()
+            .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        else {
+            continue;
+        };
+        for section in ["factory", "staging"] {
+            let root = cas_types::factory_scratch::parse_scratch_root(
+                config
+                    .get(section)
+                    .and_then(|table| table.get("scratch_root"))
+                    .and_then(toml::Value::as_str),
+            );
+            // A root holding HOME would classify every project as scratch.
+            if let Some(root) = root
+                && !home.as_deref().is_some_and(|home| home.starts_with(&root))
+                && !roots.contains(&root)
+            {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
+/// The scratch root, if any, that `path` lies at or below.
+pub(crate) fn scratch_root_of(roots: &[PathBuf], path: &Path) -> Option<PathBuf> {
+    let candidates = path_spellings(path);
+    roots.iter().find_map(|root| matching_base(&candidates, root))
 }
 
 /// Retain the first registered spelling of a directory when bind mounts give
