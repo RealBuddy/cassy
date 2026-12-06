@@ -6123,7 +6123,7 @@ function renderStatus(status?: Record<string, unknown>): void {
   const showAll = allProgressTasks.has(scopeKey);
   const filter = document.createElement("button"); filter.type = "button"; filter.className = "progress-filter";
   filter.textContent = showAll ? "Supervisor tasks" : "All tasks";
-  filter.setAttribute("aria-pressed", String(showAll)); filter.dataset.fleetFocus = "tasks:filter";
+  filter.dataset.fleetFocus = "tasks:filter";
   filter.onclick = () => { if (showAll) allProgressTasks.delete(scopeKey); else allProgressTasks.add(scopeKey); renderStatus(status); };
   container.append(filter);
   const groups = taskGroups(tasks, epics, workers.map(worker => worker.name), showAll, supervisorNames, focusedEpic);
@@ -6142,6 +6142,7 @@ function renderStatus(status?: Record<string, unknown>): void {
       if (previewUrl) {
         const link = document.createElement("a"); link.className = "status-preview-link"; link.href = previewUrl;
         link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = "Preview this delivery";
+        const which = document.createElement("span"); which.className = "sr-only"; which.textContent = ` for ${String(task.title ?? task.id)}`; link.append(which);
         row.append(link);
       }
       const controls = task.delivery_state === "merged" ? undefined : ops ? taskControls(document, ops, task) : undefined;

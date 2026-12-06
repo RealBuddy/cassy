@@ -24,7 +24,7 @@ const sidebar = (page: Page) => page.getByRole("complementary", { name: "Supervi
 const heading = (page: Page) => page.getByTestId("conversation-heading");
 const thread = (page: Page) => page.getByTestId("conversation-thread");
 const palette = (page: Page) => page.getByRole("dialog", { name: "Commands" });
-const back = (page: Page) => page.getByRole("button", { name: "‹ Conversations", exact: true });
+const back = (page: Page) => page.getByRole("button", { name: "Conversations", exact: true });
 
 /**
  * Wait for `target` to show with no wall-clock budget of its own. It fails

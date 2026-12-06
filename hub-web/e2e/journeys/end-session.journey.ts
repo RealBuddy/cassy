@@ -57,7 +57,7 @@ test("HUB-J16 end a session from my phone", async ({ page, journey }) => {
 
   await journey.stage("Tap a session's time to open it, then come back", async () => {
     await row("swift-heron-51").getByTestId("conversation-when").tap();
-    const back = page.getByRole("button", { name: "‹ Conversations", exact: true });
+    const back = page.getByRole("button", { name: "Conversations", exact: true });
     await expect(back).toBeVisible();
     await back.tap();
     await expect(rows).toHaveCount(7);

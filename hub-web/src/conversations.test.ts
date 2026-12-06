@@ -499,6 +499,7 @@ describe('conversation evidence', () => {
     const header = document.createElement('div');
     header.innerHTML = conversationShellMarkup({ selected: true, supervisor: 'calm-otter-4', host: 'Atlas · Linux', machineId: 'a', loaded: true, paired: true });
     expect(header.querySelector('.conversation-identity h1')?.textContent).toBe('calm-otter-4');
+    expect(header.querySelectorAll('h1')).toHaveLength(1);
     expect(header.querySelector('.host-where')?.textContent).toBe('Atlas · Linux');
 
     expect(filterConversationRows([{ supervisor: 'calm-otter-4', host: 'Atlas · Linux' }], 'unavailable')).toEqual([]);
@@ -676,7 +677,6 @@ describe('conversation evidence', () => {
     expect(header.querySelector('#conversation-raw-output')?.getAttribute('aria-label')).toBeTruthy();
     expect(header.querySelector('#conversation-interrupt')?.textContent).toBeTruthy();
     expect(header.querySelector('#conversation-interrupt')?.getAttribute('aria-label')).toContain("cas-src");
-    expect(header.querySelector('#conversation-back')?.getAttribute('aria-label')).toBeTruthy();
     expect(header.querySelector('#conversation-back .back-glyph')?.textContent).toBe('‹');
     expect(header.querySelector('#conversation-back .back-label')?.textContent).toBeTruthy();
     expect(header.querySelector('.conversation-avatar')?.textContent).toBe('A');

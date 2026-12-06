@@ -131,14 +131,12 @@ export function setCodeFramePreview(pre: HTMLPreElement, preview: HTMLElement): 
   toggle.dataset.action = "source";
   toggle.textContent = "Source";
   toggle.setAttribute("aria-label", `Show source from ${frame.querySelector(".code-frame-label")!.textContent}`);
-  toggle.setAttribute("aria-pressed", "false");
   toggle.setAttribute("aria-controls", content.id);
   toggle.addEventListener("click", () => {
     const source = pre.hidden;
     pre.hidden = !source;
     preview.hidden = source;
     toggle.textContent = source ? "Preview" : "Source";
-    toggle.setAttribute("aria-pressed", String(source));
     toggle.setAttribute("aria-label", `Show ${source ? "preview" : "source"} from ${frame.querySelector(".code-frame-label")!.textContent}`);
   });
   actions.insertBefore(toggle, actions.querySelector('[data-action="expand"]'));

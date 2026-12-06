@@ -27,7 +27,17 @@ const src = fileURLToPath(new URL('../src', import.meta.url));
  * Deliberate exceptions: the exact count of `rule` allowed in `file`. A count that
  * differs either way fails, so a fixed site cannot leave room for a new one.
  */
-export const EXCEPTIONS = [];
+export const EXCEPTIONS = [
+  { file: 'conversation-list.ts', rule: 'label-needs-role', count: 1, reason: 'project card row; the card rebuild owns it (audit: Project card rows)' },
+  { file: 'conversation-list.ts', rule: 'title-only', count: 1, reason: 'project card row; the card rebuild owns it (audit: Project card rows)' },
+  { file: 'conversation-list.ts', rule: 'repeated-name', count: 3, reason: 'project card row actions; the card rebuild owns them (audit: Project card rows)' },
+  { file: 'project-navigation.ts', rule: 'label-needs-role', count: 1, reason: 'project card badge; the card rebuild owns it (audit: Project card rows)' },
+  { file: 'image-viewer.ts', rule: 'alt-text', count: 1, reason: 'the artifact carries only its name; a markdown caption already arrives as that name (reply-images.ts)' },
+  { file: 'rich-media.ts', rule: 'alt-text', count: 1, reason: 'the artifact carries only its name; a markdown caption already arrives as that name (reply-images.ts)' },
+  { file: 'main.ts', rule: 'region', count: 1, reason: 'Saved messages is a landmark the operator is taken to by name' },
+  { file: 'team-view.ts', rule: 'region', count: 1, reason: 'Needs you is a landmark the operator jumps to by name' },
+  { file: 'paired-machines.ts', rule: 'repeated-name', count: 1, reason: 'one Remove per paired machine, inside that machine\'s own headed section; not in the sweep list' },
+];
 
 const document = new JSDOM('').window.document;
 
@@ -53,28 +63,30 @@ const isControl = (el) => {
   if (role) return CONTROL_ROLES.has(role);
   return el.localName === 'button' || el.localName === 'summary' || (el.localName === 'a' && el.hasAttribute('href'));
 };
-const hiddenFromSight = (el) => el.matches('[aria-hidden="true"], [hidden], svg, script, style, template, .sr-only, .visually-hidden');
+const hiddenFromReaders = (el) => el.matches('[aria-hidden="true"], [hidden], svg, script, style, template');
+const hiddenFromSight = (el) => hiddenFromReaders(el) || el.matches('.sr-only, .visually-hidden');
 
-function visibleText(el) {
+function textOf(el, hidden) {
   let out = '';
   for (const node of el.childNodes) {
     if (node.nodeType === 3) out += node.data;
-    else if (node.nodeType === 1 && !hiddenFromSight(node)) out += ` ${visibleText(node)} `;
+    else if (node.nodeType === 1 && !hidden(node)) out += ` ${textOf(node, hidden)} `;
   }
   return out;
 }
+const visibleText = (el) => textOf(el, hiddenFromSight);
 
-/** The spoken name of a control, as far as markup alone can say: its label, else the text it shows. */
-const nameOf = (el) => el.getAttribute('aria-label') ?? visibleText(el);
+/** The spoken name of a control, as far as markup alone can say: its label, else the text it reads (screen-reader-only text included). */
+const nameOf = (el) => el.getAttribute('aria-label') ?? textOf(el, hiddenFromReaders);
 
 /** Every shown word of `shown` must sit in `label`, in the words it was written in. */
 function labelMissing(label, shown) {
-  if (!norm(label)) return undefined;
+  if (!norm(label) || label.includes(HOLE)) return undefined; // a hole may be the shown word
   return shown.split(HOLE).map(norm).filter(Boolean).find(chunk => !contains(label, chunk));
 }
 
 /** Rules over one parsed fragment. `looped` marks markup built once per item. */
-function lintFragment(root, { looped, line }) {
+function lintFragment(root, { looped, line, shell }) {
   const found = [];
   const add = (rule, el, message) => found.push({ rule, line, message: `${message} (<${el.localName}${el.id ? `#${el.id}` : ''}>)` });
   const all = [...root.querySelectorAll('*')];
@@ -104,7 +116,8 @@ function lintFragment(root, { looped, line }) {
       const name = nameOf(el);
       if (norm(name) && !name.includes(HOLE)) add('repeated-name', el, `"${name.trim()}" is built once per item and names none of them`);
     }
-    if (el.localName === 'table' && !el.querySelector('th') && !(el.querySelector('thead')?.innerHTML.includes(HOLE))) add('table-header', el, 'a table without header cells reads as a bare grid');
+    if (el.localName === 'h1' && !shell) add('heading', el, 'a second page heading; only the conversation shell owns the h1');
+    if (el.localName === 'table' && !el.querySelector('th')) add('table-header', el, 'a table without header cells reads as a bare grid');
   }
   const headings = all.filter(el => /^h[1-6]$/.test(el.localName));
   headings.forEach((heading, index) => {
@@ -142,8 +155,14 @@ const stringOf = (node) => {
 };
 
 /** What a block of createElement code says about one element, read from its statements. */
+const enclosingFunction = (node) => {
+  let at = node.parent;
+  while (at && !ts.isFunctionLike(at)) at = at.parent;
+  return at;
+};
+
 function elementFacts(tag, node) {
-  return { tag, node, text: undefined, label: undefined, labelDynamic: false, textDynamic: false, role: undefined, state: new Set(), title: undefined, looped: isLooped(node) };
+  return { tag, node, fn: enclosingFunction(node), text: undefined, label: undefined, labelDynamic: false, textDynamic: false, className: '', readsMore: false, role: undefined, state: new Set(), title: undefined, looped: isLooped(node) };
 }
 
 const createdTag = (expression) => {
@@ -158,6 +177,16 @@ const FILE_NAME = /(?:^|\.)(?:file|attachment|image|entry)\.name$/;
 
 function lintBuilt(file, sf) {
   const found = [];
+  // A module-level string constant is a literal: `setAttribute("aria-label", NAME)` names the control once.
+  const constants = new Map();
+  for (const node of sf.statements) {
+    if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const declaration of node.declarationList.declarations) {
+      const text = ts.isIdentifier(declaration.name) ? stringOf(declaration.initializer) : undefined;
+      if (text !== undefined) constants.set(declaration.name.text, text);
+    }
+  }
+  const literalOf = (node) => stringOf(node) ?? (node && ts.isIdentifier(node) ? constants.get(node.text) : undefined);
   const finish = (facts) => {
     const at = sf.getLineAndCharacterOfPosition(facts.node.getStart(sf)).line + 1;
     const add = (rule, message) => found.push({ rule, line: at, message: `${message} (<${facts.tag}>)` });
@@ -182,7 +211,7 @@ function lintBuilt(file, sf) {
       else if (facts.state.has('aria-pressed') && (facts.labelDynamic || facts.textDynamic)) add('state-in-name', 'the name changes with the pressed state; keep one name, or drop aria-pressed');
     }
     // One element per item, built in a loop, with a name that is the same for every item.
-    if (facts.looped && known && !facts.labelledBy && !facts.describes) {
+    if (facts.looped && known && !facts.labelledBy && !facts.describes && !facts.readsMore) {
       const name = facts.label ?? (control ? facts.text : undefined);
       if (name !== undefined && norm(name) && !name.includes(HOLE)) add('repeated-name', `"${name.trim()}" is built once per item and names none of them`);
     }
@@ -221,23 +250,30 @@ function lintBuilt(file, sf) {
             const value = stringOf(expression.right);
             if (property === 'alt' && FILE_NAME.test(expression.right.getText(sf))) factsFor(target.expression.text, node).altFrom = expression.right.getText(sf);
             const facts = scope.get(target.expression.text);
-            if (facts && property === 'textContent') {
+            // Text given where the control is built is its name; text given later, in a handler, is a state it passes through.
+            if (facts && property === 'textContent' && enclosingFunction(node) === facts.fn) {
               if (value !== undefined) facts.text = value;
               else if (ts.isConditionalExpression(expression.right)) facts.textDynamic = true;
             }
             if (facts && property === 'title' && value !== undefined) facts.title = value;
             if (facts && property === 'role' && value !== undefined) facts.role = value;
+            if (facts && property === 'className' && value !== undefined) facts.className = value;
           }
         } else if (ts.isCallExpression(expression) && ts.isPropertyAccessExpression(expression.expression) && ts.isIdentifier(expression.expression.expression)) {
           const call = expression.expression.name.text;
           const name = stringOf(expression.arguments[0]);
           const value = expression.arguments[1];
+          // Screen-reader-only text appended to a control is part of its spoken name.
+          const parent = scope.get(expression.expression.expression.text);
+          if (parent && (call === 'append' || call === 'appendChild')) {
+            for (const argument of expression.arguments) if (ts.isIdentifier(argument) && /\bsr-only\b/.test(scope.get(argument.text)?.className ?? '')) parent.readsMore = true;
+          }
           if (call === 'setAttribute' && name) {
             const track = name === 'aria-label' || name === 'aria-labelledby' || name === 'role' || name === 'title' || name === 'aria-description' || name === 'aria-describedby' || STATE_ATTRIBUTES.includes(name);
             const facts = track ? factsFor(expression.expression.expression.text, node) : undefined;
             if (facts) {
               if (name === 'aria-label') {
-                const literal = stringOf(value);
+                const literal = literalOf(value);
                 if (literal !== undefined) facts.label = literal; else facts.labelDynamic = true;
               }
               if (name === 'aria-labelledby') facts.labelledBy = true;
@@ -272,9 +308,10 @@ export function lintSource(text, file = 'source.ts') {
     const value = stringOf(node);
     if (value !== undefined && /<[a-z][\w-]*[\s>/]/i.test(value) && value.includes('>')) {
       const template = document.createElement('template');
-      template.innerHTML = value;
+      // A hole straight inside a thead is the header row, which the parser would throw out of the table.
+      template.innerHTML = value.replace(/(<thead[^>]*>)\s*\uFFFC/gi, '$1<tr><th>\uFFFC</th></tr>');
       const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-      for (const violation of lintFragment(template.content, { looped: isLooped(node), line })) found.push({ file, ...violation });
+      for (const violation of lintFragment(template.content, { looped: isLooped(node), line, shell: /(?:^|\/)conversation-shell\.ts$/.test(file) })) found.push({ file, ...violation });
     }
     ts.forEachChild(node, visit);
   };

@@ -49,7 +49,7 @@ for (const cell of cells) {
 
       if ("long" in cell) {
         await journey.stage("Return to the list and reopen with the keyboard", async () => {
-          await page.getByRole("button", { name: "‹ Conversations", exact: true }).tap();
+          await page.getByRole("button", { name: "Conversations", exact: true }).tap();
           const search = page.getByRole("searchbox", { name: "Search conversations" });
           await search.focus();
           await search.fill("cas-src");
@@ -122,7 +122,7 @@ for (const cell of cells) {
             expect(bounds.text.top, `${clip.selector} must not clip the glyph tops`).toBeGreaterThanOrEqual(clip.top - 0.05);
             expect(bounds.text.bottom, `${clip.selector} must not clip the glyph bottoms`).toBeLessThanOrEqual(clip.bottom + 0.05);
           }
-          await expect(page.getByRole("button", { name: "‹ Conversations", exact: true })).toBeVisible();
+          await expect(page.getByRole("button", { name: "Conversations", exact: true })).toBeVisible();
         } else {
           // The change is restricted to <=500px. Record desktop geometry but
           // retain its existing typography and navigation contract.

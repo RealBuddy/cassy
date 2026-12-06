@@ -1836,9 +1836,9 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 /* cas-865c: keep "Conversations" and New session on one row; pairing and
    account/appearance controls stay together in the header action group. */
 .conversation-list-title { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: var(--space-2); margin-top: var(--space-4); }
-.conversation-list-title h1 { min-width: 0; }
+.conversation-list-title :is(h1, h2) { min-width: 0; }
 .conversation-list-tools { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); margin-inline-start: auto; }
-.conversation-list-title h1 { font: var(--weight-semibold) 22px/1.2 var(--font-ui); letter-spacing: -0.015em; margin: 0 6px; }
+.conversation-list-title :is(h1, h2) { font: var(--weight-semibold) 22px/1.2 var(--font-ui); letter-spacing: -0.015em; margin: 0 6px; }
 /* Header controls are text buttons (P15, cas-9616): no chip on the paper, the hover step on hover. */
 .conversation-list-title button { font-size: var(--fs-meta); color: var(--ink); background: var(--color-transparent); }
 /* ...except the first-run Pair a machine on a phone, which is the primary action (P3). */
@@ -2651,7 +2651,6 @@ button.chip:disabled { cursor: default; }
   .conversation-topline .cloud-brand { display: none; }
   #conversation-back { grid-column: 1; grid-row: 1; width: 40px; min-width: 40px; min-height: 44px; padding: 0; display: flex; align-items: center; justify-content: center; background: var(--color-transparent); color: var(--ink); }
   #conversation-back .back-glyph { font: var(--weight-regular) 30px/1 var(--font-ui); }
-  #conversation-back .back-label { display: none; } /* aria-label keeps the full name */
   /* Keep the identity in the same row as the compact action cluster. */
   .conversation-identity { flex: 1; gap: var(--space-2); padding: 0; }
   .conversation-identity .conversation-avatar { width: 36px; height: 36px; font-size: 15px; }
@@ -3686,6 +3685,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .message[data-read-only] #message-emoji { display: none; }
 .emoji-picker { position: fixed; z-index: 100; box-sizing: border-box; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-control); background: var(--bg-panel); color: var(--ink); box-shadow: var(--shadow-overlay); overflow: auto; font: var(--fs-meta)/var(--line-ui) var(--font-ui); }
 .emoji-picker header { display: flex; align-items: center; justify-content: space-between; flex: none; }
+.emoji-picker header h2 { margin: 0; font: inherit; font-weight: var(--weight-semibold); }
 .emoji-picker header button { width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink); font-size: 24px; }
 .emoji-picker input { flex: none; box-sizing: border-box; width: 100%; min-height: 44px; padding: var(--space-2) var(--space-3); border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-tag); background: var(--bg-root); color: var(--ink); font: 16px/var(--line-ui) var(--font-ui); }
 .emoji-picker input::placeholder { color: var(--ink-mid); opacity: 1; }

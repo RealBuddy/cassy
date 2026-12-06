@@ -67,6 +67,7 @@ function button(label: string, className: string, onClick: () => void): HTMLButt
 function severityDot(severity: AttentionSeverity): HTMLSpanElement {
   const dot = document.createElement("span");
   dot.className = `attention-dot attention-dot--${severity}`;
+  dot.setAttribute("role", "img");
   dot.setAttribute("aria-label", severity);
   return dot;
 }

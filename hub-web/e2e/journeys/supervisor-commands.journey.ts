@@ -190,7 +190,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await page.getByRole("alertdialog").getByRole("button", { name: "Standby", exact: true }).click();
         await expect.poll(() => hub.frames.filter(frame => frame.kind === "SupervisorCommand").length).toBe(1);
         expect(hub.frames.find(frame => frame.kind === "SupervisorCommand")!.body).toMatchObject({ command: "standby", confirmed: true });
-        if (viewport.width < 600) await page.getByRole("button", { name: "‹ Conversations", exact: true }).click();
+        if (viewport.width < 600) await page.getByRole("button", { name: "Conversations", exact: true }).click();
         await expect(row.getByText("Standby", { exact: true })).toBeVisible();
         await expect(resume).toBeVisible();
       });
@@ -343,7 +343,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
             return name.getBoundingClientRect().right <= visibleRight + 0.5;
           })).toBe(true);
         }
-        if (phone) await page.getByRole("button", { name: "‹ Conversations", exact: true }).click();
+        if (phone) await page.getByRole("button", { name: "Conversations", exact: true }).click();
         await expect(rowWord()).toHaveCount(0);
         await captureReload(page, "badges-clear", viewport.width);
         if (phone) await conversationRow(page).click();

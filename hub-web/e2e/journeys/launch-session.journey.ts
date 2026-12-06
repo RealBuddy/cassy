@@ -160,7 +160,7 @@ test("HUB-J13 grant launch and keep the permission across a reload", journeyPart
 test("HUB-J13 attach to an already running project", journeyPart, async ({ page, journey }) => {
   const hub = await journey.hub({ machines: [structuredClone(ATLAS)], paired: ["atlas"], scopes: { atlas: [...SCOPES, "session-launch"] }, launch: { atlas: atlasLaunch() } });
   const sheet = page.getByRole("dialog", { name: "New session" });
-  const back = page.getByRole("button", { name: "‹ Conversations", exact: true });
+  const back = page.getByRole("button", { name: "Conversations", exact: true });
   await journey.open();
 
   await journey.stage("A running project attaches instead of starting again", async () => {
