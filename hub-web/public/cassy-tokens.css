@@ -3,7 +3,7 @@
  * Scheme: light by default, dark under prefers-color-scheme: dark; html[data-scheme="light"|"dark"] forces one.
  * Colourway: the first by default; html[data-colourway="<key>"] names another.
  * Sync and check: node hub-web/scripts/sync-cassy-tokens.mjs (cassy hub-web/DESIGN.md "Shared tokens").
- * cassy-tokens-sha256: 6967ca6c2e60a3b19cd7fe1c1110eeb053a1a9fcb7fa03be1ecde76d0afd79f3
+ * cassy-tokens-sha256: 53938209280e28630abff699cea04ae6bccb8bde757fedc945738db846e5c917
  */
 html {
   --light-needs: #F4B740;
@@ -186,7 +186,6 @@ html[data-colourway="moss"] {
   --tint-base: transparent;
   --font-ui: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif;
   --fs-xs: 12px;
   --fs-meta: 13px;
   --fs-base: 14px;
@@ -291,7 +290,6 @@ html[data-colourway="moss"] {
   --ask-tint: var(--light-needs);
   --ask-tint-fg: var(--light-on-needs);
   --ask-tint-deep: var(--light-needs);
-  --ask-edge: transparent;
   --tray-chip-bg: var(--light-surface);
   --tray-chip-fg: var(--light-ink);
   --tray-chip-line: transparent;
@@ -304,7 +302,6 @@ html[data-colourway="moss"] {
   --crit-fg: var(--light-surface);
   --crit-tint: var(--light-surface);
   --crit-tint-fg: var(--light-ink);
-  --crit-edge: var(--light-danger);
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -314,7 +311,6 @@ html[data-colourway="moss"] {
     --tint-base: transparent;
     --font-ui: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif;
     --fs-xs: 12px;
     --fs-meta: 13px;
     --fs-base: 14px;
@@ -419,7 +415,6 @@ html[data-colourway="moss"] {
     --ask-tint: var(--dark-needs);
     --ask-tint-fg: var(--dark-on-needs);
     --ask-tint-deep: var(--dark-needs);
-    --ask-edge: transparent;
     --tray-chip-bg: var(--dark-surface);
     --tray-chip-fg: var(--dark-ink);
     --tray-chip-line: transparent;
@@ -432,7 +427,6 @@ html[data-colourway="moss"] {
     --crit-fg: var(--dark-sunken);
     --crit-tint: var(--dark-surface);
     --crit-tint-fg: var(--dark-ink);
-    --crit-edge: var(--dark-danger);
   }
 }
 html[data-scheme="light"] {
@@ -442,7 +436,6 @@ html[data-scheme="light"] {
   --tint-base: transparent;
   --font-ui: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif;
   --fs-xs: 12px;
   --fs-meta: 13px;
   --fs-base: 14px;
@@ -547,7 +540,6 @@ html[data-scheme="light"] {
   --ask-tint: var(--light-needs);
   --ask-tint-fg: var(--light-on-needs);
   --ask-tint-deep: var(--light-needs);
-  --ask-edge: transparent;
   --tray-chip-bg: var(--light-surface);
   --tray-chip-fg: var(--light-ink);
   --tray-chip-line: transparent;
@@ -560,7 +552,6 @@ html[data-scheme="light"] {
   --crit-fg: var(--light-surface);
   --crit-tint: var(--light-surface);
   --crit-tint-fg: var(--light-ink);
-  --crit-edge: var(--light-danger);
 }
 html[data-scheme="dark"] {
   color-scheme: dark;
@@ -569,7 +560,6 @@ html[data-scheme="dark"] {
   --tint-base: transparent;
   --font-ui: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif;
   --fs-xs: 12px;
   --fs-meta: 13px;
   --fs-base: 14px;
@@ -674,7 +664,6 @@ html[data-scheme="dark"] {
   --ask-tint: var(--dark-needs);
   --ask-tint-fg: var(--dark-on-needs);
   --ask-tint-deep: var(--dark-needs);
-  --ask-edge: transparent;
   --tray-chip-bg: var(--dark-surface);
   --tray-chip-fg: var(--dark-ink);
   --tray-chip-line: transparent;
@@ -687,7 +676,6 @@ html[data-scheme="dark"] {
   --crit-fg: var(--dark-sunken);
   --crit-tint: var(--dark-surface);
   --crit-tint-fg: var(--dark-ink);
-  --crit-edge: var(--dark-danger);
 }
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
   :root, html:root[data-scheme] {

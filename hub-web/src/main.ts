@@ -447,16 +447,9 @@ function scheduleConversationLayout(): void {
     // on it forces layout of the visible thread, with no position to restore.
     if (list && !(phoneLayout() && selectedSession)) keepConversationListPlace(list, selectedMachineId && selectedSession ? sessionKey(selectedMachineId, selectedSession) : undefined);
     fitConversationHost(document);
-    markRailEdges();
   });
 }
 
-function markRailEdges(rail: Element | null = document.querySelector(".conversation-context")): void {
-  if (!(rail instanceof HTMLElement) || (phoneLayout() && !contextSheetOpen())) return;
-  rail.toggleAttribute("data-more-above", rail.scrollTop > 1);
-  rail.toggleAttribute("data-more-below", rail.scrollHeight - rail.scrollTop - rail.clientHeight > 1);
-}
-document.addEventListener("scroll", (event) => { if (event.target instanceof HTMLElement && event.target.matches(".conversation-context")) markRailEdges(event.target); }, true);
 window.addEventListener("resize", scheduleConversationLayout);
 let workingRefresh: ReturnType<typeof setTimeout> | undefined;
 /** Pane output lights the working line now and schedules the check that puts it out. */

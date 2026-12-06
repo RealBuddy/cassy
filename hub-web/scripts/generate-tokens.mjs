@@ -83,7 +83,6 @@ try {
     "--tint-base": "transparent",
     "--font-ui": family("body"),
     "--font-mono": family("mono"),
-    "--font-display": family("display"),
     "--fs-xs": type("eyebrow", "fontSize"),
     "--fs-meta": "13px",
     "--fs-base": type("caption", "fontSize"),
@@ -165,12 +164,12 @@ try {
       "--you-bubble-bg": role("you"), "--you-bubble-fg": role("on-you"),
       "--sup-bg": role("surface"), "--sup-fg": role("ink"),
       "--ask-bg": role("needs"), "--ask-fg": role("on-needs"), "--ask-deep": role("needs"),
-      "--ask-tint": role("needs"), "--ask-tint-fg": role("on-needs"), "--ask-tint-deep": role("needs"), "--ask-edge": "transparent",
+      "--ask-tint": role("needs"), "--ask-tint-fg": role("on-needs"), "--ask-tint-deep": role("needs"),
       "--tray-chip-bg": role("surface"), "--tray-chip-fg": role("ink"), "--tray-chip-line": "transparent",
       "--pin-chip-bg": role("surface"), "--pin-chip-fg": role("ink"), "--pin-chip-hover": "var(--bg-hover)", "--tray-focus": role("on-needs"),
       "--warn-text": role("needs-ink"),
       "--crit-bg": role("danger"), "--crit-fg": role(scheme === "light" ? "surface" : "sunken"),
-      "--crit-tint": role("surface"), "--crit-tint-fg": role("ink"), "--crit-edge": role("danger"),
+      "--crit-tint": role("surface"), "--crit-tint-fg": role("ink"),
     };
   }
   const declarations = (props) => Object.entries(props).map(([name, value]) => `  ${name}: ${value};`).join("\n");

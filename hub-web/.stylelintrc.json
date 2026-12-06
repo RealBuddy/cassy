@@ -7,7 +7,7 @@
         "/#[0-9a-f]{3,8}\\b/i",
         "/\\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch)\\(/i",
         "/var\\(--font-display/",
-        "/\\bserif\\b/i"
+        "/(?<!sans-)\\bserif\\b/i"
       ],
       "/^border(?:-(?:top|bottom|start|end)-(?:left|right|start|end))?-radius$/": ["/[\\d.]+(?:px|rem|em|%|ch|vw|vh|vmin|vmax)/i"]
     },
