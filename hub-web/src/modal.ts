@@ -4,9 +4,9 @@
  * A dialog opens with focus on a control (never a container), closes with focus
  * back on whatever opened it, leaves by one cancel path (Escape, its close
  * button, a veto in `beforeDismiss`). The arrow keys move between the
- * buttons of its action row as Tab does. Its entry and exit transitions are
- * declared once for every `dialog` in `styles.css`. Callers never focus, trap
- * Tab or restore focus themselves.
+ * buttons of its action row, or of an inline confirmation's, as Tab does. Its
+ * entry and exit transitions are declared once for every `dialog` in
+ * `styles.css`. Callers never focus, trap Tab or restore focus themselves.
  */
 
 export interface OpenModalOptions {
@@ -51,6 +51,21 @@ const ARROW_STEP: Readonly<Record<string, number>> = { ArrowLeft: -1, ArrowUp: -
 
 const CONTROL = 'button, a[href], input:not([type="hidden"]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 
+/** Delegated from the document, so inline confirmations (the desktop fleet rail) move as dialogs do. */
+function moveInActionRow(event: KeyboardEvent): void {
+  const step = ARROW_STEP[event.key];
+  if (!step || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const from = event.target;
+  if (!(from instanceof HTMLButtonElement) || !from.parentElement?.matches(ACTIONS)) return;
+  const buttons = [...from.parentElement.children].filter((node): node is HTMLButtonElement => node instanceof HTMLButtonElement && usable(node));
+  const at = buttons.indexOf(from);
+  if (at < 0 || buttons.length < 2) return;
+  event.preventDefault();
+  buttons[(at + step + buttons.length) % buttons.length]!.focus();
+}
+
+if (typeof document !== "undefined") document.addEventListener("keydown", moveInActionRow);
+
 function stateOf(dialog: HTMLDialogElement): ModalState {
   let state = states.get(dialog);
   if (!state) {
@@ -74,17 +89,6 @@ function bind(dialog: HTMLDialogElement, state: ModalState): void {
     if (!(event.target instanceof HTMLInputElement) || event.target.type !== "search") return;
     event.preventDefault();
     dismissModal(dialog);
-  });
-  dialog.addEventListener("keydown", (event) => {
-    const step = ARROW_STEP[event.key];
-    if (!step || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    const from = event.target;
-    if (!(from instanceof HTMLButtonElement) || !from.parentElement?.matches(ACTIONS)) return;
-    const buttons = [...from.parentElement.children].filter((node): node is HTMLButtonElement => node instanceof HTMLButtonElement && usable(node));
-    const at = buttons.indexOf(from);
-    if (at < 0 || buttons.length < 2) return;
-    event.preventDefault();
-    buttons[(at + step + buttons.length) % buttons.length]!.focus();
   });
   dialog.addEventListener("close", () => {
     const skip = state.skipRestore;
