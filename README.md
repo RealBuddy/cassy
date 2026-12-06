@@ -195,9 +195,6 @@ curl -fsSL https://raw.githubusercontent.com/Richards-LLC/cassy/main/scripts/cas
 
 Installs the latest release binary to `~/.local/bin/cas`. Override with `CAS_INSTALL_DIR`, `CAS_VERSION`, or `CAS_REPO`.
 
-Pipe it to `bash`, not `sh` — a piped script has no shebang, and the installer
-is written for bash.
-
 Before extracting anything, the installer requires the selected archive's
 SHA-256 from the published GitHub Release metadata and verifies the downloaded
 bytes. A missing digest or mismatch aborts without replacing an existing

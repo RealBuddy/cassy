@@ -41,25 +41,23 @@ and print rules here without replacing those contracts or producing a second rep
    in Sources and reconcile amounts to those records. Done when every claim has support or an
    explicit condition, and no middle layer repeats partial details.
 3. **Validate domain detail.** For bookkeeping entries follow
-   [accounting entries](references/accounting-entries.md) before emitting any grids. Done when
-   the saved journal model passes its validator; reports without entries skip this branch.
+   [accounting entries](references/accounting-entries.md) before emitting any grids; reports
+   without entries skip this branch.
 4. **Render for the reader.** Follow [DESIGN.md first](../design-spec/references/design-md-first.md)
    and the [technical contract](../cas-html-reports/references/technical-contract.md#4-theme-and-design-language)
    for the project's default theme on screen and in print.
-   Write the [cas-ui-craft](../cas-ui-craft/SKILL.md) brief, then self-contained HTML with inline CSS, no external
-   dependencies and no required JavaScript. Use the project's brand, high contrast, a restrained
+   Write the [cas-ui-craft](../cas-ui-craft/SKILL.md) brief, then HTML with no required
+   JavaScript. Use the project's brand, high contrast, a restrained
    serif/sans hierarchy and whitespace; reflow at 375 px, with tables reflowing or scrolling.
    Use green for confirmed/money-in, amber for conditional and red for warnings, with text labels
-   so color never carries meaning alone. Remove internal IDs, process/tool narration and review
-   metadata from rendered content; use the approved preparer/date sign-off. Finalize the HTML
-   with `cas deliverable finalize <draft.html> --audience customer --out <report.html>`.
-   Done when the branded HTML works offline and with JavaScript disabled.
-5. **Print and inspect.** Use Letter unless the project requires another paper size. Flow content
+   so color never carries meaning alone. Remove review metadata from rendered content; use the
+   approved preparer/date sign-off. Finalize the HTML with
+   `cas deliverable finalize <draft.html> --audience customer --out <report.html>`.
+   Done when the branded HTML works with JavaScript disabled.
+5. **Print and inspect.** Print through finalize with `--pdf letter` (another paper size only if
+   the project requires it). Flow content
    across pages: keep only cards, small row groups and headings with their opening paragraph
-   together; never apply `break-inside: avoid` to a whole chapter. Suppress PDF headers/footers
-   to prevent timestamp, URL and local-path disclosure: use headless Chromium with
-   `--no-pdf-header-footer --print-to-pdf=<report.pdf> <file://report.html>`, or Playwright
-   `page.pdf({ format: 'Letter', printBackground: true, displayHeaderFooter: false })`.
+   together; never apply `break-inside: avoid` to a whole chapter.
    Decode the PDF and view every page image. Fix clipping, orphan headings, gaps over roughly a
    quarter-page and a sign-off stranded on its own page; verify page count, links and full values.
    Score the brief with its craft rubric. Done when it passes and both the 375 px HTML and every

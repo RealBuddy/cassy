@@ -1405,8 +1405,6 @@ pub(crate) fn parse_worker_action_envelope(prompt: &str) -> Option<WorkerActionE
     })
 }
 
-const VERIFIER_CALLER_GUIDANCE: &str = "Native Task/Agent subagents and Codex children share the parent's MCP caller and cannot record this verdict; do not spawn or register one for it.";
-
 /// Build the verification-dispatch handoff CAS enqueues for the supervisor
 /// when a worker's close creates a dispatch (cas-8725).
 pub(crate) fn verification_dispatch_envelope(
@@ -1436,7 +1434,6 @@ pub(crate) fn verification_dispatch_envelope(
          Task {task} is ready to close and is parked on verification dispatch {dispatch}, \
          delivered by {worker}.\n\
          {reason}\
-         {VERIFIER_CALLER_GUIDANCE}\n\
          Retry task action=close id={task} to start Cassy's daemon-owned verifier on this exact dispatch. \
          For mechanical evidence only, record it directly with verification action=add task_id={task} dispatch_id={dispatch}. \
          Do not message {worker} to close: a PASS closes an eligible merged delivery (otherwise its supervisor owns ordinary close recovery), \
@@ -1465,7 +1462,6 @@ pub(crate) fn candidate_verification_dispatch_envelope(
         "{VERIFICATION_DISPATCH_ENVELOPE_OPEN}dispatch_id=\"{id}\" task_id=\"{task}\" owner=\"{owner}\" deadline=\"{deadline}\" bound_head=\"{head}\">\n\
          Task {task}, delivered by {worker}, awaits its required pre-merge candidate review.\n\
          {reason}\n\
-         {VERIFIER_CALLER_GUIDANCE}\n\
          Retry {retry} to start Cassy's daemon-owned verifier on this exact dispatch. \
          For mechanical evidence only, record it directly with verification action=add task_id={task} dispatch_id={id}. \
          A PASS continues the merge; a FAIL or unresolved verdict holds this delivery.\n\

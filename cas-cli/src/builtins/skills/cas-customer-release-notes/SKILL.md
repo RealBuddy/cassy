@@ -24,7 +24,7 @@ client's channel, without the operator's explicit go.
 | --- | --- |
 | Profile | `docs/deliverables/PROFILE.md` in the client's product repo (step 1) |
 | Brand | The `DESIGN.md` the profile names ([DESIGN.md first](../design-spec/references/design-md-first.md)) |
-| Changes | The product's `CHANGELOG.md` section, merged release notes and closed work for the period |
+| Changes | The product's changelog section, merged release notes and closed work for the period |
 | Screens | Before/after pairs from the delivering tasks' QA artifacts; never a lone after shot |
 
 ## Steps

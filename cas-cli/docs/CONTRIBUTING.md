@@ -43,9 +43,7 @@ with a new request ID.
 
 ## Approval registry stamps
 
-Gate codes must be unique across source declarations; `build.rs` generates the
-registry and rejects duplicates. Never pick a new code by hand: `cas gates next --task <id>` reserves the next free one as a `G-CODE-CLAIM:` note on the task, and park refuses a delivery that declares a code another task reserved. `G-158` identifies verifier-launch owner
-liveness; `G-159` identifies supervisor-only `/standby`.
+Never pick a new gate code by hand: `cas gates next --task <id>` reserves the next free one.
 
 Delivery-stage registry declarations use `gate[CODE stage integrity]: Title` or
 `gate[CODE stage as-of]: Title`. The generator rejects an absent or unknown
@@ -601,8 +599,8 @@ per-task QA pass. A registered supervisor records the shared published ledger
 with `verification action=batch_receipt`; each listed delivery must be contained
 in that task's configured target. See [batch QA](../../docs/qa/batch-qa.md).
 Once per release, after the fix-diff re-review, build an exact epic-tip candidate,
-walk its batch matrix and publish the ledger. Record `verification action=batch_receipt`
-with the included task IDs and delivery anchors, then close those deliveries.
+walk its batch matrix and publish the ledger. Record `verification action=batch_receipt`,
+then close those deliveries.
 
 Message bodies default to 1,200 characters, or 2,500 for blocker and merge
 requests; task note bodies default to 1,500. These limits are configurable via
@@ -950,8 +948,7 @@ supervisor proof and receipt route](#worker-checks-targeted-tests-and-merge-queu
 at the clean delivery tip. If pre-push fast rows hit the sandbox, resolve the
 push base from the authoritative task-bound branch and live remote ref. The
 registered supervisor runs `bash scripts/release-gate.sh --fast-rows --base <base>`
-at that exact clean tip in the same Git common directory. Confirm the real
-receipt matches the tip and base and any required web proof exists. The worker
+at that exact clean tip in the same Git common directory. The worker
 then pushes its own ref explicitly with `git push origin <owned-branch>` (no
 `-u`). Do not copy receipts, bypass checks or weaken the sandbox.
 
@@ -1731,19 +1728,14 @@ close override when that is the supervisor's chosen recovery.
 ### Evidence-only task close
 
 Close reasons claiming third-party or future proof must cite a receipt beside
-each claim, or say `deferred to <stage>`. An `art-…` citation must exist in the
-project artifact store; a local receipt path must name an existing file.
+each claim, or say `deferred to <stage>`.
 Relative paths resolve from the task's worker checkout, falling back to the
 owning project; `~/` expands to the caller's home. Use a qualified path such as
-`./receipt.log`, and backticks for paths containing spaces. Run IDs and
-`/actions/runs/…` URLs retain their existing citation check without network calls.
+`./receipt.log`, and backticks for paths containing spaces.
 
 Successful QA reports, ledgers and release drafts intentionally retained outside
-integration can close through the MCP task tool with `action=close`,
-`evidence_only=true`, `evidence_only_artifact_path=<existing durable evidence>`,
-`evidence_only_reference=<PR URL or branch:factory/name>`, and a non-empty
-`reason`. Only a live registered supervisor can authorize this disposition.
-There is no CLI task-lifecycle command; the unified MCP task tool owns dispatch.
+integration can close through the MCP task tool with `action=close`
+and `evidence_only=true`.
 
 After approving a worker's fresh delivery branch, a live registered supervisor
 can run `task action=rebind_branch id=<task> branch=<factory-branch> reason="<approval>"`.
@@ -1799,8 +1791,7 @@ local paths and secret-shaped values are forbidden in the portable PR/branch ref
 The successful `evidence_only` terminal outcome counts completed report delivery,
 requires no parent-epic code integration, and logs supervisor identity, rationale,
 base SHA, delivery SHA and measured paths. Reopening clears the structured receipt.
-It cannot combine with negative-result, completion or external-verification receipts,
-or close a Gate/Epic. Ordinary closes keep the merge gate; measured negative
+Ordinary closes keep the merge gate; measured negative
 experiments retain their separate `negative_result=true` outcome.
 
 ### Factory worker MCP and credential access
