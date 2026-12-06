@@ -12,15 +12,15 @@ test("HUB-J6 reply by voice", async ({ page, journey }) => {
   await journey.stage("Open the conversation", async () => {
     await journey.open();
     await page.getByRole("navigation", { name: "Choose a supervisor" }).getByRole("button", { name: /^cas-src on / }).click();
-    await expect(page.getByRole("button", { name: "Start listening" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Voice input" })).toBeEnabled();
   });
 
   await journey.stage("Dictate the reply", async () => {
-    await page.getByRole("button", { name: "Start listening" }).click();
-    await expect(page.getByRole("button", { name: "Stop listening" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Voice input" }).click();
+    await expect(page.getByRole("button", { name: "Voice input" })).toHaveAttribute("aria-pressed", "true");
     await speak(page, "Hold the release until the Mac build is green");
     await expect(composer).toHaveValue("Hold the release until the Mac build is green");
-    await expect(page.getByRole("button", { name: "Start listening" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Voice input" })).toHaveAttribute("aria-pressed", "false");
     // cas-71f4 (journey F21): on a desktop, the reply box takes focus with the
     // caret after the dictated words, ready to review without another click.
     await expect(composer).toBeFocused();

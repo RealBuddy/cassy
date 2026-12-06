@@ -16,6 +16,7 @@ interface ListMarker {
 }
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const REPLY_HEADING_OFFSET = 2;
 const HEADING = /^\s{0,3}#{1,6}(?:\s+|$)(.*)$/;
 const CALLOUT = /^\s{0,3}>[ \t]?\[!(NOTE|WARNING|CAUTION)\][ \t]*$/i;
 const QUOTE_LINE = /^\s{0,3}>[ \t]?/;
@@ -367,9 +368,8 @@ function renderBlocks(document: Document, source: string, allowCallouts: boolean
 
     const heading = HEADING.exec(line);
     if (heading) {
-      // Keep the scale modest while preserving the message's semantic outline.
       const level = Math.min(3, line.trimStart().match(/^#+/)![0].length);
-      const lead = document.createElement(`h${level}`); lead.className = "markdown-heading";
+      const lead = document.createElement(`h${Math.min(6, level + REPLY_HEADING_OFFSET)}`); lead.className = `markdown-heading markdown-heading--${level}`;
       const bold = document.createElement("strong"); appendInline(document, bold, heading[1]!); lead.append(bold);
       nodes.push(lead); index += 1; continue;
     }

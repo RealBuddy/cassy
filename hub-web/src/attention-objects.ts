@@ -72,6 +72,7 @@ export function renderAskObject(reply: OperatorReply, context: TurnRenderContext
     object.dataset.answered = "true";
     const sent = document.createElement("span"); sent.className = "chip sent"; sent.dataset.testid = "sent"; sent.dataset.state = answer.state;
     sent.append(tick(document), document.createTextNode(sentMessageLabel(answer.text)));
+    sent.setAttribute("role", "group");
     sent.setAttribute("aria-label", `You replied: ${sentMessageLabel(answer.text)}`);
     foot.append(sent);
   } else if (!retired || retired === "dismissed") {

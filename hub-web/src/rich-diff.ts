@@ -14,7 +14,7 @@ export function unifiedDiff(document: Document, source: string): HTMLElement | u
   // Without a hunk or a changed line there is nothing to color: stay plain code.
   if (!hunked && !lines.some((_, index) => ["add", "remove"].includes(hunklessChange(lines, index)))) return undefined;
   const root = document.createElement("div"); root.className = "rich-diff"; root.dataset.testid = "rich-diff";
-  const pre = document.createElement("pre"); pre.setAttribute("aria-label", hunked ? "Unified diff" : "Diff");
+  const pre = document.createElement("pre"); pre.setAttribute("role", "group"); pre.setAttribute("aria-label", hunked ? "Unified diff" : "Diff");
   const populate = () => {
     if (pre.childNodes.length) return;
     let oldLine = 0, newLine = 0, oldRemaining = 0, newRemaining = 0;

@@ -106,11 +106,11 @@ for (const [width, colorScheme, part] of [[1280, "light", false], [390, "dark", 
       await journey.stage("A project without a cloud identity opens Explorer's home", async () => {
         if (width === 390) {
           await page.keyboard.press("Escape");
-          await page.getByRole("button", { name: "‹ Conversations", exact: true }).click();
+          await page.getByRole("button", { name: "Conversations", exact: true }).click();
         }
         await list.getByRole("button", { name: /^gabber-studio on / }).click();
         await expect(page.getByRole("link", { name: "All tasks in Explorer (opens in a new tab)" })).toHaveCount(0);
-        if (width === 390) await page.getByRole("button", { name: "‹ Conversations", exact: true }).click();
+        if (width === 390) await page.getByRole("button", { name: "Conversations", exact: true }).click();
         await openApps();
         await expect(switcher.getByRole("link", { name: "Explorer (opens in a new tab)" })).toHaveAttribute("href", EXPLORER_HOME);
       });

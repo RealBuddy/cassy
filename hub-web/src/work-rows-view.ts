@@ -86,7 +86,6 @@ function changedFiles(document: Document, event: WorkEvent, context: WorkRowsCon
   const facts = event.changed_files!;
   const key = `changes:${workTurnKey(event)}`;
   const card = document.createElement("section"); card.className = "changed-files";
-  card.setAttribute("aria-label", "Tool-reported edits");
   const toggle = document.createElement("button"); toggle.type = "button"; toggle.className = "changed-files-toggle work-row-toggle";
   toggle.dataset.focusKey = key; toggle.setAttribute("aria-expanded", String(context.isOpen(key)));
   toggle.insertAdjacentHTML("afterbegin", CHEVRON);
@@ -111,7 +110,7 @@ function changedFiles(document: Document, event: WorkEvent, context: WorkRowsCon
     if (file.line_counts) {
       const { added, removed } = file.line_counts;
       const counts = document.createElement("span"); counts.className = "changed-file-counts";
-      counts.title = "Lines from the latest successful edit, not cumulative or Git totals.";
+      counts.title = "Lines from the latest successful edit, not cumulative or Git totals."; counts.setAttribute("aria-description", counts.title);
       const label = document.createElement("span"); label.className = "changed-file-count-label sr-only";
       label.textContent = `${added} ${added === 1 ? "line" : "lines"} added, ${removed} ${removed === 1 ? "line" : "lines"} removed in the latest successful edit`;
       const visual = document.createElement("span"); visual.className = "changed-file-count-visual"; visual.setAttribute("aria-hidden", "true");
@@ -138,6 +137,7 @@ function changedFiles(document: Document, event: WorkEvent, context: WorkRowsCon
       else if (state.state === "failed") {
         const message = document.createElement("p"); message.textContent = `Could not load source edit: ${state.reason}`;
         const retry = document.createElement("button"); retry.type = "button"; retry.textContent = "Retry source edit";
+        const which = document.createElement("span"); which.className = "sr-only"; which.textContent = ` for ${file.path}`; retry.append(which);
         retry.dataset.focusKey = `retry:${fileKey}`;
         retry.onclick = () => { context.requestDetail(file.source_event_id); repaint(retry.dataset.focusKey!); };
         detail.append(message, retry);

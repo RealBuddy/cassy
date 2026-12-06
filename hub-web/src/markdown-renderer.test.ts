@@ -163,7 +163,7 @@ describe("supervisor markdown subset", () => {
       "> [!NOTE]\r\n> ```sh\r\n> \tkeep();  \r\n> \r\n> end();\r\n> ```",
     ].join("\n")));
 
-    expect(root.querySelector("h1.markdown-heading strong")?.textContent).toBe("Ship result");
+    expect(root.querySelector("h3.markdown-heading strong")?.textContent).toBe("Ship result");
     expect(root.querySelector("p:not(.markdown-heading) strong")?.textContent).toBe("Ready");
     expect(root.querySelector("p:not(.markdown-heading) em")?.textContent).toBe("care");
     expect(root.querySelector(".markdown-inline-code")?.textContent).toBe("cargo check");
@@ -201,6 +201,13 @@ describe("supervisor markdown subset", () => {
     expect(links.map((link) => link.getAttribute("href"))).toEqual([issue, "https://example.com/a_(b)"]);
     expect(links[0]!.target).toBe("_blank");
     expect(links[0]!.rel).toBe("noopener");
+  });
+
+  it("sets a reply's headings below the page h1 and section h2", () => {
+    const root = document.createElement("div");
+    root.append(...renderMarkdown(document, "# One\n\n## Two\n\n### Three\n\n###### Six"));
+    expect([...root.querySelectorAll(".markdown-heading")].map((heading) => heading.localName)).toEqual(["h3", "h4", "h5", "h5"]);
+    expect(root.querySelector("h1, h2")).toBeNull();
   });
 
   it("strips supported markers from conversation previews", () => {

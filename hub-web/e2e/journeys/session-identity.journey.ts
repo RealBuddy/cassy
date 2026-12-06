@@ -15,7 +15,7 @@ const sendButton = (page: Page) => page.getByRole("button", { name: /^Send to th
 const turn = (page: Page, text: string) => page.getByRole("log").getByTestId("conversation-turn").filter({ hasText: text });
 // A held send's waiting line, by its test id.
 const heldLine = (page: Page) => page.getByRole("log").getByTestId("conversation-held");
-const backButton = (page: Page) => page.getByRole("button", { name: "‹ Conversations", exact: true });
+const backButton = (page: Page) => page.getByRole("button", { name: "Conversations", exact: true });
 const heading = (page: Page) => page.getByTestId("conversation-heading");
 const rawOutput = (page: Page) => heading(page).getByRole("button", { name: "Raw output", exact: true });
 const interruptButton = (page: Page) => heading(page).getByRole("button", { name: "Interrupt the gabber-studio supervisor", exact: true });

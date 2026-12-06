@@ -22,6 +22,7 @@ export function syncContextResize(shell: HTMLElement, options?: ResizeOptions): 
   grip.className = "context-resize"; grip.tabIndex = 0;
   grip.setAttribute("role", "separator"); grip.setAttribute("aria-label", "Resize tasks and progress"); grip.setAttribute("aria-orientation", "vertical");
   grip.title = "Drag to resize. Left widens, Right narrows; Home and End set limits.";
+  grip.setAttribute("aria-description", grip.title);
   const maximum = () => Math.max(240, Math.min(480, environment.width() - 374 - 400));
   const current = () => Math.min(maximum(), Math.max(240, preferred));
   const sync = () => {

@@ -29,10 +29,10 @@ describe("mic states say what they mean (P6, cas-0c80)", () => {
   });
 
   it.each([
-    ["checking", CHECKING, { disabled: true, label: "Checking voice input", pressed: "false", listening: false, description: CHECKING_VOICE_INPUT, title: CHECKING_VOICE_INPUT, placeholder: "Message the cas-src supervisor" }],
-    ["unavailable", UNAVAILABLE, { disabled: true, label: "Voice input unavailable", pressed: "false", listening: false, description: VOICE_INPUT_UNSUPPORTED, title: VOICE_INPUT_UNSUPPORTED, placeholder: "Message the cas-src supervisor" }],
-    ["idle", IDLE, { disabled: false, label: "Start listening", pressed: "false", listening: false, description: null, title: "Start listening", placeholder: "Message the cas-src supervisor" }],
-    ["listening", LISTENING, { disabled: false, label: "Stop listening", pressed: "true", listening: true, description: null, title: "Stop listening", placeholder: LISTENING_PLACEHOLDER }],
+    ["checking", CHECKING, { disabled: true, label: "Voice input", pressed: "false", listening: false, description: CHECKING_VOICE_INPUT, title: CHECKING_VOICE_INPUT, placeholder: "Message the cas-src supervisor" }],
+    ["unavailable", UNAVAILABLE, { disabled: true, label: "Voice input", pressed: "false", listening: false, description: VOICE_INPUT_UNSUPPORTED, title: VOICE_INPUT_UNSUPPORTED, placeholder: "Message the cas-src supervisor" }],
+    ["idle", IDLE, { disabled: false, label: "Voice input", pressed: "false", listening: false, description: null, title: "Start listening", placeholder: "Message the cas-src supervisor" }],
+    ["listening", LISTENING, { disabled: false, label: "Voice input", pressed: "true", listening: true, description: null, title: "Stop listening", placeholder: LISTENING_PLACEHOLDER }],
   ] as const)("paints %s: class, accessible name and state, and the field placeholder", (name, state, expected) => {
     const { mic, field } = composer();
     applyMicState(mic, state);

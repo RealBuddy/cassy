@@ -519,7 +519,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
       });
       await journey.stage("Switch conversation and confirm Stop on the second machine", async () => {
         await page.getByRole("button", { name: "Close tasks & progress" }).click();
-        await page.getByRole("button", { name: "‹ Conversations" }).click();
+        await page.getByRole("button", { name: "Conversations" }).click();
         await conversationRow(page, "gabber-studio").click(); await openFleet();
         await expect(sheetWhere(page)).toBeVisible();
         const trigger = agent("brisk-wren-9").getByRole("button", { name: "Actions for brisk-wren-9" });

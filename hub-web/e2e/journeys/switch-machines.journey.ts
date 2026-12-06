@@ -63,7 +63,7 @@ test("HUB-J8 switch between machines without losing my place", async ({ page, jo
   const list = page.getByRole("navigation", { name: "Choose a supervisor" });
   const composer = page.getByRole("textbox", { name: "Your message" });
   // The list stays beside the thread on desktop, so a switch is one click on a row (F17).
-  const back = page.getByRole("button", { name: "‹ Conversations", exact: true });
+  const back = page.getByRole("button", { name: "Conversations", exact: true });
 
   await journey.stage("Start a draft on the Linux machine", async () => {
     await journey.open();
@@ -169,7 +169,7 @@ test("HUB-J8 switch between machines without losing my place", async ({ page, jo
     await dialog.getByRole("textbox", { name: /Your name/ }).fill("Daniel");
     await dialog.getByRole("button", { name: "Pair", exact: true }).click();
     await expect(dialog).toBeHidden();
-    const back = page.getByRole("button", { name: "‹ Conversations", exact: true });
+    const back = page.getByRole("button", { name: "Conversations", exact: true });
     if (await back.isVisible().catch(() => false)) await back.click();
     await within("the paired machine's sessions are listed", () => hub.catalogFetchCount("alpha"), 3, () => conversationRow(page, "orion").isVisible());
     expect(await colour("cas-src"), "Atlas keeps its accent").toBe(atlas);
