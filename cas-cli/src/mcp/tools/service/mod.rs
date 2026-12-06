@@ -27,6 +27,7 @@ use rmcp::{ErrorData as McpError, tool, tool_router};
 
 use crate::async_runtime::heap_future;
 use crate::mcp::server::CasCore;
+use crate::mcp::tools::FixyRequest;
 
 mod imports;
 
@@ -912,6 +913,33 @@ impl CasService {
 
             crate::telemetry::track_mcp_tool("artifact", &action, result.is_ok());
 
+            result
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Create and link Fixy items in the mapped project. Edit with a version check. Uses the saved Fixy key."
+    )]
+    pub async fn fixy(
+        &self,
+        Parameters(req): Parameters<FixyRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let this = self.clone();
+        panic_catch::dispatch_with_catch("fixy", async move {
+            crate::ui::factory::record_supervisor_mcp_call();
+            let action = req.action.clone();
+            let links_task = action == "create" && req.task_id.is_some();
+            let result = match action.as_str() {
+                "create" => this.fixy_dispatch(fixy_ops::Operation::Create, req).await,
+                "edit" => this.fixy_dispatch(fixy_ops::Operation::Edit, req).await,
+                _ => Err(Self::error(ErrorCode::INVALID_PARAMS, "Unknown Fixy action")),
+            };
+            let succeeded = result.as_ref().is_ok_and(|result| result.is_error != Some(true));
+            if links_task && succeeded {
+                this.inner.notify_resources_changed().await;
+            }
+            crate::telemetry::track_mcp_tool("fixy", &action, succeeded);
             result
         })
         .await
@@ -1824,6 +1852,7 @@ mod epic_split_ops;
 mod external_verification;
 pub(crate) mod factory_ops;
 mod factory_remind;
+mod fixy_ops;
 pub(crate) mod harness_observation;
 pub(crate) mod mutation_receipt;
 pub(crate) mod opencode_liveness;
@@ -2131,6 +2160,7 @@ mod tests {
             measure!(system, {"action": "version"}),
             measure!(verification, {"action": "list"}),
             measure!(artifact, {"action": "list"}),
+            measure!(fixy, {"action": "create"}),
             measure!(knowledge, {"action": "list"}),
             measure!(team, {"action": "list"}),
             measure!(pattern, {"action": "list"}),

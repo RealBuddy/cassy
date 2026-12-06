@@ -73,6 +73,8 @@ Done when it prints `Wrote to Fixy: <task>: attached <file name>`. A failed atta
 
 ITEM is a task linked to a ticket, `fixy:<workspace>/<ticket>`, `<workspace>/<ticket>`, or a ticket id in the mapped workspace. `--json` prints the raw records.
 
+For MCP, use `fixy action=create task_id=<task>` to create and link a ticket in the mapped project. Use `fixy action=edit item=<item> fields=<object>` with Fixy's field names. Both return the item and its `external_ref`. To edit a version you read yourself, include `expectedVersion` in `fields`. A `fixy_conflict` means to read the item again before deciding whether to repeat the edit.
+
 | Do | Run |
 | --- | --- |
 | List tickets | `cas fixy item list [--filter NAME=VALUE]`: projectId, status, assignee, search or updatedAfter |

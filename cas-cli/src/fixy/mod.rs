@@ -13,6 +13,7 @@ mod writeback;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use serde_json::{Map, Value, json};
 
 pub use client::{DEFAULT_BASE_URL, Download, FixyClient, FixyError, Item, Me, Project, Workspace, WorkspaceStatus};
 pub use resource::{Child, Created, ItemRef, create_item, edit_item, mime_of, move_item, record_id, replace, resolve, show_item, upload};
@@ -36,6 +37,31 @@ pub fn base_url(config: &Config) -> String {
 /// `secrets.destination` and the name matched against Fixy projects.
 fn project_dir(cas_dir: &Path) -> &Path {
     cas_dir.parent().unwrap_or(cas_dir)
+}
+
+pub fn item_workspace(client: &FixyClient, config: &Config, cas_dir: &Path) -> anyhow::Result<String> {
+    match config.fixy.as_ref().and_then(|fixy| fixy.workspace.clone()) {
+        Some(workspace) => Ok(workspace),
+        None => Ok(resolve_mapping(client, config, project_dir(cas_dir))?.workspace),
+    }
+}
+
+pub fn create_item_workspace(
+    client: &FixyClient,
+    config: &Config,
+    cas_dir: &Path,
+    workspace: Option<String>,
+    fields: &mut Map<String, Value>,
+) -> anyhow::Result<String> {
+    match (workspace, fields.contains_key("projectId")) {
+        (Some(workspace), _) => Ok(workspace),
+        (None, true) => item_workspace(client, config, cas_dir),
+        (None, false) => {
+            let mapping = resolve_mapping(client, config, project_dir(cas_dir))?;
+            fields.insert("projectId".to_owned(), json!(mapping.project));
+            Ok(mapping.workspace)
+        }
+    }
 }
 
 fn read_key(path: &Path) -> anyhow::Result<String> {

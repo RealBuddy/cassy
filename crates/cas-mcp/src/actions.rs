@@ -256,6 +256,8 @@ pub const VERIFICATION_PROXY_ACTIONS: &[&str] = &["external_verify"];
 
 pub const ARTIFACT_ACTIONS: &[&str] = &["publish", "show", "list", "fetch", "post", "revoke"];
 
+pub const FIXY_ACTIONS: &[&str] = &["create", "edit"];
+
 pub const KNOWLEDGE_ACTIONS: &[&str] = &["search", "read", "write", "list", "status"];
 
 pub const THEME_ACTIONS: &[&str] = &["read", "preview", "set", "revert"];
@@ -356,6 +358,10 @@ pub fn verification_action_schema(_: &mut SchemaGenerator) -> Schema {
 
 pub fn artifact_action_schema(_: &mut SchemaGenerator) -> Schema {
     string_enum(ARTIFACT_ACTIONS)
+}
+
+pub fn fixy_action_schema(_: &mut SchemaGenerator) -> Schema {
+    string_enum(FIXY_ACTIONS)
 }
 
 pub fn knowledge_action_schema(_: &mut SchemaGenerator) -> Schema {

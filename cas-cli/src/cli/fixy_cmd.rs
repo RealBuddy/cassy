@@ -293,16 +293,9 @@ impl<'a> Api<'a> {
         Ok(Self { cas_root, config, client: crate::fixy::client(cas_root, config)?, json })
     }
 
-    fn mapping(&self) -> anyhow::Result<crate::fixy::Mapping> {
-        crate::fixy::resolve_mapping(&self.client, self.config, self.cas_root.parent().unwrap_or(self.cas_root))
-    }
-
     /// `fixy.workspace`, else the workspace of this project's Fixy project.
     fn workspace(&self) -> anyhow::Result<String> {
-        match self.config.fixy.as_ref().and_then(|fixy| fixy.workspace.clone()) {
-            Some(workspace) => Ok(workspace),
-            None => Ok(self.mapping()?.workspace),
-        }
+        crate::fixy::item_workspace(&self.client, self.config, self.cas_root)
     }
 
     fn item(&self, reference: &str) -> anyhow::Result<ItemRef> {
@@ -399,15 +392,7 @@ fn item(command: &ItemCommands, api: &Api, confirm: &dyn Fn(&str) -> anyhow::Res
         ItemCommands::Show { item } => api.show(&crate::fixy::show_item(&api.client, api.cas_root, &api.item(item)?)?),
         ItemCommands::Create { task, workspace, set } => {
             let mut fields = fields(set)?;
-            let workspace = match (workspace, fields.contains_key("projectId")) {
-                (Some(workspace), _) => workspace.clone(),
-                (None, true) => api.workspace()?,
-                (None, false) => {
-                    let mapping = api.mapping()?;
-                    fields.insert("projectId".to_owned(), json!(mapping.project));
-                    mapping.workspace
-                }
-            };
+            let workspace = crate::fixy::create_item_workspace(&api.client, api.config, api.cas_root, workspace.clone(), &mut fields)?;
             anyhow::ensure!(fields.contains_key("projectId"), "name the Fixy project: --set projectId=<uid>");
             let store = crate::store::open_task_store(api.cas_root)?;
             let created = crate::fixy::create_item(&api.client, &*store, api.cas_root, &workspace, task.as_deref(), fields)?;

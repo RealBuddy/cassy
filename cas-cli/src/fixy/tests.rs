@@ -733,6 +733,84 @@ fn an_edit_sends_the_version_last_read_and_a_rival_change_is_refused_until_read_
 }
 
 #[tokio::test]
+async fn fixy_mcp_creates_and_links_a_ticket_and_refuses_an_edit_at_a_stale_version() {
+    use crate::mcp::{CasCore, CasService};
+    use rmcp::{ServiceExt, model::CallToolRequestParams};
+
+    let mut env = crate::test_support::TestEnvGuard::temp_home();
+    let board = Arc::new(Mutex::new(Board { status: "todo".into(), version: 1, ..Board::default() }));
+    let fake = board_fake(&board);
+    let root = env.home().join("work");
+    let cas_dir = project(&root, "alpha", &fake);
+    env.set("GIT_CEILING_DIRECTORIES", &root);
+    env.set("CAS_ROOT", &cas_dir);
+    let mut config = std::fs::read_to_string(cas_dir.join("config.toml")).unwrap();
+    config.push_str("workspace = \"w1\"\nproject = \"p1\"\n");
+    std::fs::write(cas_dir.join("config.toml"), config).unwrap();
+    connect(&cas_dir, &Config::load(&cas_dir).unwrap(), || Ok("good-key".into())).unwrap();
+    let store = crate::store::open_task_store(&cas_dir).unwrap();
+    store.init().unwrap();
+    let task = Task::new(store.generate_id().unwrap(), "Add CSV export".into());
+    store.add(&task).unwrap();
+
+    let service = CasService::new(CasCore::with_daemon(cas_dir, None, None), #[cfg(feature = "mcp-proxy")] None);
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        service.serve(server_io).await.unwrap().waiting().await.unwrap();
+    });
+    let client = ().serve(client_io).await.unwrap();
+    let call = async |arguments: Value| {
+        client.call_tool(CallToolRequestParams::new("fixy").with_arguments(arguments.as_object().unwrap().clone()))
+            .await.unwrap()
+    };
+
+    let created = call(json!({"action": "create", "task_id": task.id})).await;
+    assert_eq!(created.is_error, Some(false));
+    let created = created.structured_content.unwrap();
+    assert_eq!(created["external_ref"], "fixy:w1/i1");
+    assert_eq!(store.get(&task.id).unwrap().external_ref.as_deref(), Some("fixy:w1/i1"));
+    assert_eq!(fake.requests("GET /workspaces/w1/items"), 0);
+    {
+        let board = board.lock().unwrap();
+        assert_eq!(board.made[0]["projectId"], "p1");
+        assert_eq!(board.made[0]["title"], "Add CSV export");
+        assert_eq!(board.made[0]["assignee"], "u1");
+    }
+
+    let fields = json!({
+        "title": "Fix the login form",
+        "description": "Restore keyboard submission",
+        "assignee": "u2",
+        "dueDate": "2026-12-08",
+        "priority": 2,
+        "status": "in_progress",
+    });
+    let edited = call(json!({"action": "edit", "item": "a1", "fields": fields})).await;
+    assert_eq!(edited.is_error, Some(false));
+    let edited = edited.structured_content.unwrap();
+    assert_eq!(edited["item"]["version"], 2);
+    {
+        let mut board = board.lock().unwrap();
+        let item = board.item();
+        for (field, value) in fields.as_object().unwrap() {
+            assert_eq!(item[field], *value, "{field}");
+        }
+        board.fields.insert("title".into(), json!("Fix the signup form too"));
+        board.version += 1;
+    }
+
+    let stale = call(json!({"action": "edit", "item": "a1", "fields": {"title": "Fix login only"}})).await;
+    assert_eq!(stale.is_error, Some(true));
+    assert_eq!(stale.structured_content.unwrap()["code"], "fixy_conflict");
+    let item = board.lock().unwrap().item();
+    assert_eq!(item["title"], "Fix the signup form too");
+    assert_eq!(item["version"], 3);
+
+    client.cancel().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn closing_through_the_core_close_path_writes_the_ticket_back() {
     use crate::mcp::CasCore;
     use crate::mcp::tools::{IdRequest, TaskCloseRequest};
