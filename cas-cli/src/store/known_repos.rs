@@ -471,15 +471,27 @@ fn canonical_path(path: &Path) -> PathBuf {
 /// logged at `warn!` and swallowed. If callers need a fatal variant, use
 /// [`open_host_known_repo_store`] + [`KnownRepoStore::upsert`] directly.
 pub fn register_repo(repo_path: &Path) {
-    if let Err(e) = register_repo_strict(repo_path) {
-        warn!(
+    match register_repo_strict(repo_path) {
+        Ok(Registration::Registered) => {
+            debug!(path = %repo_path.display(), "registered repo in host known_repos");
+        }
+        Ok(Registration::SkippedScratch { .. }) => {}
+        Err(e) => warn!(
             path = %repo_path.display(),
             error = %e,
             "failed to register repo in host known_repos registry (non-fatal)",
-        );
-    } else {
-        debug!(path = %repo_path.display(), "registered repo in host known_repos");
+        ),
     }
+}
+
+/// What [`register_repo_strict`] did with a project root that passed its checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Registration {
+    Registered,
+    /// The repo is a throwaway checkout under this scratch root; no row was written.
+    SkippedScratch {
+        root: PathBuf,
+    },
 }
 
 /// Fallible variant of [`register_repo`]. Use this when you actually want
@@ -490,9 +502,9 @@ pub fn register_repo(repo_path: &Path) {
 /// disposable-root policy when it sweeps the registry.
 ///
 /// A repo under a scratch root is a throwaway checkout, so it is not recorded
-/// (`Ok` without a row). Rows recorded under one before this guard existed are
+/// (`Ok(Registration::SkippedScratch)`, no row). Rows recorded under one before this guard existed are
 /// forgotten here, which is the one-time prune.
-pub fn register_repo_strict(repo_path: &Path) -> anyhow::Result<()> {
+pub fn register_repo_strict(repo_path: &Path) -> anyhow::Result<Registration> {
     anyhow::ensure!(
         is_project_root(repo_path),
         "{} is not a project root (git top level or pinned canonical_id), or is below ~/Archive",
@@ -513,10 +525,10 @@ pub fn register_repo_strict(repo_path: &Path) -> anyhow::Result<()> {
             scratch = %base.display(),
             "not registering a scratch repo",
         );
-        return Ok(());
+        return Ok(Registration::SkippedScratch { root: base });
     }
     store.upsert(&registered_path_for_inode(repo_path, &rows))?;
-    Ok(())
+    Ok(Registration::Registered)
 }
 
 pub(crate) fn host_scratch_roots(registered: &[cas_store::KnownRepo]) -> Vec<PathBuf> {

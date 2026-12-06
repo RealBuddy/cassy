@@ -6,4 +6,5 @@
   project, so the New session picker offered it beside real projects. Now:
   registration skips any repo under a scratch root, `cas known-repos bind`
   refuses one, and rows already recorded under one are removed the next time a
-  project registers.
+  project registers. `cas update --register` on a scratch repo used to report
+  success; it now says it was not registered and names the scratch root.

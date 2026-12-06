@@ -32,6 +32,7 @@ use crate::cli::update::preview::{build_update_transaction, show_enhanced_dry_ru
 use crate::cloud::{CloudConfig, FetchTeamsOutcome, fetch_and_cache_teams, maybe_adopt_team_scope};
 use crate::hybrid_search::{LegacyRepairLimits, LegacyRepairOutcome, repair_legacy_index_bounded};
 use crate::migration::{check_migrations, run_migrations};
+use crate::store::known_repos::Registration;
 use crate::store::{open_rule_store, open_skill_store, open_store};
 use crate::sync::{SkillSyncer, Syncer};
 use crate::ui::components::table::Column as TableColumn;
@@ -945,6 +946,29 @@ fn refresh_after_hub_restart<T>(
 /// Registration is what stops the project from depending on the scan at all.
 fn register_project(path: &Path, cli: &Cli) -> anyhow::Result<()> {
     let project = canonical_path(path);
+    let outcome = register_in_host_registry(&project)?;
+
+    if cli.json {
+        println!("{}", registration_receipt(&project, &outcome));
+    } else {
+        let mut out = io::stdout();
+        let mut fmt = Formatter::stdout(&mut out, ActiveTheme::default());
+        match &outcome {
+            Registration::Registered => fmt.success(&format!(
+                "Registered {} — future `cas update` runs refresh it",
+                project.display()
+            ))?,
+            Registration::SkippedScratch { root } => fmt.warning(&format!(
+                "Not registered: {} is under scratch root {}",
+                project.display(),
+                root.display()
+            ))?,
+        }
+    }
+    Ok(())
+}
+
+fn register_in_host_registry(project: &Path) -> anyhow::Result<Registration> {
     if !project.join(".cas").is_dir() {
         anyhow::bail!(
             "{} is not a Cassy project (no .cas directory) — run `cas init` there first",
@@ -953,23 +977,23 @@ fn register_project(path: &Path, cli: &Cli) -> anyhow::Result<()> {
     }
     crate::store::known_repos::ensure_host_schema()
         .context("could not open the host known-repo registry")?;
-    crate::store::known_repos::register_repo_strict(&project)
-        .with_context(|| format!("could not register {}", project.display()))?;
+    crate::store::known_repos::register_repo_strict(project)
+        .with_context(|| format!("could not register {}", project.display()))
+}
 
-    if cli.json {
-        println!(
-            "{}",
+/// `registered` is the project path when a row was written and null when the
+/// registry skipped it, in which case `scratch_root` names why.
+fn registration_receipt(project: &Path, outcome: &Registration) -> serde_json::Value {
+    match outcome {
+        Registration::Registered => {
             serde_json::json!({ "registered": project, "store": project.join(".cas") })
-        );
-    } else {
-        let mut out = io::stdout();
-        let mut fmt = Formatter::stdout(&mut out, ActiveTheme::default());
-        fmt.success(&format!(
-            "Registered {} — future `cas update` runs refresh it",
-            project.display()
-        ))?;
+        }
+        Registration::SkippedScratch { root } => serde_json::json!({
+            "registered": null,
+            "project": project,
+            "scratch_root": root,
+        }),
     }
-    Ok(())
 }
 
 /// Outcome printed in the final all-projects receipt. Phase failures are kept
