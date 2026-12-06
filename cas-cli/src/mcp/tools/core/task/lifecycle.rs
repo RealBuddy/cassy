@@ -239,11 +239,23 @@ fn foreign_task_branch_start_refusal(
     worker_name: &str,
     branch: &str,
     owner_task: &str,
-    task_id: &str,
+    task: &Task,
     target_branch: &str,
 ) -> String {
+    let task_id = task.id.as_str();
     let own = format!("factory/{worker_name}-{task_id}");
     let git = GitOperations::new(worker_checkout.to_path_buf());
+    // GH #2844: a delivery recorded on another worker's branch is adopted with
+    // its tip; a fresh cut from the target would leave it behind.
+    if git.resolve_commit(&format!("refs/heads/{own}")).is_none()
+        && crate::factory_isolation::delivery_recorded_beside(task, worker_name)
+    {
+        return format!(
+            "Cannot start task {task_id}: {branch} is {owner_task}'s per-task branch; reusing it for \
+             {task_id} breaks worktree_merge and close attribution. Leave {branch} unchanged. {}",
+            crate::factory_isolation::adopt_recorded_delivery_advice(worker_name, task_id),
+        );
+    }
     let remedy = if git.resolve_commit(&format!("refs/heads/{own}")).is_some() {
         format!("git switch {own}")
     } else if git.has_origin_remote() {
@@ -2907,6 +2919,15 @@ impl CasCore {
                     | crate::factory_isolation::WorkerBinding::Unowned
             )
         {
+            // GH #2844: another worker's recorded delivery branch is adopted
+            // with its tip, never replaced by a fresh cut from the target.
+            if crate::factory_isolation::is_recorded_delivery_branch(&task, &branch) {
+                return Err(Self::error(ErrorCode::INVALID_PARAMS, crate::gates::tag("G-10", format!(
+                    "Cannot start task {}: '{branch}' is this task's recorded delivery branch, not worker '{}'s factory branch. {}",
+                    task.id, worker.name,
+                    crate::factory_isolation::adopt_recorded_delivery_advice(&worker.name, &task.id),
+                ))));
+            }
             let own = crate::factory_isolation::worker_task_branch(&worker.name, &task.id);
             let base = declared_repo_context.as_ref().map(|context| context.target_branch.clone())
                 .unwrap_or_else(|| crate::factory_isolation::expected_worker_branch(&worker.name));
@@ -3210,7 +3231,7 @@ impl CasCore {
                                     &worker.name,
                                     &worker_branch,
                                     owner_task,
-                                    &task.id,
+                                    &task,
                                     target_branch,
                                 )),
                             ));
@@ -3256,7 +3277,7 @@ impl CasCore {
                                 &worker.name,
                                 &worker_branch,
                                 owner_task,
-                                &task.id,
+                                &task,
                                 target_branch,
                             )),
                         ));
