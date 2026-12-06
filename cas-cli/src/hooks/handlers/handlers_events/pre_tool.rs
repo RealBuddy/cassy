@@ -3873,6 +3873,11 @@ fn factory_shell_lex(command: &str, projection: ShellProjection, depth: usize) -
             }
             if end < bytes.len() {
                 let substitution = &command[index..=end];
+                // Word scans pair a backslash with the next byte: an odd run
+                // (from `\\` or `'\'`) must not swallow this real backquote.
+                if word.bytes().rev().take_while(|&byte| byte == b'\\').count() % 2 == 1 {
+                    word.push('\\');
+                }
                 word.push_str(substitution);
                 for _ in 1..substitution.chars().count() { chars.next(); }
                 literal = false;
@@ -9929,6 +9934,11 @@ EOF
         for command in [
             r#"echo "`touch /outside/cas-6e99-must-not-execute`""#,
             r#"echo "\\`touch /outside/cas-6e99-must-not-execute`""#,
+            // GH #2843: escaped pairs around a variable are data, and must
+            // not hide a real substitution beside them or after a lone `\\`.
+            r#"t=touch; echo "\`$t\` `$t /outside/cas-7643-must-not-execute`""#,
+            r#"t=touch; echo "\`$t\` $($t /outside/cas-7643-must-not-execute)""#,
+            r#"t=touch; echo \\`$t /outside/cas-7643-must-not-execute`'`'"#,
             r#"echo "$(( (1+2)*$(touch /outside/cas-0c9c-must-not-execute) ))""#,
             r#"echo "$((touch /outside/cas-0c9c-must-not-execute) )""#,
             // Rejected review: a nearby final pair does not prove arithmetic.
@@ -10022,6 +10032,12 @@ EOF
             r#"echo "\$(cas config gr''ant-write --task cas-1234 --path /x --reason r)""#,
             // cas-6e99: escaped backticks in double quotes are literal data.
             r#"echo "\`cas config gr''ant-write --task cas-1234 --path /x --reason r\`""#,
+            // GH #2843: the pair stays data around a variable too.
+            r#"echo "\`example\`""#,
+            r#"t=example; echo "\`$t\`""#,
+            r#"task=example; rg -Fq "\`$task\`" README.md || true"#,
+            r#"while read -r path; do echo "$path"; done < <(printf '%s\n' README.md)"#,
+            r#"task=example; while read -r path; do rg -Fq "\`$task\`" "$path" || true; done < <(printf '%s\n' README.md)"#,
             "cat <<'EOF'\n$(cas config gr''ant-write --task cas-1234 --path /x --reason r)\nEOF",
             "cat <<EOF\n\\$(cas config gr''ant-write --task cas-1234 --path /x --reason r)\nEOF",
             "cat <<EOF\n\\`cas config gr''ant-write --task cas-1234 --path /x --reason r\\`\nEOF",

@@ -569,6 +569,10 @@ fn substitution_bodies(
             }
             bodies.push(word[index + 2..end].to_owned());
             index = end + 1;
+        } else if bytes[index] == b'\\' && matches!(bytes.get(index + 1), Some(b'`' | b'\\')) {
+            // The lexer keeps a double-quoted word's source spelling: `\`` is a
+            // literal backtick, and `\\` leaves the next backtick executable.
+            index += 2;
         } else if bytes[index] == b'`' {
             let start = index + 1;
             index = start;
