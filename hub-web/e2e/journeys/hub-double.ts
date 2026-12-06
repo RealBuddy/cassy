@@ -277,6 +277,9 @@ export class HubDouble {
   private polls = 0;
   /** Relay polls answered so far: the pairing's own clock (cas-03b7). */
   get relayPolls(): number { return this.polls; }
+  private relayHeld = false;
+  /** No machine has run the command yet: polls stay pending and uncounted until the returned release. */
+  holdRelay(): () => void { this.relayHeld = true; return () => { this.relayHeld = false; }; }
   /** The current relay request's deadline: set when it is created, repeated by its polls (cas-fa56). */
   private relayExpiresAt: string | undefined;
   private requestedScopes: string[] = [];
@@ -1445,9 +1448,9 @@ export class HubDouble {
       });
     }
     if (url.pathname.endsWith("/requests/poll")) {
-      this.polls += 1;
+      if (!this.relayHeld) this.polls += 1;
       this.observed();
-      if (this.polls < relay.claimAfter) return route.fulfill({ status: 202, json: { wire_version: 1, status: "authorization_pending", interval: 0.2, expires_at: expiresAt } });
+      if (this.relayHeld || this.polls < relay.claimAfter) return route.fulfill({ status: 202, json: { wire_version: 1, status: "authorization_pending", interval: 0.2, expires_at: expiresAt } });
       if (this.polls < relay.authorizeAfter) return route.fulfill({ status: 202, json: { wire_version: 1, status: "machine_claimed", interval: 0.2, expires_at: expiresAt } });
       const machine = this.machine(relay.machine);
       const origin = new URL(route.request().headers()["origin"] ?? route.request().frame().url()).origin;
