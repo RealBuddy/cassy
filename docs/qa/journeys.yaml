@@ -3479,6 +3479,7 @@ owner_groups:
     - hub-web/src/main.ts
     - hub-web/src/form-submit.ts
     - hub-web/src/field.ts
+    - hub-web/src/modal.ts
     - hub-web/src/status-refresh.ts
     - hub-web/src/styles.css
     - hub-web/src/types.ts
