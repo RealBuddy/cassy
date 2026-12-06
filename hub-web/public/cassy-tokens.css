@@ -3,7 +3,7 @@
  * Scheme: light by default, dark under prefers-color-scheme: dark; html[data-scheme="light"|"dark"] forces one.
  * Colourway: the first by default; html[data-colourway="<key>"] names another.
  * Sync and check: node hub-web/scripts/sync-cassy-tokens.mjs (cassy hub-web/DESIGN.md "Shared tokens").
- * cassy-tokens-sha256: 53938209280e28630abff699cea04ae6bccb8bde757fedc945738db846e5c917
+ * cassy-tokens-sha256: 18bf536ac90b988dd3434c666cb73d65d3eeb5c41c8003fed511b2085f45aace
  */
 html {
   --light-needs: #F4B740;
@@ -680,6 +680,67 @@ html[data-scheme="dark"] {
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
   :root, html:root[data-scheme] {
     --conversation-rail-width: 374px;
+  }
+}
+@media print {
+  :root, html:root[data-scheme] {
+    color-scheme: light;
+    --bg-root: var(--light-canvas);
+    --bg-band: var(--light-mark);
+    --bg-panel: var(--light-surface);
+    --bg-raised: var(--light-sunken);
+    --bg-hover: var(--light-mark);
+    --bg-active: var(--light-select);
+    --line-subtle: var(--light-line);
+    --line-strong: var(--light-edge);
+    --text-hi: var(--light-ink);
+    --text-mid: var(--light-ink2);
+    --state-ok: var(--light-ok);
+    --state-warn: var(--light-needs-ink);
+    --state-crit: var(--light-danger);
+    --state-idle: var(--light-idle);
+    --state-off: var(--light-off);
+    --color-series-neutral: var(--light-off);
+    --tint-warn: color-mix(in srgb, var(--light-needs-ink) 10%, var(--tint-base));
+    --tint-crit: color-mix(in srgb, var(--light-danger) 6%, var(--tint-base));
+    --color-verdict: var(--light-link);
+    --color-action: var(--light-action);
+    --color-focus: var(--light-action);
+    --bg-terminal: var(--light-sunken);
+    --canvas: transparent;
+    --panel: var(--light-surface);
+    --sheet-bg: var(--light-surface);
+    --fold: var(--light-line);
+    --ink: var(--light-ink);
+    --ink-mid: var(--light-ink2);
+    --ink-soft: var(--light-ink2);
+    --accent: var(--light-action);
+    --accent-fg: var(--light-on-action);
+    --accent-soft: var(--light-select);
+    --you-bg: var(--light-action);
+    --you-fg: var(--light-on-action);
+    --you-bubble-bg: var(--light-you);
+    --you-bubble-fg: var(--light-on-you);
+    --sup-bg: var(--light-surface);
+    --sup-fg: var(--light-ink);
+    --ask-bg: var(--light-needs);
+    --ask-fg: var(--light-on-needs);
+    --ask-deep: var(--light-needs);
+    --ask-tint: var(--light-needs);
+    --ask-tint-fg: var(--light-on-needs);
+    --ask-tint-deep: var(--light-needs);
+    --tray-chip-bg: var(--light-surface);
+    --tray-chip-fg: var(--light-ink);
+    --tray-chip-line: transparent;
+    --pin-chip-bg: var(--light-surface);
+    --pin-chip-fg: var(--light-ink);
+    --pin-chip-hover: var(--bg-hover);
+    --tray-focus: var(--light-on-needs);
+    --warn-text: var(--light-needs-ink);
+    --crit-bg: var(--light-danger);
+    --crit-fg: var(--light-surface);
+    --crit-tint: var(--light-surface);
+    --crit-tint-fg: var(--light-ink);
   }
 }
 @media (prefers-contrast: more) {

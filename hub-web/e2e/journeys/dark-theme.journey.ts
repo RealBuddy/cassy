@@ -129,3 +129,48 @@ test("HUB-J10 high contrast keeps the open conversation and Send marked (cas-66f
     await page.emulateMedia({ colorScheme: "dark", forcedColors: null });
   });
 });
+
+test("HUB-J10 printing from dark keeps dark ink on the white page (cas-66a2)", journeyPart, async ({ page, journey }) => {
+  if (await phoneLayout(page)) return;
+  const hub = await journey.hub({ machines: [ATLAS], paired: ["atlas"] });
+  const status = "Status: the Linux lane is green; the Mac lane is still running.";
+  const reply = page.getByRole("log").getByText(status);
+  const title = page.locator(".conversation-identity h1");
+  const message = page.getByRole("textbox", { name: "Your message" });
+  const choose = async (scheme: "Dark" | "Light") => {
+    await page.getByRole("button", { name: "Appearance & commands" }).click();
+    await page.getByRole("menuitemradio", { name: new RegExp(`^Appearance · ${scheme}`) }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-scheme", scheme.toLowerCase());
+  };
+  const printed = async (colorScheme: "dark" | "light") => {
+    await page.emulateMedia({ media: "print", colorScheme });
+    const inks = await Promise.all([reply, title, message].map((locator) => locator.evaluate((element) => getComputedStyle(element).color)));
+    const root = await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+    await page.emulateMedia({ media: "screen", colorScheme });
+    return { inks, root };
+  };
+  const contrastOnWhite = (ink: string) => {
+    expect(ink).toMatch(/^rgb\(/);
+    const [r, g, b] = (ink.match(/[\d.]+/g) ?? []).slice(0, 3).map((part) => { const c = Number(part) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+    return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05);
+  };
+
+  await journey.stage("Open the conversation in dark", async () => {
+    await journey.open();
+    await conversationRow(page).click();
+    await expect(page.getByRole("button", { name: "Send to the cas-src supervisor", exact: true })).toBeVisible();
+    await expect.poll(() => hub.hasSocket(PELICAN), { timeout: 15_000, message: "Print-stage dark-theme conversation socket never opened before the supervisor status message" }).toBe(true);
+    hub.supervisorSays(PELICAN, status, { kind: "status" });
+    await expect(reply).toBeVisible();
+    await choose("Dark");
+  });
+
+  await journey.stage("Printing from dark keeps dark ink on the white page", async () => {
+    const fromDark = await printed("dark");
+    await choose("Light");
+    const fromLight = await printed("light");
+    expect(fromDark.root, "a print from dark asks for the light colour scheme").toBe("light");
+    expect(fromDark.inks, "reply, title and message carry the same ink as a print from light").toEqual(fromLight.inks);
+    expect(contrastOnWhite(fromDark.inks[0]), "the reply reads on white paper").toBeGreaterThanOrEqual(4.5);
+  });
+});
