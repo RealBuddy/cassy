@@ -5178,6 +5178,10 @@ journeys:
   owners:
   - hub-web/src/scheme.ts
   - hub-web/src/theme-bootstrap.js
+  - hub-web/src/theme.ts
+  - hub-web/src/theme-paint.ts
+  - hub-web/src/appearance-panel.ts
+  - hub-web/src/appearance-panel.css
   - hub-web/src/appearanceFonts.ts
   - hub-web/src/cloud-brand.ts
   - hub-web/scripts/generate-tokens.mjs
