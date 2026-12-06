@@ -1,0 +1,5 @@
+### Fixed — Commander
+
+- **Every dialog opens on a control, closes the same way and hands focus back** — Was: each dialog focused, trapped Tab, restored focus and animated by its own code, so some opened on a container, some had no heading, a drawer faded in but vanished on close, and the Paired machines register reopened on every redraw. Now: one shared module opens and closes them all: focus lands on a control, Escape and the close button leave by the same path, focus returns to the button that opened it, and one stylesheet block fades every dialog in and out.
+- **Supervisor commands confirm in a real modal** — Was: Clear, Exit, Finish and the other confirmations sat in a menu panel, with the page behind them still reachable. Now: they are a modal dialog that opens on Cancel; Tab stays inside and Escape cancels.
+- **Write access confirmation reads its question** — Was: a screen reader heard "Confirm write access" and then a button, without which task or folder. Now: the confirmation is described by its question.
