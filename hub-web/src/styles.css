@@ -1774,6 +1774,12 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 
   .transcript-line, .connection-log pre, .attention-payload pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 
+  /* Each transcript cell paints its own emulator ink and ground inline, made
+     for the dark well. Print is the light set, so the line takes the page's
+     ink and no cell paints a ground: text and well agree whether or not the
+     browser prints backgrounds. Only an important declaration beats inline. */
+  .transcript-line span { color: var(--text-hi) !important; background: none !important; }
+
   #toast.visible { position: static; transform: none; }
 
   dialog[open] { position: static; max-height: none; overflow: visible; }
