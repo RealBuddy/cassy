@@ -2,7 +2,6 @@
 //! OK means it measured something; EMPTY means zero samples in the window (so a
 //! zero is not a finding); BROKEN means the input is missing, unattributable or
 //! impossible, so the number beside it cannot be trusted.
-use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use serde::Serialize;
@@ -11,9 +10,7 @@ use super::sensors::Sensors;
 use super::{LedgerReport, Measure};
 
 /// Longest duration a single sample may report before it is a sensor fault.
-const IMPOSSIBLE_MINUTES: f64 = 30.0 * 24.0 * 60.0;
-/// Share of examined hosted jobs whose runner could not be read before the sensor is broken.
-const MISSING_SHARE: f64 = 0.05;
+const IMPOSSIBLE_MINUTES: f64 = 7.0 * 24.0 * 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,75 +41,18 @@ fn row(sensor: &'static str, state: Health, reason: impl Into<String>) -> Sensor
     SensorHealth { sensor, state, reason: reason.into() }
 }
 
-fn count_by<'a>(items: impl Iterator<Item = &'a str>, classify: impl Fn(&str) -> &'static str) -> String {
-    let mut counts = BTreeMap::<&str, usize>::new();
-    for item in items {
-        *counts.entry(classify(item)).or_default() += 1;
-    }
-    counts.into_iter().map(|(what, n)| format!("{what} {n}")).collect::<Vec<_>>().join(", ")
-}
-
-fn runner_losses(sensors: &Sensors) -> SensorHealth {
-    match &sensors.hosted_runner_losses {
-        Measure::Unknown { unknown } => row("hosted_runner_losses", Health::Broken, unknown.clone()),
-        Measure::Known(r) if r.jobs_examined == 0 => row("hosted_runner_losses", Health::Empty, "no hosted jobs examined in the window"),
-        Measure::Known(r) if r.missing.len() as f64 > MISSING_SHARE * r.jobs_examined as f64 => row(
-            "hosted_runner_losses",
-            Health::Broken,
-            format!(
-                "{} of {} jobs missing inputs ({})",
-                r.missing.len(),
-                r.jobs_examined,
-                count_by(r.missing.iter().map(String::as_str), |m| if m.contains("allocation not retained") {
-                    "runner allocation not retained"
-                } else {
-                    "job log fetch failed"
-                })
-            ),
-        ),
-        Measure::Known(r) => row("hosted_runner_losses", Health::Ok, format!("{} confirmed of {} jobs; {} missing", r.losses.len(), r.jobs_examined, r.missing.len())),
-    }
-}
-
-fn issues(sensors: &Sensors) -> SensorHealth {
-    match &sensors.daily_issues {
-        Measure::Unknown { unknown } => row("daily_issues", Health::Broken, unknown.clone()),
-        Measure::Known(d) if d.days.is_empty() => row("daily_issues", Health::Empty, "no issues opened or closed in the window"),
-        Measure::Known(d) => row("daily_issues", Health::Ok, format!("{} day(s) with issue activity", d.days.len())),
-    }
-}
-
-fn parks(sensors: &Sensors) -> [SensorHealth; 2] {
-    let latency = match &sensors.park_to_train_merge {
+fn parks(sensors: &Sensors) -> SensorHealth {
+    match &sensors.park_to_train_merge {
         Measure::Unknown { unknown } if unknown.contains("no retained first parks") => row("park_to_train_merge", Health::Empty, unknown.clone()),
         Measure::Unknown { unknown } => row("park_to_train_merge", Health::Broken, unknown.clone()),
         Measure::Known(p) if p.first_parks == 0 => row("park_to_train_merge", Health::Empty, "no first parks in the window"),
+        Measure::Known(p) if p.merged == 0 => row("park_to_train_merge", Health::Broken, format!("0 of {} first parks merged", p.first_parks)),
         Measure::Known(p) => row("park_to_train_merge", Health::Ok, format!("{} of {} first parks merged", p.merged, p.first_parks)),
-    };
-    let cross = match &sensors.cross_machine_parks {
-        Measure::Unknown { unknown } => row("cross_machine_parks", Health::Broken, unknown.clone()),
-        Measure::Known(v) if !v.unmeasurable.is_empty() => row(
-            "cross_machine_parks",
-            Health::Broken,
-            format!("{} park(s) cannot be measured: {}", v.unmeasurable.len(), v.unmeasurable[0]),
-        ),
-        Measure::Known(v) if v.observed_cross_machine == 0 => row(
-            "cross_machine_parks",
-            Health::Empty,
-            format!(
-                "{} park(s) examined, none crossed machines (origin = merge owner: {})",
-                v.examined,
-                v.same_machine.iter().map(|(machine, n)| format!("{machine} {n}")).collect::<Vec<_>>().join(", ")
-            ),
-        ),
-        Measure::Known(v) => row("cross_machine_parks", Health::Ok, format!("{} of {} parks crossed machines", v.observed_cross_machine, v.examined)),
-    };
-    [latency, cross]
+    }
 }
 
 pub(super) fn assess(report: &LedgerReport) -> Vec<SensorHealth> {
-    let mut rows = vec![runner_losses(&report.sensors), issues(&report.sensors)];
-    rows.extend(parks(&report.sensors));
+    let mut rows = vec![parks(&report.sensors)];
 
     let t = &report.turns;
     rows.push(if t.wakes == 0 {
@@ -156,13 +96,6 @@ pub(super) fn assess(report: &LedgerReport) -> Vec<SensorHealth> {
         }
     }
 
-    let e = &report.estimates;
-    rows.push(if e.completed == 0 {
-        row("estimates", Health::Empty, "0 completed estimates")
-    } else {
-        row("estimates", Health::Ok, format!("{} completed, {} hit", e.completed, e.hits))
-    });
-
     rows.push(if report.features.is_empty() {
         row("feature_feedback", Health::Empty, format!("no feedback rows with known scope ({} unscoped excluded)", report.excluded_unscoped_measurements))
     } else {
@@ -178,9 +111,9 @@ pub(super) fn assess(report: &LedgerReport) -> Vec<SensorHealth> {
         })
         .collect();
     rows.push(if impossible.is_empty() {
-        row("durations", Health::Ok, "no sample longer than 30 days")
+        row("durations", Health::Ok, "no sample longer than a week")
     } else {
-        row("durations", Health::Broken, format!("{} (over 30 days)", impossible.join("; ")))
+        row("durations", Health::Broken, format!("{} (over a week)", impossible.join("; ")))
     });
     rows
 }

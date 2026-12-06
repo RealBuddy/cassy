@@ -1,0 +1,3 @@
+## Core Concepts
+
+The scorecard's park-to-merge sensor pairs each first park with the delivery's merge on whichever branch it targeted, `main` or an epic. Sensor health marks a reading BROKEN when it is impossible: no merge counted for a window that has first parks, or a duration sample longer than a week. `cas scorecard --offline --check` exits 76 and names each BROKEN sensor, and release preparation refuses on that status. Hosted runner losses, daily issue counts, cross-machine park visibility, the estimates tally, the hold-notice, release-held and idle-with-ready-work scorers and `--park-visibility-minutes` are removed; `--capture` still retains CI and delivery timings for the date-window scorecard.
