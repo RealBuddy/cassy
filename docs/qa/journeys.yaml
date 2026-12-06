@@ -3457,6 +3457,11 @@ bug_families:
     title: A tracked merge waiting for Git publication returns one receipt across retries
     tasks: [cas-727d]
     journeys: [FACTORY-MERGE]
+  conversation-subtitle-clipping:
+    title: A loaded Cassy version pill hard-clips the machine name in a narrow conversation header
+    tasks: [cas-4aaf]
+    invariants: [HUB-J9-GOAL, HUB-J27-RELOAD-PROOF]
+    journeys: [HUB-J9, HUB-J27]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

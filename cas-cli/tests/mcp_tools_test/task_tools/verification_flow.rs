@@ -1253,6 +1253,8 @@ async fn close_delivery_of(path: &str, branch: &str) -> (String, String, bool) {
         "[verification]\nenabled = true\n[code_review]\nowner = \"worker\"\n[qa]\nmode = \"per_task\"\n",
     )
     .unwrap();
+    // The fixture's earlier lane commit has landed, so this merge lands `path` alone.
+    proof_boundary_git(temp.path(), &["merge", "-q", "--ff-only", branch]);
     let tip = merge_delivery_of(temp.path(), worker_dir.path(), &cas_dir, &task_id, path, branch);
 
     let mut request = close_request(&task_id, "delivered");

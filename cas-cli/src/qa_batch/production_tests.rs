@@ -7,6 +7,22 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+const CAPTURE: &[u8] = include_bytes!("../../../scripts/visual-qa-fixtures/batch-park/pass/127-0-0-1-52391-ranking-expanded-light-390x800.png");
+
+/// A strict sweep bundle of build `revision` under `dir`: its report and the capture a ledger cites.
+pub(crate) fn write_sweep(dir: &Path, revision: &str) -> String {
+    let mut report: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../scripts/visual-qa-fixtures/batch-park/pass/visual-qa.json",
+    )).unwrap();
+    report["build"]["revision"] = revision.into();
+    report["generatedAt"] = chrono::Utc::now().to_rfc3339().into();
+    let name = report["screenshots"][1]["path"].as_str().unwrap().to_owned();
+    std::fs::create_dir_all(dir.join("visual-qa")).unwrap();
+    std::fs::write(dir.join("visual-qa").join(&name), CAPTURE).unwrap();
+    std::fs::write(dir.join("visual-qa/visual-qa.json"), report.to_string()).unwrap();
+    format!("visual-qa/{name}")
+}
+
 #[test]
 fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing() {
     let mut env = crate::test_support::TestEnvGuard::temp_home();
@@ -69,20 +85,9 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     }
     cas_store::defer_qa_batch_evidence(&root, &task.id, &anchor).unwrap();
     let artifacts = cas_store::SqliteArtifactStore::open(&root).unwrap();
-    let capture = include_bytes!("../../../scripts/visual-qa-fixtures/batch-park/pass/127-0-0-1-52391-ranking-expanded-light-390x800.png");
     std::fs::create_dir_all(repo.join("visual-qa")).unwrap();
-    std::fs::write(repo.join("unrelated.png"), capture).unwrap();
-    let sweep = |revision: &str| {
-        let mut report: serde_json::Value = serde_json::from_slice(include_bytes!(
-            "../../../scripts/visual-qa-fixtures/batch-park/pass/visual-qa.json",
-        )).unwrap();
-        report["build"]["revision"] = revision.into();
-        report["generatedAt"] = chrono::Utc::now().to_rfc3339().into();
-        let name = report["screenshots"][1]["path"].as_str().unwrap().to_owned();
-        std::fs::write(repo.join("visual-qa").join(&name), capture).unwrap();
-        std::fs::write(repo.join("visual-qa/visual-qa.json"), report.to_string()).unwrap();
-        format!("visual-qa/{name}")
-    };
+    std::fs::write(repo.join("unrelated.png"), CAPTURE).unwrap();
+    let sweep = |revision: &str| write_sweep(repo, revision);
     let code = |error: String| error.split_ascii_whitespace().next().unwrap().to_owned();
     let receive_for = |covering: &str, head: &str, build: &str, cited: Option<&str>| {
         let ledger = repo.join("LEDGER.md");

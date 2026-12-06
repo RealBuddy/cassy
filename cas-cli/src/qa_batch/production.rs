@@ -275,6 +275,30 @@ pub(crate) fn admit_scoped(
         candidate.source_sha, candidate.base_sha, candidate.tree, drift.unwrap_or_default()))
 }
 
+/// Whether a published strict batch walk saw the rendered surface `source` has on `target`: a
+/// receipt binding `task` to an anchor whose surface at the walked base fingerprints the same,
+/// with a bundle that meets the walk rules at its build.
+pub(crate) fn covering_walk(
+    root: &Path, repo: &Path, task: &Task, source: &str, target: &str, qa: &crate::config::QaConfig,
+) -> bool {
+    use crate::delivery_identity::DeliveryIdentity;
+    let surface = |source: &str, target: &str| DeliveryIdentity::measure(repo, source, target, None)?.surface_fingerprint(qa);
+    let Some(project) = crate::cloud::resolve_canonical_id(root) else { return false };
+    let Ok(receipts) = cas_store::list_qa_batch_receipts(root, &project) else { return false };
+    let walks: Vec<_> = receipts.iter()
+        .filter(|receipt| receipt.schema_version == cas_store::QA_BATCH_RECEIPT_SCHEMA)
+        .filter_map(|receipt| Some((receipt, receipt.production_candidate.as_ref()?, receipt.task_heads.get(&task.id)?)))
+        .collect();
+    if walks.is_empty() { return false; }
+    let Some(current) = surface(source, target) else { return false };
+    walks.into_iter().any(|(receipt, walked, anchor)| {
+        let ledger = Path::new(&receipt.ledger_path);
+        surface(anchor, &walked.base_sha).as_deref() == Some(current.as_str())
+            && ledger.parent().zip(crate::qa_evidence::committer_time(repo, &receipt.staging_sha)).is_some_and(|(dir, not_before)|
+                crate::qa_evidence::batch_visual_evidence(dir, not_before, &receipt.staging_sha, Some(&walked.base_sha)).is_ok())
+    })
+}
+
 /// GH #2831: a release walk is its own no-code task. Naming that task in a batch receipt
 /// at `head` stands for every deferred rendered delivery the production gate admits there;
 /// `None` for any other task, or when `head` is no production candidate.
