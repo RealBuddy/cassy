@@ -1,4 +1,4 @@
-import { bindModal, openModal } from "./modal";
+import { dismissModal, openModal } from "./modal";
 
 /** Phone presentation of the active S5 control. Operation state stays in FleetOpsState. */
 export function presentFleetSheet(container: HTMLElement, dismiss: () => void): void {
@@ -23,15 +23,14 @@ export function presentFleetSheet(container: HTMLElement, dismiss: () => void): 
   close.type = "button"; close.className = "fleet-sheet-close";
   // cas-4cf2: a panel may name its own close ("Close write access").
   close.setAttribute("aria-label", content.dataset.closeLabel ?? "Close actions"); close.textContent = "×";
-  close.onclick = () => dismiss();
-  // Escape on a menu or picker is the menu's own: it is handled before the
-  // dialog's cancel can fire. Every other way out is the dialog's cancel.
-  bindModal(sheet, { beforeDismiss: () => { dismiss(); return false; } });
+  close.onclick = () => dismissModal(sheet);
   sheet.onkeydown = (event) => {
     if (event.key !== "Escape" || !content.matches(".fleet-ops-menu, .fleet-ops-picker")) return;
-    event.preventDefault(); event.stopPropagation(); dismiss();
+    event.preventDefault(); event.stopPropagation(); dismissModal(sheet);
   };
   content.before(sheet);
   sheet.append(close, ...(title ? [title] : []), content);
   openModal(sheet);
+  // Every way out closes the sheet through the shared module; the panel's own state and the redraw follow its close.
+  sheet.addEventListener("close", () => dismiss());
 }

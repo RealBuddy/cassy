@@ -5796,6 +5796,9 @@ function placeFleetUndo(): void {
   }
 }
 function dismissFleetPanel(redraw = true): void {
+  // A phone sheet leaves through the shared modal; its close lands back here with the sheet closed.
+  const sheet = redraw ? document.querySelector<HTMLDialogElement>("dialog.fleet-action-sheet[open]") : null;
+  if (sheet) { dismissModal(sheet); return; }
   const row = fleetOps.confirm?.rowKey ?? fleetOps.menuFor ?? fleetOps.assignFor ?? fleetOps.preview?.rowKey;
   const opener = row ? phoneLayout() || row.startsWith("agent:") ? `${row}:trigger` : `${row}:${fleetOps.assignFor ? "assign" : "ask"}` : fleetHeaderPanel ? `header:${fleetHeaderPanel}` : undefined;
   fleetOps.closeMenus(); fleetOps.cancelConfirm(); fleetHeaderPanel = undefined;

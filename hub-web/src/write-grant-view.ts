@@ -66,7 +66,6 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
     confirm.className = "fleet-ops-confirm write-grant-confirm";
     confirm.setAttribute("role", "alertdialog");
     confirm.setAttribute("aria-label", state.stage === "confirm-revoke" ? "Confirm revoke" : "Confirm write access");
-    // The announcement names the confirmation, then says which task and folder it is about.
     const question = document.createElement("p");
     question.id = WRITE_ACCESS_QUESTION_ID;
     question.textContent = state.question();
