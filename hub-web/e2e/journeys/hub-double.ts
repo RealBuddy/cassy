@@ -8,6 +8,7 @@
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
 import { runtime } from "./hub-double-runtime";
 import { assertHubWire } from "./hub-wire";
+import type { ThemeDouble } from "./theme-double";
 export const LATEST_RELEASE_URL = "https://api.github.com/repos/Richards-LLC/cassy/releases/latest";
 
 export const RELAY = "https://petra-stella-cloud.vercel.app";
@@ -123,6 +124,8 @@ export type DoubleOptions = {
   fleet?: Record<string, FleetWorld>;
   /** cas-ff22: each session's work-event stream, as the daemon serves it (docs/guides/commander-work-events.md). */
   work?: Record<string, WorkWorld>;
+  /** cas-6a6f: one machine's theme store, shared by every context that pairs it; GET/PUT /v1/theme, POST /v1/theme/revert and ThemeChanged. */
+  theme?: ThemeDouble;
 };
 
 /** One work event on the wire (schema v1). */
@@ -599,6 +602,11 @@ export class HubDouble {
       };
     }, Object.values(this.options.baseUrls ?? {}));
     await page.route("https://*.test/**", (route) => this.hub(route));
+    const theme = this.options.theme;
+    theme?.watch(({ revision, set_at }) => {
+      const sequence = (this.eventSequences.get(theme.machine) ?? 0) + 1;
+      this.sendMachineEvents(theme.machine, [{ sequence, revision: 0, kind: "theme_changed", session: null, pane_id: null, at: this.stamp(), payload: { revision, set_at } }]).catch(() => { /* This context's page is gone or not loaded yet; it reads the store on connect. */ });
+    });
     // cas-3aff: a visual page opened in its own tab is a new page; its
     // ticketed route is answered there too.
     await page.context().route(/^https:\/\/[^/]+\.test\/v1\/pages\//, (route) => this.visualPage(route, new URL(route.request().url()).pathname));
@@ -1336,6 +1344,11 @@ export class HubDouble {
     if (path.endsWith("/write-grants") && method === "POST") return this.writeGrant(route, machineId, decodeURIComponent(path.split("/")[3] ?? ""));
     const secretRoute = /^\/v1\/sessions\/([^/]+)\/secrets\/(\d+)$/.exec(path);
     if (secretRoute && method === "POST") return this.answerSecret(route, machineId, decodeURIComponent(secretRoute[1]!), Number(secretRoute[2]));
+    const theme = this.options.theme;
+    if (theme && machineId === theme.machine && (path === "/v1/theme" || path === "/v1/theme/revert")) {
+      const { status, json } = theme.answer(method, path, route.request().postDataJSON());
+      return route.fulfill({ status, json });
+    }
     return route.fulfill({ json: {} });
   }
 

@@ -1,0 +1,106 @@
+import { journeyNow } from "./clock";
+import type { AppliedTheme, Author, Intent, SolvedTheme, ThemeState } from "../../src/theme";
+
+/**
+ * One machine's theme store as the journeys see it (cas-cli/src/theme/store.rs,
+ * routes in cas-cli/src/hub/theme_routes.rs). Every browser context that pairs
+ * the machine shares one instance, so a choice made in one is read by the other;
+ * `watch` is the hub's ThemeChanged announcement. Mood gating is not doubled.
+ */
+const COLOURWAYS = ["slate", "petrol", "graphite", "midnight", "moss"];
+const HISTORY_LIMIT = 10;
+const OPERATOR: Author = { name: "operator", role: "operator" };
+
+/** A solved agent theme whose light canvas (#eef2ea) is easy to read back from the page. */
+const roles = (canvas: string, surface: string, ink: string, action: string, link: string) =>
+  ({ canvas, mark: surface, surface, sunken: canvas, line: ink, edge: ink, ink, ink2: ink, off: canvas, action, "on-action": canvas, link, select: surface, you: action, "on-you": canvas });
+export const FOREST: SolvedTheme = {
+  solver: 1, name: "Forest night", light: roles("#eef2ea", "#f8faf5", "#1b2a22", "#2f6b4a", "#1f5f7a"), dark: roles("#101a15", "#17251d", "#e4efe6", "#6fcf97", "#7cc4e6"),
+  radius: { container: 12, control: 8, tag: 4 }, shadow: "soft", motion: { pace: "standard", easing: "gentle", effects: [] },
+};
+export const SUPERVISOR: Author = { name: "agile-hawk-33", role: "supervisor" };
+
+type Answer = { status: number; json: unknown };
+export type ThemeAnnouncement = { revision: number; set_at: string | null };
+type State = ThemeState & { last_mood_set_at: string | null };
+
+const refused = (message: string): Answer => ({ status: 422, json: { code: "out_of_bounds", message } });
+
+export class ThemeDouble {
+  private state: State = { revision: 0, set_at: null, current: null, owner: "open", mood_themes: false, last_mood_set_at: null, history: [] };
+  private readonly listeners = new Set<(announcement: ThemeAnnouncement) => void>();
+  private lastMs = 0;
+
+  constructor(readonly machine: string) {}
+
+  /** Calls `listener` with `{revision, set_at}` after every change, as the hub's event stream does. */
+  watch(listener: (announcement: ThemeAnnouncement) => void): void {
+    this.listeners.add(listener);
+  }
+
+  get current(): AppliedTheme | null { return this.state.current; }
+
+  /** An agent's `theme set`: a solved custom theme, applied under `author`. */
+  agentSets(theme: SolvedTheme, author: Author, intent: Intent = "requested"): void {
+    this.set({ custom: theme }, `custom:${theme.name}`, author, intent);
+  }
+
+  answer(method: string, path: string, body: unknown): Answer {
+    if (method === "GET" && path === "/v1/theme") return { status: 200, json: this.state };
+    if (method === "POST" && path === "/v1/theme/revert") return this.revert((body as { to?: string } | undefined)?.to === "default" ? "default" : "previous");
+    if (method === "PUT" && path === "/v1/theme") return this.write((body ?? {}) as Record<string, unknown>);
+    return { status: 404, json: {} };
+  }
+
+  private write(body: Record<string, unknown>): Answer {
+    const keys = Object.keys(body);
+    const [key] = keys;
+    if (keys.length !== 1 || !["colourway", "history_id", "mood_themes", "hand_back"].includes(key!)) return refused("send exactly one of colourway, history_id, mood_themes or hand_back: true");
+    const value = body[key!];
+    if (key === "colourway") {
+      if (typeof value !== "string" || !COLOURWAYS.includes(value)) return refused(`\`${String(value)}\` is not a built-in colourway`);
+      this.set({ colourway: value } as AppliedTheme["choice"], `colourway:${value}`, OPERATOR, "manual");
+    } else if (key === "history_id") {
+      const entry = this.state.history.find(item => item.id === value);
+      if (!entry) return refused(`no theme \`${String(value)}\` in history`);
+      this.set(entry.choice, entry.id, OPERATOR, "manual");
+    } else if (key === "mood_themes" && typeof value === "boolean") {
+      this.change(() => { this.state.mood_themes = value; });
+    } else if (key === "hand_back" && value === true) {
+      this.change(() => { this.state.owner = "open"; });
+    } else return refused("send exactly one of colourway, history_id, mood_themes or hand_back: true");
+    return { status: 200, json: this.state };
+  }
+
+  private revert(to: "previous" | "default"): Answer {
+    const previous = this.state.history[1];
+    if (to === "previous" && previous) this.change(() => this.apply({ ...previous, set_at: this.stamp() }));
+    else this.set({ colourway: COLOURWAYS[0]! } as AppliedTheme["choice"], `colourway:${COLOURWAYS[0]}`, OPERATOR, "manual");
+    return { status: 200, json: this.state };
+  }
+
+  private set(choice: AppliedTheme["choice"], id: string, author: Author, intent: Intent): void {
+    this.change(() => {
+      if (intent !== "mood") this.state.owner = "operator";
+      this.apply({ id, choice, author, intent, set_at: this.stamp() });
+    });
+  }
+
+  private apply(entry: AppliedTheme): void {
+    this.state.history = [entry, ...this.state.history.filter(old => old.id !== entry.id)].slice(0, HISTORY_LIMIT);
+    this.state.set_at = entry.set_at;
+    this.state.current = entry;
+  }
+
+  private change(mutate: () => void): void {
+    mutate();
+    this.state.revision += 1;
+    for (const listener of this.listeners) listener({ revision: this.state.revision, set_at: this.state.set_at });
+  }
+
+  /** The hub's nanosecond RFC 3339 stamp, strictly newer than the last one. */
+  private stamp(): string {
+    this.lastMs = Math.max(Math.floor(journeyNow()), this.lastMs + 1);
+    return `${new Date(this.lastMs).toISOString().slice(0, -1)}${String(this.state.revision + 1).padStart(6, "0").slice(-6)}Z`;
+  }
+}

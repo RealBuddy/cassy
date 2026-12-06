@@ -3,7 +3,7 @@
  * Scheme: light by default, dark under prefers-color-scheme: dark; html[data-scheme="light"|"dark"] forces one.
  * Colourway: the first by default; html[data-colourway="<key>"] names another.
  * Sync and check: node hub-web/scripts/sync-cassy-tokens.mjs (cassy hub-web/DESIGN.md "Shared tokens").
- * cassy-tokens-sha256: 18bf536ac90b988dd3434c666cb73d65d3eeb5c41c8003fed511b2085f45aace
+ * cassy-tokens-sha256: e7ec4d5c93997f419b58ed4018e669359455b05f9d79f641460c6a67f46bef34
  */
 html {
   --light-needs: #F4B740;
@@ -179,6 +179,18 @@ html[data-colourway="moss"] {
   --dark-you: #23402F;
   --dark-on-you: #E9EEE7;
 }
+html {
+  --motion-chrome: var(--theme-motion-chrome, 120ms);
+  --motion-reveal: var(--theme-motion-reveal, 200ms);
+  --motion-easing: var(--theme-motion-easing, cubic-bezier(0.2, 0, 0, 1));
+  --attention-motion-duration: var(--motion-reveal);
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    --motion-chrome: 0ms;
+    --motion-reveal: 0ms;
+  }
+}
 :root {
   color-scheme: light dark;
   --color-transparent: transparent;
@@ -243,8 +255,6 @@ html[data-colourway="moss"] {
   --keyboard-viewport-height: 100dvh;
   --outage-banner-space: 0px;
   --attention-payload-max-height: 180px;
-  --attention-motion-duration: 200ms;
-  --motion-easing: cubic-bezier(0.2, 0, 0, 1);
   --connection-log-max-height: 60dvh;
   --bg-root: var(--light-canvas);
   --bg-band: var(--light-mark);
@@ -368,8 +378,6 @@ html[data-colourway="moss"] {
     --keyboard-viewport-height: 100dvh;
     --outage-banner-space: 0px;
     --attention-payload-max-height: 180px;
-    --attention-motion-duration: 200ms;
-    --motion-easing: cubic-bezier(0.2, 0, 0, 1);
     --connection-log-max-height: 60dvh;
     --bg-root: var(--dark-canvas);
     --bg-band: var(--dark-mark);
@@ -493,8 +501,6 @@ html[data-scheme="light"] {
   --keyboard-viewport-height: 100dvh;
   --outage-banner-space: 0px;
   --attention-payload-max-height: 180px;
-  --attention-motion-duration: 200ms;
-  --motion-easing: cubic-bezier(0.2, 0, 0, 1);
   --connection-log-max-height: 60dvh;
   --bg-root: var(--light-canvas);
   --bg-band: var(--light-mark);
@@ -617,8 +623,6 @@ html[data-scheme="dark"] {
   --keyboard-viewport-height: 100dvh;
   --outage-banner-space: 0px;
   --attention-payload-max-height: 180px;
-  --attention-motion-duration: 200ms;
-  --motion-easing: cubic-bezier(0.2, 0, 0, 1);
   --connection-log-max-height: 60dvh;
   --bg-root: var(--dark-canvas);
   --bg-band: var(--dark-mark);

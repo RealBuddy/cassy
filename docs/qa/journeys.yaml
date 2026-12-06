@@ -5173,16 +5173,28 @@ journeys:
   - Printing from dark keeps dark ink on the white page — a print from dark asks for the light colour scheme, the reply,
     the title, the message and the Raw output transcript carry the same ink as a print from light, and the reply and
     the transcript are at least 4.5:1 on white paper (the transcript on its well too)
+  - Two windows open the same machine — two browser windows share one hub theme store and both hear its changes
+  - Choosing a colourway in one window repaints the other — Moss from the palette lands on both windows and the hub keeps the operator as its author
+  - An agent's theme repaints both and names its author — both windows carry the custom theme with its canvas, and the header chip names the supervisor
+  - Revert in one window repaints the other — the chip's Revert brings the previous colourway back on both and the chip goes away
+  - Reduced motion zeroes every duration, an agent theme's too — chrome moves in 120ms under an agent's standard pace and reads 0s once reduced motion is asked for
+  - Ctrl+Alt+0 restores the default with the hub unreachable — the default look is on screen at once, and the machine takes it when it returns
+  - An agent theme and the Appearance sheet run under the hosted policy — the adopted sheet paints and the sheet opens with no policy violation
   owner_groups:
   - commander_runtime
   - commander_dependencies
   owners:
   - hub-web/src/scheme.ts
   - hub-web/src/theme-bootstrap.js
+  - hub-web/src/theme.ts
+  - hub-web/src/theme-paint.ts
+  - hub-web/src/appearance-panel.ts
+  - hub-web/src/appearance-panel.css
   - hub-web/src/appearanceFonts.ts
   - hub-web/src/cloud-brand.ts
   - hub-web/scripts/generate-tokens.mjs
   - hub-web/e2e/journeys/dark-theme.journey.ts
+  - hub-web/e2e/journeys/theme-double.ts
   - hub-web/e2e/journeys/responsive-goals.ts
   - hub-web/src/viewport.ts
   invariants:

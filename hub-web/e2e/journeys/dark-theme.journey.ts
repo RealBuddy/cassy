@@ -1,6 +1,9 @@
 import { phoneLayout, phoneDark } from "./responsive-goals";
 import { test, expect, journeyPart } from "./journey";
 import { ATLAS, PELICAN } from "./world";
+import { journeyNow } from "./clock";
+import { HubDouble } from "./hub-double";
+import { FOREST, SUPERVISOR, ThemeDouble } from "./theme-double";
 import type { Page } from "@playwright/test";
 
 // A row is named "<project> on <machine>, …"; the row's own controls are not.
@@ -195,5 +198,139 @@ test("HUB-J10 printing from dark keeps dark ink on the white page (cas-66a2)", j
     expect(rawFromDark.ink, "Raw output carries the same ink as a print from light").toBe(rawFromLight.ink);
     expect(contrast(rawFromDark.ink, rawFromDark.well), "Raw output reads on its well").toBeGreaterThanOrEqual(4.5);
     expect(contrast(rawFromDark.ink, paper), "Raw output reads on bare paper").toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+// cas-6a6f: the hub's theme store is shared by every window paired to the machine.
+const html = (page: Page) => page.locator("html");
+const FOREST_CANVAS = "rgb(238, 242, 234)";
+const canvas = (page: Page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+// A window hears ThemeChanged only once its event stream is open.
+const eventsOpen = (page: Page) => expect.poll(() => page.evaluate(() => (window as unknown as { __journeyEventStreamOpens: Record<string, number> }).__journeyEventStreamOpens["atlas.test"] ?? 0)).toBeGreaterThan(0);
+const openCommands = (page: Page) => page.getByRole("button", { name: "Appearance & commands" }).click();
+const appearanceSheet = (page: Page) => page.getByRole("dialog", { name: "Appearance" });
+// Every transition on the element, as the distinct durations it computes.
+const durations = (page: Page, selector: string) => page.locator(selector).first().evaluate((element) => [...new Set(getComputedStyle(element).transitionDuration.split(",").map((part) => part.trim()))]);
+
+test("HUB-J10 a theme set in one window repaints the other and reverts (cas-6a6f)", journeyPart, async ({ page, journey, browser, baseURL }) => {
+  if (await phoneLayout(page)) return;
+  const theme = new ThemeDouble("atlas");
+  await journey.hub({ machines: [ATLAS], paired: ["atlas"], theme });
+  const second = await browser.newContext({ baseURL, viewport: page.viewportSize() ?? undefined, colorScheme: "light" });
+  try {
+    const other = await second.newPage();
+    await other.clock.install({ time: journeyNow() });
+    await page.emulateMedia({ colorScheme: "light" });
+    await journey.stage("Two windows open the same machine", async () => {
+      const peer = new HubDouble(other, { machines: [ATLAS], paired: ["atlas"], theme });
+      await peer.install();
+      await other.goto("./");
+      await peer.seedPaired();
+      await other.goto("./");
+      await journey.open();
+      for (const tab of [page, other]) {
+        await expect(conversationRow(tab)).toBeVisible();
+        await eventsOpen(tab);
+        await expect(html(tab)).not.toHaveAttribute("data-colourway");
+      }
+    });
+
+    await journey.stage("Choosing a colourway in one window repaints the other", async () => {
+      await openCommands(page);
+      await commandPalette(page).locator('[data-palette-colourway="moss"]').click();
+      for (const tab of [page, other]) await expect(html(tab)).toHaveAttribute("data-colourway", "moss");
+      expect(theme.current?.author.name).toBe("operator");
+    });
+
+    await journey.stage("An agent's theme repaints both and names its author", async () => {
+      theme.agentSets(FOREST, SUPERVISOR);
+      for (const tab of [page, other]) {
+        await expect(html(tab)).toHaveAttribute("data-theme", "custom");
+        await expect(html(tab)).not.toHaveAttribute("data-colourway");
+        await expect.poll(() => canvas(tab)).toBe(FOREST_CANVAS);
+        await expect(tab.getByTestId("theme-chip")).toContainText(SUPERVISOR.name);
+      }
+    });
+
+    await journey.stage("Revert in one window repaints the other", async () => {
+      await page.getByTestId("theme-chip").getByRole("button", { name: "Revert" }).click();
+      for (const tab of [page, other]) {
+        await expect(html(tab)).toHaveAttribute("data-colourway", "moss");
+        await expect(html(tab)).not.toHaveAttribute("data-theme");
+        await expect(tab.getByTestId("theme-chip")).toBeHidden();
+      }
+    });
+  } finally {
+    await second.close();
+  }
+});
+
+test("HUB-J10 reduced motion zeroes every duration, an agent theme's too (cas-6a6f)", journeyPart, async ({ page, journey }) => {
+  if (await phoneLayout(page)) return;
+  const theme = new ThemeDouble("atlas");
+  theme.agentSets(FOREST, SUPERVISOR);
+  await journey.hub({ machines: [ATLAS], paired: ["atlas"], theme });
+  await journey.stage("Reduced motion zeroes every duration, an agent theme's too", async () => {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
+    await journey.open();
+    await expect(html(page)).toHaveAttribute("data-theme", "custom");
+    await openCommands(page);
+    await commandPalette(page).locator('[data-palette-action="appearance"]').click();
+    await expect(appearanceSheet(page)).toBeVisible();
+    const row = ".palette-command", button = ".appearance-actions button";
+    expect(await durations(page, row), "the agent's standard pace moves chrome in 120ms").toEqual(["0.12s"]);
+    expect(await durations(page, button)).toEqual(["0.12s"]);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    for (const selector of [row, button]) expect(await durations(page, selector), `${selector} stands still`).toEqual(["0s"]);
+  });
+});
+
+test("HUB-J10 Ctrl+Alt+0 restores the default with the hub unreachable (cas-6a6f)", journeyPart, async ({ page, journey }) => {
+  if (await phoneLayout(page)) return;
+  const theme = new ThemeDouble("atlas");
+  theme.agentSets(FOREST, SUPERVISOR);
+  const hub = await journey.hub({ machines: [ATLAS], paired: ["atlas"], theme });
+  await journey.stage("Ctrl+Alt+0 restores the default with the hub unreachable", async () => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await journey.open();
+    await expect(html(page)).toHaveAttribute("data-theme", "custom");
+    await hub.down("atlas", { sockets: "close" });
+    await page.keyboard.press("Control+Alt+0");
+    await expect(html(page)).not.toHaveAttribute("data-theme");
+    await expect(html(page)).not.toHaveAttribute("data-colourway");
+    expect(theme.current?.author.name, "the unreachable hub kept the agent's theme").toBe(SUPERVISOR.name);
+    // The machine comes back: the choice made while it was away reaches it.
+    await hub.up("atlas");
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect.poll(() => theme.current?.id, { timeout: 30_000 }).toBe("colourway:slate");
+    await expect(html(page)).not.toHaveAttribute("data-theme");
+  });
+});
+
+test("HUB-J10 an agent theme and the Appearance sheet run under the hosted policy (cas-6a6f)", journeyPart, async ({ page, journey, baseURL }) => {
+  if (await phoneLayout(page)) return;
+  const origin = new URL(baseURL!).origin;
+  await page.addInitScript(() => {
+    const violations: Array<{ directive: string; blocked: string }> = [];
+    (window as unknown as { themeCspViolations: typeof violations }).themeCspViolations = violations;
+    addEventListener("securitypolicyviolation", (event) => violations.push({ directive: event.effectiveDirective, blocked: event.blockedURI }));
+  });
+  // The hosted hub's policy, as the rich-content journey applies it to the static bundle.
+  await page.route(`${origin}/commander/`, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self' https: wss: http://127.0.0.1:* ws://127.0.0.1:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; worker-src 'self'; manifest-src 'self'" } });
+  });
+  const theme = new ThemeDouble("atlas");
+  theme.agentSets(FOREST, SUPERVISOR);
+  await journey.hub({ machines: [ATLAS], paired: ["atlas"], theme });
+  await journey.stage("An agent theme and the Appearance sheet run under the hosted policy", async () => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await journey.open();
+    await expect(html(page)).toHaveAttribute("data-theme", "custom");
+    await expect.poll(() => canvas(page), { message: "the adopted sheet paints under style-src 'self'" }).toBe(FOREST_CANVAS);
+    await page.getByTestId("theme-chip").getByRole("button", { name: /^Theme: / }).click();
+    await expect(appearanceSheet(page)).toBeVisible();
+    await expect(appearanceSheet(page).getByTestId("appearance-verdict")).toContainText(SUPERVISOR.name);
+    expect(await page.evaluate(() => (window as unknown as { themeCspViolations: unknown[] }).themeCspViolations)).toEqual([]);
   });
 });
