@@ -1,3 +1,0 @@
-### Changed — Commander
-
-- **New session is three steps, and still two presses** — Was: one long form with Projects and Browse tabs, a typed worker count, and refusals on a separate sheet with a command to copy. Now: project, supervisor and workers are three steps under a rail that states the plan in a word each. Start is ready as soon as a project is chosen; Next is only for changing the account or the workers. The worker count is a stepper. A refusal stays on its step with a button (Sign in, Use another account, Use direct, Pair again) and no command text. Browsing folders or moving along the supervisor strip no longer drops a choice. Checking an account's usage stays in Accounts.

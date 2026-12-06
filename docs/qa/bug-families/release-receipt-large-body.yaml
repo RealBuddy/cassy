@@ -1,4 +1,0 @@
-title: The portable installer verifies a valid release receipt however large the response, so the gate that installs the released cas never rejects a good receipt
-tasks: [cas-5d04]
-invariants: [CLI-RELEASE-INSTALLED-RECONCILER]
-journeys: [CLI-RELEASE]
