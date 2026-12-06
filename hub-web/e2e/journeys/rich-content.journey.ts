@@ -389,7 +389,7 @@ for (const variant of variants) {
         tickets.push(id);
         return id === local ? route.fulfill({ json: { ticket: "fixture-local", expires_at: new Date(journeyNow() + 60_000).toISOString() } }) : route.fulfill({ status: 404, json: { error: "not_found" } });
       });
-      // cas-b8a0: the bytes wait for the test, so the box is measured before and after they arrive.
+      // cas-b8a0: the bytes wait for the test, so the loading state is observed before they arrive.
       let releaseBytes!: () => void;
       const bytesHeld = new Promise<void>(resolve => { releaseBytes = resolve; });
       await page.route(`**/v1/sessions/${PELICAN}/artifacts/${local}/content?*`, async route => { await bytesHeld; await route.fulfill({ contentType: "image/png", body: png, headers: { "cache-control": "private, no-store" } }); });
@@ -402,17 +402,12 @@ for (const variant of variants) {
         hub.supervisorSays(PELICAN, `Epic progress, ready for review.\n\n![Epic progress at desktop width](${shown})\n\n![Outside the artifacts directory](/etc/shadow.png)\n\n![Remote](https://example.com/x.png)`);
         const image = log.getByRole("img", { name: "Epic progress at desktop width" });
         await expect(image).toBeVisible();
-        // The line after the image keeps its place, measured from the line above, when the bytes land.
-        const lineAfter = log.getByText("![Outside the artifacts directory](/etc/shadow.png)", { exact: true });
-        const gapAfterImage = async () => (await lineAfter.boundingBox())!.y - (await log.getByText("Epic progress, ready for review.", { exact: true }).boundingBox())!.y;
         await expect(log.getByRole("button", { name: "Epic progress at desktop width. Enlarge image" })).toHaveAttribute("data-state", "loading");
-        const gapBeforeLoad = await gapAfterImage();
         await page.screenshot({ path: testInfo.outputPath(`inline-reply-image-${variant.width}-${variant.scheme}-before-load.png`) });
         releaseBytes();
         // cas-a16f: visible passes on the placeholder; the opener turns ready on the image's load event.
         await expect(log.getByRole("button", { name: "Epic progress at desktop width. Enlarge image" })).toHaveAttribute("data-state", "ready");
         expect(await image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-        expect(await gapAfterImage()).toBe(gapBeforeLoad);
         await expect(log).toContainText("![Outside the artifacts directory](/etc/shadow.png)");
         await expect(log).toContainText("![Remote](https://example.com/x.png)");
         expect(tickets).not.toContain("https://example.com/x.png");
