@@ -88,17 +88,24 @@ impl StoreWorker {
             .name("factory-store-worker".into())
             .spawn(move || tracing::dispatcher::with_default(&dispatch, || {
                 let run = |key: Option<&'static str>, label: &'static str, job: Job| {
+                    let _ = cas_store::shared_db::take_immediate_acquire_wait();
                     let started = Instant::now();
                     if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
                     {
                         tracing::error!(?key, ?panic, "factory store job panicked");
                     }
                     let elapsed = started.elapsed();
+                    let acquire_wait = cas_store::shared_db::take_immediate_acquire_wait();
                     if elapsed >= SLOW_JOB {
+                        // cas-1da2: a hold that is mostly `BEGIN IMMEDIATE`
+                        // waiting on a foreign write lock reads differently
+                        // from one that is job work.
                         tracing::warn!(
                             target: "cas::loop_watchdog",
                             label,
                             elapsed_ms = elapsed.as_millis() as u64,
+                            acquire_wait_ms = acquire_wait.as_millis() as u64,
+                            work_ms = elapsed.saturating_sub(acquire_wait).as_millis() as u64,
                             queued = thread_pending.load(Ordering::Acquire).saturating_sub(1),
                             "factory store job held the store writer"
                         );
@@ -492,6 +499,48 @@ mod tests {
         assert!(text.contains(r#"label="slow store job""#), "{text}");
         assert!(text.contains("elapsed_ms="), "{text}");
         assert!(!text.contains(r#"label="quick store job""#), "{text}");
+    }
+
+    /// cas-1da2: a hold spent waiting for a foreign `BEGIN IMMEDIATE` lock is
+    /// logged as acquire wait, apart from the job's own work.
+    #[test]
+    fn a_hold_spent_waiting_for_the_write_lock_logs_the_acquire_wait() {
+        use std::io::{Read, Seek};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("lock.db");
+        let blocker = rusqlite::Connection::open(&db).unwrap();
+        blocker.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1100));
+            blocker.execute_batch("ROLLBACK").unwrap();
+        });
+        let mut log = tempfile::tempfile().unwrap();
+        let capture = log.try_clone().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || capture.try_clone().unwrap())
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        let worker = StoreWorker::start();
+        drop(guard);
+        assert!(worker.submit("locked store job", move || {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.busy_timeout(Duration::from_secs(10)).unwrap();
+            cas_store::shared_db::ImmediateTx::new(&conn).unwrap();
+        }));
+        worker.drain(Duration::from_secs(10));
+        release.join().unwrap();
+
+        let mut text = String::new();
+        log.rewind().unwrap();
+        log.read_to_string(&mut text).unwrap();
+        let field = |name: &str| -> u64 {
+            let tail = text.split(&format!("{name}=")).nth(1).unwrap_or_else(|| panic!("{name}: {text}"));
+            tail.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap()
+        };
+        assert!(field("acquire_wait_ms") >= 1000, "{text}");
+        assert!(field("work_ms") < 1000, "{text}");
     }
 
     #[test]
