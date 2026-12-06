@@ -1,6 +1,6 @@
-//! Doc fragments at park (cas-3cf7). Release prep folds per-task fragments
-//! into the shared docs (cas-4b33), so a product delivery without its
-//! overview fragment, or a bug fix on a live journey without its bug family,
+//! Doc fragments at park (cas-3cf7). Release prep folds bug families into the
+//! registry and expires overview fragments (cas-4b33), so a product delivery
+//! without its overview fragment, or a bug fix on a live journey without its bug family,
 //! used to park and then lose a verifier round. Park now names both misses.
 use super::*;
 use std::path::Path;
@@ -44,13 +44,13 @@ pub(super) fn park_refusals(
     // gate[G-167 park as-of]: product delivery needs its docs/product-overview.d fragment
     let overview = format!("{OVERVIEW_DIR}/{id}.md");
     if tracked.iter().any(|path| path.starts_with(&format!("{OVERVIEW_DIR}/")))
-        // A release folds and deletes delivered fragments; the delivery still owns it.
+        // A release deletes delivered fragments; the delivery still owns it.
         && !tracked.contains(&overview)
         && !changed_paths.contains(&overview)
         && !receipt_scope::has_reasoned_decision(&task.notes, "no overview:")
     {
         refusals.push(crate::gates::tag("G-167", format!(
-            "⚠️ OVERVIEW FRAGMENT REQUIRED: task {id} changes product source ({}) but {short} has no `{overview}`. Release prep folds that fragment into docs/PRODUCT_OVERVIEW.md.\n\nNext: add `{overview}` with `## <Section>` headings that already exist in docs/PRODUCT_OVERVIEW.md, each followed by the text to append, commit, push and retry `{caller}task action=close id={id}`. For a change with nothing to describe, record `{caller}task action=notes id={id} note_type=decision notes=\"no overview: <reason>\"`.",
+            "⚠️ OVERVIEW FRAGMENT REQUIRED: task {id} changes product source ({}) but {short} has no `{overview}`. Release prep deletes that fragment and never appends it to docs/PRODUCT_OVERVIEW.md.\n\nNext: add `{overview}` with `## <Section>` headings that already exist in docs/PRODUCT_OVERVIEW.md, each followed by the delivery's note, commit, push and retry `{caller}task action=close id={id}`. For a change with nothing to describe, record `{caller}task action=notes id={id} note_type=decision notes=\"no overview: <reason>\"`.",
             product.join(", "),
         )));
     }

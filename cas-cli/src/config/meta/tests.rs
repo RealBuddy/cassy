@@ -133,7 +133,6 @@ fn test_is_modified() {
     assert!(meta.is_modified("false"));
 }
 
-/// `(key, default)` of every row in a doc's `| Config key | Default |` tables.
 fn doc_config_rows(doc: &str) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let mut in_table = false;
@@ -150,7 +149,6 @@ fn doc_config_rows(doc: &str) -> Vec<(String, String)> {
     rows
 }
 
-/// Keys whose documented default differs from the registry or from `Config::default()`, or that no registry entry names.
 fn doc_config_mismatches(doc: &str) -> Vec<String> {
     let registry = ConfigRegistry::new();
     let config = crate::config::Config::default();

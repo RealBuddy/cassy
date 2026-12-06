@@ -35,7 +35,6 @@ TERMS = {
     "ejection": r"(?i)ejection (?:diagnosis|ledger|re-?enqueue)|integration-recover|merge_queue_recovery",
     "sweep": r"(?i)merge[_-]sweeps?|epic[_ ]gate|sweep_tasks|release_gate_home_dir|rolling integration",
 }
-# Live names that contain a retired word.
 LIVE_TOKENS = re.compile(r"release-train-announce|train-merge")
 GATE_CODE = re.compile(r"(?<![A-Za-z0-9_-])([GHWNC]-\d{2,3})(?![A-Za-z0-9_-])")
 

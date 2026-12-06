@@ -2,12 +2,12 @@
 
 Deliveries do not edit the shared generated documents. Each delivery writes its
 own fragment files, which never conflict with another delivery's, and release
-prep folds them in once (cas-4b33).
+prep consumes them once (cas-4b33).
 
 | Shared document | A delivery adds | At release prep |
 | --- | --- | --- |
 | `docs/qa/journeys.yaml` bug families | `docs/qa/bug-families/<slug>.yaml` | `scripts/release.sh` compiles each file into the inline `bug_families` map and deletes it |
-| `docs/PRODUCT_OVERVIEW.md` | `docs/product-overview.d/<task>.md` | `scripts/release.sh` appends each `## <Section>` block to that section and deletes the fragment; the supervisor may refresh the overview with the project-overview skill |
+| `docs/PRODUCT_OVERVIEW.md` | `docs/product-overview.d/<task>.md` | `scripts/release.sh` deletes the fragment without appending it; the supervisor may refresh the overview with the project-overview skill |
 | `.claude/CODEMAP.md` | nothing | the supervisor regenerates it with `/codemap` on the train before the cut; `scripts/release.sh` refuses to prepare while a file added or removed since the map's last commit is unmapped (fragments and release notes excepted) |
 
 The compile is `python3 scripts/doc-fragments.py compile`; it runs
@@ -17,8 +17,8 @@ writing.
 ## Overview fragments
 
 Name the file after the task. Start with one or more `## <Section>` headings
-that already exist in `docs/PRODUCT_OVERVIEW.md`, each followed by the text to
-append to that section:
+that already exist in `docs/PRODUCT_OVERVIEW.md`, each followed by the note for
+that section:
 
 ```markdown
 ## Core Concepts
