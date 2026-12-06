@@ -2037,3 +2037,81 @@ esac
     scheduled_pass(&mut daemon).await;
     assert_eq!(std::fs::read_to_string(starts).unwrap(), pids);
 }
+
+/// cas-1be6: every refresh tick queued a reconcile, about 48 ms warm on the
+/// store writer, for each worker-assigned blocked task, changed or not
+/// (gabber: 492 of 919 slow relay holds came on ticks with no event). An
+/// unchanged blocked task is now reconciled once, again when its row
+/// changes, and on the recheck interval.
+#[tokio::test]
+async fn cas_1be6_unchanged_blocked_task_is_not_reconciled_every_tick() {
+    let (_dir, cas_dir) = project_with_worker();
+    let tasks = crate::store::open_task_store_local(&cas_dir).unwrap();
+    let mut blocked = cas_types::Task::new("cas-b10c".into(), "blocked work".into());
+    blocked.status = cas_types::TaskStatus::Blocked;
+    blocked.assignee = Some(relay_worker().into());
+    tasks.add(&blocked).unwrap();
+    // The incident store's size: 7,520 tasks.
+    rusqlite::Connection::open(cas_dir.join("cas.db"))
+        .unwrap()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 7519)
+             INSERT INTO tasks (id, title, status, created_at, updated_at, closed_at)
+             SELECT printf('cas-h%04d', i), 'history', 'closed', '2026-04-02T17:35:52+00:00',
+                    '2026-04-02T17:35:52+00:00', '2026-04-02T17:35:52+00:00' FROM n",
+        )
+        .unwrap();
+    let mut daemon = daemon_on_lanes(&cas_dir);
+    daemon.app.add_worker_name_for_test(relay_worker());
+    let progress = super::loop_watchdog::LoopProgress::new();
+    let mut refresh = DirectorRefresh::new();
+    // Hold the writer so each tick's queued jobs stay countable.
+    let store_worker = super::store_worker::StoreWorker::start();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    assert!(store_worker.submit("gate", move || {
+        let _ = gate.recv();
+    }));
+
+    let mut queued = Vec::new();
+    for touch in [false, false, true] {
+        if touch {
+            let mut task = tasks.get("cas-b10c").unwrap();
+            task.updated_at = chrono::Utc::now();
+            tasks.update(&task).unwrap();
+        }
+        daemon.app.set_director_data_for_test(
+            crate::ui::factory::DirectorData::load_with_stores_for_project(&cas_dir, None, false, None, None)
+                .unwrap(),
+        );
+        let before = store_worker.pending();
+        daemon
+            .deliver_director_events(
+                &mut refresh,
+                Vec::new(),
+                (Vec::new(), Vec::new(), None),
+                Instant::now(),
+                0.0,
+                &store_worker,
+                &progress,
+            )
+            .await;
+        queued.push(store_worker.pending() - before);
+    }
+    // The first tick may also queue the autostaff pass.
+    assert!(queued[0] >= 1, "the first tick reconciles the blocked task: {queued:?}");
+    assert_eq!(&queued[1..], &[0, 1], "an unchanged tick queues nothing; a changed row reconciles");
+
+    let task = tasks.get("cas-b10c").unwrap();
+    let state = (Some(task.updated_at), task.assignee.clone());
+    assert!(refresh.blocked_reconciles_due(vec![(task.id.clone(), state.clone())], Instant::now()).is_empty());
+    let recheck = Instant::now() + super::director_refresh::BLOCKED_RECONCILE_RECHECK;
+    assert_eq!(
+        refresh.blocked_reconciles_due(vec![(task.id.clone(), state)], recheck),
+        vec![task.id],
+        "an unchanged blocked task is still rechecked for deadlines its row does not show"
+    );
+
+    release.send(()).unwrap();
+    assert!(store_worker.wait_idle(Duration::from_secs(30)));
+    settle_relays(&mut daemon).await;
+}

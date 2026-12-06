@@ -6207,7 +6207,10 @@ impl FactoryDaemon {
                     self.app.worker_names().iter().any(|worker| worker == name)
                 }))
             .filter(|_| self.app.auto_prompt_enabled() && self.app.auto_prompt_config().on_task_blocked)
-            .map(|task| task.id.clone()).collect();
+            .map(|task| (task.id.clone(), (task.updated_at, task.assignee.clone()))).collect();
+        // cas-1be6: only new, changed or recheck-due blocked tasks; each
+        // reconcile costs tens of milliseconds on the store writer.
+        let blocked_tasks = refresh.blocked_reconciles_due(blocked_tasks, std::time::Instant::now());
         if !delivery_events.is_empty() || !blocked_tasks.is_empty() {
             let cas_dir = self.app.cas_dir().to_path_buf();
             let events = delivery_events
@@ -6216,7 +6219,9 @@ impl FactoryDaemon {
                 .collect::<Vec<_>>();
             store_worker.submit("worker attention relays", move || {
                 // Reconcile even on a quiet refresh: an owned dispatch can
-                // expire without another worker turn or a status transition.
+                // expire without another worker turn or a status transition,
+                // so an unchanged blocked task is still rechecked every
+                // BLOCKED_RECONCILE_RECHECK.
                 for task in &blocked_tasks {
                     if let Err(error) = crate::mcp::tools::core::task::lifecycle::supervisor_push::reconcile_blocked_task_alert(
                         &cas_dir, task, chrono::Utc::now(),
