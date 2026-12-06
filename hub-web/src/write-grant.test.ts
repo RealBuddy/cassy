@@ -120,6 +120,7 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
     panel = writeAccessPanel(document, { state, tasks, on: handlers });
     const confirm = panel.querySelector(".write-grant-confirm")!;
     expect(confirm.getAttribute("role")).toBe("alertdialog");
+    expect(confirm.querySelector(`#${confirm.getAttribute("aria-describedby")}`)?.textContent).toContain("cas-1169");
     expect(confirm.textContent).toMatch(new RegExp("(?=[\\s\\S]*\\~/other)(?=[\\s\\S]*cas\\-1169)"));
     const buttons = [...confirm.querySelectorAll("button")].map((button) => button.textContent);
     expect(buttons).toEqual(["Cancel", "Grant"]);
@@ -204,7 +205,7 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
     const container = document.createElement("div");
     document.body.replaceChildren(container);
     container.append(writeAccessPanel(document, { state: filled(), tasks, on, where: "cas-src on Atlas" }));
-    presentFleetSheet(container, vi.fn());
+    presentFleetSheet(container, { leave: vi.fn() });
     const sheet = container.querySelector("dialog.fleet-action-sheet")!;
     // cas-68d0 F01: on a phone the dialog takes the heading as its name and
     // the group inside drops its own, so the name is announced once.
@@ -218,7 +219,7 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
     document.body.replaceChildren(other);
     const plain = document.createElement("div"); plain.className = "fleet-ops-panel"; plain.setAttribute("aria-label", "Add worker");
     other.append(plain);
-    presentFleetSheet(other, vi.fn());
+    presentFleetSheet(other, { leave: vi.fn() });
     expect(other.querySelector("dialog")?.getAttribute("aria-label")).toBeTruthy();
     expect(sheet.querySelector(".fleet-sheet-close")?.getAttribute("aria-label")).toBeTruthy();
   });

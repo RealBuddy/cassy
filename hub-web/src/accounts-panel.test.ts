@@ -17,7 +17,7 @@ const settle = async () => {
 function setup(manage = true, account = row, list: AccountsHost["list"] = async () => ({ accounts: [account] }), gateway: AccountsHost["gateway"] = async () => { throw new Error("404"); }) {
   const host: AccountsHost = {
     machines: () => [{ id: "linux", label: "Soundwave", scopes: manage ? ["machine-read", "factory-manage"] : ["machine-read"] }],
-    checkUsage: vi.fn(), list: vi.fn(list), gateway: vi.fn(gateway), change: vi.fn(async () => {}), changed: vi.fn(), copy: vi.fn(async () => {}), returnFocus: vi.fn(),
+    checkUsage: vi.fn(), list: vi.fn(list), gateway: vi.fn(gateway), change: vi.fn(async () => {}), changed: vi.fn(), copy: vi.fn(async () => {}),
   };
   const sheet = new AccountsSheet(host); sheet.open();
   return { sheet, host };
@@ -41,7 +41,7 @@ it("shows read-only pairings their disabled actions and the exact manage-access 
   expect(host.copy).toHaveBeenCalledWith(`cas hub pair --origin ${location.origin} --scopes machine:read,factory:manage`);
   click("[data-login]"); await settle();
   expect(host.copy).toHaveBeenCalledWith("cas claude login spare");
-  click("[data-accounts-close]"); expect(host.returnFocus).toHaveBeenCalledOnce();
+  click("[data-accounts-close]"); expect(document.querySelector("dialog")!.open).toBe(false);
 });
 
 // Plain literal tables: the worker stability check derives each row from the source.

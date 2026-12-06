@@ -419,16 +419,11 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         expect(hub.sends).toHaveLength(0);
       });
       const reload = page.locator('[data-command-confirm="mcp"]');
-      if (phone) await journey.stage("Back and the header toggle dismiss a header confirmation", async () => {
-        const openReload = async () => { await openCommands(page); await commandButton(page, "mcp").click(); };
-        await openReload();
+      if (phone) await journey.stage("Escape dismisses a header confirmation and returns to the Commands toggle", async () => {
+        await openCommands(page); await commandButton(page, "mcp").click();
         await expect(reload).toBeVisible();
-        await page.getByRole("button", { name: "‹ Conversations", exact: true }).click();
-        await expect(reload).toHaveCount(0);
-        await conversationRow(page).click();
-        await openReload();
-        await page.getByRole("button", { name: "More conversation actions", exact: true }).press("Enter");
-        await page.getByRole("menuitem", { name: "Supervisor commands", exact: true }).click();
+        await expect(reload.locator("xpath=ancestor::dialog[@open]")).toHaveCount(1);
+        await page.keyboard.press("Escape");
         await expect(reload).toHaveCount(0);
         expect(mutations()).toHaveLength(1);
       });
@@ -440,7 +435,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await expect(commandButton(page, "mcp")).toBeVisible();
         await input.press("Enter");
         await expect(reload).toBeVisible();
-        await page.keyboard.press("ArrowRight");
+        await page.keyboard.press("Tab");
         await expect(reload).toBeFocused();
         const peer = { ...machine.sessions[0]!, name: "calm-wren-2", supervisor: "calm-wren-2", project_dir: "/projects/peer-project", workers: [], ws_port: 48102, started_at: journeyStamp(-30_000) };
         machine.sessions.push(peer);
@@ -617,9 +612,9 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
           expect(right.y + right.height).toBeLessThanOrEqual(left.y + 1);
           expect(left.width).toBeGreaterThan(sheet.width * 0.8);
         }
-        await page.keyboard.press("ArrowRight");
-        await expect(finish).toBeFocused();
         await page.keyboard.press("Tab");
+        await expect(finish).toBeFocused();
+        await page.keyboard.press("Shift+Tab");
         await expect(cancel).toBeFocused();
         await page.keyboard.press("Escape");
         await expect(dialog).toBeHidden();
@@ -666,7 +661,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         expect(clearConsequence).toMatch(/\S/);
         await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
         expect(mutations()).toHaveLength(3);
-        await expect(input).toBeFocused();
+        // Cancel hands focus back to the control that opened the confirmation.
+        await expect(page.getByRole("button", { name: phone ? "More conversation actions" : "Supervisor commands", exact: true })).toBeFocused();
         await input.fill("/exit"); await input.press("Enter");
         await expect(dialog).toBeVisible();
         // Exit states its own consequence (not Clear's), and the dialog is described by it.
@@ -677,7 +673,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         await expect(dialog).toContainText("cas-src");
         await expect(dialog.getByRole("button", { name: "Exit", exact: true })).toBeVisible();
         await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
-        await page.keyboard.press("ArrowRight");
+        await page.keyboard.press("Tab");
         await expect(dialog.getByRole("button", { name: "Exit", exact: true })).toBeFocused();
         await page.keyboard.press("Enter");
         await expect.poll(() => mutations().length).toBe(4);

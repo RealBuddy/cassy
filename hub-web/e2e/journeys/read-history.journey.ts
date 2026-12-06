@@ -76,9 +76,9 @@ test("HUB-J4 inspect images in a turn without leaving the conversation", journey
     await expect(dialog).toContainText(new RegExp("(?=[\\s\\S]*1)(?=[\\s\\S]*3)"));
     await expect(viewerImage).toHaveAttribute("alt", "First screenshot.png");
     await expect(dialog).toHaveAttribute("data-state", "ready");
-    await page.keyboard.press("Shift+Tab");
-    await expect(dialog.getByRole("button", { name: "Fit image" })).toBeFocused();
     await page.keyboard.press("Tab");
+    await expect(canvas).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
     await expect(dialog.getByRole("button", { name: "Close image viewer" })).toBeFocused();
     for (const width of [390, 1440]) for (const colorScheme of ["light", "dark"] as const) {
       await page.setViewportSize({ width, height: 844 }); await page.emulateMedia({ colorScheme });

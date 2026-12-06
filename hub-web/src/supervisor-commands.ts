@@ -1,5 +1,6 @@
 import { isComposingKey } from "./form-submit";
 import { menuList, watchMenu } from "./menu";
+import { bindModal, closeModal, dismissModal, openModal } from "./modal";
 
 /** Fixed semantic controls; the hub and daemon independently enforce this list. */
 export type SupervisorCommand = "compact" | "clear" | "model" | "usage" | "exit" | "finish" | "standby" | "mcp";
@@ -62,6 +63,7 @@ export class SlashCommands {
   private open = false;
   private escaped = false;
   private anchor?: HTMLElement;
+  private confirmation?: { readonly dialog: HTMLDialogElement; readonly buttons: readonly HTMLButtonElement[] };
   private readonly events = new AbortController();
   constructor(private readonly input: HTMLTextAreaElement, private readonly options: Options) {
     this.panel = document.createElement("section");
@@ -91,27 +93,11 @@ export class SlashCommands {
     }, { capture: true, signal: this.events.signal });
     this.panel.addEventListener("keydown", event => {
       if (!this.options.session.intent) return;
-      if (event.key === "Escape") { event.preventDefault(); this.dismiss(); return; }
-      // cas-c009: the confirmation's actions are one roving group; Tab and
-      // every arrow cycle inside it while it is open.
-      const actions = [...this.panel.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button:not(:disabled)')];
-      const at = actions.indexOf(document.activeElement as HTMLButtonElement);
-      if (at >= 0) {
-        const step = event.key === "ArrowRight" || event.key === "ArrowDown" || (event.key === "Tab" && !event.shiftKey) ? 1
-          : event.key === "ArrowLeft" || event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey) ? -1 : 0;
-        if (step) { event.preventDefault(); actions[(at + step + actions.length) % actions.length]?.focus(); }
-        return;
-      }
-    }, { signal: this.events.signal });
-    this.panel.addEventListener("focusin", event => {
-      const intent = this.options.session.intent;
-      if (intent?.phase === "confirming" && event.target instanceof HTMLButtonElement) {
-        intent.focus = event.target.hasAttribute("data-command-confirm") ? "confirm" : "cancel";
-      }
+      if (event.key === "Escape") { event.preventDefault(); this.dismiss(); }
     }, { signal: this.events.signal });
     this.sync();
   }
-  dispose(): void { this.hide(); this.events.abort(); this.panel.remove(); }
+  dispose(): void { this.hide(); this.events.abort(); this.panel.remove(); this.closeConfirmation(true); }
   show(anchor?: HTMLElement, enter?: "first" | "last", forceOpen?: boolean): void {
     if (anchor && this.anchor === anchor && !this.panel.hidden) {
       if (forceOpen) this.navigation.focus(enter); else this.dismiss();
@@ -138,9 +124,10 @@ export class SlashCommands {
   private dismiss(origin: CommandOrigin = this.anchor ? "header" : "composer"): void {
     this.close(); this.returnFocus(origin);
   }
-  returnFocus(origin: CommandOrigin): void {
+  returnFocus(origin: CommandOrigin): void { this.returnTarget(origin).focus({ preventScroll: true }); }
+  private returnTarget(origin: CommandOrigin): HTMLElement {
     const target = origin === "header" ? this.visibleAnchor(document.getElementById("conversation-commands") ?? undefined) : undefined;
-    (target?.getClientRects().length ? target : this.input).focus({ preventScroll: true });
+    return target?.getClientRects().length ? target : this.input;
   }
   private mountAtAnchor(anchor: HTMLElement): void {
     this.anchor = anchor;
@@ -172,6 +159,7 @@ export class SlashCommands {
   reconcile(): void {
     const intent = this.options.session.intent;
     if (!intent) {
+      this.closeConfirmation();
       if (this.panel.dataset.intentPhase) {
         delete this.panel.dataset.intentPhase;
         this.hide(); this.panel.replaceChildren(); this.mountAtComposer();
@@ -180,15 +168,21 @@ export class SlashCommands {
     }
     const anchor = intent.origin === "header" ? document.getElementById("conversation-commands") : null;
     if (anchor && anchor !== this.anchor) this.mountAtAnchor(anchor);
-    this.panel.hidden = false;
     this.stopWatching?.();
+    const command = commandsForHarness(this.options.harness()).find(item => item.id === intent.command);
+    if (command?.confirm && intent.phase !== "failed") {
+      this.panel.hidden = true; this.panel.dataset.intentPhase = intent.phase;
+      (this.anchor ?? this.input).setAttribute("aria-expanded", "false");
+      this.visibleAnchor()?.setAttribute("aria-expanded", "false");
+      this.showConfirmation(command, intent);
+      return;
+    }
+    this.closeConfirmation();
+    this.panel.hidden = false;
     if (this.panel.dataset.intentPhase !== intent.phase) {
       this.panel.dataset.intentPhase = intent.phase;
       this.panel.replaceChildren();
-      const command = commandsForHarness(this.options.harness()).find(item => item.id === intent.command);
-      if (intent.phase === "failed") this.notice(intent.message!);
-      else if (command?.confirm) this.renderConfirmation(command, intent);
-      else this.notice("Requesting command…");
+      this.notice(intent.phase === "failed" ? intent.message! : "Requesting command…");
     }
     if (intent.phase !== "sending") this.watch();
     else {
@@ -256,21 +250,41 @@ export class SlashCommands {
     const draft = !this.anchor && original.startsWith("/") && commandMatches(command.id, original.slice(1)) ? this.input.value : undefined;
     this.options.session.choose(command.id, !!command.confirm, this.anchor ? "header" : "composer", draft);
   }
-  private renderConfirmation(command: typeof commands[number], intent: CommandIntent): void {
-    const confirmation = document.createElement("div"); confirmation.setAttribute("role", "alertdialog");
-    const subject = document.createElement("strong"); subject.textContent = this.options.label();
-    subject.id = `${this.panel.id}-subject`; confirmation.setAttribute("aria-labelledby", subject.id);
+  /** Open the confirmation, or update it in place: it never closes and reopens between phases. */
+  private showConfirmation(command: typeof commands[number], intent: CommandIntent): void {
+    const sending = intent.phase === "sending";
+    if (this.confirmation) { for (const button of this.confirmation.buttons) button.disabled = sending; return; }
+    const dialog = document.createElement("dialog"); dialog.className = "supervisor-command-confirmation"; dialog.setAttribute("role", "alertdialog");
+    const subject = document.createElement("h2"); subject.textContent = this.options.label();
+    subject.id = `${this.panel.id}-subject`; dialog.setAttribute("aria-labelledby", subject.id);
     const consequence = document.createElement("p"); consequence.textContent = command.confirm ?? null;
-    consequence.id = `${this.panel.id}-consequence`; confirmation.setAttribute("aria-describedby", consequence.id);
+    consequence.id = `${this.panel.id}-consequence`; dialog.setAttribute("aria-describedby", consequence.id);
     // cas-c009: content-width actions, Cancel first and the command last.
     const actions = document.createElement("div"); actions.className = "supervisor-command-actions";
     const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "secondary"; cancel.textContent = "Cancel";
-    cancel.onclick = () => this.dismiss("composer");
+    cancel.onclick = () => { dismissModal(dialog); };
     const confirm = document.createElement("button"); confirm.type = "button"; confirm.className = "primary"; confirm.dataset.commandConfirm = command.id;
     confirm.textContent = command.label; confirm.onclick = () => this.options.session.confirm();
-    cancel.disabled = confirm.disabled = intent.phase === "sending";
-    actions.append(cancel, confirm); confirmation.append(subject, consequence, actions); this.panel.append(confirmation);
-    if (intent.phase === "confirming") (intent.focus === "confirm" ? confirm : cancel).focus({ preventScroll: true });
+    cancel.disabled = confirm.disabled = sending;
+    actions.append(cancel, confirm); dialog.append(subject, consequence, actions);
+    // Escape and Cancel both end the intent; the dialog then closes from reconcile.
+    bindModal(dialog, { beforeDismiss: () => { this.dismiss(this.options.session.intent?.origin); return false; } });
+    dialog.addEventListener("focusin", event => {
+      const live = this.options.session.intent;
+      if (live?.phase === "confirming" && event.target instanceof HTMLButtonElement) live.focus = event.target.hasAttribute("data-command-confirm") ? "confirm" : "cancel";
+    });
+    document.body.append(dialog);
+    this.confirmation = { dialog, buttons: [cancel, confirm] };
+    openModal(dialog, { opener: this.returnTarget(intent.origin), focus: intent.focus === "confirm" ? confirm : cancel });
+    dialog.addEventListener("close", () => dialog.remove());
+  }
+  /** `handoff`: the composer is being rebuilt, so close at once and leave focus to the rebuild. */
+  private closeConfirmation(handoff = false): void {
+    const open = this.confirmation;
+    if (!open) return;
+    this.confirmation = undefined;
+    closeModal(open.dialog, handoff ? { restoreFocus: false } : {});
+    if (handoff) open.dialog.remove();
   }
 }
 

@@ -8,6 +8,7 @@
 // consequence before the mechanism.
 
 import { announce } from "../live-region";
+import { bindModal, dismissModal, openModal } from "../modal";
 import { renderMarkdown } from "../markdown-renderer";
 import { field } from "../field";
 import { bindForm, fieldFeedback } from "../form-submit";
@@ -109,13 +110,23 @@ export class InboxView {
       this.snapshot = snapshot;
       if (this.dialog.open) this.render();
     });
+    bindModal(this.dialog);
     this.dialog.addEventListener("close", () => {
       this.selected = null;
     });
   }
 
   async open(): Promise<void> {
-    if (!this.dialog.open) this.dialog.showModal();
+    if (!this.dialog.open) {
+      // Heading and Close exist before it opens, so its name resolves and focus
+      // lands on a control, not on an empty dialog, while the snapshot loads.
+      if (!this.body) {
+        this.body = el("section", { class: "operator-inbox-body" });
+        this.body.append(this.headingMarkup());
+        this.dialog.prepend(this.body);
+      }
+      openModal(this.dialog);
+    }
     this.snapshot = await this.controller.snapshot();
     this.render();
     if (this.controller.current().kind === "ready") void this.controller.machines().then(async () => {
@@ -171,6 +182,15 @@ export class InboxView {
     }
   }
 
+  private headingMarkup(): HTMLElement {
+    const header = el("header", { class: "operator-inbox-heading" });
+    header.append(el("h2", { id: "operator-inbox-title" }, "Operator inbox"));
+    const close = el("button", { type: "button", id: "operator-inbox-close", "aria-label": "Close the operator inbox" }, "×");
+    close.onclick = () => { dismissModal(this.dialog); };
+    header.append(close);
+    return header;
+  }
+
   render(): void {
     const focusedId = this.dialog.contains(document.activeElement) ? document.activeElement?.id : null;
     const focusedText = document.activeElement instanceof HTMLTextAreaElement ? document.activeElement : null;
@@ -178,12 +198,7 @@ export class InboxView {
     const expanded = new Set(Array.from(this.dialog.querySelectorAll<HTMLDetailsElement>(".machine-presence details[open]")).map((node) => node.id));
     const state = this.controller.current();
     const body = el("section", { class: "operator-inbox-body" });
-    const header = el("header", { class: "operator-inbox-heading" });
-    header.append(el("h2", { id: "operator-inbox-title" }, "Operator inbox"));
-    const close = el("button", { type: "button", id: "operator-inbox-close", "aria-label": "Close the operator inbox" }, "×");
-    close.onclick = () => this.dialog.close();
-    header.append(close);
-    body.append(header);
+    body.append(this.headingMarkup());
     if (this.snapshot?.generationWarning) {
       const warning = el("p", { class: "operator-inbox-warning", role: "status" }, this.snapshot.generationWarning);
       const dismiss = el("button", { type: "button" }, "OK");

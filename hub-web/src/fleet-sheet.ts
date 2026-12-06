@@ -1,7 +1,16 @@
-import { sheetKeydown } from "./attention-sheet";
+import { bindModal, dismissModal, openModal } from "./modal";
+
+export interface FleetSheetOptions {
+  /** Resets the panel state and redraws once a dismissal has closed the sheet. */
+  readonly leave: () => void;
+  /** `data-fleet-focus` key of the control that opened the sheet; focus returns to it on dismissal. */
+  readonly returnTo?: string;
+  /** The open sheet this one is rebuilt in place of. */
+  readonly replaces?: HTMLDialogElement | null;
+}
 
 /** Phone presentation of the active S5 control. Operation state stays in FleetOpsState. */
-export function presentFleetSheet(container: HTMLElement, dismiss: () => void): void {
+export function presentFleetSheet(container: HTMLElement, options: FleetSheetOptions): void {
   const content = container.querySelector<HTMLElement>(".fleet-ops-confirm, .fleet-ops-preview, .fleet-ops-picker, .fleet-ops-panel, .fleet-ops-menu");
   if (!content) return;
   const document = container.ownerDocument;
@@ -14,8 +23,14 @@ export function presentFleetSheet(container: HTMLElement, dismiss: () => void): 
   const labelledBy = content.getAttribute("aria-labelledby");
   // cas-5d53: a menu's sheet shows the name it acts on ("Actions for swift-lark-3") as its title.
   const title = content.matches(".fleet-ops-menu, .fleet-ops-task-action") ? document.createElement("h2") : undefined;
+  const lead = content.matches(".fleet-ops-confirm, .fleet-ops-preview") ? content.querySelector<HTMLElement>(".fleet-ops-question, .fleet-ops-preview-lead") : null;
   if (labelledBy) { sheet.setAttribute("aria-labelledby", labelledBy); content.removeAttribute("aria-labelledby"); }
-  else if (title) {
+  else if (lead) {
+    const heading = document.createElement("h2");
+    heading.id = "fleet-sheet-title"; heading.className = lead.className; heading.textContent = lead.textContent;
+    lead.replaceWith(heading);
+    sheet.setAttribute("aria-labelledby", heading.id);
+  } else if (title) {
     title.id = "fleet-sheet-title"; title.className = "fleet-sheet-title"; title.textContent = content.getAttribute("aria-label") ?? "Fleet actions";
     sheet.setAttribute("aria-labelledby", title.id);
   } else sheet.setAttribute("aria-label", content.getAttribute("aria-label") ?? "Fleet actions");
@@ -23,17 +38,9 @@ export function presentFleetSheet(container: HTMLElement, dismiss: () => void): 
   close.type = "button"; close.className = "fleet-sheet-close";
   // cas-4cf2: a panel may name its own close ("Close write access").
   close.setAttribute("aria-label", content.dataset.closeLabel ?? "Close actions"); close.textContent = "×";
-  close.onclick = () => dismiss();
-  sheet.oncancel = (event) => { event.preventDefault(); dismiss(); };
-  // Native dialog containment includes the browser's document focus stop.
-  // Keep keyboard navigation on a control when wrapping the action sheet.
-  sheet.onkeydown = (event) => {
-    const menuEscape = event.key === "Escape" && content.matches(".fleet-ops-menu, .fleet-ops-picker");
-    if ((event.key === "Tab" || menuEscape) && sheetKeydown(event, sheet, document.activeElement, dismiss)) {
-      event.preventDefault(); event.stopPropagation();
-    }
-  };
+  close.onclick = () => dismissModal(sheet);
+  bindModal(sheet, { afterDismiss: options.leave, escapeFromSearch: true });
   content.before(sheet);
   sheet.append(close, ...(title ? [title] : []), content);
-  sheet.showModal();
+  openModal(sheet, { replaces: options.replaces, fallbackOpener: options.returnTo && `[data-fleet-focus="${options.returnTo.replace(/["\\]/g, "\\$&")}"]` });
 }

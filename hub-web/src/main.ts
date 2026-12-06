@@ -18,6 +18,7 @@ import { CAUSE_COPY } from "./connection-diagnostics";
 import { withRequestDeadline } from "./request-deadline";
 import { escapeHtml, projectTitle } from "./cloud-brand";
 import { cassyLoaded, cassyLoadedBadge, LatestRelease, RELEASE_CHECK_INTERVAL, supervisorBuildNotice, supervisorBuildWarning } from "./machine-version";
+import { setHtml, trustedHtml } from "./html";
 import { CANT_REACH_RETRYING, machineFooterMarkup, orderPairedMachines, pairedMachinesDialogMarkup, renderPairedMachines, type PairedMachineRow } from "./paired-machines";
 import { pendingSessionLabel, reconcileCatalog, sessionReachable, sessionRunning, sessionStopped, visibleCatalog } from "./worker-visibility";
 import "./styles.css";
@@ -56,6 +57,7 @@ import { createDeviceKey } from "./dpop";
 import { readPairingFragment, watchPairingFragment } from "./fragment";
 import { createPairingDraft, updatePairingDraft, type PairingStep } from "./pairing-draft";
 import { bindPairingDialogCancel, focusPairingFeedback } from "./pairing-dialog";
+import { bindModal, closeModal, dismissModal, openModal } from "./modal";
 import { EXPIRED_PAIRING_INVITATION_MESSAGE, INVALID_PAIRING_LINK_MESSAGE, cancellationOutcome, pairingCleanupFailureUpdate, pairingStorageClearFailureMessage, type CleanupStepContext } from "./pairing-cleanup";
 import { PairingCleanupError, PairingExchangeError, PairingStorageError } from "./pairing-exchange";
 import { PairingOperationCoordinator, commitPairingResult } from "./pairing-operation";
@@ -538,8 +540,6 @@ let applyHeaderMenuLayout: (() => void) | undefined;
  * land to read, not in the reply box: that would keep the keyboard up over
  * the conversation. Ctrl/Cmd+K and mouse opens mean a hardware keyboard. */
 let commandPaletteOpenedByTouch = false;
-/** The control that opened Paired machines, by id, so its close can hand focus back (cas-460a). */
-let pairedMachinesOpener: string | undefined;
 let speechCapability: SpeechInputCapability | undefined;
 let speechDetectionStarted = false;
 let speechController: SpeechDictationController | undefined;
@@ -901,9 +901,9 @@ function openRepairDialog(machineId: string): void {
   openPairDialog();
 }
 
-function openPairDialog(): void {
+function openPairDialog(opener?: Element | null): void {
   const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
-  if (dialog && !dialog.open) dialog.showModal();
+  if (dialog) openModal(dialog, { opener, fallbackOpener: "#pair-toggle" });
 }
 
 // Android hands a pairing URL that differs only by #fragment to the tab that is
@@ -1440,7 +1440,6 @@ const launchSheet = new LaunchSheet({
   },
   openAccounts: () => openAccounts(),
   openPairing: (machineId) => openRepairDialog(machineId),
-  returnFocus: () => document.querySelector<HTMLButtonElement>("#new-session-toggle")?.focus(),
 });
 
 let accountsSheet: Promise<import("./accounts-panel").AccountsSheet> | undefined;
@@ -1453,7 +1452,6 @@ function openAccounts(): void {
     change: (machineId, change) => launchConnection(machineId).changeAccount(change),
     changed: machineId => launchSheet.accountsChanged(machineId),
     copy: text => navigator.clipboard.writeText(text),
-    returnFocus: () => document.querySelector<HTMLButtonElement>("#accounts-toggle")?.focus(),
   }));
   void accountsSheet.then(sheet => sheet.open()).catch(() => {
     accountsSheet = undefined;
@@ -1468,7 +1466,6 @@ function openQuality(): void {
   if (!machineId || !session) return;
   qualitySheet ??= import("./quality-panel").then(({ QualitySheet }) => new QualitySheet({
     load: () => launchConnection(qualityTarget!.machineId).quality(qualityTarget!.session),
-    returnFocus: () => document.querySelector<HTMLButtonElement>("#command-palette-toggle")?.focus(),
   }));
   qualityTarget = { machineId, session };
   void qualitySheet.then(sheet => sheet.open(conversationLabel(machineId, session))).catch(() => {
@@ -1968,7 +1965,9 @@ function cancelPendingPairing(): void {
 function finishCancelledPairing(): void {
   pairingCleanupFailed = false;
   pairingCancellations.supersede();
-  document.querySelector<HTMLDialogElement>("#pair-dialog")?.close();
+  // render() replaces the dialog next, so it leaves at once.
+  const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
+  if (dialog) closeModal(dialog);
   render(false);
   toast(pairingStatus || "Pairing cancelled.");
 }
@@ -2142,8 +2141,10 @@ function openConnectionLog(machineId: string): void {
     dialog = document.createElement("dialog");
     dialog.id = "connection-log";
     dialog.className = "connection-log";
-    dialog.setAttribute("aria-label", "Connection log");
-    dialog.innerHTML = '<section><header><div><p class="connection-log-eyebrow"></p><h2>Connection log</h2></div><form method="dialog"><button type="submit" aria-label="Close connection log">×</button></form></header><p class="connection-log-summary" data-testid="connection-log-summary" aria-live="off"></p><button type="button" class="connection-log-export" disabled>Export safe diagnostics</button><details class="connection-log-technical" data-testid="connection-log-technical"><summary>Technical details</summary><p class="connection-log-evidence" data-testid="connection-log-evidence"></p><pre data-testid="connection-log-output">Running diagnostics…</pre></details></section>';
+    dialog.setAttribute("aria-labelledby", "connection-log-title");
+    dialog.innerHTML = '<section><header><div><p class="connection-log-eyebrow"></p><h2 id="connection-log-title">Connection log</h2></div><form method="dialog"><button type="submit" aria-label="Close connection log">×</button></form></header><p class="connection-log-summary" data-testid="connection-log-summary" aria-live="off"></p><button type="button" class="connection-log-export" disabled>Export safe diagnostics</button><details class="connection-log-technical" data-testid="connection-log-technical"><summary>Technical details</summary><p class="connection-log-evidence" data-testid="connection-log-evidence"></p><pre data-testid="connection-log-output">Running diagnostics…</pre></details></section>';
+    const closing = dialog;
+    dialog.querySelector("form")!.addEventListener("submit", (event) => { event.preventDefault(); dismissModal(closing); });
     document.body.append(dialog);
   }
   const output = dialog.querySelector("pre")!;
@@ -2180,7 +2181,7 @@ function openConnectionLog(machineId: string): void {
   refreshConnectionLog = update;
   dialog.addEventListener("close", () => { window.clearInterval(timer); if (refreshConnectionLog === update) refreshConnectionLog = undefined; }, { once: true });
   output.textContent = "Running diagnostics…";
-  dialog.showModal();
+  openModal(dialog);
   void connections.get(machineId)?.diagnose().then((result) => {
     const json = JSON.stringify(result, null, 2);
     output.textContent = json;
@@ -2780,14 +2781,8 @@ function rawOutputDialog(): HTMLDialogElement {
   dialog.innerHTML = rawOutputDrawerMarkup();
   document.body.append(dialog);
   const opened = dialog;
-  opened.querySelector<HTMLButtonElement>(".raw-output-close")!.onclick = () => opened.close();
-  // Escape and Close both land here: focus goes back to the header's Raw
-  // output, the one a shell rebuild may have replaced since it opened. The
-  // close event fires a task after the dialog closed and the browser already
-  // returned focus, so a control the operator moved to in between keeps it.
+  opened.querySelector<HTMLButtonElement>(".raw-output-close")!.onclick = () => { dismissModal(opened); };
   opened.addEventListener("close", () => {
-    const active = document.activeElement;
-    const focusLost = !active || active === document.body || !active.isConnected || opened.contains(active);
     if (selectedMachineId && selectedSession && rawOutputThread === sessionKey(selectedMachineId, selectedSession)) {
       releasePaneControl(selectedMachineId, selectedSession);
     }
@@ -2795,7 +2790,6 @@ function rawOutputDialog(): HTMLDialogElement {
     rawOutputThread = undefined;
     const toggle = document.querySelector<HTMLButtonElement>("#conversation-raw-output");
     toggle?.setAttribute("aria-expanded", "false");
-    if (focusLost) toggle?.focus();
   });
   return opened;
 }
@@ -2807,11 +2801,8 @@ function timelineHandlers(): Parameters<typeof renderWorkerTimeline>[4] {
   return {
     readOlder: () => { if (timelineWorker) { workPicture.readOlder({ machineId: timelineWorker.machineId, session: timelineWorker.session, agent: timelineWorker.worker }); syncWorkerTimeline(); } },
     closed: () => {
-      const closing = timelineWorker;
       timelineWorker = undefined;
       workPicture.watchTimeline(undefined);
-      // Focus goes back to the row's Timeline control, which a rail repaint may have replaced.
-      if (closing) document.querySelector<HTMLButtonElement>(`.status-timeline[data-worker="${CSS.escape(closing.worker)}"]`)?.focus();
     },
     rawOutput: openRawOutput,
   };
@@ -2823,7 +2814,8 @@ function openWorkerTimeline(machineId: string, session: string, worker: string):
   const dialog = workerTimelineDialog(document, timelineHandlers());
   workPicture.watchTimeline({ machineId, session, agent: worker });
   syncWorkerTimeline();
-  if (!dialog.open) { countUsage("worker.timeline"); dialog.showModal(); }
+  // The row's Timeline control may be replaced by a rail repaint; the worker's name finds its successor.
+  if (!dialog.open) { countUsage("worker.timeline"); openModal(dialog, { fallbackOpener: `.status-timeline[data-worker="${CSS.escape(worker)}"]` }); }
 }
 
 /** Repaint the open timeline from its stream and the worker's latest status. */
@@ -2860,7 +2852,7 @@ function openRawOutput(): void {
   rawOutputThread = sessionKey(selectedMachineId, selectedSession);
   const phrase = supervisorPhrase(selectedMachineId, selectedSession);
   dialog.querySelector<HTMLElement>("#raw-output-subject")!.textContent = `What ${phrase}'s terminal shows, as text. Read-only.`;
-  if (!dialog.open) { countUsage("supervisor.control"); dialog.showModal(); }
+  if (!dialog.open) { countUsage("supervisor.control"); openModal(dialog, { fallbackOpener: "#conversation-raw-output" }); }
   document.querySelector<HTMLButtonElement>("#conversation-raw-output")?.setAttribute("aria-expanded", "true");
   syncRawOutput();
 }
@@ -2899,7 +2891,7 @@ function syncRawOutput(): void {
   const dialog = document.querySelector<HTMLDialogElement>("#raw-output");
   if (!dialog?.open) { releaseRawOutputView(); return; }
   const thread = selectedMachineId && selectedSession ? sessionKey(selectedMachineId, selectedSession) : undefined;
-  if (thread !== rawOutputThread) { dialog.close(); return; }
+  if (thread !== rawOutputThread) { closeModal(dialog); return; }
   const current = selectedPane();
   const connection = current ? connections.get(current.machineId) : undefined;
   const bootstrap = current ? connection?.paneBootstrap(current.session, current.paneId) : undefined;
@@ -4829,10 +4821,9 @@ function render(captureDraft = true, stoppedSelection = false): void {
   const priorHeaderMenu = document.querySelector<HTMLElement>("#conversation-more-menu");
   const keepHeaderMenu = Boolean(typeof priorHeaderMenu?.showPopover === "function" && selectedThreadKey
     && currentGrid?.dataset.sessionKey === selectedThreadKey && priorHeaderMenu.matches(":popover-open"));
-  const machineDialog = document.querySelector<HTMLDialogElement>("#paired-machines-dialog");
-  const pairedDialogWasOpen = machineDialog?.open === true;
-  if (pairedDialogWasOpen) machineDialog!.remove();
-  const pairDialogWasOpen = document.querySelector<HTMLDialogElement>("#pair-dialog")?.open === true;
+  const priorPalette = document.querySelector<HTMLDialogElement>("#command-palette");
+  const priorPairDialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
+  const pairDialogWasOpen = priorPairDialog?.open === true;
   const pairingFeedbackWasFocused = pairDialogWasOpen && document.activeElement?.matches("#pair-dialog .pair-status") === true;
   // A rebuild for something else (a machine connecting) redraws the same
   // pairing step; the operator keeps their place in it rather than the
@@ -4848,12 +4839,14 @@ function render(captureDraft = true, stoppedSelection = false): void {
   } else {
     for (const key of [...mountedThreads]) releaseThread(key);
   }
+  const paletteWasOpen = priorPalette?.open === true;
+  for (const prior of [priorPalette, priorPairDialog]) if (prior?.open) closeModal(prior, { restoreFocus: false });
   app.innerHTML = `
     ${browserNotice ? `<p class="browser-unsupported" role="alert">${escapeHtml(browserNotice)}</p>` : ""}
     <div id="conversation-shell-anchor" hidden></div>
-    <dialog id="command-palette" class="command-palette" aria-label="Commands">
+    <dialog id="command-palette" class="command-palette" aria-labelledby="command-palette-title">
       <section>
-        <header><strong>Commands</strong><button id="command-palette-close" type="button" aria-label="Close command palette">×</button></header>
+        <header><h2 id="command-palette-title">Commands</h2><button id="command-palette-close" type="button" aria-label="Close command palette">×</button></header>
         ${fieldMarkup({ kind: "search", id: "command-palette-query", name: "command", label: "Filter commands", enter: "go", attrs: { placeholder: "Type a command or conversation" } })}
         <div class="palette-commands" data-testid="palette-commands">
           <section class="palette-group" data-palette-group="conversations" role="group" aria-labelledby="palette-group-conversations">
@@ -4881,12 +4874,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
         </div>
       </section>
     </dialog>
-    ${pairedMachinesDialogMarkup()}
     ${pairDialogMarkup()}`;
-  if (pairedDialogWasOpen && machineDialog) {
-    document.querySelector('#paired-machines-dialog')?.replaceWith(machineDialog);
-    machineDialog.close(); machineDialog.showModal();
-  }
   // Only what the conversation shell shows is built (cas-0546): the thread's
   // grid, the composer, the session's status and its own attention.
   const regions = selectedSession ? conversationRegions(preservedGrid, selectedThreadKey, supervisor) : {};
@@ -4909,12 +4897,13 @@ function render(captureDraft = true, stoppedSelection = false): void {
     slashCommands = undefined;
   }
   if (commandPaletteOpen) {
-    document.querySelector<HTMLDialogElement>("#command-palette")?.showModal();
-    queueMicrotask(() => document.querySelector<HTMLInputElement>("#command-palette-query")?.focus());
+    const palette = document.querySelector<HTMLDialogElement>("#command-palette");
+    // A rebuilt palette keeps its opener; a first open brings the one openCommandPalette recorded.
+    if (palette) openModal(palette, { replaces: paletteWasOpen ? priorPalette : undefined, opener: paletteWasOpen ? undefined : commandPaletteOpener ?? null, fallbackOpener: "#command-palette-toggle", focus: "#command-palette-query" });
   }
   if (pairDialogWasOpen) {
     const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
-    dialog?.showModal();
+    if (dialog) openModal(dialog, { replaces: priorPairDialog, fallbackOpener: "#pair-toggle" });
     if (pairPlace) restorePairDialogPlace(pairPlace);
     if (pairingFeedbackWasFocused) focusPairingFeedback(dialog);
   }
@@ -5506,34 +5495,8 @@ document.addEventListener("keydown", (event) => {
 // (machines that aren't connected first) for its next opening; while it was
 // open, status ticks left its rows where they were.
 document.addEventListener("close", (event) => {
-  const dialog = event.target as HTMLDialogElement | null;
-  if (dialog?.id !== "paired-machines-dialog") return;
-  renderMachineRegister();
-  restorePairedMachinesOpener(dialog);
+  if ((event.target as HTMLDialogElement | null)?.id === "paired-machines-dialog") renderMachineRegister();
 }, true);
-
-/**
- * cas-460a: a shell rebuild while Paired machines is open (a pairing revoked,
- * a machine added) replaces the footer and re-shows the dialog, so the
- * browser's own focus restoration has no live opener to return to and focus
- * fell to the page. When it did, focus goes back to the control that opened
- * the register, or the footer's Paired machines control when that one is gone
- * (the palette's entry closes with the palette). Focus still on a control
- * inside the closed dialog (the re-shown dialog's ×) counts as lost: the
- * browser drops it to the page a moment later. A close that hands focus on
- * (Pair a machine opens its own dialog) is left alone.
- */
-function restorePairedMachinesOpener(dialog: HTMLDialogElement): void {
-  const opener = pairedMachinesOpener;
-  pairedMachinesOpener = undefined;
-  const active = document.activeElement;
-  if (active && active !== document.body && active.isConnected && !dialog.contains(active)) return;
-  if (document.querySelector("dialog[open]")) return;
-  const visible = (element: HTMLElement | null): element is HTMLElement => element !== null && element.getClientRects().length > 0;
-  const fromOpener = opener ? document.getElementById(opener) : null;
-  const target = visible(fromOpener) ? fromOpener : document.getElementById("paired-machines-toggle");
-  if (visible(target)) target.focus();
-}
 
 // A layer that was over the sheet (the palette) has closed: focus goes back
 // into the sheet, to the control it left, rather than to the page.
@@ -5759,7 +5722,7 @@ function fleetOpsContext(status: Record<string, unknown>): FleetOpsViewContext |
         else rerender(`${rowKey}:cancel`);
       },
       confirm: () => { const rowKey = fleetOps.confirm?.rowKey; const run = fleetOps.confirmed(); if (rowKey && run) void runFleetAction(rowKey, run); },
-      cancelConfirm: () => { const rowKey = fleetOps.confirm?.rowKey; fleetOps.cancelConfirm(); rerender(rowKey ? `${rowKey}:trigger` : undefined); },
+      cancelConfirm: () => { const sheet = openFleetSheet(); if (sheet) { dismissModal(sheet); return; } const rowKey = fleetOps.confirm?.rowKey; fleetOps.cancelConfirm(); rerender(rowKey ? `${rowKey}:trigger` : undefined); },
       openPreview: (rowKey, task) => { fleetOps.openPreview(rowKey, task); rerender(`${rowKey}:preview-cancel`); },
       sendMerge: (rowKey, task) => { fleetOps.closeMenus(); void runFleetAction(rowKey, fleetMergeAction(task)); },
       closePanels: () => { if (phoneLayout()) { dismissFleetPanel(); return; } const rowKey = fleetOps.preview?.rowKey ?? fleetOps.assignFor; fleetOps.closeMenus(); fleetHeaderPanel = undefined; rerender(rowKey ? `${rowKey}:ask` : undefined); },
@@ -5826,11 +5789,27 @@ function placeFleetUndo(): void {
     if (rail) parent.append(undo); else parent.prepend(undo);
   }
 }
-function dismissFleetPanel(redraw = true): void {
+function fleetPanelOpener(): string | undefined {
   const row = fleetOps.confirm?.rowKey ?? fleetOps.menuFor ?? fleetOps.assignFor ?? fleetOps.preview?.rowKey;
-  const opener = row ? phoneLayout() || row.startsWith("agent:") ? `${row}:trigger` : `${row}:${fleetOps.assignFor ? "assign" : "ask"}` : fleetHeaderPanel ? `header:${fleetHeaderPanel}` : undefined;
+  return row ? phoneLayout() || row.startsWith("agent:") ? `${row}:trigger` : `${row}:${fleetOps.assignFor ? "assign" : "ask"}` : fleetHeaderPanel ? `header:${fleetHeaderPanel}` : undefined;
+}
+function openFleetSheet(root: ParentNode = document): HTMLDialogElement | null {
+  return root.querySelector<HTMLDialogElement>("dialog.fleet-action-sheet[open]");
+}
+function redrawFleetStatus(): void {
+  renderStatus(selectedMachineId && selectedSession ? statuses.get(sessionKey(selectedMachineId, selectedSession)) : undefined);
+}
+function dismissFleetPanel(redraw = true): void {
+  const sheet = redraw ? openFleetSheet() : null;
+  if (sheet) { dismissModal(sheet); return; }
+  const opener = fleetPanelOpener();
   fleetOps.closeMenus(); fleetOps.cancelConfirm(); fleetHeaderPanel = undefined;
-  if (redraw) { fleetFocusNext = opener; renderStatus(selectedMachineId && selectedSession ? statuses.get(sessionKey(selectedMachineId, selectedSession)) : undefined); }
+  if (redraw) { fleetFocusNext = opener; redrawFleetStatus(); }
+}
+function leaveFleetSheet(): void {
+  fleetOps.closeMenus(); fleetOps.cancelConfirm(); fleetHeaderPanel = undefined;
+  document.querySelector<HTMLElement>("#status-view")?.removeAttribute("data-signature");
+  redrawFleetStatus();
 }
 
 function fleetMergeAction(task: FleetTask): FleetAction {
@@ -5979,6 +5958,8 @@ function renderStatus(status?: Record<string, unknown>): void {
   const priorTriggers = [...container.querySelectorAll<HTMLElement>('[data-fleet-focus$=":trigger"]')].map((node) => node.dataset.fleetFocus ?? "");
   // Region updates run against a container the shell rebuild is no longer
   // clearing for them, so this owns its own emptying.
+  const priorSheet = openFleetSheet(container);
+  if (priorSheet) closeModal(priorSheet, { restoreFocus: false });
   container.replaceChildren();
   contextProgress = false;
   const restoreFocus = (): void => {
@@ -6182,7 +6163,7 @@ function renderStatus(status?: Record<string, unknown>): void {
     container.append(empty);
   }
   syncWorkerTimeline();
-  if (phoneLayout()) presentFleetSheet(container, dismissFleetPanel);
+  if (phoneLayout()) presentFleetSheet(container, { leave: leaveFleetSheet, returnTo: fleetPanelOpener(), replaces: priorSheet });
   for (const popup of container.querySelectorAll<HTMLElement>("[data-fleet-menu-trigger]")) {
     const key = popup.dataset.fleetMenuTrigger!;
     const trigger = container.querySelector<HTMLElement>(`[data-fleet-focus="${CSS.escape(key)}"]`);
@@ -6216,7 +6197,7 @@ function openCommandPalette(event?: MouseEvent): void {
   // Closing a dialog does not rebuild the shell. Reopening can therefore have
   // the same shell signature; open the existing dialog in that case too.
   const palette = document.querySelector<HTMLDialogElement>("#command-palette");
-  if (palette && !palette.open) palette.showModal();
+  if (palette && !palette.open) openModal(palette, { opener: commandPaletteOpener ?? null, fallbackOpener: "#command-palette-toggle", focus: "#command-palette-query" });
   // That reused dialog still carries the last filter, its hidden rows and the
   // no-match line. Every fresh open starts from the full list; Ctrl+K on an
   // already open palette keeps what is being typed.
@@ -6381,12 +6362,10 @@ function bindEvents(): void {
   const palette = document.querySelector<HTMLDialogElement>("#command-palette")!;
   const closePalette = () => {
     commandPaletteOpen = false;
-    palette.close();
-    const opener = commandPaletteOpener?.isConnected ? commandPaletteOpener : document.getElementById(commandPaletteOpener?.id ?? "");
-    (opener?.getClientRects().length ? opener : paletteToggle)?.focus({ preventScroll: true });
+    closeModal(palette);
   };
-  document.querySelector<HTMLButtonElement>("#command-palette-close")!.onclick = closePalette;
-  palette.oncancel = (event) => { event.preventDefault(); closePalette(); };
+  bindModal(palette, { beforeDismiss: () => { commandPaletteOpen = false; } });
+  document.querySelector<HTMLButtonElement>("#command-palette-close")!.onclick = () => { dismissModal(palette); };
   // Any other close settles the same flag, so a command that closes the
   // palette can never leave render() to reopen it (cas-dfc8). A dialog a
   // shell rebuild replaced is detached and must not reset it.
@@ -6468,7 +6447,7 @@ function bindEvents(): void {
       // the modal would stay up over the session it just opened. The toggle
       // is not refocused — the opened conversation's composer takes focus.
       commandPaletteOpen = false;
-      palette.close();
+      closeModal(palette, { restoreFocus: false });
       // close() hands focus back to whatever held it before the palette
       // opened. When that was the composer (Ctrl+K mid-draft), render() would
       // defer again, so release it before the session switch renders.
@@ -6522,12 +6501,13 @@ function bindEvents(): void {
   if (newSession) newSession.onclick = () => launchSheet.open();
   const paletteDismiss = palette.querySelector<HTMLButtonElement>("[data-palette-action='dismiss-info']");
   if (paletteDismiss) paletteDismiss.onclick = () => { closePalette(); void acknowledgeAttentionGroup(dismissableInfoItems(attention)); };
-  if (document.querySelector<HTMLButtonElement>("#pair-toggle")) document.querySelector<HTMLButtonElement>("#pair-toggle")!.onclick = () => (document.querySelector<HTMLDialogElement>("#pair-dialog")!).showModal();
+  const pairToggle = document.querySelector<HTMLButtonElement>("#pair-toggle");
+  if (pairToggle) pairToggle.onclick = () => openPairDialog(pairToggle);
   for (const button of document.querySelectorAll<HTMLButtonElement>("#inbox-toggle, #empty-inbox")) button.onclick = () => { countUsage("inbox.open"); void inboxView.open(); };
   const skip = document.querySelector<HTMLButtonElement>("#skip-to-conversation");
   if (skip) skip.onclick = skipToConversation;
   for (const pair of document.querySelectorAll<HTMLButtonElement>("#empty-pair")) {
-    pair.onclick = () => document.querySelector<HTMLDialogElement>("#pair-dialog")!.showModal();
+    pair.onclick = () => openPairDialog(pair);
   }
   const pairForm = document.querySelector<HTMLFormElement>("#pair-form");
   const pairCancel = document.querySelector<HTMLButtonElement>("#pair-cancel");
@@ -6578,15 +6558,13 @@ function bindEvents(): void {
   };
   if (pairDialogAutoOpen) {
     pairDialogAutoOpen = false;
-    const opened = document.querySelector<HTMLDialogElement>("#pair-dialog");
-    if (opened && !opened.open) opened.showModal();
+    openPairDialog();
   }
   if (pairCancel) pairCancel.onclick = cancelPendingPairing;
   // Read at click time: the label flips to Cancel through a live region while a
   // code is being minted, without rebuilding the dialog.
   if (pairClose) pairClose.onclick = () => {
-    if (pairingCreateInFlight) { cancelPendingPairing(); return; }
-    document.querySelector<HTMLDialogElement>("#pair-dialog")!.close();
+    dismissModal(document.querySelector<HTMLDialogElement>("#pair-dialog")!);
   };
   const usePageOrigin = document.querySelector<HTMLButtonElement>("#pair-use-page-origin");
   if (usePageOrigin) usePageOrigin.onclick = () => {
@@ -6610,13 +6588,11 @@ function bindEvents(): void {
       pairCreate.disabled = true;
       void startRelayPairing(pairEmail.value.trim()).then((created) => {
         if (!created) return;
-        const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
-        if (dialog && !dialog.open) dialog.showModal();
+        openPairDialog();
       }).catch((error) => {
         pairingStatus = error instanceof PairingRelayError ? error.message : "The pairing service is unavailable.";
         render();
-        const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
-        if (dialog && !dialog.open) dialog.showModal();
+        openPairDialog();
       });
     });
   }
@@ -6641,7 +6617,8 @@ function bindEvents(): void {
       if (!installed) return;
       // Saved and connected are announced at the installation seam inside
       // pairMachine; the handler only closes the dialog.
-      document.querySelector<HTMLDialogElement>("#pair-dialog")?.close();
+      const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
+      if (dialog) closeModal(dialog, { restoreFocus: false });
       // cas-71af (dfb2 QA F02): the dialog hands focus back to a Pair a
       // machine button the render already replaced, so it fell to <body>.
       // Land it on the conversation a phone opens for the new machine, else
@@ -6862,12 +6839,11 @@ function renderMachineRegister(): void {
       if (meta.innerHTML !== nextMeta.innerHTML) meta.replaceChildren(...nextMeta.childNodes);
     }
   }
-  const dialog = document.querySelector<HTMLDialogElement>('#paired-machines-dialog');
-  if (!dialog) return;
+  const dialog = pairedMachinesDialog();
   const list = dialog.querySelector<HTMLElement>('#paired-machines-list')!;
   let filters = dialog.querySelector<HTMLElement>("#paired-machine-filters");
   if (!filters) { filters = document.createElement("div"); filters.id = "paired-machine-filters"; filters.className = "conversation-filters"; list.before(filters); }
-  conversationList.renderMachineFilters(filters, rows.map((row) => ({ id: row.id, label: row.label, online: row.connected })), () => dialog.close());
+  conversationList.renderMachineFilters(filters, rows.map((row) => ({ id: row.id, label: row.label, online: row.connected })), () => { dismissModal(dialog); });
   // cas-0739: a closed register is kept in order (not connected first) and
   // scrolled to its top, so it opens on the machine the footer names; an open
   // one keeps its order so a status tick never moves a row under the operator.
@@ -6899,19 +6875,32 @@ function renderMachineRegister(): void {
   });
   // Paired machines replaces the palette: clear its open flag too, or the
   // next render reopens it over whatever the operator opens next (cas-dfc8).
-  const open = (opener: string) => {
-    pairedMachinesOpener = opener; commandPaletteOpen = false;
-    document.querySelector<HTMLDialogElement>('#command-palette')?.close();
-    dialog.showModal();
+  const open = (opener?: Element | null) => {
+    commandPaletteOpen = false;
+    const palette = document.querySelector<HTMLDialogElement>('#command-palette');
+    if (palette) closeModal(palette, { restoreFocus: false });
+    openModal(dialog, { opener, fallbackOpener: '#paired-machines-toggle' });
     // Reset when opened, rather than forcing the conversation's fresh
     // layout by writing scroll offsets on an invisible register each render.
     list.scrollTop = 0; dialog.scrollTop = 0;
   };
-  for (const id of ['paired-machines-toggle', 'palette-paired-machines']) {
-    const button = document.getElementById(id); if (button) button.onclick = () => open(id);
-  }
-  document.getElementById('paired-machines-close')!.onclick = () => dialog.close();
-  document.getElementById('paired-machines-add')!.onclick = () => { dialog.close(); document.querySelector<HTMLDialogElement>('#pair-dialog')?.showModal(); };
+  const footerToggle = document.getElementById('paired-machines-toggle');
+  if (footerToggle) footerToggle.onclick = () => open(footerToggle);
+  const paletteEntry = document.getElementById('palette-paired-machines');
+  if (paletteEntry) paletteEntry.onclick = () => open();
+  document.getElementById('paired-machines-close')!.onclick = () => { dismissModal(dialog); };
+  document.getElementById('paired-machines-add')!.onclick = () => { closeModal(dialog, { restoreFocus: false }); openPairDialog(); };
+}
+
+/** Paired machines lives on the page, outside #app, so a shell rebuild never closes or re-opens it. */
+function pairedMachinesDialog(): HTMLDialogElement {
+  const existing = document.querySelector<HTMLDialogElement>('#paired-machines-dialog');
+  if (existing) return existing;
+  const template = document.createElement('template');
+  setHtml(template, trustedHtml(pairedMachinesDialogMarkup()));
+  const dialog = template.content.firstElementChild as HTMLDialogElement;
+  document.body.append(dialog);
+  return dialog;
 }
 
 async function forgetPairedMachine(id: string): Promise<void> {
@@ -6941,8 +6930,8 @@ async function forgetPairedMachine(id: string): Promise<void> {
   }
   // Keep the open register stable after removal; close triggers shell reconciliation.
   const dialog = document.querySelector<HTMLDialogElement>('#paired-machines-dialog');
-  if (dialog?.open) { renderMachineRegister(); dialog.addEventListener('close', () => render(), { once: true }); document.getElementById('paired-machines-close')?.focus(); }
-  else render();
+  if (dialog?.open) { renderMachineRegister(); document.getElementById('paired-machines-close')?.focus(); }
+  render();
 }
 
 /**

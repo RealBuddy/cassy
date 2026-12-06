@@ -1,5 +1,6 @@
 import "./image-viewer.css";
 import type { ArtifactViewResult } from "./artifact-open";
+import { bindModal, closeModal, dismissModal, openModal } from "./modal";
 import type { ArtifactRef } from "./types";
 
 export interface GalleryImage {
@@ -93,37 +94,28 @@ export function openImageViewer(opener: HTMLElement, images: readonly GalleryIma
     const next = Math.max(0, Math.min(images.length - 1, index + step));
     if (next !== index) { index = next; void load(); }
   };
-  const close = () => {
+  // The shared modal returns focus when the dialog closes, ahead of this scroll restore.
+  const teardown = () => {
     if (closed) return;
     closed = true; generation++; pointers.clear();
     document.defaultView?.removeEventListener("resize", draw);
-    viewers.delete(document);
-    if (dialog.open) dialog.close();
+    if (viewers.get(document) === replace) viewers.delete(document);
     dialog.remove();
-    if (opener.isConnected) opener.focus({ preventScroll: true });
     for (const saved of scroll) if (saved.node.isConnected) { saved.node.scrollTop = saved.top; saved.node.scrollLeft = saved.left; }
   };
-  viewers.set(document, close);
-  button("Close image viewer").onclick = close;
+  const replace = () => { closeModal(dialog); };
+  viewers.set(document, replace);
+  bindModal(dialog);
+  dialog.addEventListener("close", teardown);
+  button("Close image viewer").onclick = () => { dismissModal(dialog); };
   button("Previous image").onclick = () => move(-1);
   button("Next image").onclick = () => move(1);
   button("Zoom in").onclick = () => setZoom(zoom + 0.5);
   button("Zoom out").onclick = () => setZoom(zoom - 0.5);
   button("Fit image").onclick = () => setZoom(1);
   button("Try image again").onclick = () => { canvas.focus({ preventScroll: true }); void load(); };
-  dialog.addEventListener("close", close);
-  dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
   dialog.addEventListener("keydown", event => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === "Escape") { event.preventDefault(); close(); return; }
-    if (event.key === "Tab") {
-      const stops = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"]')].filter(node => !node.closest("[hidden]"));
-      const first = stops[0]!, last = stops.at(-1)!;
-      if (event.shiftKey && document.activeElement === first || !event.shiftKey && document.activeElement === last) {
-        event.preventDefault(); (event.shiftKey ? last : first).focus();
-      }
-      return;
-    }
     if (event.shiftKey && event.key.startsWith("Arrow")) {
       event.preventDefault();
       if (ready()) {
@@ -158,7 +150,7 @@ export function openImageViewer(opener: HTMLElement, images: readonly GalleryIma
   canvas.addEventListener("pointercancel", release);
   canvas.addEventListener("lostpointercapture", release);
   document.defaultView?.addEventListener("resize", draw);
-  document.body.append(dialog); dialog.showModal();
-  button("Close image viewer").focus({ preventScroll: true });
+  document.body.append(dialog);
+  openModal(dialog, { opener, focus: button("Close image viewer") });
   void load();
 }

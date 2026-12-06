@@ -1,5 +1,6 @@
 import type { AccountEnrollment } from "./installation-access";
 import { announceTo } from "./live-region";
+import { closeModal, dismissModal, openModal } from "./modal";
 import type { StoredMachine } from "./types";
 
 export interface InstallationSummary {
@@ -46,7 +47,6 @@ function detailRow(doc: Document, list: HTMLElement, label: string, value: strin
 
 /** Exact-ID consent is kept beside the inventory. Removing a local catalog is separate. */
 export async function openInstallationInventory(doc: Document, machine: StoredMachine, client: InstallationClient, onOwnRevoke: () => Promise<void>): Promise<void> {
-  const opener = doc.activeElement as HTMLElement | null;
   const dialog = doc.createElement("dialog");
   dialog.className = "installation-inventory";
   dialog.setAttribute("aria-labelledby", "installation-inventory-title");
@@ -60,12 +60,12 @@ export async function openInstallationInventory(doc: Document, machine: StoredMa
   const list = doc.createElement("div"); list.className = "installation-inventory-list";
   const actions = doc.createElement("div"); actions.className = "dialog-actions";
   const close = doc.createElement("button"); close.type = "button"; close.textContent = "Close";
-  close.onclick = () => dialog.close(); actions.append(close);
+  close.onclick = () => { dismissModal(dialog); }; actions.append(close);
   // The actions are the sheet's footer, after the scrolling body, so nothing
   // (a wrapped intro's Revoke) can scroll under Close (cas-205e QA F01).
   body.append(title, lead, status, list); dialog.append(body, actions); doc.body.append(dialog);
-  dialog.addEventListener("close", () => { dialog.remove(); if (opener?.isConnected) opener.focus(); }, { once: true });
-  dialog.showModal();
+  openModal(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
   // cas-0dcf: a failed list says which list failed, in a sentence, and offers Retry.
   const retry = doc.createElement("button"); retry.type = "button"; retry.textContent = "Retry";
   retry.onclick = () => { retry.remove(); void load(); };
@@ -104,7 +104,7 @@ export async function openInstallationInventory(doc: Document, machine: StoredMa
             await client.request("POST", `/v1/auth/devices/${encodeURIComponent(device.device_id)}/revoke`);
             access.textContent = "Revoked";
             say(`Revoked ${label}. Its live connections are closing.`);
-            if (device.device_id === machine.deviceId) { await onOwnRevoke(); dialog.close(); }
+            if (device.device_id === machine.deviceId) { await onOwnRevoke(); closeModal(dialog); }
             else { revoke.textContent = "Revoked"; }
           } catch (error) { revoke.disabled = false; say(error instanceof Error ? `Revoking ${label} failed. ${sentence(error.message)}` : "Revocation failed. Retry when the hub is reachable."); }
         };

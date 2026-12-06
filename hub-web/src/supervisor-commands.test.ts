@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { COMMAND_ERROR_PREFIX, SlashCommands, SupervisorCommandSession, commandsForHarness, commandReceiptNode, updateCommandReceipts, type CommandReceipt } from "./supervisor-commands";
 import { sendsOnEnter } from "./supervisor-message";
 
@@ -39,6 +39,14 @@ function commandComposer(harness: string | undefined, send: (message: unknown) =
   };
 }
 
+// jsdom has no modal dialog: the stubs open and close it and fire `close` as a browser does.
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event("close")); };
+});
+const confirmation = () => document.querySelector<HTMLDialogElement>('dialog[role="alertdialog"]');
+const cancelConfirmation = () => confirmation()!.dispatchEvent(new Event("cancel", { cancelable: true }));
+
 function holdControl() {
   let resolve!: () => void;
   let reject!: (reason: Error) => void;
@@ -74,9 +82,9 @@ describe("supervisor slash commands", () => {
         await vi.waitFor(() => expect(input.value).toBe(""));
       } else if (harness === "codex") {
         const panel = document.querySelector<HTMLElement>("#supervisor-command-palette")!;
-        const reload = () => panel.querySelector<HTMLButtonElement>('[data-command-confirm="mcp"]');
+        const reload = () => document.querySelector<HTMLButtonElement>('[data-command-confirm="mcp"]');
         const expectConfirmation = () => {
-          expect(panel.querySelector('[role="alertdialog"]')?.closest("[hidden]")).toBeNull();
+          expect(confirmation()?.open).toBe(true);
           expect(reload()?.closest("[hidden]")).toBeNull();
           expect(reload()?.disabled).toBe(false);
         };
@@ -85,8 +93,9 @@ describe("supervisor slash commands", () => {
         expectConfirmation();
         commands.sync();
         expectConfirmation();
-        panel.querySelector<HTMLButtonElement>('[role="alertdialog"] button.secondary')!.click();
+        document.querySelector<HTMLButtonElement>('[role="alertdialog"] button.secondary')!.click();
         expect(panel.hidden).toBe(true);
+        expect(confirmation()).toBeNull();
         expect(run).not.toHaveBeenCalled();
         typeAndSubmit();
         reload()!.click();
@@ -206,34 +215,31 @@ describe("supervisor slash commands", () => {
     expect(run).not.toHaveBeenCalled();
     const confirm = document.querySelector<HTMLButtonElement>("[data-command-confirm]")!;
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("test supervisor");
+    // Heading navigation reaches the confirmation's title, and the dialog is named by it.
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(document.getElementById(dialog.getAttribute("aria-labelledby")!)?.tagName).toBe("H2");
     confirm.click(); await Promise.resolve();
     expect(run).toHaveBeenCalledWith({ SupervisorCommand: { client_ref: expect.any(String), command: "clear", confirmed: true } });
     await vi.waitFor(() => expect(input.value).toBe(""));
     commands.dispose();
   });
 
-  it("runs the confirmation by keyboard: Cancel first, arrows rove, Tab stays inside, Esc returns to the composer (cas-c009)", () => {
+  it("opens the confirmation as a modal on Cancel, and Escape returns to the composer (cas-c009, cas-eb70)", () => {
     document.body.innerHTML = '<section><textarea></textarea></section>';
     const input = document.querySelector("textarea")!;
     const run = vi.fn();
     const commands = commandComposer("claude", run).mount(input);
-    const key = (key: string, shiftKey = false) => {
-      const event = new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true });
-      document.activeElement!.dispatchEvent(event);
-      return event;
-    };
     input.value = "/finish"; input.focus();
     commands.submit();
-    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const dialog = confirmation()!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.parentElement).toBe(document.body);
     expect(document.getElementById(dialog.getAttribute("aria-labelledby")!)?.textContent).toBe("test supervisor");
     const [cancel, finish] = [...dialog.querySelectorAll("button")];
     expect([cancel.hasAttribute("data-command-confirm"), finish.getAttribute("data-command-confirm")]).toEqual([false, "finish"]);
     expect(document.activeElement).toBe(cancel);
-    for (const [press, shift, focused] of [["ArrowRight", false, finish], ["ArrowDown", false, cancel], ["ArrowLeft", false, finish], ["ArrowUp", false, cancel], ["Tab", true, finish], ["Tab", false, cancel]] as const) {
-      expect(key(press, shift).defaultPrevented, press).toBe(true);
-      expect(document.activeElement, `${press}${shift ? "+Shift" : ""}`).toBe(focused);
-    }
-    key("Escape");
+    cancelConfirmation();
+    expect(confirmation()).toBeNull();
     expect(document.querySelector<HTMLElement>("#supervisor-command-palette")!.hidden).toBe(true);
     expect(document.activeElement).toBe(input);
     expect(run).not.toHaveBeenCalled();
@@ -263,7 +269,7 @@ describe("supervisor slash commands", () => {
     } else original.submit();
     confirm().focus();
     if (scenario === "pre-confirm Cancel") {
-      panel().querySelector<HTMLButtonElement>('[role="alertdialog"] button.secondary')!.click();
+      document.querySelector<HTMLButtonElement>('[role="alertdialog"] button.secondary')!.click();
     } else if (scenario !== "confirming") confirm().click();
     original.dispose();
     const input = textarea();
@@ -292,7 +298,7 @@ describe("supervisor slash commands", () => {
       }
       if (scenario === "outside press") document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
       if (scenario === "Commands toggle") replacement.show(anchor());
-      if (scenario === "Escape") panel().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      if (scenario === "Escape") cancelConfirmation();
       lease.resolve();
       await lease.promise;
       if (scenario === "pre-confirm Cancel") expect(send).not.toHaveBeenCalled();
@@ -307,7 +313,7 @@ describe("supervisor slash commands", () => {
     }
   });
 
-  it("dismisses the header confirmation by re-click or outside press and removes the body panel on dispose", () => {
+  it("dismisses the header confirmation with Escape and removes its dialog and the body panel on dispose", () => {
     document.body.innerHTML = '<button id="conversation-commands"></button><section><textarea></textarea></section>';
     const anchor = document.querySelector<HTMLButtonElement>("#conversation-commands")!;
     const send = vi.fn();
@@ -316,17 +322,16 @@ describe("supervisor slash commands", () => {
     const confirmFromHeader = () => {
       palette.show(anchor);
       document.querySelector<HTMLButtonElement>('[data-supervisor-command="mcp"]')!.click();
-      expect(anchor.nextElementSibling?.querySelector("[role=alertdialog]")).not.toBeNull();
+      expect(confirmation()?.open).toBe(true);
     };
     confirmFromHeader();
-    palette.show(anchor);
+    cancelConfirmation();
     expect(session.intent).toBeUndefined();
-    confirmFromHeader();
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    expect(session.intent).toBeUndefined();
+    expect(confirmation()).toBeNull();
     confirmFromHeader();
     palette.dispose();
     expect(document.querySelector("#supervisor-command-palette")).toBeNull();
+    expect(confirmation()).toBeNull();
     expect(send).not.toHaveBeenCalled();
   });
 

@@ -291,9 +291,7 @@ it("inspects only the turn's images with zoom, pan, gallery, failure and restore
     expect(dialog.querySelector('[role="status"]')!.textContent).toBeTruthy();
     expect(button("Next image").disabled).toBe(true);
     button("Try image again").focus();
-    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
-    expect(document.activeElement).toBe(dialog.querySelector("header > button"));
-    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
     expect(document.querySelector(".image-viewer")).toBeNull();
     expect(document.activeElement).toBe(sheet);
     expect(root.scrollTop).toBe(120);

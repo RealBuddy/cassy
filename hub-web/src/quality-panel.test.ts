@@ -24,7 +24,6 @@ it("opens a release's merged deliveries and friction, with recorded links, from 
         friction: [{ reference: "Richards-LLC/cassy/issues/900", link: "https://github.com/Richards-LLC/cassy/issues/900", severity: "p1", title: "Gate loops", state: "open" }],
       }),
     ] }),
-    returnFocus: vi.fn(),
   });
   sheet.open("cas-src");
   await vi.waitFor(() => expect(document.querySelector("[data-quality-release]")).not.toBeNull());
@@ -44,7 +43,7 @@ it("opens a release's merged deliveries and friction, with recorded links, from 
 
 it("shows markup a ledger sends where a number belongs as text, not elements", async () => {
   const markup = '<img src=x onerror="alert(1)"><b>bold</b>';
-  const sheet = new QualitySheet({ load: async () => ({ releases: [release("unreleased", null, { deliveries: markup as unknown as number })] }), returnFocus: vi.fn() });
+  const sheet = new QualitySheet({ load: async () => ({ releases: [release("unreleased", null, { deliveries: markup as unknown as number })] }) });
   sheet.open("cas-src");
   await vi.waitFor(() => expect(document.querySelector("[data-quality-release]")).not.toBeNull());
   document.querySelector<HTMLButtonElement>('.quality-rubric [data-quality-release="0"]')!.click();

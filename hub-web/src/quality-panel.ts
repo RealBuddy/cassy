@@ -1,10 +1,10 @@
 import "./quality-panel.css";
 import { html, setHtml, type SafeHtml } from "./html";
+import { dismissModal, openModal } from "./modal";
 import { ACTORS, qualityView, tokens, type Point, type QualityReport, type QualityView, type ReleaseRecords, type RubricRow, type WakeSourceRow } from "./quality-model";
 
 export interface QualityHost {
   load(signal: AbortSignal): Promise<QualityReport>;
-  returnFocus(): void;
 }
 
 const fmt = (row: RubricRow, value: number | undefined) => value === undefined || !row.format ? "–" : row.format(value);
@@ -98,8 +98,7 @@ export class QualitySheet {
     dialog.querySelector(".quality-project")!.textContent = project;
     const body = dialog.querySelector<HTMLElement>(".quality-body")!;
     setHtml(body, html`<p>Reading the friction ledger…</p>`);
-    if (!dialog.open) dialog.showModal();
-    dialog.querySelector<HTMLButtonElement>("[data-quality-close]")!.focus();
+    openModal(dialog, { fallbackOpener: "#command-palette-toggle" });
     void this.host.load(signal).then(report => {
       if (signal.aborted) return;
       const view = this.view = qualityView(report);
@@ -115,12 +114,12 @@ export class QualitySheet {
     if (this.dialog?.isConnected) return this.dialog;
     const dialog = this.doc.createElement("dialog");
     dialog.className = "quality-sheet"; dialog.setAttribute("aria-labelledby", "quality-title");
-    setHtml(dialog, html`<header class="quality-heading"><p class="quality-lockup"><b id="quality-title">Quality</b> <span class="quality-project"></span> <span class="quality-window"></span></p><button type="button" data-quality-close aria-label="Close quality">Close</button></header><div class="quality-body"></div>`);
+    setHtml(dialog, html`<header class="quality-heading"><div class="quality-lockup"><h2 id="quality-title">Quality</h2> <span class="quality-project"></span> <span class="quality-window"></span></div><button type="button" data-quality-close aria-label="Close quality" autofocus>Close</button></header><div class="quality-body"></div>`);
     this.doc.body.append(dialog); this.dialog = dialog;
-    dialog.addEventListener("close", () => { this.loads.abort(); this.host.returnFocus(); });
+    dialog.addEventListener("close", () => this.loads.abort());
     dialog.addEventListener("click", event => {
       const button = (event.target as Element).closest<HTMLButtonElement>("button");
-      if (button?.hasAttribute("data-quality-close")) dialog.close();
+      if (button?.hasAttribute("data-quality-close")) dismissModal(dialog);
       if (button?.hasAttribute("data-quality-retry")) this.open(dialog.querySelector(".quality-project")!.textContent ?? "");
       const records = button?.dataset.qualityRelease !== undefined ? this.view?.records[Number(button.dataset.qualityRelease)] : undefined;
       const region = dialog.querySelector<HTMLElement>(".quality-records");

@@ -1,3 +1,5 @@
+import { bindModal } from "./modal";
+
 export interface PairingDialogState {
   createInFlight: boolean;
   exchangeInFlight: boolean;
@@ -8,16 +10,18 @@ export function pairingDialogCancellationActive(state: PairingDialogState): bool
   return state.createInFlight || state.exchangeInFlight || state.hasPendingPairing;
 }
 
-/** Route the native HTMLDialog Escape path through the pairing cancellation policy. */
+/** Every way out of the dialog (Escape, Close) runs the pairing cancellation policy first. */
 export function bindPairingDialogCancel(
   dialog: HTMLDialogElement,
   state: () => PairingDialogState,
   cancel: () => void,
 ): void {
-  dialog.addEventListener("cancel", (event) => {
-    if (!pairingDialogCancellationActive(state())) return;
-    event.preventDefault();
-    cancel();
+  bindModal(dialog, {
+    beforeDismiss: () => {
+      if (!pairingDialogCancellationActive(state())) return;
+      cancel();
+      return false;
+    },
   });
 }
 

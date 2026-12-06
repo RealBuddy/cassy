@@ -1200,7 +1200,41 @@ dialog[open] {
   overflow: hidden;
 }
 
-dialog::backdrop { background: var(--overlay-backdrop); }
+/* == cas-eb70: one entry and exit transition for every modal dialog ==
+   Entry is a fade from @starting-style. Exit is the same fade, and it runs only
+   where a closed dialog can stay in the top layer while it fades (overlay);
+   modal.ts closes at once either way, so the page is usable and focus is back on
+   the opener immediately, and any other engine simply closes. A fade only: a
+   transform would move the dialog's box while it settles. */
+dialog {
+  opacity: 0;
+  transition-property: opacity;
+  transition-duration: 160ms;
+  transition-timing-function: ease-out;
+}
+dialog[open] { opacity: 1; }
+@starting-style {
+  dialog[open] { opacity: 0; }
+}
+dialog::backdrop {
+  background-color: transparent;
+  transition-property: background-color;
+  transition-duration: 160ms;
+  transition-timing-function: ease-out;
+}
+dialog[open]::backdrop { background-color: var(--overlay-backdrop); }
+@starting-style {
+  dialog[open]::backdrop { background-color: transparent; }
+}
+@supports (overlay: auto) {
+  dialog { transition-property: opacity, display, overlay; transition-behavior: allow-discrete; }
+  dialog::backdrop { transition-property: background-color, display, overlay; transition-behavior: allow-discrete; }
+}
+/* A fading dialog is closed: it takes no pointer. */
+dialog:not([open]), dialog:not([open])::backdrop { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  dialog, dialog::backdrop { transition-duration: 100ms; }
+}
 
 /* == Unit 3: command palette == */
 .command-palette {
@@ -1287,11 +1321,6 @@ dialog::backdrop { background: var(--overlay-backdrop); }
   .palette-commands .palette-command:focus-visible * { color: CanvasText; background: transparent; }
 }
 /* == End Unit 3: command palette == */
-
-/* The flow is focused only so the dialog opens on its title instead of a text
-   field. It is not tab-reachable, so it must not draw the keyboard focus ring
-   that belongs to real controls. */
-.pair-flow[tabindex="-1"]:focus-visible { outline: none; }
 
 dialog form:not(.fleet-ops-panel, .operator-inbox-composer),
 .pair-flow {
@@ -3080,7 +3109,6 @@ label.launch-opt.is-on { background: var(--bg-active); border-color: var(--color
   .status-task > .status-line, .status-task > .status-task-title { padding-right: calc(var(--rail-item-min) + var(--space-2)); }
   .status-task > .fleet-ops > .fleet-ops-trigger { position: absolute; top: var(--space-2); right: var(--space-2); }
   .fleet-action-sheet { position: fixed; inset: auto 0 calc(100dvh - var(--keyboard-viewport-height, 100dvh)); margin: 0; width: 100%; max-width: none; max-height: calc(var(--keyboard-viewport-height, 100dvh) - var(--space-4)); box-sizing: border-box; overflow-y: auto; padding: var(--space-4) var(--space-4) max(var(--space-4), env(safe-area-inset-bottom)); border-radius: var(--radius-container) var(--radius-container) 0 0; background: var(--sheet-bg); box-shadow: var(--shadow-overlay); }
-  .fleet-action-sheet::backdrop { background: var(--overlay-backdrop); }
   .fleet-action-sheet--picker { height: var(--keyboard-viewport-height, 100dvh); max-height: var(--keyboard-viewport-height, 100dvh); border-radius: 0; }
   .fleet-sheet-close { display: flex; align-items: center; justify-content: center; margin: 0 0 var(--space-2) auto; min-width: var(--rail-item-min); min-height: var(--rail-item-min); border: 0; border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--text-hi); font-size: var(--fs-lg); cursor: pointer; }
   .fleet-action-sheet .fleet-ops-menu, .fleet-action-sheet .fleet-ops-confirm, .fleet-action-sheet .fleet-ops-preview { width: 100%; min-width: 0; box-sizing: border-box; box-shadow: none; padding: 0; background: var(--color-transparent); }
@@ -3122,7 +3150,6 @@ label.launch-opt.is-on { background: var(--bg-active); border-color: var(--color
 .raw-output-drawer { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(640px, 100vw); max-width: none; height: 100dvh; max-height: none; box-sizing: border-box; flex-direction: column; padding: env(safe-area-inset-top) 0 0; border: 0; border-left: var(--line-width) solid var(--line-strong); border-radius: 0; background: var(--sheet-bg); color: var(--ink); box-shadow: var(--shadow-overlay); }
 .raw-output-drawer:not([open]) { display: none; }
 .raw-output-drawer[open] { display: flex; }
-.raw-output-drawer::backdrop { background: var(--overlay-backdrop); }
 .raw-output-header { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-3); border-bottom: var(--line-width) solid var(--line-subtle); }
 .raw-output-heading { flex: 1; min-width: 0; }
 .raw-output-drawer h2 { margin: 0; color: var(--ink); font: var(--weight-semibold) var(--fs-lg)/1.3 var(--font-ui); }
@@ -3136,15 +3163,6 @@ label.launch-opt.is-on { background: var(--bg-active); border-color: var(--color
 @media (max-width: 53rem) {
   .raw-output-drawer { inset: auto 0 0 0; padding-top: 0; width: 100vw; height: min(85dvh, var(--keyboard-viewport-height, 100dvh)); border-left: 0; border-top: var(--line-width) solid var(--line-strong); border-radius: var(--radius-container) var(--radius-container) 0 0; padding-bottom: env(safe-area-inset-bottom); }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .raw-output-drawer[open] { animation: raw-output-in 160ms ease-out; }
-}
-@media (prefers-reduced-motion: no-preference) and (max-width: 53rem) {
-  .raw-output-drawer[open] { animation-name: raw-output-up; }
-}
-/* Opacity only: the sheet is pinned to the viewport edge, so a slide would carry it past that edge. */
-@keyframes raw-output-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes raw-output-up { from { opacity: 0; } to { opacity: 1; } }
 @media (forced-colors: active) {
   .raw-output-drawer { border-color: CanvasText; }
   .conversation-topline .conversation-action { border-color: ButtonText; }
@@ -3637,17 +3655,19 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .supervisor-command-palette small { color: var(--ink-mid); }
 .supervisor-command-palette button:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus); outline-offset: 2px; }
 .supervisor-command-receipt button { min-height: 44px; margin: var(--space-1); }
-/* cas-c009: the confirmation's actions follow .dialog-actions: content-width
-   pills, right-aligned, Cancel (secondary) then the command (primary). A
-   phone stacks them full width, the command above Cancel. */
+/* cas-c009: the confirmation is a native modal dialog; its actions follow
+   .dialog-actions: content-width pills, right-aligned, Cancel (secondary)
+   then the command (primary). A phone stacks them full width, the command
+   above Cancel. */
+.supervisor-command-confirmation[open] { gap: var(--space-3); }
 .supervisor-command-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
-.supervisor-command-palette .supervisor-command-actions button {
+.supervisor-command-confirmation .supervisor-command-actions button {
   flex: none; width: auto; min-width: 6rem; min-height: 44px; margin: 0;
   padding: 0 var(--space-4); border-radius: var(--radius-pill); white-space: nowrap;
 }
 @media (max-width: 500px) {
   .supervisor-command-actions { flex-direction: column-reverse; align-items: stretch; }
-  .supervisor-command-palette .supervisor-command-actions button { width: 100%; }
+  .supervisor-command-confirmation .supervisor-command-actions button { width: 100%; }
 }
 .supervisor-command-receipts { margin: var(--space-4); }
 .supervisor-command-receipt { inline-size: fit-content; max-inline-size: min(100%, var(--dialog-width)); border-block-start: var(--line-width) solid var(--line-subtle); padding: var(--space-3); background: var(--bg-panel); color: var(--ink-mid); }
