@@ -6384,6 +6384,7 @@ function bindEvents(): void {
     if (!palette.isConnected || palette.open) return;
     commandPaletteOpen = false;
     if (lastShellSignatureWithPaletteClosed !== undefined) lastShellSignature = lastShellSignatureWithPaletteClosed;
+    restoreSheetFocus();
   };
   const paletteQuery = document.querySelector<HTMLInputElement>("#command-palette-query")!;
   const paletteItems = menuList(palette.querySelector<HTMLElement>(".palette-commands")!, {
