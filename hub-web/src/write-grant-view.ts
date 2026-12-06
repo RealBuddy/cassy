@@ -25,6 +25,7 @@ export interface WriteAccessContext {
 
 export const WRITE_ACCESS_TITLE = "Write access outside the worktree";
 const WRITE_ACCESS_TITLE_ID = "write-grant-title";
+const WRITE_ACCESS_QUESTION_ID = "write-grant-question";
 
 function button(document: Document, text: string, className: string, focusKey: string, onclick: (() => void) | null): HTMLButtonElement {
   const node = document.createElement("button");
@@ -65,8 +66,11 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
     confirm.className = "fleet-ops-confirm write-grant-confirm";
     confirm.setAttribute("role", "alertdialog");
     confirm.setAttribute("aria-label", state.stage === "confirm-revoke" ? "Confirm revoke" : "Confirm write access");
+    // The announcement names the confirmation, then says which task and folder it is about.
     const question = document.createElement("p");
+    question.id = WRITE_ACCESS_QUESTION_ID;
     question.textContent = state.question();
+    confirm.setAttribute("aria-describedby", question.id);
     const cancel = button(document, "Cancel", "write-grant-cancel", "header:grant-cancel", () => on.cancel());
     const go = button(document, state.stage === "confirm-revoke" ? "Revoke" : "Grant", "write-grant-go primary danger", "header:grant-go", () => on.confirm());
     if (state.stage === "sending") {

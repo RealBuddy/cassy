@@ -8,6 +8,7 @@
 // consequence before the mechanism.
 
 import { announce } from "../live-region";
+import { bindModal, dismissModal, openModal } from "../modal";
 import { renderMarkdown } from "../markdown-renderer";
 import { field } from "../field";
 import { bindForm, fieldFeedback } from "../form-submit";
@@ -109,13 +110,19 @@ export class InboxView {
       this.snapshot = snapshot;
       if (this.dialog.open) this.render();
     });
+    bindModal(this.dialog);
     this.dialog.addEventListener("close", () => {
       this.selected = null;
     });
   }
 
   async open(): Promise<void> {
-    if (!this.dialog.open) this.dialog.showModal();
+    // Heading and Close are drawn before it opens, so focus lands on a control
+    // and not on an empty dialog while the snapshot loads.
+    if (!this.dialog.open) {
+      this.render();
+      openModal(this.dialog);
+    }
     this.snapshot = await this.controller.snapshot();
     this.render();
     if (this.controller.current().kind === "ready") void this.controller.machines().then(async () => {
@@ -181,7 +188,7 @@ export class InboxView {
     const header = el("header", { class: "operator-inbox-heading" });
     header.append(el("h2", { id: "operator-inbox-title" }, "Operator inbox"));
     const close = el("button", { type: "button", id: "operator-inbox-close", "aria-label": "Close the operator inbox" }, "×");
-    close.onclick = () => this.dialog.close();
+    close.onclick = () => { void dismissModal(this.dialog); };
     header.append(close);
     body.append(header);
     if (this.snapshot?.generationWarning) {

@@ -120,6 +120,7 @@ describe("Commander write grants (cas-ab04, GH #1169)", () => {
     panel = writeAccessPanel(document, { state, tasks, on: handlers });
     const confirm = panel.querySelector(".write-grant-confirm")!;
     expect(confirm.getAttribute("role")).toBe("alertdialog");
+    expect(confirm.querySelector(`#${confirm.getAttribute("aria-describedby")}`)?.textContent).toContain("cas-1169");
     expect(confirm.textContent).toMatch(new RegExp("(?=[\\s\\S]*\\~/other)(?=[\\s\\S]*cas\\-1169)"));
     const buttons = [...confirm.querySelectorAll("button")].map((button) => button.textContent);
     expect(buttons).toEqual(["Cancel", "Grant"]);
