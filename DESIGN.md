@@ -23,7 +23,7 @@ maps:
   warning: "--state-warn"
   danger: "--state-crit"
   series-neutral: "--color-series-neutral"
-  font-display: "--font-display"
+  font-display: "--font-ui"
   font-body: "--font-ui"
   font-mono: "--font-mono"
   emphasis: "--color-action"
@@ -50,7 +50,7 @@ Lint (`npx @google/design.md lint DESIGN.md`) is clean: no colours means no cont
 
 ## Typography
 
-- Verdict and title: `font-display`, 400, with the emphasised phrase in `verdict` italic. The lockup wordmark is `font-display` 500.
+- Verdict and title: `font-display`, 400, with the emphasised phrase in `verdict` italic. The lockup wordmark is `font-display` 500. In Strata `font-display` is the body face (Inter); no serif ships.
 - Prose: `font-body` (Inter) at 16px on screen, 10pt in print, measure 68ch. Headings 600, never above it.
 - Eyebrows and section numbers: `font-mono` 600, 12px, uppercase, .08em tracking, `ink-muted`.
 - Figures: `font-mono` 500, tabular; ledger columns right-aligned.

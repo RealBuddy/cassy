@@ -143,7 +143,6 @@ None of these has a house counterpart; they are the console's own measurements a
 
 | Property | From | Value | Consumer |
 | --- | --- | --- | --- |
-| `--font-display` | `typography.family.display` | Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, Times New Roman, serif | the fleet verdict sentence; the connection outcome sentence |
 | `--fs-verdict` | `typography.scale.title`, clamped for the console | clamp(24px, 3vw, 34px) / 1.1, tracking −.015em | the two display slots above |
 | `--fs-meta` | replaces `--fs-sm` | 13px / 18px | row 25 |
 | `--color-verdict` | `color.*.verdict` | #2E3A9F / #A9B3FF | the one ring on the hero figure; the marked event on the attention timeline; the ledger row that needs you |
