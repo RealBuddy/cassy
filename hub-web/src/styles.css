@@ -1796,7 +1796,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
    after coming back (journey F15, cas-9225). */
 .conversation-shell:not(.thread-open) { grid-template-columns: var(--conversation-rail-width) minmax(0, 1fr); }
 .conversation-shell:not(.thread-open) > .conversation-context { display: none; }
-.conversation-shell button { min-height: var(--rail-item-min); }
+.conversation-shell button, .context-sheet button { min-height: var(--rail-item-min); }
 .conversation-sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; z-index: 1; background: var(--panel); }
 .conversation-list-heading { container: conversation-heading / inline-size; padding: calc(var(--space-6) + env(safe-area-inset-top)) var(--space-4) var(--space-4); }
 /* Keep the full action group inside the header inset when it no longer fits beside the brand. */
@@ -1942,7 +1942,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 .team-panel .release-count { margin: 0; font-size: 13px; }
 .team-panel .release-progress progress, .team-panel .release-meta { grid-column: 1 / -1; }
 .team-panel .release-meta { margin: 0; font-size: 12px; }
-.conversation-main.team-open ~ .conversation-context .release-progress { display: none; }
+.conversation-main.team-open ~ .conversation-context .release-progress, body:has(.conversation-main.team-open) .context-sheet .release-progress { display: none; }
 /* Beside Team the rail is a quiet control list: the lanes already say who is on
    what, and these rows keep the only worker controls. Phone sheets stay full. */
 @media (min-width: 721px) {
@@ -2680,10 +2680,14 @@ button.chip:disabled { cursor: default; }
 
   #conversation-attention svg { width: 16px; height: 16px; flex: none; }
   #conversation-attention:hover:not(:disabled) { background: var(--bg-hover); }
-  /* The rail, laid over the thread as a sheet holding only Attention. */
-  .conversation-shell.thread-open.attention-sheet-open > .conversation-context { display: block; position: fixed; inset: 0; z-index: 20; padding: calc(var(--space-4) + env(safe-area-inset-top)) calc(var(--space-4) + env(safe-area-inset-right)) max(var(--space-6), env(safe-area-inset-bottom)) calc(var(--space-4) + env(safe-area-inset-left)); border: 0; background: var(--bg-root); overflow-y: auto; }
-  .attention-sheet-open > .conversation-context .context-section:not([data-section="attention"]) { display: none; }
-  .attention-sheet-open > .conversation-context .context-sheet-close { display: flex; align-items: center; justify-content: center; margin: 0 0 var(--space-2) auto; width: 44px; height: 44px; padding: 0; border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink); font: var(--weight-regular) 26px/1 var(--font-ui); }
+  /* The rail, laid over the thread as a sheet (cas-9169). It is seated in one native
+     modal dialog that outlives every shell redraw, and shows Attention or Tasks & progress. */
+  dialog.context-sheet { position: fixed; inset: 0; width: 100%; max-width: none; height: var(--keyboard-viewport-height, 100dvh); max-height: none; margin: 0; padding: 0; box-sizing: border-box; border: 0; border-radius: 0; box-shadow: none; background: var(--bg-root); color: var(--ink); }
+  /* The rail goes back to the thread the instant the sheet closes: an exit fade would show it empty. */
+  dialog.context-sheet:not([open]), dialog.context-sheet:not([open])::backdrop { transition-duration: 0s; }
+  dialog.context-sheet > .conversation-context { display: block; flex: 1 1 auto; min-height: 0; margin: 0; padding: calc(var(--space-4) + env(safe-area-inset-top)) calc(var(--space-4) + env(safe-area-inset-right)) max(var(--space-6), env(safe-area-inset-bottom)) calc(var(--space-4) + env(safe-area-inset-left)); border: 0; overflow-y: auto; }
+  dialog.context-sheet[data-section="attention"] .context-section:not([data-section="attention"]) { display: none; }
+  dialog.context-sheet .context-sheet-close { display: flex; align-items: center; justify-content: center; margin: 0 0 var(--space-2) auto; width: 44px; height: 44px; padding: 0; border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink); font: var(--weight-regular) 26px/1 var(--font-ui); }
   #conversation-back:hover:not(:disabled) { background: var(--bg-hover); }
   .conversation-identity h1 { flex-wrap: nowrap; }
   .conversation-identity h1 b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 22px; }
@@ -3100,13 +3104,12 @@ label.launch-opt.is-on { background: var(--bg-active); border-color: var(--color
 #conversation-fleet { display: none; }
 /* The desktop rail sits beside the header that names the machine; the phone sheet covers it (cas-d043 G01). */
 .context-sheet-where { display: none; }
-.fleet-sheet-open > .conversation-context .context-sheet-where { display: block; margin: 0 0 var(--space-3); font: var(--weight-regular) var(--fs-meta)/1.4 var(--font-ui); color: var(--ink-mid); overflow-wrap: anywhere; }
+dialog.context-sheet[data-section="progress"] .context-sheet-where { display: block; margin: 0 0 var(--space-3); font: var(--weight-regular) var(--fs-meta)/1.4 var(--font-ui); color: var(--ink-mid); overflow-wrap: anywhere; }
 .fleet-action-sheet { color: var(--text-hi); }
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
   #conversation-fleet { display: flex; align-items: center; justify-content: center; min-width: var(--rail-item-min); min-height: var(--rail-item-min); padding: 0; border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink); font-size: var(--fs-lg); }
-  .fleet-sheet-open > .conversation-context .context-section:not([data-section="progress"]) { display: none; }
-  .fleet-sheet-open > .conversation-context .context-section[data-section="progress"] { display: block; }
-  .conversation-shell.fleet-sheet-open > .conversation-context { height: var(--keyboard-viewport-height, 100dvh); box-sizing: border-box; }
+  dialog.context-sheet[data-section="progress"] .context-section:not([data-section="progress"]) { display: none; }
+  dialog.context-sheet[data-section="progress"] .context-section[data-section="progress"] { display: block; }
   .status-task { position: relative; }
   .status-task > .status-line, .status-task > .status-task-title { padding-right: calc(var(--rail-item-min) + var(--space-2)); }
   .status-task > .fleet-ops > .fleet-ops-trigger { position: absolute; top: var(--space-2); right: var(--space-2); }
@@ -3126,7 +3129,7 @@ label.launch-opt.is-on { background: var(--bg-active); border-color: var(--color
      the rows keep clear of it when focus moves among them. */
   @media (max-height: 30rem) {
     .conversation-context > #fleet-phone-undo { position: sticky; bottom: 0; z-index: 3; }
-    .conversation-shell.fleet-sheet-open > .conversation-context:has(> #fleet-phone-undo) { scroll-padding-bottom: calc(var(--rail-item-min) + var(--space-6)); }
+    dialog.context-sheet > .conversation-context:has(> #fleet-phone-undo) { scroll-padding-bottom: calc(var(--rail-item-min) + var(--space-6)); }
   }
   #fleet-phone-undo > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   #fleet-phone-undo > button { flex: none; min-width: var(--rail-item-min); }
@@ -3923,7 +3926,9 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 
   @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
     :root dialog.launch-sheet,
-    :root .conversation-shell.attention-sheet-open > .conversation-context { background: var(--bg-panel); border-radius: 0; margin: 0; box-shadow: none; }
+    :root dialog.context-sheet,
+    :root dialog.context-sheet > .conversation-context { background: var(--bg-panel); border-radius: 0; margin: 0; box-shadow: none; }
+    :root dialog.context-sheet { border: 0; }
   }
 }
 

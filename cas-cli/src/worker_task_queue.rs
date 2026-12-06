@@ -99,7 +99,20 @@ pub(crate) fn ensure_owned_queue_checkout(root: &Path, worker: &Agent, task_id: 
     let checkout = Path::new(checkout);
     let binding = crate::factory_isolation::verify_worker_worktree_binding(&worker.name, checkout, None);
     if binding.is_ok() { return Ok(()); }
-    let original = binding.unwrap_err().to_string();
+    let mut original = binding.unwrap_err().to_string();
+    // GH #2844: a checkout left on the task's recorded delivery branch is
+    // adopted with its tip, not cut afresh from the target.
+    if let Some(task_id) = task_id
+        && let Some(branch) = crate::factory_isolation::branch_at(checkout)
+        && crate::store::open_task_store_local(root).ok()
+            .and_then(|tasks| tasks.get(task_id).ok())
+            .is_some_and(|task| crate::factory_isolation::is_recorded_delivery_branch(&task, &branch))
+    {
+        original = format!(
+            "{original} '{branch}' is this task's recorded delivery branch. {}",
+            crate::factory_isolation::adopt_recorded_delivery_advice(&worker.name, task_id),
+        );
+    }
     let refused = || error(&original);
     // This allowance belongs only to the actual shared project root. A stale
     // nested directory or another worker's linked worktree stays protected.

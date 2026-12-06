@@ -3947,6 +3947,54 @@ async fn replacement_reaches_a_bound_lane_without_override_cas_dae4() {
     }
 }
 
+/// GH #2844: a worker reassigned a returned task and left on its recorded
+/// delivery branch, or on its own earlier per-task branch, is sent to
+/// `transfer adopt_branch` for the reviewed tip, not to a fresh cut from the
+/// target. Start refuses and moves nothing; the queued start's checkout check
+/// names the same route.
+#[tokio::test]
+async fn start_beside_a_recorded_delivery_names_transfer_adopt_gh2844() {
+    let mut env = TestEnvGuard::temp_home();
+    for on_delivery in [true, false] {
+        let f = fixture(&mut env, "main");
+        let repo = f.dir.path();
+        let checkout = f.cas_dir().join("worktrees").join(WORKER);
+        let agents = open_agent_store(&f.cas_dir()).unwrap();
+        let mut agent = agents.get("nocode-worker-session").unwrap();
+        agent.metadata.insert("clone_path".into(), checkout.display().to_string());
+        agents.update(&agent).unwrap();
+        let id = "cas-2844";
+        let delivery = format!("factory/old-worker-{id}");
+        let left_on = if on_delivery { delivery.clone() } else { format!("{LANE}-cas-9999") };
+        git(&checkout, &["checkout", "-q", "-b", &left_on, "main"]);
+        let mut task = assigned(id, TaskType::Bug, "main");
+        task.status = TaskStatus::Open;
+        task.deliverables.parked_branch = Some(delivery.clone());
+        task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+            work_target: task.deliverables.work_target.clone().unwrap(),
+            assignee: "old-worker".into(),
+            branch: delivery,
+            base_sha: git(repo, &["rev-parse", "main"]),
+        });
+        f.put(&task);
+        let tip = git(&checkout, &["rev-parse", "HEAD"]);
+        let refused = f.worker.task(Parameters(serde_json::from_value(serde_json::json!({
+            "action": "start", "id": id,
+        })).unwrap())).await.unwrap_err().message.to_string();
+        let route = format!("task action=transfer id={id} to_agent={WORKER} adopt_branch=true");
+        assert!(refused.contains(&route) && !refused.contains("switch -c"), "{on_delivery}: {refused}");
+        assert_eq!(f.task(id).status, TaskStatus::Open);
+        assert_eq!(git(&checkout, &["branch", "--show-current"]), left_on);
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), tip);
+        if on_delivery {
+            let worker = agents.get("nocode-worker-session").unwrap();
+            let queued = crate::worker_task_queue::ensure_owned_queue_checkout(&f.cas_dir(), &worker, Some(id))
+                .unwrap_err();
+            assert!(queued.message.contains(&route), "{queued:?}");
+        }
+    }
+}
+
 /// Start, rather than commit subject conventions, establishes the new task's
 /// boundary on a reused lane. A foreign claim after that boundary still refuses.
 #[tokio::test]

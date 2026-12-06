@@ -599,6 +599,64 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
         await page.keyboard.press("Escape"); await expect(rail.getByRole("button", { name: "Focus epic…" })).toBeFocused();
       });
     });
+    // cas-9169: the sheet is one native dialog that outlives the shell. A catalog
+    // change rebuilds the whole shell and its context rail while the sheet is open.
+    for (const colorScheme of ["light", "dark"] as const) {
+      test(`HUB-J17 phone ${viewport.width}×${viewport.height} ${colorScheme}: the Tasks sheet stays open through a shell redraw`, journeyPart, async ({ page, journey }) => {
+        await page.emulateMedia({ colorScheme });
+        const { hub, agent } = await openPhoneFleet(page, journey);
+        const sheet = page.getByRole("dialog", { name: "Tasks & progress", exact: true });
+        const trigger = agent("swift-lark-3").getByRole("button", { name: "Actions for swift-lark-3" });
+        const scrolled = () => sheet.locator(".conversation-context").evaluate((node) => Math.round(node.scrollTop));
+        let before = 0;
+        await journey.stage("A redraw keeps the same modal dialog, its rows, focus and scroll", async () => {
+          await trigger.focus();
+          await trigger.evaluate((node) => node.scrollIntoView({ block: "start" }));
+          before = await scrolled();
+          expect(before, "the sheet is scrolled down to the control").toBeGreaterThan(0);
+          await page.evaluate(() => {
+            document.querySelector("dialog.context-sheet")!.setAttribute("data-before-redraw", "");
+            document.querySelector(".conversation-shell")!.setAttribute("data-before-redraw", "");
+          });
+          hub.machine("atlas").sessions.push({ name: "Accounting-calm-wren-4", supervisor: "calm-wren-4", project_dir: "/projects/Payroll", workers: [], liveness: "live" });
+          await hub.announceCatalog("atlas");
+          await expect(page.getByTestId("conversation-shell"), "the shell was rebuilt").not.toHaveAttribute("data-before-redraw");
+          await expect(sheet).toHaveAttribute("data-before-redraw", "");
+          expect(await sheet.evaluate((node) => (node as HTMLDialogElement).open && node.matches(":modal")), "the same node is still a modal dialog").toBe(true);
+          await expect(agent("swift-lark-3")).toBeVisible();
+          await expect(sheetWhere(page)).toBeVisible();
+          await expect(trigger, "focus stays on the control it was on").toBeFocused();
+          await expect.poll(scrolled, { message: "the sheet keeps its scroll position" }).toBe(before);
+        });
+        await journey.stage("Escape on the command palette over the sheet returns to the control that opened it", async () => {
+          const palette = page.getByRole("dialog", { name: "Commands", exact: true });
+          await page.keyboard.press("Control+k");
+          await expect(palette).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(palette).toBeHidden();
+          await expect(sheet, "the sheet is still open").toBeVisible();
+          await expect(trigger, "focus is back on the control that opened the palette").toBeFocused();
+          await expect.poll(scrolled, { message: "the sheet keeps its scroll position through the palette" }).toBe(before);
+          await expect(trigger, "the control is on screen").toBeInViewport();
+        });
+        await journey.stage("A redraw never moves a sheet scrolled away from the control it left focused", async () => {
+          await sheet.locator(".conversation-context").evaluate((node) => { node.scrollTop = node.scrollHeight; });
+          before = await scrolled();
+          expect(before, "the sheet is scrolled to the bottom").toBeGreaterThan(0);
+          await expect(trigger, "the focused control is out of view").not.toBeInViewport();
+          hub.machine("atlas").sessions.push({ name: "Accounting-quiet-otter-3", supervisor: "quiet-otter-3", project_dir: "/projects/Ledger", workers: [], liveness: "live" });
+          await hub.announceCatalog("atlas");
+          await expect(sheet).toBeVisible();
+          await expect(trigger, "focus stays on the control").toBeFocused();
+          await expect.poll(scrolled, { message: "the redraw leaves the sheet where it was" }).toBe(before);
+        });
+        await journey.stage("Escape closes the sheet and returns to More", async () => {
+          await page.keyboard.press("Escape");
+          await expect(sheet).toBeHidden();
+          await expect(page.getByRole("button", { name: "More conversation actions", exact: true })).toBeFocused();
+        });
+      });
+    }
   });
 }
 

@@ -525,6 +525,43 @@ pub fn verify_worker_worktree_binding(
     }
 }
 
+/// GH #2844: the branches `task`'s delivery is recorded on: where it parked,
+/// where it was handed off from, and where its start was recorded.
+fn recorded_delivery_branches(task: &cas_types::Task) -> impl Iterator<Item = &str> {
+    let deliverables = &task.deliverables;
+    deliverables.parked_branch.as_deref().into_iter()
+        .chain(deliverables.handoff_branches.iter().map(String::as_str))
+        .chain(deliverables.factory_branch_start.as_ref().map(|start| start.branch.as_str()))
+}
+
+/// Whether `branch` is one of the branches `task`'s delivery is recorded on.
+pub fn is_recorded_delivery_branch(task: &cas_types::Task, branch: &str) -> bool {
+    let branch = branch.trim();
+    recorded_delivery_branches(task).any(|recorded| recorded == branch)
+}
+
+/// Whether `task`'s delivery sits on a branch `worker_name` does not own, so a
+/// fresh branch cut from the target would leave that delivery behind.
+pub fn delivery_recorded_beside(task: &cas_types::Task, worker_name: &str) -> bool {
+    recorded_delivery_branches(task)
+        .any(|recorded| classify_worker_binding(worker_name, Some(recorded)) != WorkerBinding::Own)
+}
+
+/// GH #2844: the supported route onto a recorded delivery. It fast-forwards a
+/// clean receiver to the recorded tip on its own per-task branch, so branch
+/// and reviewed tip both survive; start accepts no foreign branch itself.
+pub fn adopt_recorded_delivery_advice(worker_name: &str, task_id: &str) -> String {
+    format!(
+        "This task's delivery is already recorded, so do not cut a fresh branch from the \
+         target: that drops the reviewed tip. Run `{prefix}task action=transfer id={task_id} \
+         to_agent={worker_name} adopt_branch=true` (a supervisor adds `supervisor_override=true`) \
+         from a clean checkout; it moves you onto '{own}' at the recorded tip, then retry \
+         `{prefix}task action=start id={task_id}`.",
+        prefix = crate::mcp::tools::core::guidance::caller_prefix(),
+        own = worker_task_branch(worker_name, task_id),
+    )
+}
+
 /// The refusal shown when a worker acts from a sibling worker's branch.
 ///
 /// Shared by the PreToolUse commit guard and `my_context` so both name the
