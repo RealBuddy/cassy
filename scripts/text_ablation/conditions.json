@@ -11,7 +11,8 @@
       "cas-cli/docs/**/*.md",
       "migration/**/*.md",
       "investigation-mcp-worktree.md",
-      ".claude/agents/*.md"
+      "**/.claude/agents/*.md",
+      "changelog.d/README.md"
     ],
     "domain": [
       "CODING_STANDARDS.md",

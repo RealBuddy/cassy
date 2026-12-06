@@ -14,7 +14,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
 from text_ablation import agents, blind, conditions, leak, runner, score  # noqa: E402
-from text_ablation.common import HarnessError, TASKS_DIR, glob_to_regex, matches_any, read_json, write_json  # noqa: E402
+from text_ablation.common import HarnessError, TASKS_DIR, glob_to_regex, matches_any, write_json  # noqa: E402
 
 BASE_SHA = "a" * 7 + "1" * 33
 RUN_DIR = "/mnt/scratch/text-ablation/runs/cfda/C/r1"

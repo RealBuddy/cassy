@@ -61,15 +61,14 @@ def judge_schema(rubric: dict) -> dict:
     ids = [item["id"] for item in rubric["criteria"]]
     return {"type": "object", "additionalProperties": False, "required": ["scores", "summary"],
             "properties": {"summary": {"type": "string"},
-                           "scores": {"type": "array", "minItems": len(ids), "maxItems": len(ids), "items": {
+                           "scores": {"type": "array", "items": {
                                "type": "object", "additionalProperties": False, "required": ["id", "points", "rationale"],
                                "properties": {"id": {"type": "string", "enum": ids}, "points": {"type": "number"},
                                               "rationale": {"type": "string"}}}}}}
 
 
 def final_diff(tree: Path, import_sha: str) -> str:
-    (tree / ".git" / "info").mkdir(exist_ok=True)
-    git(tree, "add", "-f", "-A")
+    git(tree, "add", "-A")
     return git(tree, "diff", "--cached", "--binary", import_sha)
 
 

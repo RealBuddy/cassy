@@ -6,7 +6,6 @@ gated on the account rules in the cli-routing skill; it has never been executed 
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -130,16 +129,3 @@ def run_agent(cmd, env, cwd, events_path, stderr_path, timeout, stdin_text=None)
         except subprocess.TimeoutExpired:
             return {"returncode": None, "timed_out": True}
 
-
-def last_message(events_path: Path) -> str:
-    """Final agent message from a Codex --json event stream."""
-    text = ""
-    for line in Path(events_path).read_text(errors="replace").splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        item = event.get("item") or {}
-        if event.get("type") == "item.completed" and item.get("type") == "agent_message":
-            text = item.get("text", text)
-    return text

@@ -21,7 +21,7 @@ def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = top.add_subparsers(dest="command", required=True)
 
-    def add(name, *flags, **defaults):
+    def add(name, *flags):
         command = sub.add_parser(name)
         command.add_argument("--task", required=True)
         if "out" in flags:
@@ -54,7 +54,7 @@ def main(argv=None) -> int:
         task = runner.load_task(args.task)
         if args.command == "conditions":
             lock = conditions.build(task, args.out)
-            print(json.dumps({name: {k: v for k, v in info.items()} for name, info in lock["conditions"].items()}, indent=2))
+            print(json.dumps(lock["conditions"], indent=2))
         elif args.command == "freeze":
             print(json.dumps(runner.freeze(args.task), indent=2))
         elif args.command in ("run", "once"):
