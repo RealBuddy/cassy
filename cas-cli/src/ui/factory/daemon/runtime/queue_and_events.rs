@@ -4040,8 +4040,6 @@ pub(super) fn undelivered_supervisor_relay_candidates(
     ) {
         Ok(candidates) => candidates,
         Err(error) => {
-            #[cfg(test)]
-            tracing::debug!(target: "cas::draft_hold_ci_trace", %error, "escalation candidate query failed");
             tracing::warn!(%error, "GH #894: failed to scan undelivered supervisor relays");
             return Vec::new();
         }
@@ -4092,7 +4090,7 @@ pub(super) fn still_undelivered_relays(
         .into_iter()
         .filter(|queued| {
             queue
-                .supervisor_relay_still_undelivered(queued.id)
+                .supervisor_relay_still_undelivered(queued.id, None)
                 .unwrap_or(true)
                 && relay_task_still_current(task_store.as_deref(), queued)
         })
@@ -4110,26 +4108,12 @@ pub(super) fn record_undelivered_relay_alerts(
     candidates: Vec<cas_store::QueuedPrompt>,
     supervisor_draft: bool,
 ) -> Vec<RelayOperatorAlert> {
-    #[cfg(test)]
-    tracing::debug!(
-        target: "cas::draft_hold_ci_trace",
-        candidates = ?candidates.iter().map(|row| row.id).collect::<Vec<_>>(),
-        supervisor_draft,
-        "record_undelivered_relay_alerts ran"
-    );
     let mut alerts = Vec::new();
     for queued in candidates {
-        let report = queue.message_delivery_report(queued.id).ok().flatten();
-        let pending_detail = report.as_ref().and_then(|report| report.pending_detail.as_deref());
-        let hold_detail = pending_detail.or_else(|| {
-            let report = report.as_ref()?;
-            if report.stage == cas_store::DeliveryStage::Gated && report.pending_reason.is_none() {
-                report.holding_detail.as_deref()
-            } else {
-                None
-            }
-        });
-        let held_by_draft = supervisor_draft && hold_detail == Some(COMPOSER_HOLD_DETAIL);
+        let held_by_draft = supervisor_draft
+            && queue
+                .supervisor_relay_still_undelivered(queued.id, Some(COMPOSER_HOLD_DETAIL))
+                .unwrap_or(false);
         if !held_by_draft
             && queued.processed_at.is_none()
             && (now - queued.created_at).num_seconds() < RELAY_OPERATOR_ESCALATION_AFTER_SECS
@@ -4152,7 +4136,12 @@ pub(super) fn record_undelivered_relay_alerts(
         );
         if held_by_draft {
             message.push_str(" An unsent draft is holding this update. Send or clear the draft in the supervisor pane.");
-        } else if let Some(detail) = pending_detail {
+        } else if let Some(detail) = queue
+            .message_delivery_report(queued.id)
+            .ok()
+            .flatten()
+            .and_then(|report| report.pending_detail)
+        {
             message.push_str(&format!(" Current delivery hold: {detail}."));
         }
         let payload = match serde_json::to_string(&crate::ui::factory::OperatorReplyPayload {

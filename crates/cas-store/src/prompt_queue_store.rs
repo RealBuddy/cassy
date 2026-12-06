@@ -345,6 +345,11 @@ const NOT_NOTICE_DIGEST_SQL: &str = "AND NOT (
 const NOT_NOTICE_DIGEST_Q_SQL: &str = "AND NOT (COALESCE(q.kind, '') IN ('state', 'delete', 'worker_peer_copy', 'supervisor_digest')
      OR (COALESCE(q.origin_kind, '') = 'daemon' AND COALESCE(q.kind, '') = 'notice_digest'))";
 
+const SUPERVISOR_RELAY_DRAFT_HOLD_SQL: &str = "COALESCE(q.last_pending_detail,
+    CASE WHEN q.highest_stage = 'gated' AND q.last_pending_reason IS NULL
+         THEN q.holding_detail END) = ?
+    AND q.processed_at IS NULL AND q.origin_kind IS NOT 'paired_device' AND q.urgent = 0";
+
 /// cas-286c: explicit-read cards never consume automatic delivery slots.
 const NOT_RECOVERY_REFERENCE_Q_SQL: &str = "AND NOT (COALESCE(q.origin_kind, '') = 'daemon'
      AND q.source = 'delivery-watchdog' AND COALESCE(q.kind, '') = 'recovery_reference')";
@@ -3086,8 +3091,13 @@ pub trait PromptQueueStore: Send + Sync {
     /// supervisor, by the delivery conditions of
     /// [`Self::undelivered_supervisor_lifecycle_relays`] (cas-4491f: the
     /// escalation re-checks each candidate under its write). A row that is
-    /// gone is no longer undelivered.
-    fn supervisor_relay_still_undelivered(&self, prompt_id: i64) -> Result<bool>;
+    /// gone is no longer undelivered. When `draft_detail` is supplied, the
+    /// row must also match the scan's draft hold predicate.
+    fn supervisor_relay_still_undelivered(
+        &self,
+        prompt_id: i64,
+        draft_detail: Option<&str>,
+    ) -> Result<bool>;
 
     /// cas-2961: same-session workers that `sender_agent_id` messaged at or
     /// after `since` and that have not written to anyone since, by name.
@@ -7834,11 +7844,15 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         })
     }
 
-    fn supervisor_relay_still_undelivered(&self, prompt_id: i64) -> Result<bool> {
+    fn supervisor_relay_still_undelivered(
+        &self,
+        prompt_id: i64,
+        draft_detail: Option<&str>,
+    ) -> Result<bool> {
         let conn = crate::shared_db::lock_connection(&self.conn)?;
         let pending: Option<i64> = conn
             .query_row(
-                "SELECT 1 FROM prompt_queue q
+                &format!("SELECT 1 FROM prompt_queue q
                  WHERE q.id = ?
                    AND q.transport_delivered_at IS NULL
                    AND q.acked_at IS NULL
@@ -7849,8 +7863,9 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                    )
                    AND NOT EXISTS (
                         SELECT 1 FROM prompt_queue_recipient_seen seen WHERE seen.prompt_id = q.id
-                   )",
-                params![prompt_id],
+                   )
+                   AND (? IS NULL OR ({SUPERVISOR_RELAY_DRAFT_HOLD_SQL}))"),
+                params![prompt_id, draft_detail, draft_detail],
                 |row| row.get(0),
             )
             .optional()?;
@@ -7919,17 +7934,8 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         let (draft_detail, draft_cutoff) = draft_hold.map_or((None, None), |(detail, seconds)| {
             (Some(detail.to_string()), Some(cutoff(seconds)))
         });
-        let regular_cutoff = cutoff(older_than_secs);
         let stale_cutoff =
             (now - chrono::Duration::seconds(PROMPT_QUEUE_STALE_TTL_SECS)).to_rfc3339();
-        let trace_scan = tracing::enabled!(target: "cas::draft_hold_ci_trace", tracing::Level::DEBUG);
-        let diagnostic_columns = if trace_scan {
-            ", NULL AS recipient_device_id, NULL AS kind, NULL AS attachments,
-               q.last_pending_detail, q.holding_detail, q.highest_stage"
-        } else {
-            ""
-        };
-        tracing::debug!(target: "cas::draft_hold_ci_trace", %regular_cutoff, ?draft_cutoff, %stale_cutoff, "escalation candidate query");
         let alias_slots = vec!["?"; aliases.len()].join(", ");
         let conn = crate::shared_db::lock_connection(&self.conn)?;
         // cas-2961: a worker's direct message is escalated like a relay,
@@ -7945,17 +7951,13 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             ""
         };
         let sql = format!(
-            "SELECT id, source, target, prompt, created_at, processed_at, summary, priority, acked_at, urgent, factory_session, origin_agent_id, origin_kind, operator_label, operator_device_id, operator_device_label, operator_scopes, operator_verified{diagnostic_columns}
+            "SELECT id, source, target, prompt, created_at, processed_at, summary, priority, acked_at, urgent, factory_session, origin_agent_id, origin_kind, operator_label, operator_device_id, operator_device_label, operator_scopes, operator_verified
              FROM prompt_queue q
              WHERE q.factory_session = ?
                AND ((q.source LIKE 'lifecycle-wake:%' {NOT_NOTICE_DIGEST_Q_SQL}) {worker_rows})
                AND lower(q.target) IN ({alias_slots})
                AND (q.created_at <= ? OR q.highest_stage = 'abandoned'
-                    OR (COALESCE(q.last_pending_detail,
-                            CASE WHEN q.highest_stage = 'gated' AND q.last_pending_reason IS NULL
-                                 THEN q.holding_detail END) = ?
-                        AND q.created_at <= ? AND q.processed_at IS NULL
-                        AND q.origin_kind IS NOT 'paired_device' AND q.urgent = 0))
+                    OR ({SUPERVISOR_RELAY_DRAFT_HOLD_SQL} AND q.created_at <= ?))
                AND q.created_at >= ?
                AND q.transport_delivered_at IS NULL
                AND q.acked_at IS NULL
@@ -7979,38 +7981,18 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         for alias in aliases {
             values.push(Box::new(alias));
         }
-        values.push(Box::new(regular_cutoff));
+        values.push(Box::new(cutoff(older_than_secs)));
         values.push(Box::new(draft_detail));
         values.push(Box::new(draft_cutoff));
         values.push(Box::new(stale_cutoff));
         values.push(Box::new(limit as i64));
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt
+        Ok(stmt
             .query_map(
                 rusqlite::params_from_iter(values.iter().map(|value| value.as_ref())),
-                |row| {
-                    let prompt = Self::prompt_from_row(row)?;
-                    if trace_scan {
-                        tracing::debug!(
-                            target: "cas::draft_hold_ci_trace",
-                            id = prompt.id,
-                            last_pending_detail = ?row.get::<_, Option<String>>("last_pending_detail"),
-                            holding_detail = ?row.get::<_, Option<String>>("holding_detail"),
-                            highest_stage = ?row.get::<_, Option<String>>("highest_stage"),
-                            processed_at = ?row.get::<_, Option<String>>("processed_at"),
-                            "escalation candidate row"
-                        );
-                    }
-                    Ok(prompt)
-                },
+                Self::prompt_from_row,
             )?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        tracing::debug!(
-            target: "cas::draft_hold_ci_trace",
-            rows = ?rows.iter().map(|row| row.id).collect::<Vec<_>>(),
-            "escalation candidate query returned"
-        );
-        Ok(rows)
+            .collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     fn relay_alert_states(
