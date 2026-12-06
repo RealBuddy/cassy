@@ -1555,6 +1555,12 @@ The scorecard's park-to-merge sensor pairs each first park with the delivery's m
 
 Commander's scrollable boxes (the conversation thread, code blocks, opened work details, evidence tables and Raw output diagrams) are Tab stops only while their content overflows, and then carry a role and a name; consecutive terminal-diagram lines in Raw output share one stop.
 
+The builtin `cas-commander-themes` skill teaches a supervisor the `theme` loop: read the vocabulary, preview and look at the four captures, set from the preview with an honest `requested` or `mood` intent, and revert. It lists the spec bounds and the refusal codes with their fixes. It ships on all three harnesses and is linked from the supervisor skill and checklists, the `theme` tool description and `cas theme --help`.
+
+- **Commander theme sync and Appearance** — Commander applies the theme each paired machine's hub holds (its built-in colourway or an agent's solved custom theme, painted only through an allow-listed adopted sheet that needs no CSP change), takes the newest `set_at` across machines, and repaints every open window on `ThemeChanged`. The operator's choice, the mood switch and "Hand back to supervisors" fan out to every reachable machine. The Appearance sheet (palette entry, or the header chip an agent's look raises) names who set the look, lists the last ten with Apply, and offers Revert and Default. Ctrl/Cmd+Alt+0 restores the default at once, hub reachable or not (HUB-J10). Motion durations are tokens an agent's pace can set and reduced motion zeroes.
+
+A supervisor or standard session restyles Commander through the deferred `theme` MCP tool: `read` returns the current theme, the last ten looks, the bounds and an example spec; `preview` solves a spec for contrast and returns four headless captures of the specimen page (desktop and phone, light and dark) with a contrast report; `set` accepts only a preview made in the last 30 minutes, a history entry or a shipped colourway, and records the author and intent (`requested` or `mood`); `revert` steps back one look. Worker sessions are refused (`role_refused`), and every refusal has a stable code. `cas theme read` and `cas theme revert` are the terminal escape for the same state.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.

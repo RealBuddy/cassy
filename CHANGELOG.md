@@ -7,6 +7,99 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.79.0] - 2026-12-06
+
+### Fixed — Turn ledger
+
+- **A worker's context-checkpoint wake has a notice kind** — Was: the checkpoint request queues an urgent row with no stamped origin, so a turn it woke was recorded as woken by `unknown` with no notice kind, and `cas scorecard --check` reported the wake-classification sensor as broken. Now: the turn ledger recognises CAS's fixed checkpoint text in the durable queue row and records the wake as `daemon` / `context_checkpoint`, the same way it already names startup briefs and the delivery watchdog. `cas ledger backfill` re-derives older checkpoint turns from their retained transcripts and supersedes the unclassified rows.
+
+### Fixed — Factory daemon
+
+- **Blocked tasks stop holding the store writer every tick** — Was: each
+  refresh tick reconciled every worker-assigned blocked task on the store
+  writer, about 48 ms each on a 7,500-task store (450 ms on a cold daemon), so
+  quiet ticks held the writer for seconds. Now: a blocked task is reconciled
+  when it first blocks, when its row changes, and at most every 30 seconds
+  otherwise, so deadlines its row does not show still fire.
+- **A commit GitHub does not have is asked about once, not every pass** — Was: a parked candidate commit that was never pushed drew a 422 "No commit found" from GitHub on every merge-alert and idle-relay pass, 56 core calls an hour. Now: that answer is kept for three minutes, as long as an unfinished check list, and a different commit, a merge-admission read or any other failure still asks GitHub.
+
+### Changed — Factory daemon
+
+- **Writer-hold warnings name the QueueSelect hop and the lock wait** — Was:
+  both QueueSelect writer hops logged as one "QueueSelect" label, and a hold
+  past 1 s gave only its total, so a wait on another process's write lock looked
+  like slow work. Now: the hops log as "QueueSelect rows" and "QueueSelect
+  replies", and the warning adds `acquire_wait_ms` (time inside `BEGIN IMMEDIATE`)
+  and `work_ms` (the rest) beside `elapsed_ms`.
+
+### Fixed — Factory
+
+- **A returned delivery's start refusal names the way onto its branch** — Was:
+  a reassigned worker left on a returned task's recorded delivery branch, or on
+  its own earlier per-task branch, was told to cut a fresh branch from the
+  target, which drops the reviewed tip (GH #2844). Now: the refusal names
+  `task action=transfer adopt_branch=true` for that task, which moves the worker
+  onto its own per-task branch at the recorded tip. Start still accepts no
+  foreign branch.
+
+### Fixed — Commander
+
+- **Arrow keys move between a dialog's buttons** — Was: in the /exit confirmation and every other Commander dialog, including a worker's Stop and the write-access confirmations on the phone sheet and inline in the desktop fleet rail, the arrow keys did nothing on the Cancel / Exit (or Cancel / Next / Start) buttons; only Tab moved between them. Now: Left/Up and Right/Down move focus to the previous or next usable button in the dialog's action row, skipping hidden and disabled ones and wrapping at the ends. Radio lists such as New session's projects keep their own arrow keys.
+- **Buttons say what they show** — Was: Try again, Send again and Show less had spoken names that left out the visible words, the back button read its arrow aloud, and the mic changed its name with its state. Now: every name contains the visible text, and a markup check in the test run fails any new one.
+- **One page heading on desktop** — Was: an open conversation had two level-1 headings. Now: the sidebar title steps down to level 2 while a conversation is open, and a reply's own # headings render from level 3 down, so a reply can no longer add a page heading.
+- **Cleaner landmarks and tables** — Was: the Accounts and Quality panels filled the landmark list, the serious-friction table had no headers, and repeated buttons (Try again, Preview this delivery) did not say which item. Now: sections lean on their headings, the table has hidden column headers, and each repeated button names its machine or task.
+- **A visual reply page matches Commander's scheme on Safari** — Was: with Appearance set opposite to the device, Safari showed a page that supports both schemes in the device's scheme inside an opposite-scheme sheet. Now: the frame's URL carries the scheme on screen and the machine answers a page's own `prefers-color-scheme` media queries for it on screen, with a `color-scheme` rule for `light-dark()`, so a report follows Commander, including one already open when the scheme changes; in print every query is what the page wrote, so each report keeps its own palette under either scheme; pages that declare one scheme or none, and a tab opened from the card, are unchanged.
+- **The thread and context scrollbars keep their thumb on Safari 18.2 to 26.1** — Was: `scrollbar-width: thin` without `scrollbar-color` support switched the designed thumb off, so the default scrollbar showed. Now: those engines get the designed thumb on `scrollbar-width: auto`; engines with `scrollbar-color` are unchanged.
+- **The phone Attention and Tasks sheets are real dialogs** — Was: on a phone
+  the Attention and Tasks & progress sheets were the context rail laid over the
+  conversation with a hand-made focus trap, so the page behind was only partly
+  inert and the toast and emoji tray could paint over the sheet. Now: they open
+  in the same native modal dialog as every other sheet, which stays open, with
+  its rows and your place in them, through every redraw; Escape closes it and
+  focus returns to the control that opened it. Closing the command palette
+  opened over a sheet puts focus back on the sheet control you were on.
+
+### Added — Commander hub
+
+- **A theme specimen page shows every themed colour, radius and the overlay shadow** — Was: nothing rendered a theme before it was applied, so an agent choosing colours could not see them. Now: `theme-specimen.html` is built beside Commander and embedded in `cas`. It paints the conversation list, a thread with a link and a code frame, the amber ask, the composer and the paired-machines dialog over its scrim, and takes a colourway or a solved theme in its address. The strict visual-QA gate checks it in all five colourways, light and dark, at desktop, phone and landscape sizes.
+- **cas can photograph a theme headlessly** — Was: no way to see a theme without opening Commander in a browser. Now: `theme::capture` serves the specimen from a temporary `127.0.0.1` listener and renders four PNGs (desktop 1280×800 and phone 390×844, light and dark) into `~/.cas/hub/theme/previews/<id>/`, keeping the newest twenty. It looks for `CAS_THEME_BROWSER`, then Playwright's `chromium-headless-shell`, then Chrome or Chromium; runs with no display, a throwaway profile and a twenty-second limit per picture; and a machine with no usable browser gets a plain reason and the fix instead of an empty result.
+- **Supervisors get a builtin skill for restyling Commander** — Was: the `theme` tool was there but nothing told a supervisor how to use it well, so the read, preview, set and revert loop, the spec bounds, the difference between a requested and a mood theme, and the refusal codes had to be guessed. Now: the `cas-commander-themes` skill ships on Claude Code, Codex and Grok and is linked from the supervisor skill and both supervisor checklists; the `theme` tool description and `cas --help` / `cas theme --help` name it.
+- **The machine hub keeps a theme and announces changes** — Was: Commander's colourway lived only in each browser. Now: the hub stores the chosen theme in `~/.cas/hub/theme/state.json` (revision, last ten looks, who set it, mood opt-in), serves it at `GET`/`PUT /v1/theme` and `POST /v1/theme/revert`, and emits `ThemeChanged` on every change, including writes from other processes.
+- **Agent themes are solved for contrast before they apply** — Was: only built-in colourways were checked, by the token generator. Now: a theme spec (canvas and accent seeds, optional role overrides) is solved in OKLCH lightness until every `$contrast` pair passes in light and dark; an impossible spec is refused naming the pair, and an amber accent is refused because amber means "needs you".
+- **A supervisor can read, preview, set and revert Commander's theme** — Was: the theme could only be changed by hand in Commander's Appearance panel, and an agent had no way to see a look before it applied. Now: the `theme` tool offers `read` (current theme, last ten looks, bounds, the shipped colourways and an example spec), `preview` (solves the spec, refuses an unreadable one by naming the pair, and returns four screenshots of the specimen with their paths and a contrast report) and `set` (only from a preview made in the last 30 minutes, a history entry or a shipped colourway, with an intent of `requested` or `mood`, authored by the calling session). `revert` steps back one look for everyone. Workers are refused with `role_refused`, and every refusal carries a stable code.
+- **`cas theme read` and `cas theme revert` work from a terminal** — Was: undoing an agent's theme meant opening Commander. Now: `cas theme read` prints the current theme and `cas theme revert [--to previous|default]` restores the last look or the default, with `--json` for scripts.
+
+### Added — Commander
+
+- **Commander wears the theme the hub holds, on every machine you pair** — Was: the colourway lived in each browser and an agent could not change how Commander looked. Now: Commander reads the theme on connect and on every change, paints an agent's theme through one allow-listed sheet, keeps the newest `set_at` across machines, and repaints a second window or device within a sync. A choice made by hand reaches every machine you can reach and waits for the rest.
+- **Appearance shows who set the look and the way back** — Was: the palette offered only System, Light, Dark and five colours. Now: an Appearance sheet names the author and intent of the current look, lists the last ten, and has Revert, Default, a "let supervisors theme Commander to their mood" switch and "Hand back to supervisors"; a header chip names an agent's look with a one-tap Revert.
+- **Ctrl/Cmd+Alt+0 puts the default theme back at once** — Was: a bad look could only be undone by finding the colour rows, with the hub reachable. Now: the shortcut paints the default on this device immediately, even with every machine unreachable, and sends it to each machine when it returns.
+- **Motion follows one set of tokens and stands still when asked** — Was: durations were scattered literals that an agent theme could not reach and reduced-motion blocks were per rule. Now: chrome and reveal durations and the easing come from `--motion-*` tokens an agent's pace can set; `prefers-reduced-motion` zeroes them in one place and a stylelint rule keeps literals out.
+
+### Fixed — Hooks
+
+- **A variable inside escaped backticks no longer trips the workspace guard** — Was: in a worker worktree, a read-only command such as `echo "\`$t\`"` or `rg -Fq "\`$task\`" README.md` was denied as an unresolved shell payload, because the analyzer read the escaped pair as a command substitution whose executable was `$t`. Now: inside double quotes `\`` is literal data whatever it wraps, so those commands run. Unescaped backticks and `$(...)` beside an escaped pair are still checked, and so is a backquote substitution after a lone backslash.
+
+### Fixed — Scorecard
+
+- **A weeks-long epic no longer fails the duration sensor** — Was: `cas scorecard --check` treated any duration sample over one week as a broken sensor, so an epic that legitimately ran 34 days refused the release cut. Now: epic durations are not judged by the one-week bound; task, bug and every other duration check keep it.
+- **`cas ledger backfill` names the wakes of workers that have since been unregistered** — Was: the replay read transcripts only for agents still in the agent store, so a wake recorded without a notice kind stayed unclassified once its worker was unregistered, and the wake-classification sensor kept reporting it. Now: the replay recovers the worker's name, role, factory session and harness session from its retirement event and supersedes the row like any other.
+
+### Fixed — Commander New session
+
+- **New session no longer lists throwaway scratch repos as projects** — Was:
+  every `cas serve` inside a scratch checkout (`p1`, `proj-v460`, and the like
+  under a configured `scratch_root` or `~/.cas/scratch`) registered it as a host
+  project, so the New session picker offered it beside real projects. Now:
+  registration skips any repo under a scratch root, `cas known-repos bind`
+  refuses one, and rows already recorded under one are removed the next time a
+  project registers. `cas update --register` on a scratch repo used to report
+  success; it now says it was not registered and names the scratch root.
+
+### Fixed — Commander hub
+
+- **Theme captures show the settled page, not a dialog mid fade-in** — Was: the headless capture photographed the paired-machines dialog while it was still fading in, so it came out see-through with the conversation showing through it, and an agent judged its theme from a wrong picture. Now: each capture runs with reduced motion, so the page renders its final state with no transition and no wait, and the dialog is opaque in light and dark at desktop and phone sizes.
+
 ## [4.78.0] - 2026-12-06
 
 ### Fixed — Verification tier
