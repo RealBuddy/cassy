@@ -1,3 +1,4 @@
 ### Fixed — Scorecard
 
 - **A weeks-long epic no longer fails the duration sensor** — Was: `cas scorecard --check` treated any duration sample over one week as a broken sensor, so an epic that legitimately ran 34 days refused the release cut. Now: epic durations are not judged by the one-week bound; task, bug and every other duration check keep it.
+- **`cas ledger backfill` names the wakes of workers that have since been unregistered** — Was: the replay read transcripts only for agents still in the agent store, so a wake recorded without a notice kind stayed unclassified once its worker was unregistered, and the wake-classification sensor kept reporting it. Now: the replay recovers the worker's name, role, factory session and harness session from its retirement event and supersedes the row like any other.

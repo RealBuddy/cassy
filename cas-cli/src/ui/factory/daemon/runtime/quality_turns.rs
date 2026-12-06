@@ -1233,14 +1233,34 @@ impl Scanner {
     }
 }
 
+/// An actor unregistered since its wake is gone from the agent store, but its
+/// retirement event keeps what a transcript replay needs: name, role, factory
+/// session and harness session.
+fn retired_agent(events: &dyn cas_store::EventStore, id: &str) -> Option<Agent> {
+    let retired = events.list_for_entity(cas_types::EventEntityType::Agent, id, 64).ok()?.into_iter()
+        .find(|event| event.event_type == cas_types::EventType::AgentShutdown)?
+        .metadata?.get("retired_agent")?.clone();
+    let field = |key: &str| retired.get(key).and_then(Value::as_str);
+    let mut agent = Agent::new_with_role(id.to_owned(), field("name")?.to_owned(), field("role")?.parse().ok()?);
+    agent.status = cas_types::AgentStatus::Shutdown;
+    agent.factory_session = field("factory_session").map(str::to_owned);
+    agent.cc_session_id = field("cc_session_id").map(str::to_owned);
+    agent.registered_at = DateTime::parse_from_rfc3339(field("registered_at")?).ok()?.with_timezone(&Utc);
+    Some(agent)
+}
+
 /// Explicit historical replay uses the same readers, never auto-clear or a new
 /// observer. Only retained transcripts and authenticated queue rows can enrich a wake.
 pub(crate) fn backfill_quality_turns(root: &Path, since: DateTime<Utc>) -> anyhow::Result<usize> {
     let actors: BTreeSet<_> = cas_store::quality_events_between(root, Some(since), None)?.into_iter()
         .filter(|e| e.project_id.is_empty() && matches!(e.payload, QualityPayload::Turn { notice_kind: None, .. }))
         .filter_map(|e| e.actor).collect();
-    let agents = crate::store::open_agent_store(root)?.list(None)?;
-    let agents: Vec<_> = agents.into_iter().filter(|agent| actors.contains(&agent.id)).collect();
+    let mut agents = crate::store::open_agent_store(root)?.list(None)?;
+    agents.retain(|agent| actors.contains(&agent.id));
+    let events = crate::store::open_event_store(root)?;
+    let retired: Vec<_> = actors.iter().filter(|id| !agents.iter().any(|agent| &agent.id == *id))
+        .filter_map(|id| retired_agent(events.as_ref(), id)).collect();
+    agents.extend(retired);
     let queue = crate::store::open_prompt_queue_store(root)?;
     let sessions: BTreeSet<_> = agents.iter().filter_map(|a| a.factory_session.clone()).collect();
     let mut inserted = 0;

@@ -1526,6 +1526,44 @@ mod tests {
         }
     }
 
+    /// cas-95f6: a checkpoint wake recorded before cas-08a5 has no notice kind, and the
+    /// worker that took it was unregistered before the replay. Its retirement event
+    /// still names the harness session, so the replay supersedes the row all the same.
+    #[test]
+    fn a_replay_names_the_checkpoint_wake_of_an_unregistered_worker_cas_95f6() {
+        let mut env = crate::test_env_guard::TestEnvGuard::temp_home();
+        let f = TurnFixture::new(cas_mux::SupervisorCli::Claude);
+        env.set("CLAUDE_CONFIG_DIR", f.temp.path().join("account"));
+        let worker = f.agents[0].clone();
+        crate::store::open_event_store(&f.root).unwrap();
+        let agents = crate::store::open_agent_store(&f.root).unwrap();
+        agents.register(&worker).unwrap();
+        agents.unregister(&worker.id).unwrap();
+        let text = "Cassy measured 205076 latest-call input tokens (worker limit 200000). Checkpoint task cas-56ad now: commit your work, push unless local_merge, write the current state and next steps to /artifacts/cas-56ad/HANDOFF.md, then send mcp__cas__coordination action=message target=supervisor kind=respawn task_id=cas-56ad summary=Checkpoint message=<return-contract>. End the turn.";
+        let row = f.queue.enqueue_urgent("director", &worker.name, text, Some("factory-1"),
+            Some("Worker context checkpoint"), Some(cas_store::NotificationPriority::High), true).unwrap();
+        let mut input = f.input("checkpoint", &format!("[cas #{row} director-generated 0s first] [11:03 PM ET]\n\n{text}"), 0);
+        input[0]["origin"] = serde_json::json!({"kind": "human"});
+        f.append(&input);
+        f.append(&f.end("checkpoint", "Done.", 1));
+        let mut recorded = cas_store::NewQualityEvent::new("turn|claude|native-ledger-session|checkpoint", cas_store::QualityPayload::Turn {
+            supersedes: None, notice_kind: None, woken_by: cas_store::WakeChannel::Unknown,
+            no_op: true, actions: vec![], input_tokens: None, output_tokens: None, minutes: None, spend: None,
+        });
+        recorded.actor = Some(worker.id.clone());
+        recorded.occurred_at = DateTime::parse_from_rfc3339("2026-11-02T12:00:01Z").unwrap().with_timezone(&Utc);
+        crate::quality_ledger::emit_checked(&f.root, &recorded).unwrap();
+        let since = DateTime::parse_from_rfc3339("2026-11-01T00:00:00Z").unwrap().with_timezone(&Utc);
+        assert_eq!(super::super::backfill_quality_turns(&f.root, since).unwrap(), 1);
+        let rows = cas_store::quality_events_after(&f.root, 0, 20).unwrap();
+        assert_eq!(rows.len(), 2);
+        let replay = serde_json::to_value(&rows[1].payload).unwrap();
+        assert_eq!(replay["notice_kind"], "context_checkpoint");
+        assert_eq!(replay["woken_by"], "daemon");
+        assert_eq!(replay["supersedes"].as_str(), Some(rows[0].id.as_str()));
+        assert_eq!(rows[1].actor.as_deref(), Some(worker.id.as_str()));
+    }
+
     /// cas-d511: 15 of 27 daemon "no-op" turns in one release merged, spawned, ran a
     /// verifier or launched a check through Codex code mode.
     #[test]
