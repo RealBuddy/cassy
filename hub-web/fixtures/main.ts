@@ -8,6 +8,7 @@ import { pairDialogMarkup } from "../src/pair-dialog-markup";
 import { createPairingDraft } from "../src/pairing-draft";
 import { DEFAULT_PAIRING_SCOPES } from "../src/pairing-relay";
 import type { Scope } from "../src/types";
+import type { AppliedTheme, SolvedTheme } from "../src/theme";
 import { LaunchSheet, type LaunchHost, type LaunchProfiles, type LaunchResult } from "../src/launch-session";
 
 export const FIXTURE_NAMES = [
@@ -59,6 +60,8 @@ export const FIXTURE_NAMES = [
   "accounts-read-only",
   "accounts-gateway",
   "accounts-gateway-unreachable",
+  "appearance",
+  "appearance-agent-theme",
 ] as const;
 
 export type FixtureName = (typeof FIXTURE_NAMES)[number];
@@ -242,6 +245,34 @@ async function openAccountsSheet(view: FixtureName): Promise<void> {
 }
 
 /**
+ * The production Appearance sheet (cas-6a6f) over a still controller: the operator's
+ * own look, or a forest theme an agent set on a mood, with the way back in history.
+ * The solved colours only feed each timeline entry's five-chip strip; the page keeps its colourway.
+ */
+async function openAppearanceSheet(view: FixtureName): Promise<void> {
+  const { AppearanceSheet } = await import("../src/appearance-panel");
+  const roles = (canvas: string, surface: string, ink: string, action: string, link: string) =>
+    ({ canvas, mark: surface, surface, sunken: canvas, line: ink, edge: ink, ink, ink2: ink, off: canvas, action, "on-action": canvas, link, select: surface, you: action, "on-you": canvas });
+  const forest: SolvedTheme = {
+    solver: 1, name: "Forest night, lantern-lit lowland", light: roles("#eef2ea", "#f8faf5", "#1b2a22", "#2f6b4a", "#1f5f7a"), dark: roles("#101a15", "#17251d", "#e4efe6", "#6fcf97", "#7cc4e6"),
+    radius: { container: 12, control: 8, tag: 4 }, shadow: "soft", motion: { pace: "standard", easing: "gentle", effects: ["crossfade"] },
+  };
+  const operator = { name: "operator", role: "operator" };
+  const entry = (id: string, choice: AppliedTheme["choice"], author: AppliedTheme["author"], intent: AppliedTheme["intent"], set_at: string): AppliedTheme => ({ id, choice, author, intent, set_at });
+  const slate = entry("slate", { colourway: "slate" }, operator, "manual", "2026-12-05T15:10:00.000000000Z");
+  const moss = entry("moss", { colourway: "moss" }, operator, "manual", "2026-12-06T13:20:00.000000000Z");
+  const agent = view === "appearance-agent-theme";
+  const night = entry("forest-night", { custom: forest }, { name: "agile-hawk-33", role: "supervisor" }, "mood", "2026-12-06T16:42:00.000000000Z");
+  const history = agent ? [night, moss, slate] : [moss, slate];
+  const none = async () => {};
+  new AppearanceSheet({
+    snapshot: () => ({ look: history[0], history, owner: agent ? "open" : "operator", moodThemes: agent, hubs: 1, canRevert: true }),
+    onChange: () => () => {},
+    chooseColourway: none, restoreDefault: none, applyHistory: none, revertPrevious: none, setMoodThemes: none, handBack: none,
+  }).open();
+}
+
+/**
  * A dialog fixture opens over the conversation list, where the app's Pair a
  * machine and New session controls live.
  */
@@ -251,6 +282,7 @@ function renderDialogFixture(): void {
   if (fixtureName.startsWith("pairing")) appendOpenPairingDialog(fixtureName as PairingFixture);
   if (fixtureName.startsWith("launch")) void openLaunchSheet(fixtureName as LaunchFixture);
   if (fixtureName.startsWith("accounts")) void openAccountsSheet(fixtureName);
+  if (fixtureName.startsWith("appearance")) void openAppearanceSheet(fixtureName);
 }
 
 /** The strict gate's self-test: ?broken=1 plants one deliberate contrast defect on the default fixture. */
@@ -266,6 +298,6 @@ function plantBrokenContrast(): void {
 
 if (fixtureName === "attention-notice-details") renderAttentionNoticeFixture(app);
 else if (fixtureName.startsWith("fleet-ops-")) renderFleetOpsFixture(app, fixtureName);
-else if (fixtureName.startsWith("pairing") || fixtureName.startsWith("launch") || fixtureName.startsWith("accounts")) renderDialogFixture();
+else if (fixtureName.startsWith("pairing") || fixtureName.startsWith("launch") || fixtureName.startsWith("accounts") || fixtureName.startsWith("appearance")) renderDialogFixture();
 else renderConversationFixture(app, fixtureName);
 if (fixtureName === "conversations-list" && new URLSearchParams(window.location.search).has("broken")) plantBrokenContrast();

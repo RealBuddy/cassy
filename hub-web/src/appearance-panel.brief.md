@@ -31,3 +31,15 @@ Rows are real buttons and radios with names: Scheme and Colour are radio groups,
 ## Acceptance and proof
 
 Two browser contexts on the hub double: a set on one repaints the other. Reduced motion gives 0 ms computed durations on chrome elements. The shortcut restores the default with the hub unreachable. Everything works under the hosted CSP with no violation. Strict visual QA passes on the two Appearance fixtures at 1280 and 390 in light and dark.
+
+## Critique
+
+Strict visual QA passes on `appearance` and `appearance-agent-theme` at 1280, 390 and 844x390 in light and dark (captures in the task artifacts). The two repairs that came out of the first captures: the Scheme and Colour radios sit on one row each, so the sheet stays short enough that the history and the mood checkbox are visible without scrolling at 1280; and a long theme name wraps in its timeline entry instead of truncating, so the name that the verdict line gives is the name the entry gives.
+
+| Dimension | Score | Evidence |
+| --- | --- | --- |
+| Distinctiveness | 4 | The five-chip strip makes each past look recognisable before it is applied; the spine and its filled current node carry the timeline. |
+| Fit | 5 | Glass tokens only, the shared pill-action height and radius, Eastern 12-hour times; no inline style. |
+| Hierarchy | 5 | One verdict line with Revert first, then pickers, then history, then the mood footer. |
+| Accountability | 5 | Author and intent are text on the verdict line and in every entry's margin note; an agent's look is styled the same as the operator's. |
+| Restraint | 4 | No picker, no CSS box, no preview-on-hover; Hand back appears only while the operator holds the theme. |

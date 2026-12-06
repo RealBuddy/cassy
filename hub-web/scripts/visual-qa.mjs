@@ -58,6 +58,8 @@ export const FIXTURE_NAMES = [
   "accounts-read-only",
   "accounts-gateway",
   "accounts-gateway-unreachable",
+  "appearance",
+  "appearance-agent-theme",
 ];
 
 export const REQUIRED_SCHEMES = ["light", "dark"];
