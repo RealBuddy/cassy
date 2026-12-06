@@ -7919,8 +7919,17 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         let (draft_detail, draft_cutoff) = draft_hold.map_or((None, None), |(detail, seconds)| {
             (Some(detail.to_string()), Some(cutoff(seconds)))
         });
+        let regular_cutoff = cutoff(older_than_secs);
         let stale_cutoff =
             (now - chrono::Duration::seconds(PROMPT_QUEUE_STALE_TTL_SECS)).to_rfc3339();
+        let trace_scan = tracing::enabled!(target: "cas::draft_hold_ci_trace", tracing::Level::DEBUG);
+        let diagnostic_columns = if trace_scan {
+            ", NULL AS recipient_device_id, NULL AS kind, NULL AS attachments,
+               q.last_pending_detail, q.holding_detail, q.highest_stage"
+        } else {
+            ""
+        };
+        tracing::debug!(target: "cas::draft_hold_ci_trace", %regular_cutoff, ?draft_cutoff, %stale_cutoff, "escalation candidate query");
         let alias_slots = vec!["?"; aliases.len()].join(", ");
         let conn = crate::shared_db::lock_connection(&self.conn)?;
         // cas-2961: a worker's direct message is escalated like a relay,
@@ -7936,7 +7945,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             ""
         };
         let sql = format!(
-            "SELECT id, source, target, prompt, created_at, processed_at, summary, priority, acked_at, urgent, factory_session, origin_agent_id, origin_kind, operator_label, operator_device_id, operator_device_label, operator_scopes, operator_verified
+            "SELECT id, source, target, prompt, created_at, processed_at, summary, priority, acked_at, urgent, factory_session, origin_agent_id, origin_kind, operator_label, operator_device_id, operator_device_label, operator_scopes, operator_verified{diagnostic_columns}
              FROM prompt_queue q
              WHERE q.factory_session = ?
                AND ((q.source LIKE 'lifecycle-wake:%' {NOT_NOTICE_DIGEST_Q_SQL}) {worker_rows})
@@ -7970,18 +7979,38 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         for alias in aliases {
             values.push(Box::new(alias));
         }
-        values.push(Box::new(cutoff(older_than_secs)));
+        values.push(Box::new(regular_cutoff));
         values.push(Box::new(draft_detail));
         values.push(Box::new(draft_cutoff));
         values.push(Box::new(stale_cutoff));
         values.push(Box::new(limit as i64));
         let mut stmt = conn.prepare(&sql)?;
-        Ok(stmt
+        let rows = stmt
             .query_map(
                 rusqlite::params_from_iter(values.iter().map(|value| value.as_ref())),
-                Self::prompt_from_row,
+                |row| {
+                    let prompt = Self::prompt_from_row(row)?;
+                    if trace_scan {
+                        tracing::debug!(
+                            target: "cas::draft_hold_ci_trace",
+                            id = prompt.id,
+                            last_pending_detail = ?row.get::<_, Option<String>>("last_pending_detail"),
+                            holding_detail = ?row.get::<_, Option<String>>("holding_detail"),
+                            highest_stage = ?row.get::<_, Option<String>>("highest_stage"),
+                            processed_at = ?row.get::<_, Option<String>>("processed_at"),
+                            "escalation candidate row"
+                        );
+                    }
+                    Ok(prompt)
+                },
             )?
-            .collect::<std::result::Result<Vec<_>, _>>()?)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        tracing::debug!(
+            target: "cas::draft_hold_ci_trace",
+            rows = ?rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            "escalation candidate query returned"
+        );
+        Ok(rows)
     }
 
     fn relay_alert_states(

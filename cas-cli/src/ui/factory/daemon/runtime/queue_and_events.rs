@@ -4040,6 +4040,8 @@ pub(super) fn undelivered_supervisor_relay_candidates(
     ) {
         Ok(candidates) => candidates,
         Err(error) => {
+            #[cfg(test)]
+            tracing::debug!(target: "cas::draft_hold_ci_trace", %error, "escalation candidate query failed");
             tracing::warn!(%error, "GH #894: failed to scan undelivered supervisor relays");
             return Vec::new();
         }
@@ -4108,6 +4110,13 @@ pub(super) fn record_undelivered_relay_alerts(
     candidates: Vec<cas_store::QueuedPrompt>,
     supervisor_draft: bool,
 ) -> Vec<RelayOperatorAlert> {
+    #[cfg(test)]
+    tracing::debug!(
+        target: "cas::draft_hold_ci_trace",
+        candidates = ?candidates.iter().map(|row| row.id).collect::<Vec<_>>(),
+        supervisor_draft,
+        "record_undelivered_relay_alerts ran"
+    );
     let mut alerts = Vec::new();
     for queued in candidates {
         let report = queue.message_delivery_report(queued.id).ok().flatten();

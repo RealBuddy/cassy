@@ -583,6 +583,21 @@ fn event(daemon: &FactoryDaemon, body: &str) -> i64 {
 #[tokio::test(flavor = "current_thread")]
 async fn codex_dirty_composer_keeps_relay_and_escalates_without_touching_draft() {
     use crate::ui::factory::{DaemonMessage, OperatorTurnKind};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct EscalationTrace(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for EscalationTrace {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     if !fixture_child("codex_dirty_composer_keeps_relay_and_escalates_without_touching_draft") {
         return;
@@ -631,6 +646,16 @@ async fn codex_dirty_composer_keeps_relay_and_escalates_without_touching_draft()
             ).unwrap();
             daemon.queue_jobs.inline_parked.get_mut(&id).unwrap().1 = created;
             daemon.last_prompt_poison_sweep = Some(Instant::now() - Duration::from_secs(61));
+            let trace = EscalationTrace::default();
+            let writer = trace.clone();
+            let _subscriber = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .without_time()
+                    .with_ansi(false)
+                    .with_env_filter("off,cas::draft_hold_ci_trace=debug")
+                    .with_writer(move || writer.clone())
+                    .finish(),
+            );
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     daemon.process_prompt_queue().await.unwrap();
@@ -648,7 +673,10 @@ async fn codex_dirty_composer_keeps_relay_and_escalates_without_touching_draft()
                 let notice_visible = daemon.app.supervisor_draft_hold_notice().is_some();
                 let replies = queue.peek_operator_replies(&daemon.session_name, 10).unwrap().len();
                 let report = queue.message_delivery_report(id).unwrap();
-                panic!("wake {id} at {age}m, unread watchdog {unread_watchdog}: pane notice {notice_visible}, Commander replies {replies}, delivery {report:?}");
+                let trace_bytes = trace.0.lock().unwrap();
+                let trace_text = String::from_utf8_lossy(&trace_bytes);
+                let writer_ran = trace_text.contains("record_undelivered_relay_alerts ran");
+                panic!("wake {id} at {age}m, unread watchdog {unread_watchdog}: pane notice {notice_visible}, Commander replies {replies}, delivery {report:?}\nrecord_undelivered_relay_alerts ran: {writer_ran}\nescalation trace:\n{trace_text}");
             });
             let DaemonMessage::ConversationHistory { replies, .. } =
                 daemon.conversation_history_page("history".into(), "device", None, 10).unwrap()
