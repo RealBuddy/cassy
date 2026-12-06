@@ -1362,6 +1362,9 @@ impl CasCore {
             {
                 return Ok("\nThis verdict was superseded; the current delivery is retained.".into());
             }
+            if let Some(note) = self.redispatch_superseded(&task, dispatch)? {
+                return Ok(note);
+            }
             if let Some(note) = self.auto_return_premerge_repair(&task, dispatch, verdict.as_ref(), &findings)? {
                 return Ok(note);
             }
@@ -1396,6 +1399,25 @@ impl CasCore {
         )
         .map_err(fail)?;
         Ok(format!("\n{action}"))
+    }
+
+    /// A rejection of a candidate whose parked tip has since moved to a different effect judged
+    /// a superseded delivery: review the current tip instead. `None` when the tip is the one
+    /// judged or carries the same effect.
+    fn redispatch_superseded(&self, task: &Task, dispatch: &VerificationDispatch) -> Result<Option<String>, McpError> {
+        use crate::delivery_identity::DeliveryIdentity;
+        let Some(candidate) = candidate_for_dispatch(&self.cas_root, dispatch).map_err(fail)? else { return Ok(None) };
+        let Some(parked) = task.deliverables.factory_branch_anchor.as_deref().filter(|tip| *tip != candidate.source_sha) else { return Ok(None) };
+        let effect = |tip: &str| DeliveryIdentity::measure(&candidate.repository, tip, &candidate.target_branch, None)?.effect();
+        let (Some(parked_effect), Some(judged_effect)) = (effect(parked), effect(&candidate.source_sha)) else { return Ok(None) };
+        if parked_effect == judged_effect { return Ok(None); }
+        let held = self.prepare_premerge_verification(task, &candidate.repository, &candidate.source_branch, &candidate.target_branch);
+        if cas_store::get_latest_verification_dispatch(&self.cas_root, &task.id).map_err(fail)?
+            .is_some_and(|latest| latest.id != dispatch.id)
+        {
+            return Ok(Some("\nThis verdict reviewed a superseded delivery and was discarded; the current tip was re-dispatched.".into()));
+        }
+        held.map(|_| None)
     }
 
     fn auto_return_premerge_repair(
@@ -3693,6 +3715,99 @@ pub(crate) mod tests {
         candidate_preparation_notice(&core, &task, "factory/w", "cas-02d0", &Ok(candidate));
         assert!(started(), "the finished candidate did not start its review");
         assert_eq!(count("premerge_candidate_failed"), 1);
+    }
+
+    /// cas-fb3b (cas-4aaf, cas-5e11, cas-c593, cas-b8a0): the verifier raised a supervisor call for
+    /// missing visual evidence while a published strict batch walk had seen the same rendered
+    /// surface. The walk is found by delivery identity; a rendered file that moved on main since
+    /// the walk is a different surface, which it did not see.
+    #[test]
+    fn verifier_finds_the_batch_walk_that_saw_its_surface_cas_fb3b() {
+        for (main_restyled, covered) in [(false, true), (true, false)] {
+            let BatchDelivery { _env, dir, root, core, task, .. } = batch_delivery("cas-fb3b-walk");
+            let repo = dir.path();
+            run(repo, &["checkout", "-q", "factory/w"]);
+            let anchor = commit_file(repo, "index.html", "<h1>Ranking</h1>\n", "render");
+            run(repo, &["checkout", "-q", "main"]);
+            let walked_base = run(repo, &["rev-parse", "main"]);
+            if main_restyled { commit_file(repo, "style.css", "body { color: red; }\n", "restyle"); }
+            let tasks = core.open_task_store().unwrap();
+            let mut parked = tasks.get(&task.id).unwrap();
+            parked.deliverables.factory_branch_anchor = Some(anchor.clone());
+            tasks.update(&parked).unwrap();
+            let candidate = core.build_verification_candidate_sync(&parked, repo, "factory/w", "main",
+                context_digest(&root, &parked).unwrap(), None).unwrap();
+            let dispatch = cas_store::create_verification_dispatch_bound(&root, &parked.id, "candidate-owner", "candidate-owner",
+                &cas_types::VerificationProofBoundary::task_at(candidate.proof.clone()),
+                chrono::Utc::now() + chrono::Duration::minutes(10), false).unwrap();
+            let seen = |parked: &Task| {
+                let input = automatic::prompt(&core, parked, &dispatch).unwrap();
+                let context = input.lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .find(|value| value.get("qa").is_some()).unwrap();
+                assert_eq!(context["qa"]["rendered_surface"], true);
+                context["qa"]["visual_evidence_present"].as_bool().unwrap()
+            };
+            assert!(!seen(&parked), "no walk was published");
+            let walk = tempfile::tempdir().unwrap();
+            let walk = walk.path();
+            crate::qa_batch::production_tests::write_sweep(walk, &anchor);
+            cas_store::record_qa_batch_receipt(&root, &cas_store::QaBatchReceipt {
+                schema_version: cas_store::QA_BATCH_RECEIPT_SCHEMA, id: "qab-fb3b".into(),
+                project_id: crate::cloud::resolve_canonical_id(&root).unwrap(),
+                ledger_artifact_id: "art-fb3b".into(), ledger_path: walk.join("LEDGER.md").display().to_string(),
+                ledger_sha256: "a".repeat(64), ledger_size_bytes: 1, staging_sha: anchor.clone(),
+                production_candidate: Some(cas_store::ProductionCandidate {
+                    source_sha: anchor.clone(), base_sha: walked_base, tree: run(repo, &["rev-parse", &format!("{anchor}^{{tree}}")]),
+                }),
+                production_carry: None, task_heads: [(parked.id.clone(), anchor.clone())].into(),
+                recorder_agent_id: "candidate-owner".into(), recorded_at: chrono::Utc::now().to_rfc3339(),
+                release_tag: None, ledger_author_id: None, ledger_author_role: None,
+                author_overrides: Default::default(), imported: false,
+            }).unwrap();
+            assert_eq!(seen(&parked), covered, "main restyled: {main_restyled}");
+        }
+    }
+
+    /// cas-5e11: the verifier rejected a tip the worker had already replaced with a fix. That
+    /// verdict reviewed a superseded delivery, so the current tip is reviewed instead; a tip
+    /// with the same effect keeps its verdict.
+    #[tokio::test]
+    async fn rejection_of_a_superseded_tip_redispatches_cas_fb3b() {
+        for (name, superseded) in [("fixed", true), ("synced", false)] {
+            let BatchDelivery { _env, dir, root, core, task, .. } = batch_delivery(&format!("cas-fb3b-{name}"));
+            let repo = dir.path();
+            let candidate = core.build_verification_candidate_sync(&task, repo, "factory/w", "main",
+                context_digest(&root, &task).unwrap(), None).unwrap();
+            let dispatch = cas_store::create_verification_dispatch_bound(&root, &task.id, "candidate-owner", "candidate-owner",
+                &cas_types::VerificationProofBoundary::task_at(candidate.proof.clone()),
+                chrono::Utc::now() + chrono::Duration::minutes(10), false).unwrap();
+            run(repo, &["checkout", "-q", "factory/w"]);
+            let moved = if superseded {
+                commit_file(repo, "work.txt", "fixed\n", "fix")
+            } else {
+                run(repo, &["commit", "--allow-empty", "-qm", "sync"]);
+                run(repo, &["rev-parse", "HEAD"])
+            };
+            run(repo, &["checkout", "-q", "main"]);
+            let tasks = core.open_task_store().unwrap();
+            let mut parked = tasks.get(&task.id).unwrap();
+            parked.deliverables.factory_branch_anchor = Some(moved.clone());
+            tasks.update(&parked).unwrap();
+            let mut verdict = Verification::new(format!("ver-{name}"), task.id.clone());
+            verdict.status = VerificationStatus::Rejected;
+            verdict.provenance = VerificationProvenance::SupervisorDirect;
+            verdict.agent_id = Some("candidate-owner".into());
+            verdict.issuer_agent_id = Some("candidate-owner".into());
+            verdict.dispatch_id = Some(dispatch.id.clone());
+            record_supervisor_rejection(&root, &verdict, &dispatch);
+            core.continue_premerge_after_verdict(&dispatch, VerificationStatus::Rejected).await.unwrap();
+            let latest = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().unwrap();
+            assert_eq!(latest.id != dispatch.id, superseded, "{name}");
+            if superseded {
+                assert_eq!(candidate_for_dispatch(&root, &latest).unwrap().unwrap().source_sha, moved);
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
