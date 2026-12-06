@@ -69,7 +69,7 @@ Each run drove the built app at the audited commit in headless Chromium through 
 Not reproduced:
 
 - **Browser-floor findings** (MENU-03, MENU-09, MENU-34, MENU-36, A11Y-25, A11Y-26, DARK-17): no engine at the floor was available. They follow from the CSS cascade.
-- **Safari-only findings** (DARK-14, DARK-32) and the iOS zoom findings (FORM-67, FORM-68): no Safari or iOS device run.
+- **iOS zoom findings** (FORM-67, FORM-68): no iOS device run. The Safari-only findings (DARK-14, DARK-32) were run on headless WebKit 27.2 on December 6, 2026; see mechanism 11.
 - **A11Y-31** (raw-output diagram tab stops): needs live terminal frames in the fixture.
 - **A11Y-28, A11Y-29, A11Y-30** (visible text missing from the accessible name): the static reading is unambiguous.
 - **DLG-05, DLG-24** (focus after a dialog reopens, focus before the first inbox render): not run.
@@ -188,6 +188,8 @@ Outcome (December 5, 2026, cas-7cae): `hub-web/src/tabs.ts` is the one tablist m
 Scrollbar fallback block as the guide gives it; an explicit scheme parameter on the embedded visual reply page. Check on Safari first: neither was run.
 
 - **Retires (2):** DARK-14, DARK-32
+
+Outcome (December 6, 2026, cas-56ad): run on headless WebKit 27.2 (Playwright's build on Linux, Safari's engine, not Safari itself) with the device scheme emulated; nothing ran on a Mac or on Safari 18.2 to 26.1. DARK-32 reproduced: with the device light and Commander dark, a visual reply page that declares `light dark` filled the frame white (#ffffff) inside a dark sheet (#181c23); device dark and Commander light gave the reverse; a page that declares no scheme kept its own background in both. Fixed: the frame's URL carries `?theme=light|dark` (`framedPageUrl` in `attachment-sheet.ts`) and the hub (`visual_pages.rs`, `declare_scheme`) adds one inline `color-scheme` rule after the doctype to a whole-page response that declares both schemes; a ranged read, a sub-asset, a page that declares one scheme or none, and a tab opened from the card stay as stored. Re-checked on WebKit 27.2 in both directions: the framed page now takes Commander's scheme (#15171d dark, #ffffff light) and the no-scheme page is unchanged; that re-check served the page through a JavaScript port of `with_scheme`, because the Rust was not built locally, so the Rust path is covered by its unit tests and branch CI. DARK-14 did not reproduce as written: WebKit 27.2 supports `scrollbar-color`, so the window (scrollbar-width without scrollbar-color) cannot run. The mechanism was measured instead with `scrollbar-color` stripped and the `@supports` condition forced true: the old rules left no gutter and no designed thumb (`thin` switched the `::-webkit-scrollbar` rules off), the fixed rules gave an 8px gutter with the designed thumb (#c4132b in the probe), and the fixed rules on the real engine are unchanged. The fix is the guide's; it is not re-checked on Safari 18.2 to 26.1.
 
 ### 12. One safe-HTML helper
 
