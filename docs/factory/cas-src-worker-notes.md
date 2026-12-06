@@ -12,9 +12,9 @@ code fences carry a `text` language.
 
 ## For `cas-worker/references/close-gate.md` and `cas-qa-craft` — binary for real-build rows
 
-Do not compile `cas` for a QA or flow-walk row; the hook refuses it. Ask the
-supervisor for the exact-tip candidate, or use a matching release archive or
-installed release. The three sources and their receipts are in
+Do not compile `cas` for a QA or flow-walk row; the hook refuses it. Call
+`factory action=candidate_request task_id=<your-task> revision=<full-sha>`, or
+use a matching release archive or installed release. The three sources and their receipts are in
 [cas-src supervisor notes](cas-src-factory-notes.md#for-cas-supervisorreferencesepic-flow-walkmd-and-cas-qa-craft--exact-tip-binaries).
 
 ## From `cas-worker/references/close-gate.md` — Rust blast radius table
@@ -30,12 +30,9 @@ rows were:
 
 **Historical note (cas-c0e0):** two fields were added to `FactoryConfig` (cas-factory). Per-crate tests passed. `cas-cli` constructors failed E0063 at workspace scope. The regression shipped to main as commit `3dc7488` and was caught only during manual merge.
 
-## From `cas-worker/references/discipline.md` — non-Rust suites and clean-CI wrapper
+## From `cas-worker/references/discipline.md` — clean-CI wrapper
 
-Non-Rust suites (for example hub-web `npm`/`vitest`/`playwright`) still run in
-
-say so in the close note; the supervisor's assembly run then uses the project's
-clean-environment wrapper:
+The supervisor's assembly run uses the project's clean-environment wrapper:
 
 ```bash
 make -C cas-cli test-clean-env
@@ -47,9 +44,6 @@ an `env -u` list. In particular, `CAS_ROOT` and `CAS_CLONE_PATH` can redirect a
 test to the main checkout's `.cas`. There is no `CAS_TASK_ID`.
 
 ## From `cas-worker/references/recovery.md` — stuck builds and test binaries
-
-Workers may run capped package-scoped compile checks and targeted nextest
-with one package, an explicit harness and a mandatory named-test filter. Full-suite triage belongs to the supervisor at epic assembly.
 
 ### A build that looks stuck: killed vs wedged
 

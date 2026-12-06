@@ -67,8 +67,7 @@ still provide an area to inspect; missing maps leave bare unowned paths.
 
 Text and Markdown put context warnings first. JSON preserves complete paths,
 metadata, matches and upkeep reasons for automation. See the
-[registry schema](journey-registry.md) and
-[adaptive QA brief](../design/adaptive-qa.brief.md) for the upkeep contracts.
+[registry schema](journey-registry.md).
 
 ## Automatic task and QA context
 

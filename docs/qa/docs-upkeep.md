@@ -8,7 +8,7 @@ prep folds them in once (cas-4b33).
 | --- | --- | --- |
 | `docs/qa/journeys.yaml` bug families | `docs/qa/bug-families/<slug>.yaml` | `scripts/release.sh` compiles each file into the inline `bug_families` map and deletes it |
 | `docs/PRODUCT_OVERVIEW.md` | `docs/product-overview.d/<task>.md` | `scripts/release.sh` appends each `## <Section>` block to that section and deletes the fragment; the supervisor may refresh the overview with the project-overview skill |
-| `.claude/CODEMAP.md` | nothing | the supervisor regenerates it with `/codemap` on the train before the cut; `scripts/release.sh` refuses to prepare while a file added or removed since the map's last commit is unmapped (fragments and release notes excepted) |
+| `.claude/CODEMAP.md` | nothing | the supervisor regenerates it with `/codemap` before the cut; release prep does not refuse a stale map |
 
 The compile is `python3 scripts/doc-fragments.py compile`; it runs
 `check` first and verifies that every other registry key is unchanged before
@@ -28,8 +28,11 @@ append to that section:
 
 ## Lane lint
 
-The `journey-catalog` fast row runs two checks:
+The `journey-catalog` fast row runs three checks:
 
+- `python3 scripts/journeys-for-diff.py --check` when a lane changes
+  `docs/qa/journeys.md`, `hub-web/e2e` or that script: the catalog steps match
+  the spec step titles.
 - `python3 scripts/doc-fragments.py check` when a lane changes the registry, a
   bug family, an overview fragment or the overview. It refuses a registry that
   does not parse, repeated journey IDs, duplicate or malformed bug families,
@@ -48,9 +51,9 @@ The `journey-catalog` fast row runs two checks:
   (SHA-256 checked) into a temporary directory, so lane CI needs no workflow
   step. With no validator available the row fails.
 
-Each problem prints its code and a `FIX:` line. The former bug-case gate (G3)
-needs the task type, which a lane does not have; the close checks list it as
-advice for bug tasks.
+Each problem prints its code and a `FIX:` line. The bug-case gate (G-168)
+needs the task type, which a lane does not have; park refuses a bug fix on a
+live journey's owned files unless a bug family names it.
 
 Task park no longer runs the registry upkeep gates (G1–G3) or the CODEMAP and
 PRODUCT_OVERVIEW drift gates (G5/G6), and supervisors are not stopped from

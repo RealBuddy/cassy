@@ -16,7 +16,6 @@
     "cas-cli/docs/PROXY_SETUP.md",
     "cas-cli/docs/RELEASE_REPORT.md",
     "cas-cli/docs/TUI_TEST_FRAMEWORK_DESIGN.md",
-    "cas-cli/docs/WORKTREE_SCHEMA_DESIGN.md",
     "cas-cli/docs/design/cli/violet-credentials.brief.md",
     "cas-cli/docs/design/cli/violet-hub-probe.brief.md",
     "cas-cli/docs/design/cli/violet-json.brief.md",
@@ -33,13 +32,10 @@
     "docs/ci/release-fast-publication.md",
     "docs/ci/self-hosted-runner-pilot.md",
     "docs/ci/test-impact.md",
-    "docs/design/adaptive-qa.brief.md",
     "docs/design/hub-web/pairing-verification.md",
     "docs/design/petrastella-design-language.md",
     "docs/factory/cas-src-factory-notes.md",
     "docs/factory/cas-src-worker-notes.md",
-    "docs/ideation/2026-04-28-cas-harness-portability-ideation.md",
-    "docs/ideation/2026-04-30-cas-shell-helpers-distribution-ideation.md",
     "docs/onboarding/macbook-from-zero.md",
     "docs/qa/batch-qa.md",
     "docs/qa/close-gate-timing.md",
@@ -99,6 +95,30 @@
       "identifier": "cas-cli/src/cli.rs",
       "origin": "cas-cli/src/builtins/skills/cas-brainstorm/SKILL.md",
       "reason": "example path in a shipped skill, not a claim about this repo"
+    },
+    {
+      "class": "config",
+      "identifier": "release.published",
+      "origin": "docs/ci/install-path-proof.md",
+      "reason": "GitHub's release event name, not a config key"
+    },
+    {
+      "class": "path",
+      "identifier": "docs/qa/custom.yaml",
+      "origin": "docs/qa/journey-registry.md",
+      "reason": "example registry path in the user's project"
+    },
+    {
+      "class": "path",
+      "identifier": "docs/qa/bug-families/",
+      "origin": "docs/qa/journey-registry.md",
+      "reason": "the user's project layout that qa_registry.rs reads"
+    },
+    {
+      "class": "path",
+      "identifier": "docs/qa/bug-families/workspace-claim.yaml",
+      "origin": "docs/qa/journey-registry.md",
+      "reason": "example family file in the user's project"
     }
   ]
 }

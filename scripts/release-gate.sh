@@ -47,7 +47,7 @@ readonly -a gate_check_ids=(
     scratch-base epic-worktree-fresh epic-worktree-zig publish-toolchain failure-log ancestor-proxy-config
     version-literals ci-script-tests hub-web-tests release-binary-isa operator-launch-smoke fixture-paths workspace-tests macos-check hub-web-dist-drift hub-web-visual-qa nextest doctests archive-mode
     snapshot-portability builtin-projections changelog-and-versions release-script release-notes-shell-injection
-    working-tree test-targets markdown-lint test-shape test-env builtin-doc-hygiene
+    working-tree test-targets markdown-lint test-shape test-env builtin-doc-hygiene doc-identifiers
     journey-catalog builtin-skill-limits communication-slos migration-registry ci-script-tests-changed
     fixture-paths-src builtin-projections-src call-shapes release-notes-draft workflow-job-graph gate-audit
 )
@@ -1792,6 +1792,12 @@ check_builtin_doc_hygiene() {
     python3 scripts/check-builtin-doc-hygiene.py
 }
 
+# cas-243ab: every path, `cas` subcommand, tool call, config key and gate code that an
+# agent-facing doc or injected string names exists (about fifteen seconds, no build).
+check_doc_identifiers() {
+    python3 scripts/check-doc-identifiers.py
+}
+
 # Fast mode runs a lane row only when the lane changes one of its inputs; the
 # full gate always runs it.
 lane_touches() {
@@ -2593,6 +2599,8 @@ else
 fi
 gate_row test-env 'process-state test lint (affected crate paths in fast mode) and strict baseline ratchet' check_test_env
 gate_row builtin-doc-hygiene 'shared operator-data policy on builtin sources' check_builtin_doc_hygiene
+gate_row doc-identifiers 'python3 scripts/check-doc-identifiers.py (docs and injected strings name only paths, commands, tool calls, config keys and gate codes that exist)' \
+    check_doc_identifiers
 gate_row journey-catalog 'journeys-for-diff.py --check (catalog steps); doc-fragments.py check; cas qa journeys --check --base (registry upkeep)' \
     check_journey_catalog
 gate_row builtin-skill-limits 'python3 scripts/check-builtin-skill-limits.py (description, size and line limits)' \

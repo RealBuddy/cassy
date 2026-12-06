@@ -1,28 +1,15 @@
 # Self-hosted Fast Validation pilot
 
-> **Current route (cas-dab7, cas-4d76).** cas-f95b deleted
-> `.github/workflows/self-hosted-fast-validation.yml` and the release lanes'
-> self-hosted routing. Every canonical push to `main`, and a `merge_group` run
-> while `CI_RUNNER_ROUTE=local`, sends only the suite archive build to one
-> `cas-ci-32core` slot as `ci.yml`'s `suite-archive-heavy` job (warm,
-> incremental). It routes there only while no other run holds the slot; a
+> **Current route (cas-dab7, cas-4d76).** cas-f95b deleted the pilot workflow
+> and the release lanes' self-hosted routing. Every canonical push to `main`,
+> and a `merge_group` run while `CI_RUNNER_ROUTE=local`, sends only the suite
+> archive build to one `cas-ci-32core` slot as `ci.yml`'s `suite-archive-heavy`
+> job (warm, incremental). It routes there only while no other run holds the slot; a
 > busy slot sends the run hosted at once. The hosted archive job adopts the
 > slot's upload, or builds the archive itself when the slot job is not picked
 > up within 15 seconds or unfinished at 10 minutes
 > (`scripts/heavy-suite-archive.sh`). The sections below record the pilot's
 > original design and measurements.
-
-The push-triggered pilot is an advisory duplicate of the required hosted Fast
-Validation archive producer. Separately, the CI workflow may route the required
-archive producer, preflight, and doctest lanes for a `merge_group` tree to the
-same 32-core `soundwave` host.
-The route is explicit and fail-safe: unless repository variable
-`CI_RUNNER_ROUTE` is exactly `local`, those required lanes run
-on GitHub-hosted Ubuntu. Pull-request work always remains hosted. The first
-real measurement kept the three exhaustive partitions in the same local job for
-evaluation; shard 1 stalled in three subprocess-spawning integration tests for
-more than seven minutes, so required shards deliberately remain parallel on
-GitHub-hosted runners even when their archive producer uses the box.
 
 The uncached archive build in self-hosted run
 [32255590235](https://github.com/Richards-LLC/cassy/actions/runs/32255590235)
@@ -84,22 +71,21 @@ should almost never execute public-repository pull request workflows because a
 fork can persistently compromise the machine. This runner therefore has four
 layered restrictions:
 
-1. `.github/workflows/self-hosted-fast-validation.yml` has only a canonical
-   repository `push` trigger for `main`, `epic/**`, and `factory/**`. It has no
-   pull-request, pull-request-target, workflow-run, comment, or dispatch event.
+1. `ci.yml` selects a Linux slot only for a canonical-repository push to
+   `main` or `factory/**`, or a merge-queue entry while `CI_RUNNER_ROUTE` is
+   `local`. Pull-request, pull-request-target, workflow-run, and comment events
+   always run hosted.
 2. The `cassy-public-trusted` organization runner group selects only repository
    `Richards-LLC/cassy`; it deliberately has `restricted_to_workflows=false`.
    GitHub matches that policy against the synthetic
    `refs/heads/gh-readonly-queue/...` ref for `merge_group`, not `main`, and
    selected-workflow wildcards are rejected. A `ci.yml@refs/heads/main`
    restriction therefore makes a self-hosted queue job unclaimable.
-3. The job repeats the canonical repository, non-fork, push-event, and trusted
-   ref conditions in a server-evaluated job `if` before runner assignment. The
-   same guard requires repository variable `CASSY_SELF_HOSTED_PILOT=enabled`;
-   absent or disabled is a clean skip, so registration or maintenance cannot
-   create a red/queued advisory run. These checked-in conditions are defense
-   in depth, not an independent boundary against a fork's pull-request head:
-   that head can modify its own workflow definition.
+3. The `suite-archive-heavy` job repeats the canonical repository and non-fork
+   conditions in a server-evaluated job `if` before runner assignment. These
+   checked-in conditions are defense in depth, not an independent boundary
+   against a fork's pull-request head: that head can modify its own workflow
+   definition.
 4. The organization Actions fork-PR contributor approval policy is
    `approval_policy=all_external_contributors`. Every fork workflow run from a
    user who is not an organization member requires a maintainer with write
@@ -161,22 +147,17 @@ units alone does not establish that the new services are online.
 
 ## Availability and isolation
 
-The pilot job is not present in `docs/branch-protection/main-ruleset.json`. The
-ruleset requires only the `Fast Validation` rollup. `macOS Check` is advisory
-and excluded from merge-group events; Release Prebuild retains macOS proof.
-For ordinary PRs, and whenever the self-hosted control variable is absent or
-disabled, every Fast Validation component runs hosted. A merge-queue archive,
-preflight, and doctest lane may use the trusted box only after the runner is
-confirmed online; the exhaustive shards remain hosted and parallel.
+The ruleset in `docs/branch-protection/main-ruleset.json` requires only the
+`Fast Validation` rollup. For ordinary PRs, and whenever `CI_RUNNER_ROUTE` is not
+`local`, every Fast Validation component runs hosted. Only the suite archive
+build may use the box; the exhaustive shards stay hosted and parallel.
 
 GitHub cannot reassign a job after it has been scheduled on an offline
-self-hosted label. The safe maintenance/offline-fallback sequence is therefore
-to disable the route first, verify a queue entry selected `ubuntu-latest`, and
-only then stop the listener. An unexpected host failure after an operator has
-explicitly enabled the route is a GitHub scheduler limitation, not a condition
-the workflow can repair after assignment; treat the variable as a readiness
-lease and disable it before any maintenance. This preserves a concrete hosted
-fallback instead of wedging planned queue work.
+self-hosted label, so a busy, offline or slow slot must never hold a required
+check: `fast-validation-suite-build` adopts the slot's upload, or builds the
+archive hosted itself when the slot job is not picked up within 15 seconds or
+is unfinished at 10 minutes (`scripts/heavy-suite-archive.sh`). Stopping a
+listener therefore needs no route change.
 
 Two heavy listeners run as the non-login `cassy-actions` system account under
 `cassy-actions-runner.service` and `cassy-actions-runner-2.service`. Their
@@ -224,11 +205,6 @@ a failed `sccache rustc -vV` response and replayed it in later jobs without a
 new request reaching the healthy server. Disabling only that version-probe
 cache retains the shared target artifacts while making each job re-check the
 live compiler/cache path.
-The pilot workflow explicitly clears `RUSTC_WRAPPER` for its first measured
-receipt. The private cache is a later optimization, never a lane prerequisite.
-It also points `TMPDIR` at GitHub Runner's disk-backed temporary directory;
-nextest's default archive extraction used the unit's private tmpfs-backed
-`/tmp` and consumed about 2.5 GB during the shard evaluation.
 
 ### Shockwave cache mount and enforced periodic budgets
 
@@ -335,11 +311,10 @@ RUNNER_TOKEN=... RUNNER_SLOT=2 SCCACHE_SOURCE="$(command -v sccache)" \
     scripts/install-cassy-actions-runner.sh
 ```
 
-Verify both runner names report `online` before enabling the job:
+Verify both runner names report `online` before enabling the route:
 
 ```bash
 gh api orgs/Richards-LLC/actions/runners
-gh variable set CASSY_SELF_HOSTED_PILOT --repo Richards-LLC/cassy --body enabled
 ```
 
 Enable required merge-queue archive routing only after that online check:
@@ -348,22 +323,14 @@ Enable required merge-queue archive routing only after that online check:
 gh variable set CI_RUNNER_ROUTE --repo Richards-LLC/cassy --body local
 ```
 
-The release train's full-set run can build its suite archive on the same
-two slots (cas-f0e7), behind its own variable; the test shards stay hosted:
-
-```bash
-gh variable set CASSY_TRAIN_ARCHIVE_SELF_HOSTED --repo Richards-LLC/cassy --body enabled
-```
-
 The published Linux release binary never builds on these slots: merge-queue
 jobs share their toolchain, registry, target and compiler caches, so the
 release build stays hosted.
 
 Before planned maintenance or an offline-fallback drill, disable required
-merge-queue routing and advisory assignment first, then stop the listener:
+merge-queue routing first, then stop the listener:
 
 ```bash
-gh variable set CASSY_SELF_HOSTED_PILOT --repo Richards-LLC/cassy --body disabled
 gh variable set CI_RUNNER_ROUTE --repo Richards-LLC/cassy --body hosted
 sudo systemctl stop cassy-actions-runner.service
 sudo systemctl stop cassy-actions-runner-2.service
@@ -381,18 +348,16 @@ systemctl show cassy-actions-runner.service cassy-actions-runner-2.service \
 ```
 
 To demonstrate hosted fallback, stop the service, push a Rust-touched commit on
-a same-repository factory branch with an open PR, and record that all required
-hosted contexts finish while the disabled advisory pilot skips cleanly. Restart
-the service only after capturing the receipt and explicitly re-enabling the
-opt-in.
+a same-repository factory branch, and record that Fast Validation finishes with
+the hosted archive build. Restart the service only after capturing the receipt.
 
 ## Mac CI slots (prowl)
 
 GitHub Free runs at most 20 hosted jobs at once across the organization, and
 one merge-queue run takes about 15 of them. cas-e870 adds four runner slots on
 prowl, the operator's Apple Silicon Mac (18 cores, 48 GB). They carry the
-`cas-mac-runner` label and run the macOS Check and the Commander journeys. The
-Rust suite stays on Linux.
+`cas-mac-runner` label and run the Commander journeys. The Rust suite stays on
+Linux.
 
 | Slot | Runner | LaunchDaemon | Work directory | sccache port |
 | --- | --- | --- | --- | ---: |
@@ -413,8 +378,8 @@ ssh keys or the keychain. The installer proves this by listing each private
 path as `_cassyci` and failing if one is readable. `/opt/cassy-ci/bin` and
 `/opt/cassy-ci/node` are root-owned. Node is pinned to the hosted Ubuntu
 image's version, `bin/ldd` answers hosted Chromium probes with `otool -L`, and
-`/Applications/Xcode_26.3.app` links to the installed Xcode 26.3, so the macOS
-Check's `DEVELOPER_DIR` works unchanged.
+`/Applications/Xcode_26.3.app` links to the installed Xcode 26.3, so the hosted
+image's `DEVELOPER_DIR` works unchanged.
 
 **Trust.** The slots are repository runners. As on soundwave, the organization
 fork-PR approval policy is the outer boundary. Inside it, ci.yml routes
@@ -424,23 +389,18 @@ runs `/opt/cassy-ci/bin/job-started.sh` before every job. It accepts only
 `Richards-LLC/cassy` and fails any other job before checkout.
 
 **Routing.** `ci-diff` runs `scripts/mac-ci-route.sh` when repository variable
-`CASSY_MAC_RUNNERS` is exactly `enabled` and the event is a merge-queue run of
-`main`, a push to `main`, the schedule or a manual dispatch. The script
-dispatches `mac-ci-runner-probe.yml`, a no-op job on the `cas-mac-runner`
-label, and waits 60 seconds. If a slot starts the probe, the macOS Check and
-the journeys shards run on `[self-hosted, macOS, ARM64, cas-mac-runner]`.
-Otherwise the script cancels the probe and they run hosted (`macos-26` and
-`ubuntu-latest`). GitHub never moves a queued job off an offline self-hosted
-label, so the probe decides before any lane is queued. A busy, asleep or
-offline Mac costs one minute, not a stranded check. A Mac that drops after a
-slot started the probe can still strand that run's Mac jobs; the next run
-routes hosted. A push or queue entry that changes the release version routes
-hosted without probing (cas-1b63): that run makes the release runner compile
-the macOS release on prowl at Interactive priority, which stalled the
-Background slots and timed out four journeys on each release merge of
-2026-12-04 (runs 47433817480 and 47449496124). Any other variable value
-keeps both lanes hosted without probing. The release runner's route
-(`release-prebuild.yml`, `cas-mac-release`) works the same way.
+`CASSY_MAC_RUNNERS` is exactly `enabled`, the run walks the Commander journeys,
+and the event is a merge-queue run of `main`, a push to `main`, the schedule or
+a manual dispatch. The script dispatches `mac-ci-runner-probe.yml`, a no-op job
+on the `cas-mac-runner` label, and waits 60 seconds. If a slot starts the
+probe, the journeys shards run on `[self-hosted, macOS, ARM64, cas-mac-runner]`.
+Otherwise the script cancels the probe and they run hosted (`ubuntu-latest`).
+GitHub never moves a queued job off an offline self-hosted label, so the probe
+decides before any lane is queued. A busy, asleep or offline Mac costs one
+minute, not a stranded check. A Mac that drops after a slot started the probe
+can still strand that run's Mac jobs; the next run routes hosted. Any other
+variable value keeps the lane hosted without probing. The release runner's
+route (`release-prebuild.yml`, `cas-mac-release`) works the same way.
 
 Which lanes moved. Branch run 46528754519 put every candidate on the slots;
 runs 46549544220 and 46549547743 then took the probe route at the delivered
@@ -448,17 +408,13 @@ tree. Hosted times are from queue run 46549468254.
 
 | Lane | On the slots | Hosted | Route |
 | --- | ---: | ---: | --- |
-| macOS Check | 542 s, pass (warm), 1,124 s cold | 24–31 min | slots |
 | Commander journeys (2 shards) | 411–566 s each, pass | 321–359 s each | slots |
-| CI tiers | 2,232 s, fail | 345 s | hosted: suites assume Linux (`/proc`, `/var` realpaths, a mold stub) |
 | Commander web | 1,000 s, pass | 264 s | hosted: it would become the queue's critical path |
 | Slack bridge | 190 s, pass | — | hosted: it shares one job with CI tiers and web |
 
-A queue run's critical path is the CI tiers, web and bridge job (about 12
-minutes), so journeys on the slots finish inside it. Each probe proves only
-one idle slot. When a queue run, another queue run and a main-push macOS Check
-overlap, five jobs share four slots and the last one waits. In the proof runs,
-a journeys shard waited 507 s for a slot.
+Each probe proves only one idle slot. When more journeys jobs overlap than the
+four slots, the last one waits. In the proof runs, a journeys shard waited 507 s
+for a slot.
 
 Background priority costs speed. On prowl a single-thread loop takes 1.4 s at
 `nice 10` and 2.8–3.6 s under `taskpolicy -b`. The slots keep it, because

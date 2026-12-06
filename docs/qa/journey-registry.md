@@ -316,8 +316,7 @@ journeys:
 
 cas-src's existing Markdown catalog and selector remain available to their
 current callers. Registry validation does not convert that catalog. The planned
-impact command prefers YAML, then the legacy catalog, then CODEMAP fallback;
-see [the adaptive QA brief](../design/adaptive-qa.brief.md).
+impact command prefers YAML, then the legacy catalog, then CODEMAP fallback.
 
 ## Bootstrap and status
 
