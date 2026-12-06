@@ -29,6 +29,9 @@ pub enum MachineEventKind {
     /// A structured fleet operation changed the session's fleet (cas-566b);
     /// devices refetch its status.
     FleetChanged,
+    /// The machine hub's theme state changed; `payload` is
+    /// `{ revision, set_at }` and devices refetch `GET /v1/theme`.
+    ThemeChanged,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -111,6 +114,9 @@ pub struct MachineEventBus {
     history_capacity: usize,
     persistence_path: Option<Arc<PathBuf>>,
     enrichment_tx: Arc<StdMutex<Option<mpsc::UnboundedSender<MachineEvent>>>>,
+    /// Newest theme revision announced, so a route write and the file watch
+    /// announce each revision once.
+    theme_revision: Arc<AtomicU64>,
 }
 
 impl MachineEventBus {
@@ -170,6 +176,7 @@ impl MachineEventBus {
             history_capacity: capacity,
             persistence_path: persistence_path.map(Arc::new),
             enrichment_tx: Arc::new(StdMutex::new(None)),
+            theme_revision: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -355,6 +362,15 @@ impl MachineEventBus {
 
     pub(crate) fn session_restored(&self, session: &str) {
         self.emit(MachineEventKind::SessionRestored, Some(session.to_owned()), None, None, None);
+    }
+
+    /// Announces theme state `revision` unless it was already announced.
+    pub(crate) fn theme_changed(&self, revision: u64, set_at: Option<chrono::DateTime<chrono::Utc>>) {
+        if self.theme_revision.fetch_max(revision, Ordering::SeqCst) >= revision {
+            return;
+        }
+        let payload = serde_json::json!({ "revision": revision, "set_at": set_at });
+        self.emit(MachineEventKind::ThemeChanged, None, None, None, Some(payload));
     }
 
     pub(crate) fn controller_changed(&self, session: &str) {

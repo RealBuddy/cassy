@@ -871,6 +871,19 @@ export class HubConnectionSupervisor {
     return this.request("GET", "/v1/projects", undefined, signal);
   }
 
+  /** The machine's theme state and its two writes (cas-cli/src/hub/theme_routes.rs); a refusal is a 422 with a code. */
+  theme(signal?: AbortSignal): Promise<unknown> {
+    return this.request("GET", "/v1/theme", undefined, signal);
+  }
+
+  writeTheme(body: Record<string, unknown>): Promise<unknown> {
+    return this.request("PUT", "/v1/theme", body);
+  }
+
+  revertTheme(to: "previous" | "default"): Promise<unknown> {
+    return this.request("POST", "/v1/theme/revert", { to });
+  }
+
   /** Registry-backed machine accounts; management uses the hub's allowlist. */
   async accounts(signal?: AbortSignal): Promise<AccountsCatalog> {
     return this.request("GET", "/v1/accounts", undefined, signal);

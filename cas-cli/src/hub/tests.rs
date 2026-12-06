@@ -827,6 +827,7 @@ async fn h1_http_surface_is_real_and_origin_authorized() {
         ("/commander/chunk-test-Ab1-_cd3.css", StatusCode::OK, Some("text/css; charset=utf-8"), Some("public, max-age=31536000, immutable"), Some(&b".fixture { color: red; }\n"[..])),
         ("/commander/app.js", StatusCode::OK, Some("text/javascript; charset=utf-8"), Some("no-cache, no-store, must-revalidate"), None),
         ("/commander/", StatusCode::OK, Some("text/html; charset=utf-8"), Some("no-cache, no-store, must-revalidate"), None),
+        ("/commander/theme-specimen.html?colourway=moss", StatusCode::OK, Some("text/html; charset=utf-8"), Some("no-cache, no-store, must-revalidate"), None),
         ("/commander/chunk-missing-Ab12_cd3.js", StatusCode::NOT_FOUND, None, None, None),
         ("/commander/chunk-test.js", StatusCode::NOT_FOUND, None, None, None),
         ("/commander/chunk-test-Ab12_cd3.js.map", StatusCode::NOT_FOUND, None, None, None),
@@ -7070,4 +7071,24 @@ fn hub_restart_command_runs_the_installed_binary_at_the_recorded_address() {
         command.get_args().collect::<Vec<_>>(),
         ["hub", "restart", "--bind", "127.0.0.1", "--port", "4317"]
     );
+}
+
+/// A theme chosen in Commander is saved, read back by every device and
+/// announced as ThemeChanged.
+#[tokio::test]
+async fn theme_write_is_read_back_and_announced() {
+    let f = ops_fixture([Scope::MachineRead].into_iter().collect());
+    let mut events = f.events.subscribe();
+    let (status, body) = f.call("PUT", "/v1/theme", Some(serde_json::json!({"colourway": "moss"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+        .await
+        .expect("ThemeChanged is emitted")
+        .unwrap();
+    assert_eq!(event.kind, MachineEventKind::ThemeChanged);
+    assert_eq!(event.payload.expect("payload")["revision"], 1);
+    let (status, theme) = f.call("GET", "/v1/theme", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(theme["current"]["choice"], serde_json::json!({"colourway": "moss"}));
+    assert_eq!(theme["owner"], "operator");
 }

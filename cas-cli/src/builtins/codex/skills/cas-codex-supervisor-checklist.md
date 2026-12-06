@@ -31,6 +31,7 @@ Run the [intake gate](../cas-supervisor/references/intake.md); log any user over
 
 - Shape and review subtasks with [planning.md](../cas-supervisor/references/planning.md); for a revised delivery, use [correction proof](../cas-supervisor/references/correction-proof.md).
 - Close overrides: [`supervisor_override`](../cas-supervisor/references/reference.md#supervisor-override).
+- The operator asks to restyle Commander, or you want a mood theme: [cas-commander-themes](../cas-commander-themes/SKILL.md).
 
 ## Before Closing an EPIC
 

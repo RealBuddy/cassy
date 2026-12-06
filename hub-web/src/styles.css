@@ -41,7 +41,7 @@ button {
   border: 0;
   border-radius: var(--radius-control);
   cursor: pointer;
-  transition: background-color 100ms ease, color 100ms ease;
+  transition: background-color var(--motion-chrome) var(--motion-easing), color var(--motion-chrome) var(--motion-easing);
   /* Touch taps use the same surface feedback as hover, not a platform flash. */
   -webkit-tap-highlight-color: transparent;
 }
@@ -57,7 +57,7 @@ button[aria-disabled="true"] { opacity: .42; cursor: not-allowed; }
 
 .status-row,
 .attention-item,
-.palette-command { transition: background-color 100ms ease; }
+.palette-command { transition: background-color var(--motion-chrome) var(--motion-easing); }
 
 .status-row:hover,
 .attention-item:hover,
@@ -1157,7 +1157,7 @@ main {
    forced colors), pointing right when closed and down when open. */
 .connection-log-technical > summary { gap: 10px; list-style: none; }
 .connection-log-technical > summary::-webkit-details-marker { display: none; }
-.connection-log-technical > summary::before { content: ""; flex: none; width: 7px; height: 7px; border-inline-end: 2px solid currentColor; border-block-end: 2px solid currentColor; transform: rotate(-45deg); transition: transform 120ms ease; }
+.connection-log-technical > summary::before { content: ""; flex: none; width: 7px; height: 7px; border-inline-end: 2px solid currentColor; border-block-end: 2px solid currentColor; transform: rotate(-45deg); transition: transform var(--motion-chrome) var(--motion-easing); }
 .connection-log-technical[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
 @media (prefers-reduced-motion: reduce) { .connection-log-technical > summary::before { transition: none; } }
 .connection-log-evidence { margin: 0 0 var(--space-2); color: var(--text-mid); font-size: var(--fs-meta); overflow-wrap: anywhere; }
@@ -1209,8 +1209,8 @@ dialog[open] {
 dialog {
   opacity: 0;
   transition-property: opacity;
-  transition-duration: 160ms;
-  transition-timing-function: ease-out;
+  transition-duration: var(--motion-reveal);
+  transition-timing-function: var(--motion-easing);
 }
 dialog[open] { opacity: 1; }
 @starting-style {
@@ -1219,8 +1219,8 @@ dialog[open] { opacity: 1; }
 dialog::backdrop {
   background-color: transparent;
   transition-property: background-color;
-  transition-duration: 160ms;
-  transition-timing-function: ease-out;
+  transition-duration: var(--motion-reveal);
+  transition-timing-function: var(--motion-easing);
 }
 dialog[open]::backdrop { background-color: var(--overlay-backdrop); }
 @starting-style {
@@ -1232,9 +1232,6 @@ dialog[open]::backdrop { background-color: var(--overlay-backdrop); }
 }
 /* A fading dialog is closed: it takes no pointer. */
 dialog:not([open]), dialog:not([open])::backdrop { pointer-events: none; }
-@media (prefers-reduced-motion: reduce) {
-  dialog, dialog::backdrop { transition-duration: 100ms; }
-}
 
 /* == Unit 3: command palette == */
 .command-palette {
@@ -1714,7 +1711,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
   border-top: var(--state-rule-width) solid var(--color-verdict);
   border-radius: var(--radius-control);
   box-shadow: var(--shadow-overlay);
-  transition: opacity .2s, transform .2s;
+  transition: opacity var(--motion-reveal), transform var(--motion-reveal);
 }
 
 #toast.visible { opacity: 1; transform: none; }
@@ -3816,7 +3813,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .meter { display: grid; grid-template-columns: auto minmax(3rem, 1fr) auto; grid-template-areas: "label bar value" "label when when"; align-items: center; gap: 2px var(--space-2); min-width: 0; font-variant-numeric: tabular-nums; }
 .meter-window { grid-area: label; align-self: start; min-inline-size: 2.5rem; padding-top: 1px; color: var(--ink-mid); font: var(--weight-semibold) var(--fs-xs)/var(--line-ui) var(--font-ui); letter-spacing: var(--tracking-label); font-variant-caps: all-small-caps; }
 .meter-bar { grid-area: bar; display: block; block-size: 6px; border-radius: var(--radius-pill); background: var(--bg-raised); overflow: hidden; }
-.meter-bar > span { display: block; block-size: 100%; inline-size: 0; border-radius: inherit; background: var(--state-ok); transition: inline-size 150ms ease-out; }
+.meter-bar > span { display: block; block-size: 100%; inline-size: 0; border-radius: inherit; background: var(--state-ok); transition: inline-size var(--motion-chrome) var(--motion-easing); }
 .meter[data-tone="low"] .meter-bar > span { background: var(--state-warn); }
 .meter[data-tone="crit"] .meter-bar > span { background: var(--state-crit); }
 .meter[data-state="stale"] .meter-bar > span { background: var(--state-off); }
@@ -3834,7 +3831,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 
 /* The ↻ usage check (account-usage-check.ts), in the Accounts panel. */
 .account-usage-check { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
-.account-refresh { display: inline-grid; place-items: center; inline-size: var(--pill-action-height); block-size: var(--pill-action-height); min-width: 0; min-height: 0; padding: 0; border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-pill); background: transparent; color: var(--ink-mid); cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 120ms ease; }
+.account-refresh { display: inline-grid; place-items: center; inline-size: var(--pill-action-height); block-size: var(--pill-action-height); min-width: 0; min-height: 0; padding: 0; border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-pill); background: transparent; color: var(--ink-mid); cursor: pointer; transition: background-color var(--motion-chrome) var(--motion-easing), color var(--motion-chrome) var(--motion-easing), transform var(--motion-chrome) var(--motion-easing); }
 .account-refresh svg { inline-size: 16px; block-size: 16px; }
 .account-refresh:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
 .account-refresh:active:not(:disabled) { transform: scale(0.94); }
@@ -3922,7 +3919,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
   :root .paired-machine .paired-machine-installations { margin-inline-end: var(--space-2); background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); }
   :root .paired-machine .paired-machine-remove { color: var(--crit-bg); background: var(--bg-raised); border: 1.5px solid var(--crit-bg); border-radius: var(--radius-pill); }
 
-  :root #toast { background: var(--bg-panel); transition-duration: .2s, 0s; transition-property: transform, opacity; }
+  :root #toast { background: var(--bg-panel); transition-duration: var(--motion-reveal), 0s; transition-property: transform, opacity; }
 
   :root .thread .turn.you .bub .conversation-delivery,
   :root .thread .turn.you .bub .conversation-delivered { opacity: 1; }
@@ -3996,3 +3993,12 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
   :root .conversation-identity .conversation-host > .conversation-model { position: absolute; width: var(--line-width); height: var(--line-width); min-width: 0; margin: 0; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; }
 }
 :root .conversation-identity .conversation-host { font-family: var(--font-ui); }
+
+/* An agent's look is named in the list header, with the way back (appearance-panel.brief.md). */
+.theme-chip { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); min-width: 0; }
+.theme-chip[hidden] { display: none; }
+.theme-chip button { min-height: var(--pill-action-height); padding: 0 var(--space-3); border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-pill); background: transparent; color: var(--ink); font: var(--weight-medium) var(--fs-meta)/1 var(--font-ui); }
+.theme-chip .theme-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The crossfade an agent theme may ask for takes the theme's own reveal pace. */
+::view-transition-group(root) { animation-duration: var(--motion-reveal); }

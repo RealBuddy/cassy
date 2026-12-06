@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, expect, it, vi } from "vitest";
+import { ThemeController, parseThemeState, themeProperties, type AppliedTheme, type SolvedTheme, type ThemeHost } from "./theme";
+import { allowedProperty, customActive, paintCustom, restoreCustom, ROLES, type Role } from "./theme-paint";
+
+const root = document.documentElement;
+const roles = (hex: string) => Object.fromEntries(ROLES.map(role => [role, hex])) as Record<Role, string>;
+const solved = (name: string, hex: string): SolvedTheme => ({
+  solver: 1, name, light: roles(hex), dark: roles(hex), radius: { container: 12, control: 8, tag: 4 },
+  shadow: "soft", motion: { pace: "brisk", easing: "gentle", effects: ["crossfade"] },
+});
+const applied = (id: string, hex: string, set_at: string): AppliedTheme => ({ id, choice: { custom: solved(id, hex) }, author: { name: "agile-hawk-33", role: "supervisor" }, intent: "mood", set_at });
+const hubState = (revision: number, current: AppliedTheme | null) => ({
+  revision, set_at: current?.set_at ?? null, current, owner: "open", mood_themes: true, last_mood_set_at: null, history: current ? [current] : [],
+});
+const EARLY = "2026-12-06T10:00:00.123456789Z", LATE = "2026-12-06T11:00:00.123456789Z";
+
+/** A host over canned machine states; with `down` its writes reject, as a machine that stopped answering does. */
+function fakeHost(states: Record<string, unknown>) {
+  const calls: string[] = [];
+  const control = { down: false };
+  const write = async (call: string, hub: string) => { calls.push(`${call} ${hub}`); if (control.down) throw new Error("unreachable"); return states[hub]; };
+  const host: ThemeHost = {
+    hubs: () => Object.keys(states),
+    read: async hub => { calls.push(`read ${hub}`); return states[hub]; },
+    write: (hub, body) => write(`write ${JSON.stringify(body)}`, hub),
+    revert: (hub, to) => write(`revert ${to}`, hub),
+  };
+  return { host, calls, states, control };
+}
+
+afterEach(() => {
+  paintCustom(undefined);
+  localStorage.clear();
+  root.removeAttribute("style");
+  for (const name of ["theme", "colourway", "scheme"]) delete root.dataset[name];
+  vi.restoreAllMocks();
+});
+
+it("reads the hub's nanosecond state strictly and turns a solved theme into allow-listed properties only", () => {
+  expect(parseThemeState(hubState(3, applied("night", "#102030", EARLY)))?.current?.id).toBe("night");
+  const props = themeProperties(solved("night", "#102030"));
+  expect(Object.keys(props).length).toBe(ROLES.length * 2 + 8);
+  expect(Object.entries(props).every(([name, value]) => allowedProperty(name, value))).toBe(true);
+
+  const badColour = applied("night", "#102030", EARLY);
+  (badColour.choice as { custom: SolvedTheme }).custom.light.ink = "url(https://x.test/a.png)";
+  expect(parseThemeState(hubState(3, badColour))).toBeUndefined();
+  expect(parseThemeState({ ...hubState(3, null), owner: "nobody" })).toBeUndefined();
+});
+
+it("applies each revision once and lets the newest set_at across machines win", async () => {
+  const { host, calls } = fakeHost({ a: hubState(1, applied("older", "#111111", EARLY)), b: hubState(1, applied("newer", "#222222", LATE)) });
+  const stores = vi.spyOn(Storage.prototype, "setItem");
+  const themes = new ThemeController(host);
+  await themes.sync("a");
+  await themes.sync("b");
+  expect(root.style.getPropertyValue("--light-canvas")).toBe("#222222");
+  // The same revision announced again is not read, and not painted, again.
+  await themes.sync("b", { revision: 1 });
+  await themes.sync("a", { revision: 1 });
+  expect(calls).toEqual(["read a", "read b"]);
+  expect(stores.mock.calls.filter(([key]) => key === "commander.theme").length).toBe(2);
+  expect(themes.snapshot().look?.id).toBe("newer");
+});
+
+it("restores the default at once when the machine cannot be told, and its older agent theme cannot undo it", async () => {
+  const { host, calls, states, control } = fakeHost({ a: hubState(1, applied("night", "#111111", EARLY)) });
+  const themes = new ThemeController(host);
+  await themes.sync("a");
+  expect(root.dataset.theme).toBe("custom");
+
+  control.down = true;
+  await themes.restoreDefault();
+  expect(root.dataset.theme).toBeUndefined();
+  expect(root.dataset.colourway).toBeUndefined();
+  expect(localStorage.getItem("commander.theme")).toBeNull();
+
+  // The machine comes back still holding its older theme: the shortcut is the newer choice.
+  states.a = hubState(2, applied("night", "#111111", EARLY));
+  await themes.sync("a", { revision: 2 });
+  expect(root.dataset.theme).toBeUndefined();
+  expect(calls.filter(call => call.startsWith("revert default"))).toEqual(["revert default a", "revert default a"]);
+});
+
+it("boots the cached theme through theme-bootstrap.js exactly as theme-paint.ts restores it", () => {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "theme-bootstrap.js"), "utf8");
+  const valid = themeProperties(solved("night", "#102030"));
+  const inputs = [valid, { ...valid, "--evil": "1px" }, { ...valid, "--light-ink": "red" }, { ...valid, "--shadow-overlay": "0 0 0 url(x)" }];
+  const clear = () => { paintCustom(undefined); root.removeAttribute("style"); delete root.dataset.theme; };
+  for (const cache of inputs) {
+    clear();
+    localStorage.setItem("commander.theme", JSON.stringify(cache));
+    const viaModule = { cssText: (restoreCustom(), root.style.cssText), custom: customActive() };
+    clear();
+    localStorage.setItem("commander.theme", JSON.stringify(cache));
+    new Function(source)();
+    expect({ cssText: root.style.cssText, custom: root.dataset.theme === "custom" }).toEqual(viaModule);
+    expect(root.style.cssText).not.toContain("--evil");
+  }
+});

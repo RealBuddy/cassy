@@ -109,6 +109,17 @@ fn generate_commander_chunks() {
     generated.push_str("]\n");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("build output directory"));
     fs::write(out.join("commander_chunks.rs"), generated).expect("write Commander chunk manifest");
+
+    // cas-5c55: the theme specimen is the one dist file a source-only lane's
+    // committed dist may predate, so it is embedded only when the build made it.
+    // Its appearance changes the directory watched above, so Cargo reruns this.
+    let specimen = manifest.join("../hub-web/dist/theme-specimen.html");
+    let embed = if specimen.is_file() {
+        r#"Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../hub-web/dist/theme-specimen.html")) as &'static [u8])"#
+    } else {
+        "None"
+    };
+    fs::write(out.join("commander_theme_specimen.rs"), embed).expect("write Commander theme specimen embed");
 }
 
 /// Embed every init capture so the portability test covers new captures while

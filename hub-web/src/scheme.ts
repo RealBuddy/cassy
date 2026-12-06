@@ -1,3 +1,5 @@
+import { customActive, paintCustom, restoreCustom, type ThemeProperties } from "./theme-paint";
+
 export type Scheme = "light" | "dark";
 export type SchemePreference = Scheme | "system";
 const STORAGE_KEY = "commander.scheme";
@@ -14,12 +16,18 @@ export const COLOURWAYS = [
 export type Colourway = typeof COLOURWAYS[number]["key"];
 const COLOURWAY_KEY = "commander.colourway";
 let colourway: Colourway = COLOURWAYS[0].key;
-const isColourway = (value: unknown): value is Colourway => COLOURWAYS.some(({ key }) => key === value);
+export const isColourway = (value: unknown): value is Colourway => COLOURWAYS.some(({ key }) => key === value);
+export const DEFAULT_COLOURWAY: Colourway = COLOURWAYS[0].key;
 
 function renderColourway(): void {
   const root = document.documentElement;
-  if (colourway === COLOURWAYS[0].key) delete root.dataset.colourway;
-  else root.dataset.colourway = colourway;
+  // An agent theme replaces the colourway attribute; the colourway stays chosen underneath.
+  if (customActive()) { delete root.dataset.colourway; root.dataset.theme = "custom"; }
+  else {
+    delete root.dataset.theme;
+    if (colourway === COLOURWAYS[0].key) delete root.dataset.colourway;
+    else root.dataset.colourway = colourway;
+  }
   const style = getComputedStyle(root);
   for (const scheme of ["light", "dark"]) {
     const canvas = style.getPropertyValue(`--${scheme}-canvas`).trim();
@@ -33,14 +41,24 @@ function renderColourway(): void {
  * dark frames where text is nearly invisible, so they are suspended for the
  * frame that flips the scheme and restored once it has painted.
  */
-function switchAtomically(root: HTMLElement, scheme: Scheme): void {
+function holdTransitions(root: HTMLElement, change: () => void): void {
   root.dataset.schemeSwitching = "";
-  root.dataset.scheme = scheme;
+  change();
   // Commit the new colours while transitions are off.
   void getComputedStyle(root).color;
   const restore = () => { delete root.dataset.schemeSwitching; };
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(restore));
   else restore();
+}
+
+const switchAtomically = (root: HTMLElement, scheme: Scheme): void => holdTransitions(root, () => { root.dataset.scheme = scheme; });
+
+/** A look change is atomic too, and crossfades only when the theme asks and motion is allowed. */
+function repaint(change: () => void, crossfade = false): void {
+  const commit = () => holdTransitions(document.documentElement, () => { change(); renderColourway(); renderScheme(); });
+  const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (crossfade && !still && "startViewTransition" in document) (document as Document & { startViewTransition(update: () => void): unknown }).startViewTransition(commit);
+  else commit();
 }
 
 function renderScheme(): Scheme {
@@ -78,6 +96,7 @@ export function applyScheme(): Scheme {
   } catch {
     preference = "system";
   }
+  restoreCustom();
   renderColourway();
   media?.removeEventListener?.("change", renderScheme);
   media = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : undefined;
@@ -95,8 +114,12 @@ export function setScheme(next: SchemePreference): Scheme {
 export function setColourway(next: Colourway): void {
   colourway = next;
   try { localStorage.setItem(COLOURWAY_KEY, next); } catch {}
-  renderColourway();
-  renderScheme();
+  repaint(() => { paintCustom(undefined); });
+}
+
+/** Paint an agent theme's allow-listed properties over the chosen colourway. */
+export function setCustomTheme(properties: ThemeProperties, crossfade = false): void {
+  repaint(() => { paintCustom(properties); }, crossfade);
 }
 
 export function colourwayPreference(): Colourway {
@@ -124,7 +147,7 @@ export function markAppearanceCommands(root: ParentNode, current: SchemePreferen
     if (hint) hint.textContent = active ? (scheme === "system" ? "Current · follows this device" : "Current") : APPEARANCE_HINT[scheme];
   }
   for (const row of root.querySelectorAll<HTMLElement>("[data-palette-colourway]")) {
-    const active = row.dataset.paletteColourway === colourway;
+    const active = !customActive() && row.dataset.paletteColourway === colourway;
     row.setAttribute("aria-checked", String(active));
     const hint = row.querySelector<HTMLElement>("small");
     if (hint) hint.textContent = active ? "Current" : COLOURWAYS.find(({ key }) => key === row.dataset.paletteColourway)?.hint ?? "";

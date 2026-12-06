@@ -611,6 +611,10 @@ pub const BUILTIN_SKILLS: &[BuiltinFile] = &[
         path: "skills/cas-servers/SKILL.md",
         content: include_str!("builtins/skills/cas-servers/SKILL.md"),
     },
+    BuiltinFile {
+        path: "skills/cas-commander-themes/SKILL.md",
+        content: include_str!("builtins/skills/cas-commander-themes/SKILL.md"),
+    },
     // cas-1219: MCP installation and diagnosis guidance from the field-tested
     // operator runbook. The linked diagnosis reference ships with it.
     BuiltinFile {
@@ -1524,6 +1528,10 @@ pub const CODEX_BUILTIN_SKILLS: &[BuiltinFile] = &[
         path: "skills/cas-servers/SKILL.md",
         content: include_str!("builtins/skills/cas-servers/SKILL.md"),
     },
+    BuiltinFile {
+        path: "skills/cas-commander-themes/SKILL.md",
+        content: include_str!("builtins/skills/cas-commander-themes/SKILL.md"),
+    },
     // cas-1219: byte-identical Codex mirror of the field-tested MCP guidance.
     BuiltinFile {
         path: "skills/mcp-integration/SKILL.md",
@@ -2428,6 +2436,10 @@ pub const GROK_BUILTIN_SKILLS: &[BuiltinFile] = &[
         path: "skills/cas-servers/SKILL.md",
         content: include_str!("builtins/skills/cas-servers/SKILL.md"),
     },
+    BuiltinFile {
+        path: "skills/cas-commander-themes/SKILL.md",
+        content: include_str!("builtins/skills/cas-commander-themes/SKILL.md"),
+    },
     // cas-1219: byte-identical Grok mirror of the field-tested MCP guidance.
     BuiltinFile {
         path: "skills/mcp-integration/SKILL.md",
@@ -3176,6 +3188,15 @@ pub const GENERAL_PARITY_CAPABILITIES: &[RequiredCapability] = &[
         claude: Some("skills/cas-servers"),
         codex: Some("skills/cas-servers"),
         grok: Some("skills/cas-servers"),
+        note: "",
+    },
+    RequiredCapability {
+        // Commander themes: any supervisor on any harness can be asked to
+        // restyle Commander, and the skill is byte-identical everywhere.
+        id: "cas-commander-themes",
+        claude: Some("skills/cas-commander-themes"),
+        codex: Some("skills/cas-commander-themes"),
+        grok: Some("skills/cas-commander-themes"),
         note: "",
     },
     RequiredCapability {

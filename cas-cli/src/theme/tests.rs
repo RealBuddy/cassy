@@ -1,0 +1,80 @@
+use chrono::{Duration, TimeZone, Utc};
+
+use super::store::{Author, Intent, Owner, RevertTo, ThemeChoice, ThemeStore};
+use super::*;
+
+fn spec(canvas: &str, accent: &str) -> ThemeSpec {
+    ThemeSpec {
+        name: "Harbour".into(),
+        seeds: Seeds { canvas: canvas.into(), accent: accent.into() },
+        roles: RoleOverrides::default(),
+        radius: Radius::default(),
+        shadow: Shadow::default(),
+        motion: Motion::default(),
+    }
+}
+
+/// A dark-blue link override reads as nothing on dark fields; the solver
+/// lightens it until every pair passes, and says it did.
+#[test]
+fn failing_override_is_re_solved() {
+    let mut spec = spec("#F4F5F7", "#3B5BDB");
+    spec.roles.dark.insert(Role::Link, "#1E3A8A".into());
+    let solved = solve(&spec).expect("solvable");
+    assert_eq!(solve(&spec), Ok(solved.clone()), "the solver is deterministic");
+    let link = solved.report.adjusted.iter().find(|a| a.role == Role::Link && a.scheme == Scheme::Dark).expect("link moved");
+    assert_eq!(link.from, "#1E3A8A");
+    assert_ne!(solved.theme.dark[&Role::Link], "#1E3A8A");
+    let failing: Vec<_> = solved.report.pairs.iter().filter(|pair| !pair.pass).collect();
+    assert!(failing.is_empty(), "{failing:?}");
+    assert!(solved.report.pairs.iter().any(|pair| pair.scheme == Scheme::Dark && pair.fg == "link" && pair.bg == "canvas"));
+}
+
+/// No lightness can reach a 22:1 floor, so the refusal names the pair.
+#[test]
+fn infeasible_spec_is_refused_naming_the_pair() {
+    let mut table = contrast::shipped().clone();
+    for scheme in [&mut table.light, &mut table.dark] {
+        let pair = scheme.pairs.iter_mut().find(|pair| pair.fg.name() == "ink" && pair.bg.name() == "canvas").unwrap();
+        pair.floor = 22.0;
+    }
+    let refusal = solver::solve_with(&spec("#F4F5F7", "#3B5BDB"), &table).unwrap_err();
+    assert_eq!(refusal.code, RefusalCode::ContrastUnsolvable);
+    assert!(refusal.pairs.iter().any(|pair| pair.fg == "ink" && pair.bg == "canvas" && !pair.pass), "{refusal:?}");
+}
+
+/// Amber means "needs you", so neither the accent seed nor an accent role may use it.
+#[test]
+fn amber_accent_is_refused() {
+    assert_eq!(solve(&spec("#F4F5F7", "#F4B740")).unwrap_err().code, RefusalCode::AccentReservedHue);
+    let mut spec = spec("#F4F5F7", "#3B5BDB");
+    spec.roles.light.insert(Role::Action, "#E8A33D".into());
+    assert_eq!(solve(&spec).unwrap_err().code, RefusalCode::AccentReservedHue);
+}
+
+/// Mood sets need the operator's opt-in, wait while the operator holds the
+/// theme, and come at most once every five minutes.
+#[test]
+fn mood_is_refused_when_off_held_or_limited() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(temp.path());
+    let agent = || Author { name: "agile-hawk-33".into(), role: "supervisor".into() };
+    let mood = |key: &str, at| store.set(ThemeChoice::Colourway(key.into()), agent(), Intent::Mood, at);
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 6, 16, 0, 0).unwrap();
+
+    assert_eq!(mood("moss", t0).unwrap_err().code, RefusalCode::MoodThemesOff);
+    store.set_mood_themes(true).unwrap();
+    store.set(ThemeChoice::Colourway("petrol".into()), Author::operator(), Intent::Manual, t0).unwrap();
+    assert_eq!(mood("moss", t0).unwrap_err().code, RefusalCode::OperatorHoldsTheme);
+    assert_eq!(store.hand_back().unwrap().owner, Owner::Open);
+    mood("moss", t0).unwrap();
+    let limited = mood("graphite", t0 + Duration::minutes(1)).unwrap_err();
+    assert_eq!(limited.code, RefusalCode::MoodRateLimited);
+    assert_eq!(limited.retry_at, Some(t0 + Duration::minutes(5)));
+    let state = mood("graphite", t0 + Duration::minutes(5)).unwrap();
+    assert_eq!(state.history.len(), 3);
+
+    let reverted = store.revert(RevertTo::Previous, Author::operator(), t0 + Duration::minutes(6)).unwrap();
+    assert_eq!(reverted.current.unwrap().choice, ThemeChoice::Colourway("moss".into()));
+    assert_eq!(reverted.revision, store.read().unwrap().revision);
+}

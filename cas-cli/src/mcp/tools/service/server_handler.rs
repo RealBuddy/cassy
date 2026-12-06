@@ -1518,6 +1518,8 @@ pub(crate) fn potentially_mutating_call(tool_name: &str, action: &str) -> bool {
                 | "worktree_status"
                 | "db_branch_show"
         ),
+        // A preview writes captures, never the theme.
+        "theme" => !matches!(action, "read" | "preview"),
         // cas-e477: `peers` only reads the cloud agent registry.
         "coordination" => !matches!(action, "show" | "list" | "status" | "members" | "peers"),
         "rule" | "skill" | "spec" | "verification" | "system" | "team" | "pattern"

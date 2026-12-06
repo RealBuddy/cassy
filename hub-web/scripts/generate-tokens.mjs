@@ -36,29 +36,17 @@ try {
     return value;
   };
 
-  const machineAccents = [
-    { name: "indigo", light: "#2E3A9F", dark: "#A9B3FF" },
-    { name: "green", light: "#226845", dark: "#5FC492" },
-    { name: "violet", light: "#5B3E8C", dark: "#C0A3F0" },
-    { name: "teal", light: "#1C6570", dark: "#5EC6CC" },
-    { name: "rose", light: "#9A2F6B", dark: "#F29CC8" },
-  ];
-  const TINT = { light: { warn: 10, crit: 6 }, dark: { warn: 14, crit: 14 } };
-
+  // One pair list, shared with the cas theme solver (cas-cli/src/theme): the
+  // floors, the pairs, the status washes and the machine accents.
+  const contrast = strata("$contrast");
+  const accents = contrast["machine-accents"];
+  const machineAccents = accents.accents;
+  const washes = contrast.washes;
   const luminance = (value) => [1, 3, 5].map((at) => parseInt(value.slice(at, at + 2), 16) / 255)
     .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
     .reduce((sum, c, index) => sum + c * [0.2126, 0.7152, 0.0722][index], 0);
   const ratio = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
   const mix = (top, base, percent) => `#${[1, 3, 5].map((at) => Math.round((parseInt(top.slice(at, at + 2), 16) * percent + parseInt(base.slice(at, at + 2), 16) * (100 - percent)) / 100).toString(16).padStart(2, "0")).join("")}`;
-  const TEXT = 4.5, MARK = 3;
-  const FIELDS = ["canvas", "mark", "surface", "sunken"];
-  const PAIRS = [
-    ["ink", [...FIELDS, "select"], TEXT], ["ink2", [...FIELDS, "select"], TEXT], ["link", [...FIELDS, "select"], TEXT],
-    ["needs-ink", [...FIELDS, "select"], TEXT], ["ok", [...FIELDS, "select"], TEXT], ["danger", [...FIELDS, "select"], TEXT],
-    ["on-action", ["action"], TEXT], ["on-you", ["you"], TEXT], ["on-needs", ["needs"], TEXT],
-    ["edge", FIELDS, MARK], ["action", [...FIELDS, "select"], MARK],
-    ["needs-mark", ["canvas", "mark", "surface"], MARK], ["off", ["canvas", "mark", "surface"], MARK], ["idle", FIELDS, MARK],
-  ];
   const failures = [];
   for (const key of colourways) for (const scheme of SCHEMES) {
     const at = (role) => rolePath(key, scheme, role);
@@ -66,10 +54,10 @@ try {
       const measured = ratio(fg, bg);
       if (measured < floor) failures.push(`${fgName} on ${bgName}: ${measured.toFixed(2)}:1 is under ${floor}:1`);
     };
-    for (const [fg, backgrounds, floor] of PAIRS) for (const bg of backgrounds) measure(at(fg), hex(at(fg)), at(bg), hex(at(bg)), floor);
-    for (const accent of machineAccents) measure(at("on-action"), hex(at("on-action")), `machine accent ${accent.name} (${scheme})`, accent[scheme], TEXT);
-    for (const [role, percent] of [["needs-ink", TINT[scheme].warn], ["danger", TINT[scheme].crit]]) {
-      for (const field of FIELDS) measure(at(role), hex(at(role)), `its ${percent}% wash over ${at(field)}`, mix(hex(at(role)), hex(at(field)), percent), TEXT);
+    for (const { fg, on, floor } of contrast.pairs) for (const bg of on) measure(at(fg), hex(at(fg)), at(bg), hex(at(bg)), contrast.floors[floor]);
+    for (const accent of machineAccents) measure(at(accents.fg), hex(at(accents.fg)), `machine accent ${accent.name} (${scheme})`, accent[scheme], contrast.floors[accents.floor]);
+    for (const [role, percent] of Object.entries(washes[scheme])) {
+      for (const field of washes.over) measure(at(role), hex(at(role)), `its ${percent}% wash over ${at(field)}`, mix(hex(at(role)), hex(at(field)), percent), contrast.floors[washes.floor]);
     }
   }
   if (failures.length) throw new Error(`Contrast under WCAG AA:\n${failures.join("\n")}`);
@@ -135,8 +123,6 @@ try {
     // The thread's room above its first line for the outage banner; main.ts sets it on the pane grid while the banner shows (cas-d043 G14).
     "--outage-banner-space": "0px",
     "--attention-payload-max-height": "180px",
-    "--attention-motion-duration": token("motion.reveal"),
-    "--motion-easing": `cubic-bezier(${token("motion.easing").join(", ")})`,
     "--connection-log-max-height": "60dvh",
   };
   function colours(scheme) {
@@ -148,8 +134,8 @@ try {
       "--text-hi": role("ink"), "--text-mid": role("ink2"),
       "--state-ok": role("ok"), "--state-warn": role("needs-ink"), "--state-crit": role("danger"),
       "--state-idle": role("idle"), "--state-off": role("off"), "--color-series-neutral": role("off"),
-      "--tint-warn": `color-mix(in srgb, ${role("needs-ink")} ${TINT[scheme].warn}%, var(--tint-base))`,
-      "--tint-crit": `color-mix(in srgb, ${role("danger")} ${TINT[scheme].crit}%, var(--tint-base))`,
+      "--tint-warn": `color-mix(in srgb, ${role("needs-ink")} ${washes[scheme]["needs-ink"]}%, var(--tint-base))`,
+      "--tint-crit": `color-mix(in srgb, ${role("danger")} ${washes[scheme].danger}%, var(--tint-base))`,
       "--color-verdict": role("link"), "--color-action": role("action"), "--color-focus": role("action"),
     };
   }
@@ -172,6 +158,8 @@ try {
       "--crit-tint": role("surface"), "--crit-tint-fg": role("ink"),
     };
   }
+  // A theme sets --theme-motion-*; the house durations and easing are the fallbacks. Reduced motion beats any theme.
+  const motion = { "--motion-chrome": `var(--theme-motion-chrome, ${token("motion.chrome")})`, "--motion-reveal": `var(--theme-motion-reveal, ${token("motion.reveal")})`, "--motion-easing": `var(--theme-motion-easing, cubic-bezier(${token("motion.easing").join(", ")}))`, "--attention-motion-duration": "var(--motion-reveal)" };
   const declarations = (props) => Object.entries(props).map(([name, value]) => `  ${name}: ${value};`).join("\n");
   const block = (selector, props, scheme = "light dark") => `${selector} {\n  color-scheme: ${scheme};\n${declarations(props)}\n}\n`;
   const plain = (selector, props) => `${selector} {\n${declarations(props)}\n}\n`;
@@ -187,6 +175,8 @@ try {
   const output = "/* Generated by hub-web/scripts/generate-tokens.mjs. Do not edit.\n * Source: hub-web/design-tokens.json (Strata colour, radius, elevation) + docs/design/design-tokens.json (type, space, motion).\n */\n\n"
     + plain("html", { ...statusVars, ...roleVars(colourways[0]) })
     + colourways.slice(1).map((key) => plain(`html[data-colourway="${key}"]`, roleVars(key))).join("") + "\n"
+    + plain("html", motion)
+    + "@media (prefers-reduced-motion: reduce) {\n" + indent(plain("html", { "--motion-chrome": "0ms", "--motion-reveal": "0ms" })) + "\n}\n\n"
     + block(":root", light)
     + "\n@media (prefers-color-scheme: dark) {\n" + indent(block(":root", dark)) + "\n}\n\n"
     + block('html[data-scheme="light"]', light, "light") + "\n"
