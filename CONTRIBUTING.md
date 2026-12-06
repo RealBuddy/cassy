@@ -41,7 +41,7 @@ HTML artifact:
 
 ```bash
 node scripts/visual-qa.mjs \
-  --strict --artifact-dir docs/factory/data/visual-qa \
+  --strict \
   docs/factory/2026-09-06-model-lane-rubric-review.html \
   hub-web/dist/index.html
 ```

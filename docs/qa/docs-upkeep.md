@@ -25,6 +25,9 @@ writing.
 
 The `journey-catalog` fast row runs three checks:
 
+- `python3 scripts/journeys-for-diff.py --check` when a lane changes
+  `docs/qa/journeys.md`, `hub-web/e2e` or that script: the catalog steps match
+  the spec step titles.
 - `python3 scripts/doc-fragments.py check` when a lane changes the registry, a
   bug family, an overview fragment or the overview. It refuses a registry that
   does not parse, repeated journey IDs, duplicate or malformed bug families,
@@ -47,9 +50,9 @@ The `journey-catalog` fast row runs three checks:
   that edits `docs/PRODUCT_OVERVIEW.md` or `.claude/CODEMAP.md`; merge commits
   and the history they bring in do not count.
 
-Each problem prints its code and a `FIX:` line. The former bug-case gate (G3)
-needs the task type, which a lane does not have; the close checks list it as
-advice for bug tasks.
+Each problem prints its code and a `FIX:` line. The bug-case gate (G-168)
+needs the task type, which a lane does not have; park refuses a bug fix on a
+live journey's owned files unless a bug family names it.
 
 Task park no longer runs the registry upkeep gates (G1–G3) or the CODEMAP and
 PRODUCT_OVERVIEW drift gates (G5/G6), and supervisors are not stopped from

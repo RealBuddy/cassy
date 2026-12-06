@@ -79,7 +79,7 @@ cas cloud sync
 
 ### Add a teammate to Cassy Cloud
 
-There is no `cas cloud team invite` command because the Cloud membership API is
+No command invites a teammate because the Cloud membership API is
 administrator-owned. The working flow is:
 
 1. The teammate gives their Cassy Cloud account email to a current team
@@ -172,7 +172,7 @@ clang --version           # expect: Apple clang version ...
 brew install git node zig
 ```
 
-- **git** — clone the fork and manage the `vendor/ghostty` submodule.
+- **git** — clone the fork.
 - **node** — Claude Code is an npm package.
 - **zig** — `crates/ghostty_vt_sys/build.rs` links libghostty-vt by invoking the Zig compiler. The build script searches `$ZIG` → `which zig` → `.context/zig/zig`, so Homebrew's `zig` is found automatically. The repo also ships `./scripts/bootstrap-zig.sh` which downloads Zig **0.15.2** into `.context/zig/` if you'd rather not use Homebrew's Zig; either works.
 
@@ -193,8 +193,6 @@ zig version    # expect: 0.14.x or 0.15.x — both work
 ```bash
 npm install -g @anthropic-ai/claude-code
 ```
-
-> **No pin required as of 2026-05-04.** Versions 2.1.117 – 2.1.125 shipped a React-Ink rendering regression that crashed Claude Code with `<Box> can't be nested inside <Text>` in agent-teams (factory) mode. **Anthropic fixed it in 2.1.126**, and Cassy v2.14.0 integrates upstream changelog entries through **2.1.139** (`CLAUDE_PROJECT_DIR` for stdio MCP, exec-form hook args, `skillOverrides`, etc.). Anything **≥ 2.1.126** is safe.
 
 If npm complains about permissions when writing to a global path:
 
@@ -238,19 +236,15 @@ The installer offers to modify `~/.zshenv`, `~/.zshrc`, etc. on its own; accept 
 
 ---
 
-## Step 7 — Clone the fork, init submodules, build
+## Step 7 — Clone the fork, build
 
 ```bash
-# Pick a parent directory. The repo will land in $PARENT/cas.
+# Pick a parent directory. The repo will land in $PARENT/cassy.
 mkdir -p ~/code && cd ~/code
 
 # Clone the fork (HTTPS — switch to SSH if you've set up keys).
 git clone https://github.com/Richards-LLC/cassy.git
 cd cassy
-
-# CRITICAL: pull the vendored Ghostty submodule. Build panics without this with
-# "Ghostty submodule not found at vendor/ghostty".
-git submodule update --init --recursive
 
 # Build the release binary. First build is 5–15 min (compiles ~600 crate deps + Zig-builds libghostty-vt).
 cargo build -p cas --profile release-fast
@@ -274,7 +268,7 @@ echo $PATH | tr ':' '\n' | grep -q "$HOME/.local/bin" || {
 Verify:
 
 ```bash
-cas --version       # expect: cas 2.15.0 (or whatever HEAD is on the fork)
+cas --version       # the version of the checked-out HEAD
 which cas           # expect: /Users/you/.local/bin/cas
 cas doctor          # diagnostics; should report all green
 ```
@@ -353,10 +347,9 @@ To exit cleanly: `Ctrl-Q` from the supervisor pane.
 Because you built from source, there's no auto-update — pull and rebuild:
 
 ```bash
-cd ~/code/cas
+cd ~/code/cassy
 git fetch origin
 git pull origin main
-git submodule update --init --recursive   # if the submodule moved
 cargo build -p cas --profile release-fast
 install -m 0755 target/release-fast/cas ~/.local/bin/cas
 "$HOME/.local/bin/cas" --internal-sign-installed ||
@@ -394,10 +387,9 @@ installed binary. Check the installed signature with
 | What | Path |
 |---|---|
 | `cas` binary | `~/.local/bin/cas` |
-| Source checkout | `~/code/cas/` (wherever you cloned) |
-| Build artifacts | `~/code/cas/target/release-fast/` |
-| Vendored Zig (if you ran `./scripts/bootstrap-zig.sh`) | `~/code/cas/.context/zig/zig` (gitignored) |
-| Global Cassy data | `~/.config/cas/` (XDG-style, even on Mac — Cassy doesn't use `~/Library/Application Support`) |
+| Source checkout | `~/code/cassy/` (wherever you cloned) |
+| Build artifacts | `~/code/cassy/target/release-fast/` |
+| Vendored Zig (if you ran `./scripts/bootstrap-zig.sh`) | `~/code/cassy/.context/zig/zig` (gitignored) |
 | Per-project Cassy data | `<project>/.cas/` |
 | Per-project Claude config | `<project>/.claude/` |
 | MCP config (project) | `<project>/.mcp.json` |
@@ -407,10 +399,6 @@ installed binary. Check the installed signature with
 ---
 
 ## Troubleshooting
-
-### `Ghostty submodule not found at vendor/ghostty` during `cargo build`
-
-You skipped `git submodule update --init --recursive` after the clone. Run it from the repo root and re-run `cargo build`.
 
 ### `Zig compiler not found` during `cargo build`
 
@@ -475,6 +463,6 @@ xattr -d com.apple.quarantine $(which cas) 2>/dev/null || true
 
 - **Legacy public install paths** (`install.sh`, Homebrew). They ship a much older binary; use this repository's build instead.
 - **Cassy Cloud sync setup beyond the basics** — `cas login` + `cas cloud sync` are packaged commands; team scope auto-resolves from your `/api/me` membership. Logging in is once per machine (the credential lives in `~/.cas/cloud.json`, so later projects are already signed in), and `cas login --token <API-TOKEN>` works from any directory. See the [README Team Memories section](../../README.md#team-memories-optional) for the full flow (`cas cloud team default <slug>` if you want to pin a team override).
-- **`cas-update` / `cas-refresh` orchestrator scripts** — author-specific wrappers in `~/.local/bin/`. See `docs/ideation/2026-04-30-cas-shell-helpers-distribution-ideation.md`.
+- **`cas-update` / `cas-refresh` orchestrator scripts** — author-specific wrappers in `~/.local/bin/`.
 - **Multi-user setups**, shared `cas.db`, team collaboration patterns.
 - **Custom skill / agent authoring**.
