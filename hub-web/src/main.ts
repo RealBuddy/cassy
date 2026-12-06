@@ -43,7 +43,7 @@ import { clearTransientAttachmentNotes, installAttachmentSheet, isVisualPage, re
 import { inlineAttachment, retryAttachmentPreviews } from "./rich-attachment";
 import { sentAttachments } from "./sent-attachments";
 import { artifactFailureFollowsConnection, artifactFailureIsAboutTheFile, artifactIdFromHref, artifactIsLocalOnly, artifactLinkFor, artifactOpenFailure, openArtifact, type ArtifactMachineReach } from "./artifact-open";
-import { focusConversationAction, applyActionAvailability, arrangeConversationShell, contextSheetWhere, ensureConversationStage, rawOutputDrawerMarkup, type ConversationRegions, bindKeyboardViewport, conversationAttentionBadge, keyboardViewportHeight, conversationListState, conversationNoMatchText, conversationSearchPlaceholder, conversationSkeletonMarkup, KEYBOARD_HINT_MEDIA_QUERY, fitConversationHost } from "./conversation-shell";
+import { focusConversationAction, applyActionAvailability, arrangeConversationShell, contextSheetWhere, ensureConversationStage, rawOutputDrawerMarkup, type ConversationRegions, bindKeyboardViewport, conversationAttentionBadge, loadedBadgeContent, keyboardViewportHeight, conversationListState, conversationNoMatchText, conversationSearchPlaceholder, conversationSkeletonMarkup, KEYBOARD_HINT_MEDIA_QUERY, fitConversationHost } from "./conversation-shell";
 import { clockLabel } from "./thread-model";
 import { syncContextRail, waitingOnOperator } from "./context-rail";
 import { applyScheme, colourwayPreference, COLOURWAYS, markAppearanceCommands, schemePreference, setColourway, setScheme, type Colourway, type SchemePreference } from "./scheme";
@@ -2684,14 +2684,8 @@ function syncCassyBadge(): void {
   if (!badge) { badge = document.createElement("span"); badge.id = "conversation-cassy"; badge.dataset.testid = "conversation-cassy"; host.append(badge); }
   badge.className = `supervisor-version ${warning ? "update-available" : "loaded"}`;
   badge.dataset.badge = text; badge.title = text;
-  const spoken = (words: string) => { const span = document.createElement("span"); span.className = "sr-only"; span.textContent = words; return span; };
   if (warning || notice || !parts) badge.textContent = text;
-  else {
-    const time = document.createElement("span");
-    time.className = "conversation-cassy-time";
-    time.append(" · ", spoken("loaded "), parts.time, spoken(" ET"));
-    badge.replaceChildren(spoken("cassy "), parts.version, time);
-  }
+  else badge.replaceChildren(...loadedBadgeContent(document, parts));
   scheduleConversationLayout();
 }
 
