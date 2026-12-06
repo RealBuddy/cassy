@@ -10,7 +10,7 @@ mod epic_ci;
 /// A bounded response from the `gh api` invocation used by the merge receipt.
 /// Keeping status, stdout, and stderr together lets classification distinguish
 /// an empty/no-PR response from an authentication or transport failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct GhApiOutput {
     success: bool,
     status: String,
@@ -783,13 +783,29 @@ fn fetch_branch_ci(sha: &str, cwd: &Path, repo: &str, binary: &Path) -> GhApiOut
         return gh_api_get(&endpoint, cwd, binary);
     }
     // Every parked delivery's tip was read again by each merge alert and
-    // idle-relay lookup, 988 core calls an hour. A failure is never kept.
+    // idle-relay lookup, 988 core calls an hour. A failure is not shared,
+    // except the 422 for a commit GitHub does not have (cas-cf7d): a parked
+    // candidate that was never pushed answered it on every pass.
+    let missing_key = format!("{} missing", crate::gh_budget::check_runs_key(repo, sha));
     let shared = crate::gh_budget::shared_read_by(
         &crate::gh_budget::check_runs_key(repo, sha),
         crate::gh_budget::check_runs_ttl,
         || {
+            let remembered = crate::gh_budget::remembered(&missing_key, crate::gh_budget::UNFINISHED_CHECK_RUNS_TTL)
+                .and_then(|bytes| serde_json::from_slice::<GhApiOutput>(&bytes).ok());
+            if let Some(missing) = remembered {
+                return Err(missing);
+            }
             let output = gh_api_get(&endpoint, cwd, binary);
-            if output.success { Ok(output.stdout) } else { Err(output) }
+            if output.success {
+                return Ok(output.stdout);
+            }
+            if names_missing_commit(&output)
+                && let Ok(bytes) = serde_json::to_vec(&output)
+            {
+                crate::gh_budget::remember(&missing_key, &bytes);
+            }
+            Err(output)
         },
     );
     match shared {
@@ -801,6 +817,12 @@ fn fetch_branch_ci(sha: &str, cwd: &Path, repo: &str, binary: &Path) -> GhApiOut
         },
         Err(failed) => failed,
     }
+}
+
+/// `gh api` for a commit GitHub does not have: HTTP 422 "No commit found for SHA".
+fn names_missing_commit(output: &GhApiOutput) -> bool {
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    stderr.contains("422") && stderr.contains("no commit found")
 }
 
 #[track_caller]
@@ -6437,6 +6459,67 @@ mod tests {
             "the scope ended: the next admission read is fresh again",
         );
         assert_eq!(calls(), 4);
+    }
+
+    /// cas-cf7d: a parked candidate commit GitHub does not have answered 422
+    /// to every merge-alert and idle-relay pass, 56 core calls an hour. A
+    /// standing poll remembers that answer as long as an unfinished one; the
+    /// next commit, an admission read and any other failure still ask GitHub.
+    #[cfg(unix)]
+    #[test]
+    fn standing_polls_remember_a_commit_github_does_not_have_cas_cf7d() {
+        let mut env = crate::test_support::TestEnvGuard::temp_home();
+        env.set("CAS_TEST_GH_BUDGET", "1");
+        let dir = env.home().join("gh");
+        std::fs::create_dir_all(&dir).unwrap();
+        let gh = dir.join("gh");
+        let log = dir.join("calls.log");
+        // `gh api` prints GitHub's JSON body on stdout and its own line on stderr.
+        let sha = "21a246ad2fb5d17da9bcb3b9aa054dfaba6b8d73";
+        let next_commit = "b".repeat(40);
+        let stub = |body: &str, stderr: &str| {
+            crate::test_paths::warm_stub(
+                &gh,
+                &format!(
+                    "#!/bin/sh\necho x >> '{log}'\nprintf '%s' '{body}'\nprintf '%s\\n' '{stderr}' >&2\nexit 1\n",
+                    log = log.display(),
+                ),
+            );
+        };
+        let no_commit_body = format!(
+            r#"{{"message":"No commit found for SHA: {sha}","documentation_url":"https://docs.github.com/rest/checks/runs#list-check-runs-for-a-git-reference","status":"422"}}"#
+        );
+        stub(&no_commit_body, &format!("gh: No commit found for SHA: {sha} (HTTP 422)"));
+        let calls = || std::fs::read_to_string(&log).map_or(0, |log| log.lines().count());
+        let standing = |sha: &str| super::standing_ci_reads(|| super::fetch_branch_ci(sha, &dir, "org/repo", &gh));
+        let age_cache = |secs: u64| {
+            let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+            for entry in std::fs::read_dir(env.home().join(".cas/gh-cache")).unwrap().flatten() {
+                let _ = std::fs::File::options().write(true).open(entry.path()).and_then(|file| file.set_modified(aged));
+            }
+        };
+
+        for _ in 0..5 {
+            let state = super::classify_branch_ci_response("factory/w", sha, standing(sha));
+            assert!(matches!(state, BranchCiState::MissingCommit { .. }), "{state:?}");
+        }
+        assert_eq!(calls(), 1, "five passes over a commit GitHub lacks are one read");
+        standing(next_commit.as_str());
+        assert_eq!(calls(), 2, "a different commit is asked about fresh");
+        super::fetch_branch_ci(sha, &dir, "org/repo", &gh);
+        assert_eq!(calls(), 3, "an admission read always asks GitHub");
+        age_cache(150);
+        standing(sha);
+        assert_eq!(calls(), 3, "remembered as long as an unfinished answer, past two minutes");
+        age_cache(200);
+        standing(sha);
+        assert_eq!(calls(), 4, "and asked again at three minutes");
+
+        stub("", "gh: Bad Gateway (HTTP 502)");
+        let third_commit = "c".repeat(40);
+        standing(third_commit.as_str());
+        standing(third_commit.as_str());
+        assert_eq!(calls(), 6, "any other failure is asked again every pass");
     }
 
     #[test]

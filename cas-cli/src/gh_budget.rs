@@ -307,11 +307,35 @@ pub(crate) fn shared_read_by<E>(
         return Ok(bytes);
     }
     let bytes = fetch()?;
-    let staging = dir.join(format!("{name}.{}", std::process::id()));
-    if std::fs::write(&staging, &bytes).is_ok() {
-        let _ = std::fs::rename(&staging, &path);
-    }
+    remember(key, &bytes);
     Ok(bytes)
+}
+
+/// cas-cf7d: keep one answer under `key` for [`remembered`] to return,
+/// including a failure, which [`shared_read_by`] never shares.
+pub(crate) fn remember(key: &str, bytes: &[u8]) {
+    #[cfg(test)]
+    if std::env::var_os("CAS_TEST_GH_BUDGET").is_none() {
+        return;
+    }
+    let Some(dir) = cas_home().map(|home| home.join("gh-cache")) else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let name = cache_name(key);
+    let staging = dir.join(format!("{name}.{}", std::process::id()));
+    if std::fs::write(&staging, bytes).is_ok() {
+        let _ = std::fs::rename(&staging, dir.join(format!("{name}.json")));
+    }
+}
+
+/// The answer [`remember`] kept under `key`, while it is under `ttl` old.
+pub(crate) fn remembered(key: &str, ttl: Duration) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if std::env::var_os("CAS_TEST_GH_BUDGET").is_none() {
+        return None;
+    }
+    let path = cas_home()?.join("gh-cache").join(format!("{}.json", cache_name(key)));
+    let age = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok()?.elapsed().ok()?;
+    if age < ttl { std::fs::read(path).ok() } else { None }
 }
 
 fn cache_name(key: &str) -> String {
@@ -329,6 +353,10 @@ pub(crate) fn invalidate(key: &str) {
     }
 }
 
+/// How long a commit's unfinished check-runs answer is shared, and so how long
+/// a commit GitHub does not have stays remembered (cas-cf7d).
+pub(crate) const UNFINISHED_CHECK_RUNS_TTL: Duration = Duration::from_secs(180);
+
 /// How long a commit's check-runs answer is shared (cas-0bc1, cas-ce88): three
 /// minutes while any check is unfinished, ten once all have completed. The CI
 /// watch reads the run list every poll and answers any change in a commit's
@@ -342,7 +370,7 @@ pub(crate) fn check_runs_ttl(bytes: &[u8]) -> Duration {
             !runs.is_empty()
                 && runs.iter().all(|run| run.get("status").and_then(|status| status.as_str()) == Some("completed"))
         });
-    Duration::from_secs(if finished { 600 } else { 180 })
+    if finished { Duration::from_secs(600) } else { UNFINISHED_CHECK_RUNS_TTL }
 }
 
 /// A shared answer's lifetime less up to a tenth, by a fixed share of its key
