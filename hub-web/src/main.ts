@@ -35,7 +35,7 @@ import { CommanderJournal, REPLY_WRITE_BATCH, credentialFence, deliveryScope, sc
 import { loadDismissedAsks, saveDismissedAsks, type DismissedAsksStorage } from "./dismissed-asks";
 import { ConversationView, emptyActivityText, registerReplyImageResolver, type TurnRenderContext } from "./conversation-view";
 import type { ArtifactViewResult } from "./artifact-open";
-import { applySheetSemantics, findByFocusKey, focusKey, layerAboveSheet, sheetFocusables, sheetKeydown } from "./attention-sheet";
+import { createSheetHost, findByFocusKey, focusKey, modalAbove, returnRail, seatedRail, seatRail, sheetHost } from "./attention-sheet";
 import { NoticePersistence, isOperatorNotice, NOTICE_KIND, noticeFingerprint, noticeTime, planNotice } from "./operator-notices";
 import { REFUSED_SEE_ABOVE, refusalSentence, refusal } from "./refusal";
 import { installAttentionObjects } from "./attention-objects";
@@ -4786,7 +4786,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
   // would replace the dialog under a focused row, wipe its filter and leave
   // Enter to run whatever command now leads (cas-9648 QA F02).
   const inOpenPalette = active instanceof HTMLElement && active.closest("#command-palette[open]") !== null;
-  const composing = (isEditableElement(active) && app.contains(active)) || inOpenPalette;
+  const composing = (isEditableElement(active) && inAppOrSheet(active)) || inOpenPalette;
   const decision = renderDecision({
     signatureChanged: signature !== lastShellSignature,
     composing: composing && !stoppedSelection,
@@ -4811,6 +4811,10 @@ function render(captureDraft = true, stoppedSelection = false): void {
   const preservedAttention = attentionPanel?.dataset.viewScope === attentionViewScope() ? attentionPanel : undefined;
   const attentionFocus = preservedAttention?.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
   preservedAttention?.remove();
+  // The sheet's dialog stays open through the redraw; the rail it held is
+  // replaced, and the new one is seated by renderRegions (cas-9169).
+  const openSheet = sheetHost(document);
+  if (openSheet) seatedRail(openSheet)?.remove();
   const currentGrid = document.querySelector<HTMLElement>("#conversation-stage");
   const priorHeaderMenu = document.querySelector<HTMLElement>("#conversation-more-menu");
   const keepHeaderMenu = Boolean(typeof priorHeaderMenu?.showPopover === "function" && selectedThreadKey
@@ -4965,7 +4969,7 @@ function renderRegions(context: RegionContext): void {
   renderAttention();
   renderStatus(context.status);
   syncConversationContext();
-  applyLiveRegions(app, context.liveRegions);
+  applyLiveRegions(document, context.liveRegions);
   syncTeamView(context.status, context.liveRegions.staleNotice);
   if (context.selected && context.session && context.connectionSnapshot) {
     renderConnectionSurface(context.selected.id, context.session, context.connectionSnapshot);
@@ -5368,7 +5372,8 @@ function attentionViewScope(): string {
 
 function renderAttention(): void {
   const container = document.querySelector<HTMLElement>("#attention-panel");
-  if (!container) return;
+  // No conversation, so no sheet: it closes with the rail it held.
+  if (!container) { syncConversationAttention(0); return; }
   container.dataset.viewScope = attentionViewScope();
   // The open conversation's own attention: its machine's alarms and its session's events.
   const visibleAttention = attention.filter((item) => item.machineId === selectedMachineId && (!item.session || item.session === selectedSession));
@@ -5448,9 +5453,22 @@ function syncProgressSheetWhere(): void {
 let sheetFocus: HTMLElement | undefined;
 /** The same control's redraw-proof key (cas-a5c6 QA F03). */
 let sheetFocusKey: string | undefined;
+/**
+ * The sheet's one native dialog (cas-9169). It is made once and never rebuilt:
+ * a shell redraw replaces the rail seated in it, not the dialog, so a redraw
+ * never closes the sheet or re-opens it over a flicker.
+ */
+function contextSheetHost(): HTMLDialogElement {
+  let host = sheetHost(document);
+  if (!host) {
+    host = createSheetHost(app);
+    bindModal(host, { afterDismiss: closeContextSheet });
+    host.addEventListener("focusout", releaseDeferredRender);
+  }
+  return host;
+}
 function applyAttentionSheet(): void {
   syncProgressSheetWhere();
-  applySheetSemantics(document.querySelector<HTMLElement>(".conversation-shell"), contextSheetOpen(), progressSheetOpen() ? "progress" : "attention");
   const fleetEntry = document.querySelector<HTMLButtonElement>("#conversation-fleet");
   fleetEntry?.setAttribute("aria-expanded", String(progressSheetOpen()));
   const close = document.querySelector<HTMLButtonElement>(".conversation-context .context-sheet-close");
@@ -5461,30 +5479,27 @@ function applyAttentionSheet(): void {
     const progress = rail.querySelector<HTMLElement>('[data-section="progress"]');
     if (progress) progress.hidden = false;
   }
+  let host = sheetHost(document);
+  if (contextSheetOpen() && rail) {
+    host = contextSheetHost();
+    seatRail(host, rail, progressSheetOpen() ? "progress" : "attention");
+    openModal(host, { focus: ".context-sheet-close" });
+  } else if (host) {
+    closeModal(host, { restoreFocus: false });
+    if (seatedRail(host)) { returnRail(host, document.querySelector(".conversation-shell")); syncConversationContext(); }
+  }
   placeFleetUndo();
   if (!contextSheetOpen()) { sheetFocus = undefined; sheetFocusKey = undefined; return; }
   // A redraw (a catalog poll, a new turn) rebuilds the shell and moves the
   // rail's panel, which drops focus to the page. Put it back where it was.
-  const sheet = document.querySelector<HTMLElement>(".conversation-shell.attention-sheet-open > .conversation-context");
-  if (!sheet || sheet.contains(document.activeElement) || layerAboveSheet(sheet)) return;
+  if (!host || host.contains(document.activeElement) || modalAbove(host)) return;
   // The same element if it survived; else the same control in the redrawn
-  // panel; only when that control is gone, the sheet's first stop.
-  const back = (sheetFocus?.isConnected && sheet.contains(sheetFocus) ? sheetFocus : undefined)
-    ?? (sheetFocusKey === undefined ? undefined : findByFocusKey(sheet, sheetFocusKey))
-    ?? sheetFocusables(sheet)[0];
+  // panel; only when that control is gone, the sheet's Close.
+  const back = (sheetFocus?.isConnected && host.contains(sheetFocus) ? sheetFocus : undefined)
+    ?? (sheetFocusKey === undefined ? undefined : findByFocusKey(host, sheetFocusKey))
+    ?? host.querySelector<HTMLElement>(".context-sheet-close");
   back?.focus({ preventScroll: true });
 }
-// cas-a5c6: while the sheet is modal, Escape closes it from anywhere and Tab
-// stays inside it; focus that lands behind it is brought back.
-document.addEventListener("keydown", (event) => {
-  if (!contextSheetOpen()) return;
-  const sheet = document.querySelector<HTMLElement>(".conversation-shell.attention-sheet-open > .conversation-context");
-  if (sheet && sheetKeydown(event, sheet, document.activeElement, closeContextSheet)) {
-    event.preventDefault();
-    // Escape is the sheet's alone while it is open.
-    if (event.key === "Escape") event.stopPropagation();
-  }
-}, true);
 // cas-0739: a Paired machines register that closes is put back in order
 // (machines that aren't connected first) for its next opening; while it was
 // open, status ticks left its rows where they were.
@@ -5492,27 +5507,17 @@ document.addEventListener("close", (event) => {
   if ((event.target as HTMLDialogElement | null)?.id === "paired-machines-dialog") renderMachineRegister();
 }, true);
 
-// A layer that was over the sheet (the palette) has closed: focus goes back
-// into the sheet, to the control it left, rather than to the page.
-document.addEventListener("close", () => {
-  if (!contextSheetOpen()) return;
-  window.setTimeout(() => { if (contextSheetOpen()) applyAttentionSheet(); }, 0);
-}, true);
+// Which sheet control holds focus, so a redraw that drops it can put it back.
 document.addEventListener("focusin", (event) => {
-  if (!contextSheetOpen()) return;
-  const sheet = document.querySelector<HTMLElement>(".conversation-shell.attention-sheet-open > .conversation-context");
-  if (!sheet || !(event.target instanceof HTMLElement)) return;
-  if (sheet.contains(event.target)) { sheetFocus = event.target; sheetFocusKey = focusKey(sheet, event.target); }
-  // A palette opened over the sheet keeps its focus (cas-a5c6 QA F02).
-  else if (layerAboveSheet(sheet)) return;
-  else sheetFocusables(sheet)[0]?.focus();
+  if (!contextSheetOpen() || !(event.target instanceof HTMLElement)) return;
+  const host = sheetHost(document);
+  if (host && seatedRail(host)?.contains(event.target)) { sheetFocus = event.target; sheetFocusKey = focusKey(event.target); }
 });
 function openAttentionSheet(): void {
   progressSheetSession = undefined;
   attentionSheetOpen = true;
   applyAttentionSheet();
   document.querySelector<HTMLButtonElement>("#conversation-attention")?.setAttribute("aria-expanded", "true");
-  document.querySelector<HTMLButtonElement>(".conversation-context .context-sheet-close")?.focus();
 }
 function openProgressSheet(): void {
   if (!selectedMachineId || !selectedSession) return;
@@ -5523,7 +5528,6 @@ function openProgressSheet(): void {
   const status = document.querySelector<HTMLElement>("#status-view");
   if (status && fleetOps.currentUndo(Date.now())) { delete status.dataset.signature; renderStatus(statuses.get(progressSheetSession)); }
   applyAttentionSheet();
-  document.querySelector<HTMLButtonElement>(".conversation-context .context-sheet-close")?.focus();
 }
 function closeContextSheet(): void {
   if (!progressSheetOpen()) { closeAttentionSheet(); return; }
@@ -6225,7 +6229,10 @@ function bindEvents(): void {
   const attentionBadge = document.querySelector<HTMLButtonElement>("#conversation-attention");
   if (attentionBadge) attentionBadge.onclick = openAttentionSheet;
   const sheetClose = document.querySelector<HTMLButtonElement>(".conversation-context .context-sheet-close");
-  if (sheetClose) sheetClose.onclick = closeContextSheet;
+  if (sheetClose) sheetClose.onclick = () => {
+    const host = sheetHost(document);
+    if (host?.open) dismissModal(host); else closeContextSheet();
+  };
   const fleetEntry = document.querySelector<HTMLButtonElement>("#conversation-fleet");
   if (fleetEntry) fleetEntry.onclick = openProgressSheet;
   const conversationBack = document.querySelector<HTMLButtonElement>("#conversation-back");
@@ -6652,7 +6659,11 @@ document.addEventListener("pointerdown", () => deferredRender.gestureStarted(), 
 document.addEventListener("pointerup", (event) => { if (event.pointerType === "touch") deferredRender.touchEnded(); else deferredRender.gestureEnded(); }, true);
 document.addEventListener("click", () => deferredRender.clicked(), true);
 document.addEventListener("pointercancel", () => deferredRender.gestureCancelled(), true);
-app.addEventListener("focusout", () => {
+/** Inside the app, or inside the phone context sheet that holds the rail outside it (cas-9169). */
+function inAppOrSheet(node: Node | null): boolean {
+  return app.contains(node) || Boolean(sheetHost(document)?.contains(node));
+}
+function releaseDeferredRender(): void {
   // cas-3c25: wait a task, not a microtask. A keyboard Tab dispatches
   // focusout before the next control has focus, so a microtask saw <body>,
   // rebuilt the shell with nothing to restore, and replaced the control Tab
@@ -6662,7 +6673,7 @@ app.addEventListener("focusout", () => {
     // Moving between two fields is still composing; only a focus that has left
     // every editable control releases the rebuild.
     const active = document.activeElement;
-    if (isEditableElement(active) && app.contains(active)) return;
+    if (isEditableElement(active) && inAppOrSheet(active)) return;
     // Arrowing from the palette filter onto its rows is still one palette
     // interaction: a rebuild here would replace the dialog, wipe the filter
     // and leave Enter to run whatever row now leads (cas-9648). The owed
@@ -6670,7 +6681,8 @@ app.addEventListener("focusout", () => {
     if (active instanceof HTMLElement && active.closest("#command-palette[open]")) return;
     deferredRender.focusLeft();
   });
-});
+}
+app.addEventListener("focusout", releaseDeferredRender);
 
 // cas-2a26: following Explorer from the app switcher closes the menu here.
 app.addEventListener("click", (event) => { if (closeAppSwitcherAfterFollow(event.target)) countUsage("app-switch.explorer"); });

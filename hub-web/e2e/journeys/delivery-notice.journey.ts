@@ -140,8 +140,9 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
 
   await journey.stage("Keyboard stays in the sheet", async () => {
     const sheet = page.getByRole("dialog", { name: "Attention for this session" });
-    // cas-a5c6: the modal sheet holds Tab and Shift+Tab; nothing behind it is reachable.
-    const inSheet = () => page.evaluate(() => Boolean(document.activeElement?.closest(".conversation-context[role='dialog']")));
+    // cas-a5c6, cas-9169: the sheet is a native modal dialog; nothing behind it is reachable. The browser may
+    // hand focus to its own chrome at either end, which leaves the page on <body>, never on what the sheet covers.
+    const inSheet = () => page.evaluate(() => document.activeElement === document.body || Boolean(document.activeElement?.closest("dialog.context-sheet")));
     // Each element gets a stable tag the first time it is focused, so two
     // controls with the same words still count as two stops.
     const focused = () => page.evaluate(() => {
@@ -153,12 +154,10 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
       const stop = node.matches("summary") ? "summary" : `${node.tagName.toLowerCase()}.${node.className.split(" ")[0]}`;
       return node.matches("button.context-sheet-close, summary") ? stop : `${stop}#${node.dataset.stop}`;
     });
-    // QA F01: Shift+Tab from Close really moves, to the sheet's last stop (the
-    // collapsed Details' summary, not the Copy button hidden inside it).
+    // QA F01: Shift+Tab from Close really moves, and never onto what the sheet covers.
     await page.keyboard.press("Shift+Tab");
     expect(await inSheet(), "Shift+Tab from Close stays in the sheet").toBe(true);
-    expect(await focused()).toBe("summary");
-    // Tab walks every stop once and wraps from Details back to Close.
+    // Tab walks every stop once and comes back round to Close.
     const stops: string[] = [];
     for (let step = 0; step < 12; step += 1) {
       await page.keyboard.press("Tab");
@@ -166,7 +165,7 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
       stops.push(await focused());
     }
     const close = "button.context-sheet-close";
-    expect(stops[0], "Tab from Details wraps to Close").toBe(close);
+    expect(stops[0], "Tab from the last stop comes back to Close").toBe(close);
     const lap = stops.indexOf(close, 1);
     expect(lap, `Tab comes back round to Close: ${stops.join(" → ")}`).toBeGreaterThan(1);
     expect(new Set(stops.slice(0, lap)).size, `each Tab moves on: ${stops.join(" → ")}`).toBe(lap);
@@ -216,7 +215,8 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
     await hub.announceCatalog("atlas");
     await expect.poll(async () => sameControl(await focused())).toBe(sameControl(copy));
     await sheet.getByRole("button", { name: /^Dismiss \w+ event$/ }).focus();
-    await expect(page.getByRole("main", { includeHidden: true })).toHaveAttribute("inert", "");
+    // The sheet is the page's modal dialog, so the conversation behind it cannot take a key or a tap.
+    expect(await sheet.evaluate((node) => node.matches(":modal")), "the sheet is a native modal dialog").toBe(true);
     await expect(sheet).toBeVisible();
   });
 
@@ -273,7 +273,7 @@ test("HUB-J15 see a delivery problem as attention, not conversation", async ({ p
     await expect(attentionBadge(page)).toHaveAttribute("aria-expanded", "false");
     // Nothing the operator can see is left inert (cas-f285: no hidden pane
     // host remains to exempt).
-    await expect(page.locator("[inert]")).toHaveCount(0);
+    await expect(page.locator("[inert]:not(dialog)")).toHaveCount(0);
     await expect(attentionItems).toHaveCount(1);
   });
 
