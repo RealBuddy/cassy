@@ -734,5 +734,44 @@
       "$value": "rgb(20 16 10 / 0.18)",
       "$description": "Behind a dialog or sheet."
     }
+  },
+  "$contrast": {
+    "$description": "Every pair a colourway or an agent theme must pass, in both schemes. scripts/generate-tokens.mjs refuses a colourway that fails one; the cas theme solver moves lightness until a theme passes every one. Floors are WCAG contrast ratios.",
+    "floors": { "text": 4.5, "mark": 3 },
+    "pairs": [
+      { "fg": "ink", "on": ["canvas", "mark", "surface", "sunken", "select"], "floor": "text" },
+      { "fg": "ink2", "on": ["canvas", "mark", "surface", "sunken", "select"], "floor": "text" },
+      { "fg": "link", "on": ["canvas", "mark", "surface", "sunken", "select"], "floor": "text" },
+      { "fg": "needs-ink", "on": ["canvas", "mark", "surface", "sunken", "select"], "floor": "text" },
+      { "fg": "ok", "on": ["canvas", "mark", "surface", "sunken", "select"], "floor": "text" },
+      { "fg": "danger", "on": ["canvas", "mark", "surface", "sunken", "select"], "floor": "text" },
+      { "fg": "on-action", "on": ["action"], "floor": "text" },
+      { "fg": "on-you", "on": ["you"], "floor": "text" },
+      { "fg": "on-needs", "on": ["needs"], "floor": "text" },
+      { "fg": "edge", "on": ["canvas", "mark", "surface", "sunken"], "floor": "mark" },
+      { "fg": "action", "on": ["canvas", "mark", "surface", "sunken", "select"], "floor": "mark" },
+      { "fg": "needs-mark", "on": ["canvas", "mark", "surface"], "floor": "mark" },
+      { "fg": "off", "on": ["canvas", "mark", "surface"], "floor": "mark" },
+      { "fg": "idle", "on": ["canvas", "mark", "surface", "sunken"], "floor": "mark" }
+    ],
+    "washes": {
+      "$description": "A status ink must read on its own tint (--tint-warn, --tint-crit) over each field. Values are the tint percentage per scheme.",
+      "over": ["canvas", "mark", "surface", "sunken"],
+      "floor": "text",
+      "light": { "needs-ink": 10, "danger": 6 },
+      "dark": { "needs-ink": 14, "danger": 14 }
+    },
+    "machine-accents": {
+      "$description": "Each machine's accent. on-action must read on every one of them.",
+      "fg": "on-action",
+      "floor": "text",
+      "accents": [
+        { "name": "indigo", "light": "#2E3A9F", "dark": "#A9B3FF" },
+        { "name": "green", "light": "#226845", "dark": "#5FC492" },
+        { "name": "violet", "light": "#5B3E8C", "dark": "#C0A3F0" },
+        { "name": "teal", "light": "#1C6570", "dark": "#5EC6CC" },
+        { "name": "rose", "light": "#9A2F6B", "dark": "#F29CC8" }
+      ]
+    }
   }
 }
