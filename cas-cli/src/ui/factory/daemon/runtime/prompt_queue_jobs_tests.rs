@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use cas_store::PromptQueueStore;
 
 use super::super::jobs::{LaneWiring, WriteExecutor};
+use super::super::queue_and_events::{QUEUE_SELECT_REPLIES_HOP, QUEUE_SELECT_ROWS_HOP};
 use super::super::teams::InboxPruner;
 use super::*;
 
@@ -309,7 +310,7 @@ fn flv2_queue_stamps_on_writer() {
     let ran = writer.ran();
     assert_eq!(
         ran.iter().map(|(label, _)| *label).collect::<Vec<_>>(),
-        vec!["QueueSelect", "QueueSelect", "QueueStamp", "QueueStamp", "QueueStamp", "QueueSettle", "QueueSettle"],
+        vec![QUEUE_SELECT_ROWS_HOP, QUEUE_SELECT_REPLIES_HOP, "QueueStamp", "QueueStamp", "QueueStamp", "QueueSettle", "QueueSettle"],
         "the selection's two writes, then receipt, delivered, release and two settles: {ran:?}"
     );
     assert!(ran.iter().all(|(_, thread)| thread == "test-store-writer"), "{ran:?}");
@@ -1145,7 +1146,7 @@ fn queue_select_reads_row_facts_off_the_store_writer_cas_b355() {
     let mut jobs = jobs_on(&writer);
     jobs.submit_select(request(&cas_dir), super::super::queue_and_events::run_queue_select);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !writer.ran().iter().any(|(label, _)| *label == "QueueSelect") {
+    while !writer.ran().iter().any(|(label, _)| *label == QUEUE_SELECT_ROWS_HOP) {
         assert!(Instant::now() < deadline, "the selection never wrote");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1162,7 +1163,7 @@ fn queue_select_reads_row_facts_off_the_store_writer_cas_b355() {
         }
     });
     settle(&mut jobs, |jobs| !jobs.select_in_flight());
-    let held = writer.max_held("QueueSelect");
+    let held = writer.max_held(QUEUE_SELECT_ROWS_HOP).max(writer.max_held(QUEUE_SELECT_REPLIES_HOP));
     // The measurement, for the replay receipt (nextest hides passing output).
     let line = format!("cas-b355 QueueSelect max writer hold: {} ms (500 rows)\n", held.as_millis());
     eprint!("{line}");
@@ -1191,7 +1192,7 @@ fn an_idle_selection_with_commander_connected_skips_the_operator_writer_hop_cas_
     jobs.submit_select(connected(&cas_dir), super::super::queue_and_events::run_queue_select);
     settle(&mut jobs, |jobs| !jobs.select_in_flight());
     jobs.take_selection().expect("the idle selection lands");
-    assert_eq!(hops(&writer), ["QueueSelect"], "nothing to read or adopt: no operator hop");
+    assert_eq!(hops(&writer), [QUEUE_SELECT_ROWS_HOP], "nothing to read or adopt: no operator hop");
 
     crate::store::open_supervisor_queue_store(&cas_dir).unwrap()
         .notify(
@@ -1204,7 +1205,11 @@ fn an_idle_selection_with_commander_connected_skips_the_operator_writer_hop_cas_
     jobs.submit_select(connected(&cas_dir), super::super::queue_and_events::run_queue_select);
     settle(&mut jobs, |jobs| !jobs.select_in_flight());
     jobs.take_selection().expect("the selection with a pending notice lands");
-    assert_eq!(hops(&writer), ["QueueSelect", "QueueSelect", "QueueSelect"], "a pending notice brings the operator hop back");
+    assert_eq!(
+        hops(&writer),
+        [QUEUE_SELECT_ROWS_HOP, QUEUE_SELECT_ROWS_HOP, QUEUE_SELECT_REPLIES_HOP],
+        "a pending notice brings the operator hop back"
+    );
     let queue = crate::store::open_prompt_queue_store(&cas_dir).unwrap();
     assert!(queue.peek_all(10).unwrap().iter().any(|row| row.target == "operator"), "the notice was adopted");
 }

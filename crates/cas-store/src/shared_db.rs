@@ -30,6 +30,22 @@ static HOLDERS: std::sync::LazyLock<Mutex<HashMap<usize, ConnectionHolder>>> =
 
 thread_local! {
     static OPERATION: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    static IMMEDIATE_ACQUIRE_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// Time this thread has spent inside `BEGIN IMMEDIATE` (SQLite's busy handler
+/// waiting out a foreign write lock) since the last call, then reset. Lets a
+/// caller that times a whole job report the lock wait apart from the work.
+pub fn take_immediate_acquire_wait() -> Duration {
+    IMMEDIATE_ACQUIRE_WAIT.replace(Duration::ZERO)
+}
+
+/// Run one `BEGIN IMMEDIATE`, adding its duration to this thread's tally.
+fn begin_immediate_timed(conn: &Connection) -> rusqlite::Result<()> {
+    let started = Instant::now();
+    let begun = conn.execute_batch("BEGIN IMMEDIATE");
+    IMMEDIATE_ACQUIRE_WAIT.set(IMMEDIATE_ACQUIRE_WAIT.get().saturating_add(started.elapsed()));
+    begun
 }
 
 /// Names synchronous store work in contention diagnostics on this thread.
@@ -617,7 +633,7 @@ pub struct ImmediateTx<'a> {
 impl<'a> ImmediateTx<'a> {
     /// Start a new IMMEDIATE transaction on the given connection.
     pub fn new(conn: &'a Connection) -> rusqlite::Result<Self> {
-        conn.execute_batch("BEGIN IMMEDIATE")?;
+        begin_immediate_timed(conn)?;
         Ok(Self {
             conn,
             committed: false,
@@ -898,7 +914,7 @@ pub fn begin_immediate_pooled_bounded(
             None => attempt_busy,
         };
         conn.busy_timeout(attempt_busy)?;
-        let begun = conn.execute_batch("BEGIN IMMEDIATE");
+        let begun = begin_immediate_timed(&conn);
         // Restore the pool's budget-aware handler, not SQLite's built-in one.
         let restored = install_busy_handler(&conn);
         match begun {

@@ -3108,6 +3108,12 @@ fn read_operator_replies(
     Ok(reads)
 }
 
+/// Writer labels of `QueueSelect`'s two hops (cas-1da2), so a writer-hold WARN
+/// names the hop: the row hop (QA retarget, shutdown cancels, death coalesce,
+/// `select_for_targets`) and the replies hop (operator replies, wake batching).
+pub(crate) const QUEUE_SELECT_ROWS_HOP: &str = "QueueSelect rows";
+pub(crate) const QUEUE_SELECT_REPLIES_HOP: &str = "QueueSelect replies";
+
 /// Factory loop v2 `QueueSelect` (cas-d2a2, spec §4.3 and §4.5 rule 1). Runs
 /// on [`super::jobs::Lane::Select`], never on the loop: read the roster,
 /// re-target QA rejections, withdraw rows for recipients that shut down,
@@ -3191,7 +3197,7 @@ pub(crate) fn run_queue_select(
     let (retargeted_rows, rows) = {
         let (cas_dir, session, limit) = (request.cas_dir.clone(), session.to_string(), request.limit);
         let (targets, shut_down) = (targets.clone(), shut_down_recipients.clone());
-        super::jobs::on_writer("QueueSelect", move || -> anyhow::Result<_> {
+        super::jobs::on_writer(QUEUE_SELECT_ROWS_HOP, move || -> anyhow::Result<_> {
             let queue = super::prompt_queue_jobs::job_thread_prompt_queue(&cas_dir)?;
             // Revalidate before roster selection: an old assignee may already
             // have left the roster, but its task's notice is still live.
@@ -3265,7 +3271,7 @@ pub(crate) fn run_queue_select(
         );
         let agents = registered_agents.clone();
         let (rows, facts) = (selection.rows.clone(), selection.facts.clone());
-        let (replies, (rows, facts)) = super::jobs::on_writer("QueueSelect", move || {
+        let (replies, (rows, facts)) = super::jobs::on_writer(QUEUE_SELECT_REPLIES_HOP, move || {
             let replies = operator_replies.then(|| {
                 let queue = super::prompt_queue_jobs::job_thread_prompt_queue(&cas_dir)?;
                 read_operator_replies(&cas_dir, queue.as_ref(), &session, adopt, &deferred)
