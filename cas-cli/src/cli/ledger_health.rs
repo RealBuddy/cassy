@@ -12,6 +12,9 @@ use super::{LedgerReport, Measure};
 /// Longest duration a single sample may report before it is a sensor fault.
 const IMPOSSIBLE_MINUTES: f64 = 7.0 * 24.0 * 60.0;
 
+/// Epics legitimately run for weeks, so the one-week bound does not judge them.
+const EPIC_DURATION_CHECK: &str = "task_duration:epic";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Health {
@@ -105,13 +108,14 @@ pub(super) fn assess(report: &LedgerReport) -> Vec<SensorHealth> {
     let impossible: Vec<String> = report
         .check_cohorts
         .iter()
+        .filter(|c| c.check_id != EPIC_DURATION_CHECK)
         .filter_map(|c| {
             let longest = c.row.max_minutes.filter(|m| *m > IMPOSSIBLE_MINUTES)?;
             Some(format!("{} {}: one sample of {longest:.0} min", c.project, c.check_id))
         })
         .collect();
     rows.push(if impossible.is_empty() {
-        row("durations", Health::Ok, "no sample longer than a week")
+        row("durations", Health::Ok, "no non-epic sample longer than a week")
     } else {
         row("durations", Health::Broken, format!("{} (over a week)", impossible.join("; ")))
     });
