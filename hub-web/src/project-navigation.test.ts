@@ -195,6 +195,10 @@ describe("project-first navigation", () => {
     expect(cards[0]!.querySelector('[data-harness="codex"]')?.getAttribute("title")).toBe("OpenAI");
     expect(cards[0]!.querySelector('[data-harness="codex"] svg.provider-mark')).not.toBeNull();
     expect(cards[0]!.querySelector('[data-thread-key="nimble-fox-66"]')?.getAttribute("aria-label")).toContain("operator@example.test");
+    // The same email is the row's visible "(email)" line, spoken once; a row without one has no line and no empty parens.
+    expect(cards[0]!.querySelector('[data-thread-key="nimble-fox-66"]')?.getAttribute("aria-label")?.split("operator@example.test")).toHaveLength(2);
+    expect(cards[0]!.querySelector('[data-thread-key="nimble-fox-66"] .conversation-account')?.textContent).toBe("(operator@example.test)");
+    expect(cards[0]!.querySelector('[data-thread-key="mighty-eagle-86"] .conversation-account')).toBeNull();
     expect(cards[1]!.textContent).not.toMatch(/undefined|Unknown harness/);
     // A quiet project without a reported train steps back.
     expect(cards[1]!.classList.contains("is-quiet")).toBe(true);

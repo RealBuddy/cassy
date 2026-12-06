@@ -256,7 +256,7 @@ export function conversationRowSpokenName(row: ConversationRow): string {
     `${project ?? row.supervisor} on ${machineName(row.host)}`,
     project ? row.supervisor : undefined,
     row.harness,
-    row.account_email,
+    row.account_email?.trim(),
     rowVersion(row)?.description,
     row.buildWord?.text,
     row.supervisorState === "needs-you" ? "needs you" : row.supervisorState,
@@ -305,10 +305,11 @@ function rowPreviewText(row: ConversationRow, fallback: string): string {
 /**
  * One line per session (cas-da546): `avatar · Supervisor · word · time ·
  * marks`. The project card names the project and its machine line names where
- * the row runs (cas-b01a), so the row names the role. A second line appears
- * only for a state the operator must see: ended, unreachable, interrupted,
- * its machine down with no machine line to say so, or a reply parked here as
- * a draft. The last turn is spoken, not shown.
+ * the row runs (cas-b01a), so the row names the role. The session's account
+ * email sits in parentheses on a line under the name when the hub reports it.
+ * A further line appears only for a state the operator must see: ended,
+ * unreachable, interrupted, its machine down with no machine line to say so,
+ * or a reply parked here as a draft. The last turn is spoken, not shown.
  */
 export function conversationRowMarkup(row: ConversationRow): string {
   const waiting = !row.ended && row.attention > 0;
@@ -336,12 +337,16 @@ export function conversationRowMarkup(row: ConversationRow): string {
   const name = row.supervisor.trim();
   const hasName = name && name.toLowerCase() !== "supervisor";
   const supervisorLabel = row.showSupervisorName && hasName ? name : "Supervisor";
+  // The logged-in account, on its own quiet line under the name; the spoken name carries it once.
+  const email = row.account_email?.trim();
+  const account = email ? `<span class="conversation-account" data-testid="conversation-account" title="${escapeHtml(email)}">(${escapeHtml(email)})</span>` : "";
   const crown = row.crownHeld ? crownMarkup() : "";
   const countdown = row.crownHeld ? crownCountdownMarkup(row.crownHeld) : "";
   const codename = row.showCodename ? `${row.showSupervisorName ? "" : `<span class="conversation-supervisor-name codename">${escapeHtml(name)}</span>`}${mark}` : "";
   return providerAvatarMarkup({ harness: row.harness, fallback: machineMonogram(row.host), state: row.supervisorState, className: "conversation-avatar" })
     + `<span class="conversation-who" title="${escapeHtml(loaded ? `${row.supervisor} · ${loaded}` : row.supervisor)}"><span class="conversation-role" data-testid="conversation-role">${escapeHtml(supervisorLabel)}</span>${crown}${countdown}${codename}${word}</span>`
     + time
+    + account
     + marks
     + (note ? `<span data-testid="conversation-preview" class="conversation-preview${row.unreachable ? " unreachable" : row.interrupted ? " interrupted" : draft ? " draft" : ""}">${emojiMarkup(note)}</span>` : "")
     + spoken;
