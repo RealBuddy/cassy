@@ -368,14 +368,17 @@ pub(crate) async fn reconcile_contained(root: &Path, session: &str) -> Result<()
 fn retired_target(root: &Path, project: &Path, task: &Task, target: &str) -> Option<(String, &'static str)> {
     if task.delivery_mode == cas_types::DeliveryMode::LocalMerge { return None }
     let git = |args: &[&str]| ci_watch::run_external_git_command(project, &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
-        .ok().map(|output| output.success);
+        .ok();
     let trunk = crate::mcp::tools::core::task::repo_context::resolve_default_branch(project).ok()?;
     let origin = |branch: &str| format!("refs/remotes/origin/{branch}");
-    if !git(&["rev-parse", "--verify", "--quiet", &origin(&trunk)])? { return None }
-    if !git(&["rev-parse", "--verify", "--quiet", &origin(target)])? { return Some((trunk, "is gone from origin")) }
+    if !git(&["rev-parse", "--verify", "--quiet", &origin(&trunk)])?.success { return None }
+    if !git(&["rev-parse", "--verify", "--quiet", &origin(target)])?.success {
+        let live = git(&["ls-remote", "--heads", "--refs", "origin", &format!("refs/heads/{target}")])?;
+        return (live.success && live.stdout.is_empty()).then_some((trunk, "is gone from origin"));
+    }
     let epic = crate::store::open_task_store_local(root).ok()?.get_parent_epic(&task.id).ok()??;
     (crate::mcp::tools::core::task::retired_trains::is_release_train(&epic) && epic.effective_epic_branch() == Some(target)
-        && git(&["merge-base", "--is-ancestor", &origin(target), &origin(&trunk)])?)
+        && git(&["merge-base", "--is-ancestor", &origin(target), &origin(&trunk)])?.success)
         .then_some((trunk, "is a release train already landed on the trunk"))
 }
 

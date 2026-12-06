@@ -3383,20 +3383,28 @@ async fn reconcile_adopts_a_peer_owned_trains_delivery_gh2310() {
 
 #[tokio::test]
 async fn reconcile_notices_parked_deliveries_on_retired_epics_cas_2ec7() {
-    for (target, gone, noticed) in [
-        ("epic/slip-checks-cas-gone1", true, true),
-        ("epic/release-train-vnext-cas-gone1", false, true),
-        ("epic/slip-checks-cas-gone1", false, false),
+    for (target, published, tracked, noticed) in [
+        ("epic/slip-checks-cas-gone1", false, false, true),
+        ("epic/release-train-vnext-cas-gone1", true, true, true),
+        ("epic/slip-checks-cas-gone1", true, false, false),
     ] {
         let mut env = TestEnvGuard::temp_home();
         let (f, _supervisor, tasks) = parked_for(&mut env, target).await;
         let repo = f.dir.path();
         let root = repo.join(".cas");
-        git(repo, &["update-ref", "refs/remotes/origin/main", "main"]);
-        if gone { git(repo, &["update-ref", "-d", &format!("refs/remotes/origin/{target}")]); }
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "-q", "--bare"]);
+        git(repo, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
+        git(repo, &["push", "-q", "origin", "main"]);
+        if published { git(repo, &["push", "-q", "origin", target]); }
+        if !tracked { git(repo, &["update-ref", "-d", &format!("refs/remotes/origin/{target}")]); }
         let mut epic = Task::new("cas-gone1".into(), "Retired lane".into());
         epic.task_type = cas_types::TaskType::Epic;
         epic.branch = Some(target.into());
+        epic.deliverables.work_target = Some(WorkTarget {
+            repo_selector: "project:cas-c6e1-fixture-project".into(),
+            target_branch: "main".into(),
+        });
         tasks.add(&epic).unwrap();
         tasks.add_dependency(&cas_types::Dependency::new(
             TASK.into(), epic.id.clone(), cas_types::DependencyType::ParentChild,
@@ -3406,7 +3414,7 @@ async fn reconcile_notices_parked_deliveries_on_retired_epics_cas_2ec7() {
         assert_eq!(notices.iter().any(|notice| {
             let payload: serde_json::Value = serde_json::from_str(&notice.payload).unwrap();
             payload["kind"] == "retired_epic_target" && payload["context"]["task_ids"] == serde_json::json!([TASK])
-        }), noticed, "{target} gone={gone}: {notices:?}");
+        }), noticed, "{target} published={published} tracked={tracked}: {notices:?}");
         assert_eq!(tasks.get(TASK).unwrap().status, TaskStatus::AwaitingMerge);
     }
 }
