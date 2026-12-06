@@ -2137,6 +2137,9 @@ PY
 # cas-043b: suggested MCP calls in builtins and runtime templates name accepted
 # actions and fields (the lint's only implementation; a few seconds, no build).
 check_call_shapes() {
+    if lane_touches AGENTS.md CLAUDE.md README.md CONTRIBUTING.md cas-cli/docs docs scripts/check-removed-terms.py; then
+        python3 scripts/check-removed-terms.py . || return 1
+    fi
     if ! lane_touches cas-cli/src crates scripts/check-call-shapes.py scripts/mcp-call-surface.json; then
         printf 'call-shapes: no cas-cli/src, crate or call-surface change\n'
         return 0
@@ -2613,7 +2616,7 @@ gate_row fixture-paths-src 'no runtime CARGO_MANIFEST_DIR reads in cas-cli/src, 
     check_fixture_paths_src
 gate_row builtin-projections-src 'task-verifier root projection equals its embedded body; no .md Codex agents (lane change only in fast mode)' \
     check_builtin_projections_src
-gate_row call-shapes 'python3 scripts/check-call-shapes.py (builtin and runtime MCP calls match scripts/mcp-call-surface.json)' \
+gate_row call-shapes 'python3 scripts/check-call-shapes.py (builtin and runtime MCP calls match scripts/mcp-call-surface.json) and scripts/check-removed-terms.py (agent-facing docs name no retired feature)' \
     check_call_shapes
 gate_row release-notes-draft 'lint changed runtime Slack releases or harness-diary threads with their respective rubrics' \
     check_release_notes_draft

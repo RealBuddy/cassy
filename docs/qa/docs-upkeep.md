@@ -1,12 +1,12 @@
 # Documentation upkeep
 
 Each delivery writes its own fragment files, which never conflict with another
-delivery's, and release prep folds them in once (cas-4b33).
+delivery's, and release prep consumes them once (cas-4b33).
 
 | Shared document | A delivery adds | At release prep |
 | --- | --- | --- |
 | `docs/qa/journeys.yaml` bug families | `docs/qa/bug-families/<slug>.yaml` | `scripts/release.sh` compiles each file into the inline `bug_families` map and deletes it |
-| `docs/PRODUCT_OVERVIEW.md` | `docs/product-overview.d/<task>.md` | `scripts/release.sh` appends each `## <Section>` block to that section and deletes the fragment; the supervisor may refresh the overview with the project-overview skill |
+| `docs/PRODUCT_OVERVIEW.md` | `docs/product-overview.d/<task>.md` | `scripts/release.sh` deletes the fragment without appending it; the supervisor may refresh the overview with the project-overview skill |
 | `.claude/CODEMAP.md` | nothing | the supervisor regenerates it with `/codemap` on the train before the cut |
 
 The compile is `python3 scripts/doc-fragments.py compile`; it runs

@@ -14342,22 +14342,6 @@ fn without_promoted_doc_fragments(
 fn without_promoted_doc_fragments_uncached(
     repo: &std::path::Path, anchor: &str, target: &str, paths: Vec<String>, owners: &[&str],
 ) -> (Option<String>, Vec<String>) {
-    fn sections(text: &str) -> std::collections::BTreeMap<String, Vec<String>> {
-        let mut sections = std::collections::BTreeMap::<String, Vec<String>>::new();
-        let mut heading = None;
-        for line in text.lines() {
-            if let Some(title) = line.strip_prefix("## ") {
-                heading = Some(title.trim().to_string());
-            } else if line.starts_with("# ") || line.starts_with("<!-- cas:") {
-                heading = None;
-            } else if let Some(heading) = &heading {
-                if !line.trim().is_empty() {
-                    sections.entry(heading.clone()).or_default().push(line.trim_end().to_string());
-                }
-            }
-        }
-        sections
-    }
     let text = |rev: &str, path: &str| {
         std::process::Command::new("git").args(["show", &format!("{rev}:{path}")])
             .current_dir(repo).measurement_output().ok()
@@ -14387,28 +14371,17 @@ fn without_promoted_doc_fragments_uncached(
                 parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
             });
         if !is_release || !git_commit_is_ancestor(repo, anchor, release) { return true; }
-        let aggregate = if overview { "docs/PRODUCT_OVERVIEW.md" } else { "docs/qa/journeys.yaml" };
-        let (Some(folded), Some(current)) = (text(release, aggregate), text(target, aggregate)) else { return true; };
-        let folded = if overview {
-            let (expected, folded, current) = (sections(&body), sections(&folded), sections(&current));
-            let Ok(diff) = git_stdout_lines(repo, &["diff", "--no-color", "--unified=0", &format!("{release}^1"), release, "--", aggregate]) else { return true; };
-            let diff = diff.join("\n");
-            let added: std::collections::HashSet<_> = task_attribution::hunk_lines(&diff)
-                .filter_map(|(_, line)| line.strip_prefix('+')).map(str::trim_end).collect();
-            !expected.is_empty() && expected.iter().all(|(heading, lines)| {
-                !lines.is_empty() && lines.iter().all(|line| added.contains(line.as_str()))
-                    && [&folded, &current].iter().all(|sections| sections.get(heading)
-                        .is_some_and(|actual| actual.windows(lines.len()).any(|window| window == lines.as_slice())))
-            })
-        } else {
-            let key = family.unwrap();
+        // An overview fragment expires at its release; only a bug family is folded.
+        if let Some(key) = family {
+            let aggregate = "docs/qa/journeys.yaml";
+            let (Some(folded), Some(current)) = (text(release, aggregate), text(target, aggregate)) else { return true; };
             let value = value.unwrap();
             let yaml = |body: &str| serde_yaml::from_str::<serde_yaml::Value>(body).ok();
             let at_key = |body: &str| yaml(body).and_then(|v| v.get("bug_families").and_then(|v| v.get(key)).cloned());
-            at_key(&folded).as_ref() == Some(&value) && at_key(&current).as_ref() == Some(&value)
-                && text(&format!("{release}^1"), aggregate).and_then(|before| at_key(&before)).as_ref() != Some(&value)
-        };
-        if !folded { return true; }
+            let folded = at_key(&folded).as_ref() == Some(&value) && at_key(&current).as_ref() == Some(&value)
+                && text(&format!("{release}^1"), aggregate).and_then(|before| at_key(&before)).as_ref() != Some(&value);
+            if !folded { return true; }
+        }
         promoted.push(path.to_string());
         false
     }).collect();
@@ -37432,8 +37405,6 @@ exec "$CAS_AF3B_REAL_GIT" "$@"
                         .unwrap();
                     assert!(promoted.status.success(), "{}", String::from_utf8_lossy(&promoted.stderr));
                     assert!(!p.join(&fragment).exists(), "the release promotion deletes the fragment");
-                    let overview = std::fs::read_to_string(p.join("docs/PRODUCT_OVERVIEW.md")).unwrap();
-                    write("docs/PRODUCT_OVERVIEW.md", &format!("{overview}- Fresh activity shows without a phase.\n"));
                     write("docs/qa/journeys.yaml", &format!("bug_families:\n  {owner}-activity:\n    tasks:\n      - {owner}\n    summary: activity without a phase\n"));
                     git(&p, &["rm", "-q", &format!("docs/product-overview.d/{owner}.md"), &format!("docs/qa/bug-families/{owner}-activity.yaml")]);
                     write("hub-web/dist/app.js", "bundle(3);\n");

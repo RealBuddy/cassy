@@ -150,7 +150,7 @@ This resets the pending-change counter that `SessionStart` uses to warn about dr
 
 - **First time:** no `docs/PRODUCT_OVERVIEW.md` exists → generate from scratch.
 - **Drift warning:** `SessionStart` reports the domain model changed → regenerate and keep-blocks survive.
-- **Release prep:** factory deliveries never edit `docs/PRODUCT_OVERVIEW.md`. Where the project keeps `docs/product-overview.d/`, each delivery adds a `<task>.md` fragment of `## <Section>` blocks and release prep appends them; regenerate the doc there when the fragments or the domain model call for it.
+- **Release prep:** factory deliveries never edit `docs/PRODUCT_OVERVIEW.md`. Where the project keeps `docs/product-overview.d/`, each delivery adds a `<task>.md` fragment of `## <Section>` blocks and release prep deletes them without appending; regenerate the doc there when the fragments or the domain model call for it.
 - **Manual:** user invokes `/project-overview` or asks for a product overview.
 - **Periodic:** if the doc is more than ~8 weeks old and the domain model has moved, refresh it.
 
