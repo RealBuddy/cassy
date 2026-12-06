@@ -62,8 +62,11 @@ test("HUB-J4 inspect images in a turn without leaving the conversation", journey
     await page.unroute(chunk);
     // Reload restores the selected turn; its first image is the readiness boundary.
     await page.reload();
-    await first.scrollIntoViewIfNeeded();
-    await expect(first.getByRole("img", { name: "First screenshot.png", exact: true })).toBeVisible();
+    // The restored log re-renders as it settles, so a scroll that lands on a replaced node is retried.
+    await expect(async () => {
+      await first.scrollIntoViewIfNeeded({ timeout: 2000 });
+      await expect(first.getByRole("img", { name: "First screenshot.png", exact: true })).toBeVisible({ timeout: 2000 });
+    }).toPass();
   });
   const dialog = page.getByRole("dialog", { name: "Image viewer" });
   const canvas = dialog.getByRole("region", { name: "Image inspection", exact: true });
