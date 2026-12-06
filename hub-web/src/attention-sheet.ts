@@ -87,7 +87,7 @@ const rendered = (node: HTMLElement): boolean => node.getClientRects().length > 
  * index moved focus to the new notice's Dismiss.
  */
 export function focusKey(node: HTMLElement): string {
-  return attentionControlKey(node) ?? `sheet|${node.tagName}.${node.classList[0] ?? ""}`;
+  return attentionControlKey(node) ?? (node.dataset.fleetFocus === undefined ? `sheet|${node.tagName}.${node.classList[0] ?? ""}` : `fleet|${node.dataset.fleetFocus}`);
 }
 
 /**

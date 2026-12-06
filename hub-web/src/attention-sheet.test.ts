@@ -97,5 +97,11 @@ describe("phone context sheet host (cas-9169)", () => {
     expect(findByFocusKey(rail, shared, () => true)).toBeUndefined();
     section.innerHTML = '<button class="row-action">A</button>';
     expect(findByFocusKey(rail, shared, () => true)).toBe(section.querySelector("button"));
+    // Row controls that name themselves are told apart, so the one that opened the palette is the one found again.
+    const trigger = (row: string) => `<button class="fleet-ops-trigger" data-fleet-focus="agent:${row}:trigger">${row}</button>`;
+    section.innerHTML = trigger("a") + trigger("b");
+    const second = focusKey(section.querySelectorAll<HTMLElement>("button")[1]!);
+    section.innerHTML = trigger("c") + trigger("b");
+    expect(findByFocusKey(rail, second, () => true)).toBe(section.querySelectorAll("button")[1]);
   });
 });
