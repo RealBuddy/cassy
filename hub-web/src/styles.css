@@ -3421,8 +3421,13 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .conversation-context .status-agent .status-line { align-items: center; flex-wrap: wrap; }
 .conversation-context .status-agent .status-line > .status-timeline { display: inline-flex; align-items: center; }
 .conversation-reading, .conversation-context { scrollbar-width: thin; scrollbar-color: var(--ink-mid) var(--color-transparent); }
-.conversation-reading::-webkit-scrollbar, .conversation-context::-webkit-scrollbar { width: var(--space-2); height: var(--space-2); }
-.conversation-reading::-webkit-scrollbar-thumb, .conversation-context::-webkit-scrollbar-thumb { background: var(--ink-mid); border: 2px solid var(--panel); border-radius: var(--radius-pill); }
+/* Safari 18.2 to 26.1 has scrollbar-width without scrollbar-color, and `thin` there switches the
+   ::-webkit-scrollbar thumb off. Only an engine without scrollbar-color gets those rules, on `auto`. */
+@supports not (scrollbar-color: auto) {
+  .conversation-reading, .conversation-context { scrollbar-width: auto; }
+  .conversation-reading::-webkit-scrollbar, .conversation-context::-webkit-scrollbar { width: var(--space-2); height: var(--space-2); }
+  .conversation-reading::-webkit-scrollbar-thumb, .conversation-context::-webkit-scrollbar-thumb { background: var(--ink-mid); border: 2px solid var(--panel); border-radius: var(--radius-pill); }
+}
 @media (forced-colors: active) {
   .conversation-reading, .conversation-context { scrollbar-color: auto; }
   .release-progress progress { forced-color-adjust: none; background: Canvas; color: Highlight; border: 1px solid CanvasText; }

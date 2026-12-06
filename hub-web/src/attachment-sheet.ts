@@ -199,6 +199,31 @@ export function isVisualPage(attachment: Pick<ArtifactRef, "mime">): boolean {
   return attachment.mime.split(";")[0]!.trim().toLowerCase() === "text/html";
 }
 
+function framedPageUrl(document: Document, url: string): string {
+  const scheme = document.documentElement.dataset.scheme;
+  if (scheme !== "light" && scheme !== "dark") return url;
+  const framed = new URL(url, document.baseURI);
+  framed.searchParams.set("theme", scheme);
+  return framed.href;
+}
+
+const framedPages = new WeakMap<HTMLIFrameElement, () => Promise<string | undefined>>();
+const followingScheme = new WeakSet<Document>();
+
+function followScheme(document: Document): void {
+  const view = document.defaultView;
+  if (!view || followingScheme.has(document)) return;
+  followingScheme.add(document);
+  new view.MutationObserver(() => {
+    for (const iframe of document.querySelectorAll<HTMLIFrameElement>(".visual-frame > iframe")) {
+      void framedPages.get(iframe)?.().then((url) => {
+        const next = url && framedPageUrl(document, url);
+        if (next && next !== iframe.src && iframe.isConnected) iframe.src = next;
+      }, () => {});
+    }
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-scheme"] });
+}
+
 /**
  * Visual reply (cas-3aff): the sheet stays the file's card and its tap opens
  * the page in a tab; beneath it the page itself, in a frame the browser locks
@@ -231,7 +256,9 @@ export function renderVisualPage(document: Document, attachment: ArtifactRef, sh
       iframe.setAttribute("referrerpolicy", "no-referrer");
       iframe.setAttribute("allow", "");
       iframe.title = `${attachment.name}, a page from the supervisor`;
-      iframe.src = url;
+      iframe.src = framedPageUrl(document, url);
+      framedPages.set(iframe, pageUrl);
+      followScheme(document);
       status.remove();
       frame.append(iframe);
     }, () => { status.textContent = "This page can't be shown here. Open the file above to try it in a tab."; });
