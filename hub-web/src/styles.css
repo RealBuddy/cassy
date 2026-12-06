@@ -245,7 +245,6 @@ main {
 
 .transcript-line.blank { min-height: .6em; }
 
-/* Consecutive box-drawing lines share this one scroll well and one Tab stop. */
 .transcript-diagram {
   max-width: 100%;
   min-width: 0;

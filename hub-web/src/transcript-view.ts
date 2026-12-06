@@ -25,7 +25,6 @@ export interface TranscriptSource {
 /** Rows paged in when the reader reaches the top of the current screen. */
 const SCROLLBACK_PAGE_ROWS = 5;
 
-/** Box drawing encodes spatial relationships, so those rows keep their columns. */
 const isDiagram = (line: TranscriptLine): boolean => /[\u2500-\u257f]/u.test(line.text);
 
 export class TranscriptView {
@@ -57,7 +56,6 @@ export class TranscriptView {
     this.jump.onclick = () => this.jumpToLatest();
     this.element.append(this.lines, this.jump);
     this.element.addEventListener("scroll", this.onScroll, { passive: true });
-    // The caller names the log; the transcript is a Tab stop only while it scrolls.
     this.scroll = scrollRegion(this.element);
   }
 
@@ -69,11 +67,6 @@ export class TranscriptView {
     if (this.following) this.pinTail();
   }
 
-  /**
-   * Consecutive box-drawing lines share one scroll well and one Tab stop; every
-   * other line is a paragraph of the log. A node whose key is unchanged is kept,
-   * so a streaming repaint leaves the reader's selection and scroll alone.
-   */
   private renderLines(lines: readonly TranscriptLine[]): void {
     const blocks: TranscriptLine[][] = [];
     for (const line of lines) {
@@ -94,7 +87,6 @@ export class TranscriptView {
     this.trim(this.lines, blocks.length);
   }
 
-  /** A scroll well in the place of `existing`: one Tab stop for the diagram, named for what it is. */
   private newWell(existing: HTMLElement | undefined): HTMLElement {
     const well = this.element.ownerDocument.createElement("div");
     well.className = "transcript-diagram";
@@ -103,7 +95,6 @@ export class TranscriptView {
     return well;
   }
 
-  /** Paint `line` as the child of `parent` at `index`, reusing the node when it already shows it. */
   private paintLine(parent: HTMLElement, index: number, line: TranscriptLine, diagram: boolean): void {
     const document = this.element.ownerDocument;
     const existing = parent.children[index] as HTMLElement | undefined;
@@ -135,7 +126,6 @@ export class TranscriptView {
     this.place(parent, existing, node);
   }
 
-  /** Put `node` where `existing` was, or last when there was nothing there. */
   private place(parent: HTMLElement, existing: HTMLElement | undefined, node: HTMLElement): void {
     if (!existing) parent.append(node);
     else if (existing !== node) {

@@ -7,7 +7,6 @@ import { scrollRegion } from "./scroll-region";
 import { workEventsPage } from "./work-events";
 import { renderWork } from "./work-rows-view";
 
-/** jsdom performs no layout, so how far a box overflows is stated explicitly. */
 function overflow(box: HTMLElement, pixels: { x?: number; y?: number }): void {
   const sizes = { scrollWidth: 100 + (pixels.x ?? 0), clientWidth: 100, scrollHeight: 100 + (pixels.y ?? 0), clientHeight: 100 };
   for (const [name, value] of Object.entries(sizes)) Object.defineProperty(box, name, { configurable: true, value });
@@ -28,7 +27,6 @@ describe("scrollRegion", () => {
     region.refresh();
     expect([box.getAttribute("tabindex"), box.getAttribute("role"), box.getAttribute("aria-label")]).toEqual(["0", "region", "Build log"]);
 
-    // Sub-pixel layout rounds the sizes a pixel apart without anything to scroll.
     overflow(box, { x: 1 });
     region.refresh();
     expect([box.getAttribute("tabindex"), box.hasAttribute("role"), box.hasAttribute("aria-label")]).toEqual(["-1", false, false]);

@@ -92,8 +92,6 @@ export function createCodeFrame(document: Document, { source, language, filename
   const pre = document.createElement("pre");
   pre.className = "markdown-code";
   pre.dataset.testid = "markdown-code";
-  // A block is a named Tab stop only while its source or the frame's height cap
-  // makes it scroll; a block that fits adds none.
   scrollRegion(content, { role: "region", name: label.textContent ?? "Code" });
   scrollRegion(pre, { role: "region", name: `${label.textContent ?? "Code"} source` });
   const code = document.createElement("code");
