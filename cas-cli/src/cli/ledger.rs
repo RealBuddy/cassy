@@ -2286,12 +2286,14 @@ mod tests {
 
     #[test]
     fn sensors_that_cannot_be_trusted_are_broken_not_ok() {
-        let run = |minutes| QualityEvent { payload: QualityPayload::CheckRun { review: None, check_id: "task_duration:epic".into(),
+        let run = |check: &str, minutes| QualityEvent { payload: QualityPayload::CheckRun { review: None, check_id: check.into(),
             stage: cas_store::CheckStage::Lane, outcome: CheckOutcome::Pass, sha: None, minutes: Some(minutes) },
             ..turn("domdms", None, None, 0, None) };
-        let mut report = aggregate("v9.99.0".into(), true, None, None, &[run(8.0 * 24.0 * 60.0), run(500.0)]);
         let states = |report: &LedgerReport| health::assess(report).into_iter().map(|h| (h.sensor, h.state)).collect::<BTreeMap<_, _>>();
-        assert_eq!(states(&report)["durations"], health::Health::Broken, "no single check runs for eight days");
+        let epic = aggregate("v9.99.0".into(), true, None, None, &[run("task_duration:epic", 49696.0), run("task_duration:task", 500.0)]);
+        assert_eq!(states(&epic)["durations"], health::Health::Ok, "an epic runs for weeks");
+        let mut report = aggregate("v9.99.0".into(), true, None, None, &[run("task_duration:task", 49696.0), run("task_duration:epic", 500.0)]);
+        assert_eq!(states(&report)["durations"], health::Health::Broken, "no single task runs for a month");
 
         // The incident: 28 first parks, none counted as merged, and the row read OK.
         let parks = |merged| {
