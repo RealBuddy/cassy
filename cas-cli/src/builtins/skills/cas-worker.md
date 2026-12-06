@@ -11,13 +11,38 @@ Tests assert behavior or stable machine identifiers such as error codes and rule
 
 Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, `memory`, `search`, `verification`). Call them with your harness's prefix: `mcp__cas__` in Claude Code, `mcp__cs__` in Codex, `cas__` in Grok, `cas_` in OpenCode.
 
+The launch contract carries the lifecycle. Green lane CI on the exact tip plus named tests is the proof; missing local receipts and upkeep warn at park.
+
 ## Lifecycle
+
+1. `task action=start` before editing; success accepts the assignment.
+   QA-pass tasks follow cas-qa-craft; `verification action=qa_record` closes them.
+2. Only when task start's close checks list a Ledger or `Adversarial probe` line,
+   scaffold proof with `cas qa ledger init --task <id>` and validate with
+   `cas qa ledger check <path> --task <id>`. Follow [close-gate.md](references/close-gate.md) and
+   [verify-before-claim](../verify-before-claim/SKILL.md), then close with
+   `task action=close reason="PASS <sha>: <proof>"`. Optionally run
+   `verification action=self_review task_id=<id> head_sha=<pushed-tip> summary="<planned close reason>"`
+   to get the shared pre-merge verifier's findings before park. Read them with
+   `verification action=self_review task_id=<id>`. Self-review is advisory: missing,
+   pending, stale or failing results are logged and counted while park proceeds.
+3. A park reads `PARKED … awaiting merge verdict; nothing more to do`; the
+   verdict wakes you once. VERIFICATION REQUIRED and MERGE REQUIRED refusals
+   follow [recovery.md](references/recovery.md).
+
+One event gets one message. A close is the lifecycle report, so send no
+post-close summary; after a merge request, wait for the supervisor's response.
 
 - Never self-dispatch: `ready` and `available` are backlog visibility, not authorization.
 - One task at a time. Scope is frozen. Honor non-goals and layer boundaries; cite the plan section and its metric receipt at close when the brief links one.
+- Worker peer lane: local collision warnings within the same factory session; remote same-epic contracts
+  ([rules](references/details.md#worker-peer-lane)); Cassy sends a copy to the supervisor.
 - The supervisor writes release notes; workers never draft them.
+- `kind=status` requests an action wake; FYIs use `kind=receipt` or `wake=false`.
 - Never block the pane: run long commands in the background with a log.
-- Signal only PIDs you started; never `pkill`, `killall` or name matching.
+  Signal only PIDs you started; never `pkill`, `killall` or name matching.
+- Checkpoint: `kind=respawn` queues your recycle with the same recipe and task bindings
+  ([Interrupted assignment or checkout](references/recovery.md#interrupted-assignment-or-checkout)).
 
 ## Phase references
 
@@ -47,3 +72,6 @@ proof: <tests run with pass count | artifact path>
 blocker: <cause or none>
 need: <what the supervisor must do, one line, or none>
 ```
+
+Coordination uses the literal string `supervisor` and both `summary` and `message`.
+The send result says whether it woke the recipient.

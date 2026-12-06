@@ -128,3 +128,62 @@ Slack's copy (files up to 16 MiB). A failed completion can still have shared a
 file: inspect Slack before replaying. Reaction receipts add
 `reaction {name, action, changed}`; the bot removes only its own reactions, and
 `reaction_not_owned` names the case where the reaction belongs to someone else.
+
+## Command codes
+
+The `cas violet` command raises these codes itself; the hub's own codes pass through unchanged.
+
+| Code | Meaning |
+| --- | --- |
+| `managed_reply_required` | This locally known managed thread has no live caller reply intent, or `--request-id` was given without one; check claim status and register an intent before posting |
+| `local_request_failed` | a file could not be read, or changed while being posted |
+| `source_audit_failed` | `cas violet reactions` could not read the project's source status; run `cas doctor` |
+| `not_configured` | no `[servers.violet]` registration here; run `cas integrate violet` |
+| `missing_credential` | a credential variable named by the registration is unset (named, never printed) |
+| `invalid_token` | HTTP 401: the hub rejected the bearer (or the Vercel bypass); run `cas integrate violet`, then `cas doctor` |
+| `hub_unreachable` | the hub did not answer; a write may be unconfirmed, inspect before retrying |
+| `hub_bad_response` | the hub's answer is not a Violet receipt; a write may be unconfirmed |
+| `denied_by_policy` | the proxy allowlist or worker policy does not admit the route |
+| `publication_blocked` | the post shares a file while its epic's verification is open ([publication](publication.md)) |
+| `violet_upload_failed` | the direct upload was refused; nothing was shared |
+| `violet_post_failed` | the hub refused without a code of its own |
+| `format_unreadable` | the draft names a file it does not attach, or shows a UTC time; refused before sending, in the hub's own `format_unreadable` shape (the hub's other readability rules arrive as the same code from the hub). Each violation prints its `rule`, `line`, `excerpt` and `fix`; apply the fixes ([slack-formatting](../../slack-formatting/SKILL.md)) and post again |
+| `draft_text_too_long` | the draft text is over 900 characters; shorten it or attach a file |
+| `draft_text_has_link` | the draft text holds a link or address; describe it or attach the file |
+| `draft_text_has_mention` | the draft text holds an @-mention; name the person in plain words |
+| `draft_files_too_large` | the draft's files total over 4 MiB |
+| `draft_unauthorized` | the hub rejected this machine's Cloud login (HTTP 401); run `cas login` with an account on a team the hub serves |
+| `draft_upload_failed` | a file did not land (refused, or the staged copy differs); the draft cannot be approved, so make a new one |
+| `draft_refused` | the hub refused the draft without a code of its own |
+
+### Report and binding codes
+
+| Local code | Action |
+| --- | --- |
+| `project_required` | Run in a Cassy project. |
+| `project_unlinked` | Check the canonical project/team link with `cas cloud team show`. |
+| `not_logged_in` | Run `cas login`, then retry the report. |
+| `invalid_cloud_config` | Restore a supported HTTPS Cloud origin and ordinary credential; use `cas login`. |
+| `invalid_config` | Check `.cas/config.toml` with `cas doctor`; channels require C.../G... IDs. |
+| `bindings_attention` | The report has findings; inspect its flags/errors and use each row's remedy. |
+
+## Artifact post codes
+
+The post receipt lists `artifact_id`, `channel_id`, `message_id`, `file_id`, `permalink`, `size_bytes`, `sha256` and `sha256_verified`.
+
+| Code | Meaning |
+| --- | --- |
+| `artifact_id_missing` / `artifact_channel_missing` | `id` or `channel` was not given |
+| `artifact_not_found` | no published artifact by that ID in this project or Cloud account |
+| `artifact_revoked` | the artifact was revoked; retrieval and new shares are disabled |
+| `artifact_not_in_cloud` | the record is not committed to Cloud; publish it again while logged in |
+| `cloud_auth_missing` | not logged in to Cassy Cloud; run `cas login` |
+| `cloud_resolve_failed` / `artifact_store_failed` | Cloud or the local artifact store could not be read |
+| `artifact_size_invalid` | the record's size is outside the publishable range |
+| `artifact_size_mismatch` / `artifact_checksum_mismatch` | the downloaded bytes differ from the record; nothing was posted |
+| `artifact_download_failed` | the artifact bytes could not be fetched |
+| `violet_unavailable` | no proxy is configured or the Violet call failed; run `cas integrate violet` |
+| `violet_upload_failed` | the direct upload was refused; nothing was shared |
+| `violet_invalid_receipt` | Violet's receipt is unreadable or names another file |
+| `slack_integrity_mismatch` | Violet reports a Slack copy whose size or SHA-256 differs |
+| `violet_post_failed` | Violet refused without a code of its own |

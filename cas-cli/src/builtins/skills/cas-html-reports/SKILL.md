@@ -101,6 +101,10 @@ practitioner gets the evidence and the method; an external reader gets the outco
 vocabulary. Explanatory types (product showcase, system explainer) lead with a capability map or a
 system flow, never a manufactured decision. The matrix is `references/report-types.md`.
 
+Every report obeys `references/technical-contract.md` and
+`references/presentation-rules.md`; its design language is the target project's
+`DESIGN.md`, resolved by [DESIGN.md first](../design-spec/references/design-md-first.md).
+
 ## Sources
 
 The principles here are drawn from public bodies of work cited as attribution only; nothing from them

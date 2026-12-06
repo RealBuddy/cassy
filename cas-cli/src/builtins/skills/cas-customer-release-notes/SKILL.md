@@ -50,4 +50,4 @@ client's channel, without the operator's explicit go.
    hierarchy each score at least 4. Done when visual QA prints PASS and you
    have viewed every page.
 
-Record `design: <path>@<revision>` from `cas deliverable brand` in the task's close reason.
+Record `design: <path>@<revision>` from `cas deliverable brand` ([DESIGN.md first](../design-spec/references/design-md-first.md)) in the task's close reason.
