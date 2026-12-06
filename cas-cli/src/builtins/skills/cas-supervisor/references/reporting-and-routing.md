@@ -2,6 +2,8 @@
 
 Report assignments, verdicts and merge state in the [reply contract](operator-reply.md)'s shapes; don't recap the message, restate the board or close with a summary. Keep findings, rejection reasons, measurements, merge receipts, causal chains, hedges and failed approaches. Before telling the operator, a product owner or release notes that the product does something, confirm it on the deployed SHA, live configuration or data: a plan, task title or memory is not proof, and a wrong claim reaches customers.
 
+Flag fire-and-forget work on serverless targets, such as `setImmediate` or a detached promise without `waitUntil`. The runtime can stop the work when the response ends. As an advisory, ask for one receipt from the deployed target showing it ran (a log line, database row or screenshot) before flipping a flag or reporting the work as running. If the receipt is unavailable, describe the runtime behavior as unverified.
+
 ## Release train
 
 <!-- cas-src:begin -->

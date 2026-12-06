@@ -46,6 +46,8 @@ Apply **Code review procedure** in `skills/cas-qa-craft/references/verifier-evid
 
 Apply **Ruling fit** and **Fake seams** in that reference to every delivery; report `RULING-FIT` and `FAKE-SEAM`. A known behavioral ruling contradiction blocks. An impossible fake without behavioral or proof impact is an improvement; a false claim of acceptance-criterion proof is a lost signal and blocks.
 
+Flag fire-and-forget work on serverless targets, such as `setImmediate` or a detached promise without `waitUntil`. The runtime can stop the work when the response ends. Before a flag flip or a claim that the work is running, look for one receipt from the deployed target showing it ran (a log line, database row or screenshot). If it is missing, ask for it in an advisory finding and continue the review.
+
 ## Phase 2: Quality
 
 Use one user lens for anything a person or agent touches: Commander, CLI/TUI,

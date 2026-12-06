@@ -60,7 +60,7 @@ Dispatch one worker per file-group lane with `spawn_workers count=1 lane=<lane> 
 | Plan or coordinate | [workflow](references/workflow.md) and [planning](references/planning.md) |
 | Merge, QA or assemble | [merge review](references/workflow.md#required-merge-review-discipline), [Batch QA](references/workflow.md#batch-qa) and [epic driving](references/epic-driving.md) |
 | Peer child, grant or shared epic | [peers](references/reference.md#peer-supervisors-on-the-same-repo) |
-| Release or publish | [reporting and routing](references/reporting-and-routing.md) |
+| Release, publish, flip a flag or report deployed behavior | [reporting and routing](references/reporting-and-routing.md) |
 | A recurring lesson | [ladder and tags](references/workflow.md#lessons-must-remove-causes) |
 | Schedule follow-up | [reminders](references/reminders.md) |
 | Bug filing | [issue registry](references/filing-cas-bugs.md): Cassy defects go to `issues.components.cassy`, others to `issues.repo`, `issues.components.violet` or `issues.components.cloud` |
