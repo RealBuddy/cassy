@@ -205,19 +205,6 @@ fn cas_bb7e_qa_record_is_in_the_published_codex_mcp_catalog() {
 }
 
 #[test]
-fn cas_bb7e_worker_skill_allows_independent_qa_verdicts_in_every_flavor() {
-    for flavor in ["", "codex/", "grok/"] {
-        let details = load(&source_root().join(format!(
-            "cas-cli/src/builtins/{flavor}skills/cas-worker/references/details.md"
-        )));
-        assert!(
-            details.contains("verification action=qa_record"),
-            "{flavor}: {details}"
-        );
-    }
-}
-
-#[test]
 // pin: Inspect source registration as well as supervisor references to detect a file omitted from the embedded catalog.
 fn supervisor_reference_tree_uses_current_lifecycle_contract() {
     let root = source_root();

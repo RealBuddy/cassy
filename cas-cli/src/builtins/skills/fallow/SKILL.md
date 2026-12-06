@@ -12,6 +12,7 @@ metadata:
 
 # Fallow: codebase intelligence for JavaScript and TypeScript
 
+## Procedure
 1. Run the smallest relevant analysis with
    `--format json --quiet 2>/dev/null; echo "exit=$?"`, then parse the JSON
    before deciding what to change. Exit 0 or 1 is a finished analysis (1 means
@@ -59,6 +60,11 @@ cargo install fallow-cli        # build from source
 - [Gotchas](references/gotchas.md): common pitfalls, edge cases, and correct usage patterns
 - [Patterns](references/patterns.md): workflow recipes for CI, monorepos, migration, and incremental adoption
 
+## Common Workflows
+### Audit a project for all dead code
+
 Parse the JSON output. It contains arrays for each issue type (`unused_files`, `unused_exports`, `unused_types`, `unused_dependencies`, etc.) plus `total_issues` and `elapsed_ms` metadata. Each issue object includes an `actions` array with structured fix suggestions (action type, `auto_fixable` flag, description, and optional suppression comment). For dependency findings, a non-empty `used_in_workspaces` array means the package is imported elsewhere in the monorepo; treat it as a workspace placement issue and do not auto-remove it.
+
+## Instructions
 
 If `$ARGUMENTS` is provided, use it as the `--root` path or pass it as the target for the appropriate fallow command.

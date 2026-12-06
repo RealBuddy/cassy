@@ -17,6 +17,8 @@ Rules consulted while rendering. Each rule appears once; the critique rubric sco
 Headings are words with a fixed column, not banners. A rule (`────`) separates the verdict from
 the body once; no double rules, no boxes around paragraphs.
 
+## Colour as meaning
+
 - Colour is applied to the glyph, never to a word, a whole line, or a paragraph. The verdict
   word, body text, values, and remedies use the terminal's default foreground.
 - Each meaning is also carried by its glyph or word, so a monochrome reader loses nothing.

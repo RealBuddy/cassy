@@ -9,6 +9,8 @@ Replay the procedure on the actual release evidence, then look up current task
 states before filing. This example records the cut and follow-up backlog at
 cas-1997's start; later runs must honor tasks that have since closed.
 
+## Bind and read
+
 - Final run: `v3.38.0-release-train-3380/`; published main SHA
   `a31c4bea9de390ad28cce15207969df6f6618052`. Read `run.env`, `gate.log`,
   `interventions.log`, `release-latency.receipt`, `host-update.json`,

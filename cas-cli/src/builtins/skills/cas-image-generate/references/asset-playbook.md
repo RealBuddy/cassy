@@ -4,6 +4,8 @@ Research basis: a provider survey compiled 2026-08-29. The hosted route in this
 skill is Google Nano Banana; the other surveyed providers are retained as
 explicitly unwired references in [providers.md](providers.md).
 
+## Routing and presets
+
 | Asset | Tier | Suggested output | Prompt emphasis |
 |---|---|---|---|
 | SVG icon / icon set | author-directly | `icon.svg` or an SVG set on a 24px grid | geometric, flat, limited palette; follow [svg-web-assets.md](svg-web-assets.md) |

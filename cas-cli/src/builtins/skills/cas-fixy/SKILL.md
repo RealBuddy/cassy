@@ -6,7 +6,11 @@ metadata:
 ---
 # Fixy
 
+## Save the key once
+
 The key travels only through the card or the hidden prompt. In chat, a task, a note, an argument or a repo file it lands in transcripts and history, so none of those may carry it; never read the saved file, because every `cas fixy` command does.
+
+## Tickets and their records
 
 `--set FIELD=VALUE` sends text; `FIELD:=JSON` sends a number, list or `null`. A ticket takes projectId, title, description, status, assignee, dueDate, baseHours, clarity, complexity, confidence, shortcode, google_drive_folder_url, dropbox_folder_url, intent and outputRef; Fixy refuses any other field. Status ids are on `cas fixy workspaces`' `statuses:` line.
 

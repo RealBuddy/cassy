@@ -37,12 +37,14 @@ lead with a paragraph, a stat row or a table of everything.
 - A number, a setting or a text claim stays HTML text, never a screenshot of
   it.
 
+## Example views
 - Stack before then after at full content width, on screen and in the PDF,
   each with a caption: `Before` or `After`, the environment and the capture
   date. Keep each image with its caption.
 - At most one highlight per *after* view, drawn as an SVG overlay in the
   brand's `--verdict` colour, never painted into the pixels.
 
+## Audience
 - **Internal:** the same structure. Task or PR references may appear in
   `provenance`, never in place of the reader-facing statement.
 

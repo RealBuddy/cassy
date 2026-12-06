@@ -1,9 +1,13 @@
 # Register the Violet hub
 
+## One command, once per machine
+
 The hand-written shapes below remain the reference for repairing a machine by
 hand or for a project that has never named the hub routes itself.
 
 Use the endpoint printed by `cas integrate violet` for `<HUB_MCP_URL>` in the repair examples below.
+
+## Cassy proxy — reaches every harness
 
 The proxy resolves its bearer when `cas serve` starts, so a variable exported
 after startup stays invisible until the next restart. `system
@@ -12,6 +16,7 @@ has no error code; discovery must include the two primary tools, even when
 the upstream also advertises deprecated aliases. `.cas/proxy_catalog.json` is a
 generated cache, not source configuration.
 
+## Verify without leaking
 - A missing bearer must return HTTP 401 with no tool names. Separate an empty
   variable from a wrong one by recording header state only, as
   `Authorization: Bearer <set|unset>`.

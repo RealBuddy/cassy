@@ -121,6 +121,7 @@ The default depends on how the dialog is opened. If `closedby` is absent or inva
 - **DO** leave animation to [animate to from top layer](animate-to-from-top-layer.md).
 - **DON'T** set `display` on `dialog` unconditionally. It overrides the closed state. Scope it with `dialog[open]`.
 
+### Accessibility
 - **DO** use a native `<button>` with an accessible name for close controls.
 - **DO** use one consistent heading level for dialog titles.
 - **DO** use a level-1 heading for the main heading in modal dialogs, as it's the first heading in scope.

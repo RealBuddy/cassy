@@ -7,6 +7,7 @@ metadata:
 
 # Long-running servers go through the registry
 
+## Rules
 1. **Always pass `task_id`.** An unattributed server is the thing this registry exists to end.
 2. **Stop what you started**, especially anything `shared=true`. `server_stop` before you
    close your task, or name it explicitly in your handoff.

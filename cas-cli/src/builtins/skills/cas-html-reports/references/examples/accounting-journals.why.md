@@ -33,6 +33,8 @@ fictional chart. This example teaches presentation; it does not choose a client'
 - Omitted: charts and KPI cards that add nothing to this accounting representation; private
   client names, exports and screenshots. At phone width, Before and After stack in reading order.
 
+## Reproduce the data view
+
 The HTML page composes those validated fragments with the rejected/counterexample cells from
 its Markdown source. Its inline CSS, fonts and mark resolve the repository DESIGN.md through
 `cas deliverable brand`. The report reads offline with no JavaScript.

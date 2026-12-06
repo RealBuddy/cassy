@@ -65,6 +65,8 @@ input:user-invalid {
 }
 ```
 
+### 3. JavaScript
+
 ```javascript
 const linkError = (el, shown) => {
   const errorId = el.dataset.error;

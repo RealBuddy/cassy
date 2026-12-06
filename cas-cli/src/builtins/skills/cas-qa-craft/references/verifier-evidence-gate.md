@@ -167,9 +167,12 @@ INCONCLUSIVE with the missing contract and proof owner. Only a question reserved
 to the supervisor needs `status=supervisor_call`. Include RULING-FIT and FAKE-SEAM
 in the summary; fixture fidelity without behavior or proof impact does not block.
 
+## Epic verification
 1. **All subtasks closed:** every child from `task action=dep_list id=<epic-id>` is `closed`, with no open blockers.
 2. **Plan outcome:** apply Plan conformance to the assembled epic's full planned scope and measurable targets, with receipts. A missed target or omitted behaviour is `PLAN-FIT: NOT VERIFIED` even if every child's card passed; follow-ups cannot excuse it.
 3. **Close reason covers the whole epic**, not only the last child; future-epic follow-ups may not defer this epic's obligations.
 4. **Stranded branches and owner:** reject child `factory/<assignee>` commits outside the epic's integration target unless the close authorizes `stranded_branch_override` with an inspection narrative. When `epic_verification_owner` is set, reject absent, stale or mismatched caller authority; only that live registered supervisor can close. Close enforces both too; a clean review overrides neither.
+
+## Verdict recording
 
 - Categories describe the defect, not whether it blocks: `correctness`, `todo_comment`, `temporal_shortcut`, `placeholder`, `stub`, `dead_code`, `incomplete_close_reason`, `code_duplication`, `error_handling`, `performance`, `security`, `naming`, `pattern_inconsistency`, `missing_edge_case`, `readability`, `unnecessary_complexity`, `missing_validation`, `resource_leak`. Issue severity stays `blocking` or `warning`; put the impact rating in the problem text.

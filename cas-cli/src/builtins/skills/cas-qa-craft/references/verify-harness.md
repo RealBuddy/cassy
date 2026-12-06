@@ -25,6 +25,8 @@ its own row, ordered by real traffic. Check the map with:
 node <skills-dir>/cas-qa-craft/scripts/check-feature-map.mjs --root .
 ```
 
+## Drive
+
 Project browser creation stays headless. Adapters enforce the project's target
 allowlist, authentication and fixture policy; the kit never starts a browser or
 reads credentials itself.

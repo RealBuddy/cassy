@@ -25,6 +25,8 @@ verification rules; they do not decide an account classification or advise a pos
   amount (including totals), and show changed, added or removed values below the grids. Carry
   forward and diff dollar figures elsewhere in the report too; the journal checker covers grids.
 
+## Validate while rendering
+
 Write the report Markdown first, inserting the validated Markdown grids; use the same saved model
 for its static HTML grids. Copy the memo, caveats, provenance and revision changes too. These are
 fragments for the report, not replacements for its verdict, brief, source Markdown or visual QA.
@@ -41,6 +43,8 @@ Use this CSS in the report's design language; do not encode debit/credit meaning
 .journal-grid .credit th { padding-inline-start: 1.5rem; }
 .journal-grid tfoot { font-weight: 700; border-top: 2px solid var(--line-strong); }
 ```
+
+## Before and after: simple and compound entries
 
 Sources: [OpenStax, journal entries](https://openstax.org/books/principles-financial-accounting/pages/3-5-use-journal-entries-to-record-transactions-and-post-to-t-accounts),
 [Intuit's Account API (`Id` and `AcctNum`)](https://developer.intuit.com/app/developer/qbo/docs/api/accounting/all-entities/account).

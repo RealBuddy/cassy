@@ -110,6 +110,8 @@ Every line must fail this test:
 
 Every token value in the frontmatter must be **copied from the token source**, not remembered or inferred. If you cannot find a value, omit the key and note the gap in Overview.
 
+## After writing the doc
+
 - **Keep-blocks** most often wrap `## Do's & Don'ts` rules the team wrote by hand (`❌ Never use Quasar's --q-* variables; the theme only wires --g-*.`). Put them back in the section they came from.
 - **Pointer memory title:** `project_<slug>_designmd` (slug = lowercase kebab-case of project name). Body example: ``See [apps/frontend/DESIGN.md](apps/frontend/DESIGN.md) — Quasar dark-first `--g-*` theme, Playfair/Inter, 8pt grid.``
 - **Lint:** `npx @google/design.md lint DESIGN.md` (schema, broken token references, WCAG contrast). Done when it is clean, or each remaining warning is listed in Overview with its reason.

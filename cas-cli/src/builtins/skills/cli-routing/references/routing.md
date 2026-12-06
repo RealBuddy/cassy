@@ -9,6 +9,8 @@ out-of-tokens text and no reproducible Claude over-limit text; do **not** invent
 either signature. Save the exact observed output before routing or reporting a
 blocker.
 
+## Codex first
+
 What routing adds on top of that recipe: reads stay `-s read-only`; a small
 write needs a narrowly scoped prompt and `-s workspace-write` (add
 `--add-dir <dir>` for each extra writable directory). Never use

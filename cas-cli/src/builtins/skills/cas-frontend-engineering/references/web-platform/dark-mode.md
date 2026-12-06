@@ -2,6 +2,8 @@
 
 Adapted by Cassy from Modern Web Guidance v1.0.3. See [NOTICE](NOTICE.md).
 
+## Contents
+
 The `color-scheme` property indicates which color schemes (such as light or dark) your page supports. This informs the browser that it can automatically theme native UI elements—like scrollbars, form controls, and the default canvas background—to match your site's design and help minimize white flashes during initial loading.
 
 ## Implementation

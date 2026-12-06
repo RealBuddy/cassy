@@ -123,6 +123,7 @@ cas knowledge search "codemap"
 
 If the store is not initialized in this project, the command says so and there is nothing to fix — the doc on disk is still the artifact of record.
 
+## When to run
 - **Release prep:** the supervisor regenerates the map once on the release branch before the cut. Factory deliveries never edit `.claude/CODEMAP.md`, so parallel work cannot conflict on it.
 - **Manual:** user invokes `/codemap` or asks to refresh the codemap.
 - **After refactors:** modules were added, removed, or renamed across more than a handful of files.

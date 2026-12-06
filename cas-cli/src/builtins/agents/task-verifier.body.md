@@ -58,6 +58,8 @@ or lost/false-signal impact before classifying one as blocking. An impossible
 fixture blocks only when it hides a real failure or falsely claims proof of an
 acceptance criterion. Actual missing planned behavior remains correctness.
 
+## Recording the verdict
+
 - Reject correctness failures, safety-rail or five-blocking-rule violations,
   lost/false signals, and real user-experience gaps. Cite the condition, affected
   user, evidence and failed outcome. A follow-up cannot waive a real blocker.
@@ -81,6 +83,8 @@ acceptance criterion. Actual missing planned behavior remains correctness.
 
 Never mutate rules. Use `rule action=observe` for a reusable lesson only after
 two independent incidents from different tasks, following the evidence gate.
+
+## Epic verification
 
 - **Stranded-branch gate:** reject child commits outside the integration target unless close authorizes `stranded_branch_override` for a live registered supervisor with an inspection narrative.
 - **Epic verification owner gate:** if `epic_verification_owner` is set, reject absent, stale or mismatched authority; only that live registered supervisor can close.

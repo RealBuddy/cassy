@@ -155,6 +155,8 @@ Before generating approaches, challenge the request to catch misframing. **This 
 
 **You don't have to ask all of these out loud.** Most should be silent self-checks. Surface the ones that produce real tension with the request.
 
+#### 1.3 Collaborative Dialogue
+
 **Exit condition:** Continue until the idea is clear OR the user explicitly wants to proceed.
 
 ### Phase 2: Explore Approaches

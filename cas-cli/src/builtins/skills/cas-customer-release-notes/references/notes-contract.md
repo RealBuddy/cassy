@@ -25,4 +25,5 @@ otherwise the headline stays text.
   write how the work was organised, who did it, or which tool helped.
 - No numbers without a source: a measured speed-up names what was measured.
 
+## Before/after pairs
 - Mask the client's personal data in every screenshot.

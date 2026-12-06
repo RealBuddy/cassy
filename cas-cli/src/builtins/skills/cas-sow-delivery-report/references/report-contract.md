@@ -54,6 +54,7 @@ this variant instead of the completion report:
   message and the client message are never drafted for it.
 - It goes to the PM alone. It reaches the client only when the PM decides so.
 
+## Before/after pairs
 - Use at most one highlight per *after* image: an outline or numbered marker
   on the changed region, drawn in the brand's verdict colour as an SVG overlay
   on the image. Position it for that screenshot and check that no stroke crosses
@@ -73,6 +74,8 @@ omitted* field.
   application screen makes that text too small to read.
 - A table, a number or a text claim stays HTML text, never a screenshot of
   it.
+
+## Vocabulary and hygiene
 
 - internal team or agent names;
 - process narration ("after three attempts…");

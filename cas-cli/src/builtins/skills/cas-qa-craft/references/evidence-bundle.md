@@ -1,4 +1,5 @@
 # QA evidence by surface
+## API surfaces
 Redact entire auth/cookie values; record sandbox reset and verified zero smoke
 rows inline. API-only evidence needs no screenshots, trace or `bundle.json`;
 mixed rendered changes still require the web bundle below.
@@ -6,6 +7,8 @@ mixed rendered changes still require the web bundle below.
 ## Playwright evidence bundle
 
 Rendered web/hub cells use the latest stable locked Playwright and matching browser binaries under the project's supported Node runtime. [cas-playwright-tests](../../cas-playwright-tests/SKILL.md) owns authoring and configuration; this reference owns evidence packaging.
+
+## Before/after pairs
 
 Consumers render only `pairs[]` entries, Before first, from the JPG copies, one
 pair per change. The [release-notes rubric](../../cas-release-notes/references/RUBRIC-template.md)
@@ -139,6 +142,7 @@ test('cas-1234 demo: filter to no matches', async ({ page }) => {
 });
 ```
 
+## Supervisor review
 1. Drill into a doubtful step:
    - `npx playwright trace action <N>` shows its log and source line.
    - `npx playwright trace snapshot <N> --phase after` prints the aria tree at that moment.

@@ -6,6 +6,7 @@ metadata:
 ---
 
 # Supervisor Checklist
+## Session Start
 1. `search action=search query="<keywords>" doc_type=entry limit=5`.
 2. `factory action=worker_status`.
 3. Before human-facing work, confirm the target has a `DESIGN.md` ([DESIGN.md first](../design-spec/references/design-md-first.md)).

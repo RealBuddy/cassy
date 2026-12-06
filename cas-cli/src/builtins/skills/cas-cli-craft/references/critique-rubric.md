@@ -15,6 +15,7 @@ below 4 are defects fixed in the same change.
 | **Theme safety** — colour survives light, dark, Solarized, `NO_COLOR`, 16-colour | whole lines coloured; near-white text on the light palette | marks coloured correctly with one weak pair on one palette | gate passes four palettes; monochrome output reads identically |
 | **Machine contract** — `--json`, exit codes, piped behaviour | `--json` mixed with log lines; progress redraws in a pipe | clean JSON but human render derived separately and drifting | one document, stable fields, exit code is the verdict, piped output appends |
 
+## Procedure
    **Fallback, stated once:** where the script cannot run, capture the command yourself at 80
    and 120 columns, piped, with `NO_COLOR=1`, and with `LC_ALL=C`, check each mechanical zero by
    eye, and write "terminal-qa unavailable: <reason>; checked by hand" in place of the receipt. A

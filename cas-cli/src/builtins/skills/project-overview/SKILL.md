@@ -126,6 +126,7 @@ cas knowledge search "product overview"
 
 If the store is not initialized in this project, the command says so and there is nothing to fix — the doc on disk is still the artifact of record.
 
+## When to run
 - **Release prep:** factory deliveries never edit `docs/PRODUCT_OVERVIEW.md`. Where the project keeps `docs/product-overview.d/`, each delivery adds a `<task>.md` fragment of `## <Section>` blocks and release prep appends them; regenerate the doc there when the fragments or the domain model call for it.
 - **Manual:** user invokes `/project-overview` or asks for a product overview.
 - **Periodic:** if the doc is more than ~8 weeks old and the domain model has moved, refresh it.

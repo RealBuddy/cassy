@@ -13,6 +13,7 @@ Cassy stores durable memory entries in its SQLite-backed entry store. Use the
 project facts proactively, especially after a non-trivial diagnosis or design
 decision.
 
+## Lessons That Must Stick
 recall. Prefer removing the cause: a default or auto-fix, then a seconds-long
 preflight, then a gate row; a memory is the last rung. Name the rung the
 lesson reached in its body. A lesson that recurs after two entries needs a

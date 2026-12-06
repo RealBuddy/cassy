@@ -4,9 +4,13 @@ Research basis: a provider survey compiled 2026-08-29. Verify live provider
 documentation before adding an integration; model names, limits, and pricing
 change without notice.
 
+## Wired: Google Nano Banana
+
 first-class transparent-background flag; request isolation positively and
 verify alpha after decoding. All generated images carry Google's SynthID
 watermark. Imagen is retired as of 2026-08-17 and is not a valid fallback.
+
+## Explicitly unwired providers
 
 | Provider | Key it would use | Strength | Why unwired |
 |---|---|---|---|

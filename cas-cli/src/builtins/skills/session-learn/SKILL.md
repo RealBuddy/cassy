@@ -13,6 +13,8 @@ This skill is adapted from `third-brain-v5-skills/skills/session-learn` (MIT). T
 
 - **Manual:** the user asks to "extract this session", "save what we learned" or "extract knowledge". Skip sessions with fewer than 5 tool calls unless the user explicitly asks anyway.
 
+## The 7 signals
+
 A signal is the memory's *epistemic role*; `entry_type` is how Cassy recalls it. The mapping above is the default. Override it when a finding clearly fits another type, and say why in `notes`.
 
 ## Procedure (manual)

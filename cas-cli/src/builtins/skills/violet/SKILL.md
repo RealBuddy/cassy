@@ -7,7 +7,9 @@ metadata:
 
 # Post to Slack through the Violet hub
 
-Use only Violet for Slack, including outages; never use personal or Claude.ai connectors. Bot credentials stay server-side. `cas integrate violet` configures proxy server `violet`; dispatch `violet.violet_read`, `violet.violet_post`, or `violet.violet_reconcile_reply`. `docs/release-notes/RUBRIC.md` owns content/channels; this skill owns transport. Use `blocks` plus fallback `text` for messages and text-only thread replies. [Contract](references/contract.md): schema, limits and receipts.
+Use only Violet for Slack, including outages; never use personal or Claude.ai connectors. Bot credentials stay server-side. `cas integrate violet` configures proxy server `violet`; dispatch `violet.violet_read`, `violet.violet_post`, or `violet.violet_reconcile_reply`. `docs/release-notes/RUBRIC.md` owns content/channels; this skill owns transport. Use `blocks` plus fallback `text` for messages and text-only thread replies. [Contract](references/contract.md): schema, limits and receipts. Reading files, including Slack Connect: [attachments](references/attachments.md).
+
+## Steps
 
 1. **Resolve the channel.** Read the rubric's channel name, ID, and branch→deploy-target mapping. Use `^[a-z0-9-]+-internal$` or an explicit allowlist ID. Pass the **name**, not the ID. A private name resolves only while the bot is a member; invite it and record the ID once. Done when the channel is named by the rubric.
 2. **Draft first.** Draft every body per the project rubric (wording, labels, thread shape and reply count all come from it), then save the exact JSON payloads (including `blocks` and fallback `text`) to `docs/release-notes/<date>-<topic>-slack.md` (`YYYY-MM-DD`, kebab-case), in fenced blocks. Use `slack-formatting` templates and self-check every visible block and fallback before posting. Its hard rules: name no file, path or artifact id that is not attached to the same message (rule 9), and show every time in CT, or labelled ET, never UTC or `Z` (rule 10). Done when each payload passes and can be sent unchanged.

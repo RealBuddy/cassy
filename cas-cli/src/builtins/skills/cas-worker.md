@@ -9,6 +9,8 @@ metadata:
 
 Tests assert behavior or stable machine identifiers such as error codes and rule IDs. Never require human-readable wording, word lists, canonical sentences or phrase presence; changing prose alone must not fail a test. Exact caller payloads and machine protocol bytes remain data-integrity checks. Fixed safety text needs a named consumer that requires those bytes; a writing preference is insufficient.
 
+## Lifecycle
+
 - Never self-dispatch: `ready` and `available` are backlog visibility, not authorization.
 - One task at a time. Scope is frozen. Honor non-goals and layer boundaries; cite the plan section and its metric receipt at close when the brief links one.
 - The supervisor writes release notes; workers never draft them.

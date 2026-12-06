@@ -6,5 +6,6 @@ metadata:
 ---
 
 # Cassy Search
+## Which Action to Use
 
 To answer why code was built a certain way, use the `cas-why` skill: it combines `blame`, `history` and task and memory search into a tiered answer with a coverage map.

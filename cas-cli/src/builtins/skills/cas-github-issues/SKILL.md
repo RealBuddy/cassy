@@ -132,6 +132,8 @@ Keep the tracker link, then state the concrete outcome; a bare ID leaves the rep
 The commit that fixes the issue should carry `Fixes #<n>` so GitHub closes it
 on merge.
 
+## 6. File issues for defects you observed
+
 If it is genuinely new, file it with the standard body — six headings, in this
 order, every one filled in:
 

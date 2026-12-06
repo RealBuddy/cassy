@@ -22,6 +22,8 @@ A build or serve failure is a **Blocking** finding. Record the
 <!-- cas-src:end -->
 command, the URL, and `npx playwright --version` in the ledger header. Where
 
+## 2. Review the worker's affected-journey evidence
+
 Consume the implementer's passing receipt when its full base/head SHAs match
 this selection, every selected ID has a positive pass count and no failures or
 skips, and the native suite exit and runner errors are zero/empty. Check the
@@ -45,6 +47,8 @@ entry point to the user's goal, and score it per
 [journeys.md](journeys.md#score-the-experience). When a journey has no suite,
 drive it by hand with `npx playwright cli` and keep a trace.
 
+## 4. Polish
+
 This captures desktop 1280 and phone 390, each in light and dark. Score the
 `cas-ui-craft` critique rubric for what the delivery changed, not the whole
 page, with one evidence sentence per score, and mark each item pass or fail over
@@ -52,6 +56,8 @@ the changed parts: token consistency with the DESIGN.md the close's `design:`
 line names, spacing and alignment, typography, copy and microcopy, empty/
 loading/error/disabled states, focus rings, contrast, truncation and overflow,
 motion.
+
+## 5. Ledger and evidence bundle
 
 Write `<ledger-dir>/LEDGER.md` beside `bundle.json` with these sections:
 

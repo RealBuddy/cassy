@@ -5,12 +5,12 @@ connector, the Codex Slack app and a personal browser session are not approved
 transports, even read-only. When Violet cannot read a file, use the fallback
 below rather than a personal route.
 
+## Route
 1. **Report what was not read.** List every skipped or unread file ID with its
    `skip_reason` or error code. Never conclude from the text alone when an
    attachment could not be read.
 
-| Claude.ai Slack `slack_read_file` on a file posted by an external org | `execution_failed: file_not_found` (observed 2026-10-05, GH #1129). This route is not approved anyway. |
-
+## What each failing route returns
 ## Slack Connect files
 
 In a Slack Connect channel, files uploaded by the external org are owned by

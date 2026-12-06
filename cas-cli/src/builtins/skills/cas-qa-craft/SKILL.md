@@ -70,6 +70,7 @@ These hold for every walk, task pass or [independent pass](references/independen
   first attempt: mint a fresh one rather than retrying in a new browser. Use locale-valid country,
   phone and address fixtures, never reserved or example ranges.
 
+## Close gate
 `<skills-dir>` is the harness skill directory (`.claude/skills`, `.codex/skills` or
 `.grok/skills`); use its existing evidence tools rather than a second format.
 

@@ -1,5 +1,7 @@
 # PDF rendering and verification
 
+## Render every page back to PNG and check bounds
+
 Inspect every PNG, including the final page; contact sheets aid scanning but do
 not replace reading suspicious full-size pages. Check orphan headings, repeated
 headers, split cards/rows, clipped SVG/text, missing disclosures and unexplained

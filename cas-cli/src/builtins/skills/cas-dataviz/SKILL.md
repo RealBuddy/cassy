@@ -32,6 +32,8 @@ Write one sentence that says what the reader should learn and make it the chart 
 
 When quantitative or enumerable prose becomes a wall of text, convert the part readers must compare into a figure, a stat strip, a table, or a timeline. A long report leads with its hero figure, paces sections with figures and tables, attaches caveats as marginal notes beside the evidence they qualify, and reserves a pull-quote for the one sentence that must survive. **Acceptance test:** a reader gets the argument from the figures and claim-titles alone in 30 seconds.
 
+## Cassy output contexts
+
 GitHub issues and PRs need a compact static SVG or table with the same claim-title and provenance. Terminal-adjacent Markdown should use a small aligned table or Unicode sparkline; do not simulate a dense dashboard in text.
 
 ## Guardrails

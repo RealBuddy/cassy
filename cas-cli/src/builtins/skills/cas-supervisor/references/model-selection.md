@@ -52,6 +52,8 @@ factory action=spawn_workers count=1 isolate=true cli=codex model=gpt-6.1-sol ef
 factory action=spawn_workers count=1 isolate=true cli=claude model=opus effort=high
 ```
 
+### OpenCode lane (route-specific conformance)
+
 Keep Token Plan fan-out within the operator's declared tier (Lite 1–2, Standard 3–4, Pro 6–8 agents). Never persist keys in generated files or receipts. The receipted route:
 
 ```text

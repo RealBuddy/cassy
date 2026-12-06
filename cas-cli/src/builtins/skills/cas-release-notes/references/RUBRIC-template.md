@@ -67,6 +67,8 @@ form (for example `9:45 AM ET`), channel, and the
 `message_id` and permalink of every top-level post and reply. This is the searchable receipt
 that the announcement happened.
 
+## Example shape
+
 User top-level:
 
 ```text

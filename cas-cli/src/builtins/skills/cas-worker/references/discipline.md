@@ -1,5 +1,6 @@
 # Factory Worker — Discipline
 
+## Scope and test design
 Use [Fewest tests](../../cas-writing-tests/SKILL.md#fewest-tests) and
 [Test hygiene](../../cas-writing-tests/SKILL.md#test-hygiene) for test design and failing-first cases; scope determines existing tests to run, not new
 tests to add. Docs-only and no-code tasks prove their acceptance check instead

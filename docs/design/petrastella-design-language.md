@@ -9,6 +9,8 @@ is the white-label palette, a brand choice for white-label work, never the defau
 The name is the brief: *Petra* — cut sandstone, warm, ruled, permanent; *Stella* — one bright
 point that tells you where to look. Warm paper, one indigo mark, and typography that argues.
 
+## 1. Type
+
 Rules that make the type read as ours:
 
 - A verdict sentence is set in the serif, never bolded, never all-caps, at most 22 words. Emphasis
@@ -19,6 +21,8 @@ Rules that make the type read as ours:
   mono at hero-number size with its unit in caption type, not glued to the digits.
 - Body measure never exceeds 68ch. Wide screens get a margin column, not wider prose.
 
+## 2. Space and layout
+
 Containers that hold text follow the `container` rules in the tokens: no fixed height on a
 text-bearing box unless the same rule declares its overflow strategy (scroll inside, ellipsis with
 a title, or a clamp with a visible affordance); `overflow: hidden` only on decorative surfaces
@@ -26,6 +30,8 @@ with no text; tables and ledgers wider than their column scroll inside themselve
 between a border and the glyphs it encloses; every text node wraps or scrolls at 390px with no
 page-level horizontal scroll. Clipped text, a border through a glyph, and overlap are defects
 the critique rubric scores as zero, whatever else the page does well.
+
+## 3. Color
 
 Named intents and their rules:
 
@@ -56,6 +62,7 @@ the tokens). Polarity is danger → line → good with the sign always printed. 
 Every figure states its claim as its title, its population, window, unit, and source beneath it,
 and carries a text alternative plus the numbers in a real table.
 
+## 7. Inheriting and overriding
 - Override a role, keep its intent. A project may make `verdict` teal; it may not make `verdict`
   the same value as `danger`, and it may not give `warning` a job other than status.
 - The type pairing (serif argument, sans reading, mono numbers) survives every override. A project

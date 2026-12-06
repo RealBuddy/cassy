@@ -19,6 +19,8 @@ figure above the fold before reading a sentence of prose. `cas-ui-craft` owns th
 this skill consumes — the concept brief, the form vocabulary, and the critique rubric. Read it once;
 this skill tells you where each of those lands in a report.
 
+## The workflow
+
 1. **Write the markdown first.** `docs/<area>/YYYY-MM-DD-<topic>.md`. Get the analysis right in plain
    text before any presentation decision. Judge the originating goal against its stated criteria
    using `references/review-checklist.md` section 0; keep added bars separate from the plan verdict.

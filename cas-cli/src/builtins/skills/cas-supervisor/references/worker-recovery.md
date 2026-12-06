@@ -1,5 +1,7 @@
 # Worker Recovery — Triage and Failure Modes
 
+## Authoritative liveness
+
 For a poisoned prompt queue, run `gc_report` first, then `factory action=gc_cleanup force=true older_than_secs=86400`, which abandons only pending prompts older than a day; without `older_than_secs`, `force=true` prunes only terminal rows past `factory.prompt_retention_days`.
 
 ## Supervisor restart

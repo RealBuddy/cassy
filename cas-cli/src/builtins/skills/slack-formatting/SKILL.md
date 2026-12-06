@@ -99,6 +99,8 @@ Question header, options in fields, recommendation, then owner/deadline.
 }
 ```
 
+### Plain-text fallback
+
 For a direct answer, the value or yes/no first, then at most three supporting
 points; use a section or a short plain-text reply when a layout adds nothing.
 

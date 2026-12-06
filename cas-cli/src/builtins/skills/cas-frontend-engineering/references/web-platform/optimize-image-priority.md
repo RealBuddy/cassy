@@ -55,6 +55,7 @@ The `loading=lazy` attribute prevents images from being downloaded at all when s
      width="400" height="300">
 ```
 
+## Best practices
 - Only use `fetchpriority="high"` on at most 1-2 critical images to avoid network contention and diluting the priority boost.
 - **DO NOT** use the deprecated `importance` attribute. It has been replaced by `fetchpriority` and is not supported by any browser.
 - **DO NOT** use the deprecated `loading="auto"` value. It was initially supported by Chrome but has been removed and is not supported by any browser.

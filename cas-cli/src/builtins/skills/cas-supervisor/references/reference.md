@@ -21,6 +21,8 @@ Reply through one route only. Never derive a target from the `From:` label; a mi
   factory action=server_start command="npm run dev" cwd=<path> port=3000 shared=true
   ```
 
+### Worker controls
+
 - `task_id` pre-assigns one task (`count=1` only) and authorizes the spawn on its own.
 - `config_dir` picks the account: `CLAUDE_CONFIG_DIR` for Claude (e.g. `~/.claude-alt`), `CODEX_HOME` for Codex. Without it, the requesting supervisor's directory is captured at enqueue. An explicit Claude value strips inherited `ANTHROPIC_API_KEY`.
 - `cli=opencode` routes are receipt-gated; see [model-selection.md](model-selection.md).
@@ -33,6 +35,8 @@ task action=transfer id=<task> to_agent=<worker>
 ```
 
 `transfer` needs a claimed lease. To take a task from a live worker, add `supervisor_override=true notes="<reason>"`; it releases that worker's lease silently, so message them, and do it only once they have pushed or agreed. If the atomic path fails, `reset`, then `update` and message the new worker.
+
+## Peer supervisors on the same repo
 
 - **See peers:** `coordination action=peers`, or **Peers** in `factory action=worker_status`, with machine, session, epic focus and heartbeat age. Check peers' focus before taking an epic; a stale peer may be gone.
 - **Claims:** `task start` also claims the task in Cassy Cloud. Use `force=true` on a peer-held start only after the holder agrees or its claim is stale. Closing or releasing a task frees the claim.
