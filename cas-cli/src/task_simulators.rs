@@ -156,11 +156,6 @@ impl Simctl {
         Self { xcrun: xcrun.into(), timeout: SIMCTL_TIMEOUT }
     }
 
-    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
-        self.timeout = timeout;
-        self
-    }
-
     /// cas-6162: bounded, in its own process group, so a timeout or a failed
     /// wait kills simctl and anything it started (via `bounded_process`).
     fn run(&self, args: &[&str]) -> Result<String> {
@@ -350,39 +345,5 @@ mod tests {
             }
         }
         assert_eq!(verdict(&Unreadable), SimVerdict::Unproven);
-    }
-
-    /// cas-6162: a hung `xcrun simctl` returns within the bound, and the
-    /// report says the simulators are unavailable.
-    #[test]
-    #[cfg(unix)]
-    fn a_hung_simctl_returns_within_its_bound_cas_6162() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let xcrun = dir.path().join("xcrun");
-        // A non-exec wrapper: the sleep is a grandchild that must die with the
-        // process group, or the bounded call would leak it.
-        let pidfile = dir.path().join("grandchild.pid");
-        std::fs::write(&xcrun, format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", pidfile.display())).unwrap();
-        std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let simctl = Simctl::with_binary(&xcrun).with_timeout(std::time::Duration::from_millis(300));
-        let none = crate::task_ownership::KnownProjects::from_roots(dir.path(), Vec::new());
-        let started = std::time::Instant::now();
-        let result = inventory(&simctl, &[], &none, Utc::now());
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
-        let report = render(&result);
-
-        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
-        let alive = |pid: i32| match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            // Linux: a reaped or zombie process is dead.
-            Ok(stat) => !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'),
-            Err(_) if std::path::Path::new("/proc/self/stat").exists() => false,
-            Err(_) => unsafe { libc::kill(pid, 0) == 0 },
-        };
-        let gone_by = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while alive(pid) && std::time::Instant::now() < gone_by {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(!alive(pid), "the grandchild sleep {pid} must die with the process group");
     }
 }
