@@ -176,6 +176,7 @@ try {
   const block = (selector, props, scheme = "light dark") => `${selector} {\n  color-scheme: ${scheme};\n${declarations(props)}\n}\n`;
   const plain = (selector, props) => `${selector} {\n${declarations(props)}\n}\n`;
   const indent = (text) => text.trimEnd().split("\n").map((line) => `  ${line}`).join("\n");
+  const WELLS = ".terminal-mount:not(.conversation-active), .transcript, .terminal-search input, .attention-payload pre,\n.connection-log pre";
   const light = { ...common, ...colours("light"), ...thread("light") };
   const dark = { ...common, ...colours("dark"), ...thread("dark") };
   const accentBlocks = machineAccents.map((set, index) => `/* ${index}: ${set.name} */\n`
@@ -194,8 +195,12 @@ try {
     + accentBlocks + "\n"
     // Dialog inputs are not wells: the pairing fields are --panel fields with a
     // --line-strong edge in both schemes (styles.css dialog input).
-    + ".terminal-mount:not(.conversation-active), .transcript, .terminal-search input, .attention-payload pre,\n.connection-log pre {\n  color-scheme: dark;\n"
+    + `${WELLS} {\n  color-scheme: dark;\n`
     + declarations(colours("dark")) + "\n}\n\n"
+    + "@media print {\n"
+    + indent(block(":root, html:root[data-scheme]", { ...colours("light"), ...thread("light"), "--bg-terminal": "var(--light-sunken)" }, "light")) + "\n"
+    + machineAccents.map((set, index) => indent(plain(`.machine-accent-${index}, html[data-scheme] .machine-accent-${index}`, { "--accent": set.light }))).join("\n") + "\n"
+    + indent(block(WELLS, colours("light"), "light")) + "\n}\n\n"
     + "@media (prefers-contrast: more) {\n" + indent(plain(":root, html:root[data-scheme]", {
       "--ink-mid": "color-mix(in srgb, var(--ink) 84%, var(--bg-panel))",
       "--text-mid": "color-mix(in srgb, var(--ink) 84%, var(--bg-panel))",

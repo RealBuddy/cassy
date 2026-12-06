@@ -374,6 +374,7 @@ Stopped-session draft regression (cas-45b8): type in two conversations, leave on
 3. Keep reading in dark — the thread and composer stay readable
 4. The choice survives a reload — dark is still applied
 5. High contrast keeps the open conversation and Send marked — with forced colours on, in dark and light, the open row is filled with Highlight (under the pointer and with focus too) and Send is a filled button with an edge
+6. Printing from dark keeps dark ink on the white page — a print from dark asks for the light colour scheme, the reply, the title, the message and the Raw output transcript carry the same ink as a print from light, and the reply and the transcript are at least 4.5:1 on white paper (the transcript on its well too)
 
 #### Expected experience
 

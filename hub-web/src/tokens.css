@@ -791,6 +791,108 @@ html[data-scheme="dark"] .machine-accent-4 {
   --color-focus: var(--dark-action);
 }
 
+@media print {
+  :root, html:root[data-scheme] {
+    color-scheme: light;
+    --bg-root: var(--light-canvas);
+    --bg-band: var(--light-mark);
+    --bg-panel: var(--light-surface);
+    --bg-raised: var(--light-sunken);
+    --bg-hover: var(--light-mark);
+    --bg-active: var(--light-select);
+    --line-subtle: var(--light-line);
+    --line-strong: var(--light-edge);
+    --text-hi: var(--light-ink);
+    --text-mid: var(--light-ink2);
+    --state-ok: var(--light-ok);
+    --state-warn: var(--light-needs-ink);
+    --state-crit: var(--light-danger);
+    --state-idle: var(--light-idle);
+    --state-off: var(--light-off);
+    --color-series-neutral: var(--light-off);
+    --tint-warn: color-mix(in srgb, var(--light-needs-ink) 10%, var(--tint-base));
+    --tint-crit: color-mix(in srgb, var(--light-danger) 6%, var(--tint-base));
+    --color-verdict: var(--light-link);
+    --color-action: var(--light-action);
+    --color-focus: var(--light-action);
+    --bg-terminal: var(--light-sunken);
+    --canvas: transparent;
+    --panel: var(--light-surface);
+    --sheet-bg: var(--light-surface);
+    --fold: var(--light-line);
+    --ink: var(--light-ink);
+    --ink-mid: var(--light-ink2);
+    --ink-soft: var(--light-ink2);
+    --accent: var(--light-action);
+    --accent-fg: var(--light-on-action);
+    --accent-soft: var(--light-select);
+    --you-bg: var(--light-action);
+    --you-fg: var(--light-on-action);
+    --you-bubble-bg: var(--light-you);
+    --you-bubble-fg: var(--light-on-you);
+    --sup-bg: var(--light-surface);
+    --sup-fg: var(--light-ink);
+    --ask-bg: var(--light-needs);
+    --ask-fg: var(--light-on-needs);
+    --ask-deep: var(--light-needs);
+    --ask-tint: var(--light-needs);
+    --ask-tint-fg: var(--light-on-needs);
+    --ask-tint-deep: var(--light-needs);
+    --tray-chip-bg: var(--light-surface);
+    --tray-chip-fg: var(--light-ink);
+    --tray-chip-line: transparent;
+    --pin-chip-bg: var(--light-surface);
+    --pin-chip-fg: var(--light-ink);
+    --pin-chip-hover: var(--bg-hover);
+    --tray-focus: var(--light-on-needs);
+    --warn-text: var(--light-needs-ink);
+    --crit-bg: var(--light-danger);
+    --crit-fg: var(--light-surface);
+    --crit-tint: var(--light-surface);
+    --crit-tint-fg: var(--light-ink);
+  }
+  .machine-accent-0, html[data-scheme] .machine-accent-0 {
+    --accent: #2E3A9F;
+  }
+  .machine-accent-1, html[data-scheme] .machine-accent-1 {
+    --accent: #226845;
+  }
+  .machine-accent-2, html[data-scheme] .machine-accent-2 {
+    --accent: #5B3E8C;
+  }
+  .machine-accent-3, html[data-scheme] .machine-accent-3 {
+    --accent: #1C6570;
+  }
+  .machine-accent-4, html[data-scheme] .machine-accent-4 {
+    --accent: #9A2F6B;
+  }
+  .terminal-mount:not(.conversation-active), .transcript, .terminal-search input, .attention-payload pre,
+  .connection-log pre {
+    color-scheme: light;
+    --bg-root: var(--light-canvas);
+    --bg-band: var(--light-mark);
+    --bg-panel: var(--light-surface);
+    --bg-raised: var(--light-sunken);
+    --bg-hover: var(--light-mark);
+    --bg-active: var(--light-select);
+    --line-subtle: var(--light-line);
+    --line-strong: var(--light-edge);
+    --text-hi: var(--light-ink);
+    --text-mid: var(--light-ink2);
+    --state-ok: var(--light-ok);
+    --state-warn: var(--light-needs-ink);
+    --state-crit: var(--light-danger);
+    --state-idle: var(--light-idle);
+    --state-off: var(--light-off);
+    --color-series-neutral: var(--light-off);
+    --tint-warn: color-mix(in srgb, var(--light-needs-ink) 10%, var(--tint-base));
+    --tint-crit: color-mix(in srgb, var(--light-danger) 6%, var(--tint-base));
+    --color-verdict: var(--light-link);
+    --color-action: var(--light-action);
+    --color-focus: var(--light-action);
+  }
+}
+
 @media (prefers-contrast: more) {
   :root, html:root[data-scheme] {
     --ink-mid: color-mix(in srgb, var(--ink) 84%, var(--bg-panel));

@@ -294,17 +294,21 @@ release_asset_sha256() {
   # The installer deliberately has no jq dependency. Flatten the response,
   # split it at every asset `name` field, then inspect only the record beginning
   # with the exact selected asset. This prevents a missing digest from falling
-  # through to a different asset's digest later in the response.
+  # through to a different asset's digest later in the response. No stage may
+  # stop reading early (`grep -m1`): the upstream stage would then hit a closed
+  # pipe, and pipefail would fail a valid receipt (cas-5d04).
   asset_record="$(
     tr -d '\r\n' \
       | sed 's/"name"[[:space:]]*:[[:space:]]*/\
 "name":/g' \
-      | grep -F -m1 "\"name\":\"${asset_name}\""
+      | grep -F "\"name\":\"${asset_name}\"" \
+      | sed -n 1p
   )" || return 1
 
   digest_record="$(
     printf '%s\n' "$asset_record" \
-      | grep -o -m1 '"digest"[[:space:]]*:[[:space:]]*"sha256:[0-9a-f]\{64\}"'
+      | grep -o '"digest"[[:space:]]*:[[:space:]]*"sha256:[0-9a-f]\{64\}"' \
+      | sed -n 1p
   )" || return 1
 
   printf '%s\n' "$digest_record" \
