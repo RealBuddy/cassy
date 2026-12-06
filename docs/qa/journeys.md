@@ -780,7 +780,7 @@ The opt-in `hub-web/playwright.rich-content-hub.config.ts` repeats this named jo
 
 - Rust lifetimes stay plain beside colored character literals; JSX word apostrophes and unfinished script single-quoted strings never consume the next line; shell single quotes preserve complete multi-line awk/jq programs. A block that exceeds the retained-cache budget leaves earlier entries cached. Named regressions: `hub-web/src/markdown-renderer.test.ts` (cas-7457).
 - Invalid diagram syntax remains readable source.
-- Missing or local-only artifacts show Preview unavailable beside their original Open link.
+- Missing or local-only artifacts say why the preview did not load: in the image placeholder for an image attachment, beside the original Open link for any other file.
 - A transient preview failure recovers after the session reconnects, without rebuilding the attachment or moving its caption.
 - SVG from the renderer is sanitized before DOM node insertion; the unit boundary regression supplies script, event-handler and foreignObject payloads.
 
