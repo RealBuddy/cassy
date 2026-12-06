@@ -2161,7 +2161,7 @@ fn requested_merge_source_tip(repo: &Path, branch: &str, origin_only: bool) -> R
 enum Containment {
     /// Nothing to merge: the receipt names the source and target tips, and
     /// whether origin (rather than the local target) proved it (cas-8315).
-    Contained { receipt: String, origin_verified: bool },
+    Contained { receipt: String, origin_verified: bool, target_tip: String },
     /// The source is in the local target, but origin could not be fetched,
     /// so its publication cannot be proved (cas-d8ab).
     Unverified(String),
@@ -2221,6 +2221,7 @@ fn contained_at(
                  Source: {source} @ {source_tip}\nTarget: {authority} @ {target_tip}"
             ),
             origin_verified,
+            target_tip: target_tip.to_string(),
         }
     } else {
         Containment::NotContained
@@ -2328,6 +2329,38 @@ fn contained_after_reconcile(
 }
 
 impl CasCore {
+    /// A parked delivery that is already in its target and has an approved review has nothing
+    /// left to merge, but its merge outcome is still owed. Record the target tip as the merge
+    /// and let Cassy close it under its approval, as it does after a merge it made. Without an
+    /// approved review nothing is recorded and no review is created.
+    async fn close_contained_parked_delivery(
+        &self,
+        task: &cas_types::Task,
+        branch: &str,
+        target: &str,
+        target_tip: &str,
+    ) -> String {
+        use crate::mcp::tools::core::task::lifecycle::close_ops;
+        let approved = || -> Option<bool> {
+            let dispatch = cas_store::get_latest_verification_dispatch(&self.cas_root, &task.id).ok()?;
+            let legacy = crate::store::open_verification_store(&self.cas_root).ok()?.get_latest_for_task(&task.id).ok()?;
+            let verdict = close_ops::close_cycle_verdict(&self.cas_root, dispatch.as_ref(), legacy.as_ref()).ok()??;
+            Some(verdict.status == cas_types::VerificationStatus::Approved)
+        };
+        if task.status != cas_types::TaskStatus::AwaitingMerge
+            || task.deliverables.parked_branch.as_deref() != Some(branch)
+            || task.deliverables.work_target.as_ref().is_none_or(|work| work.target_branch.as_str() != target)
+            || !approved().unwrap_or(false)
+        {
+            return String::new();
+        }
+        let outcome = close_ops::as_contained_reconcile_close(crate::async_runtime::heap_future(|| {
+            self.close_after_published_merge(&task.id, target_tip, cas_types::MergeCiAdmission::Advisory, None)
+        }))
+        .await;
+        outcome.receipt(&task.id)
+    }
+
     fn parked_merge_source_for_task(
         &self,
         repo: &Path,
@@ -5115,11 +5148,16 @@ impl CasCore {
             };
             target_fetched = matches!(refreshed, Ok(Some(_)));
             match contained_merge_receipt(manager.git(), &worktree.branch, &worktree.parent_branch, refreshed) {
-                Containment::Contained { receipt, origin_verified } => {
+                Containment::Contained { receipt, origin_verified, target_tip } => {
                     let receipt = if deferred_contained_review {
                         format!("{receipt}\n\nNo review verdict was inferred from containment. A live registered supervisor can record its review directly with {}verification action=add task_id={} dispatch_id=null status=approved|rejected summary=\"<review evidence>\"; the verdict binds the integrated target and parked anchor.",
                             crate::mcp::tools::core::guidance::caller_prefix(),
                             scoped_task.as_deref().map(|task| task.id.as_str()).unwrap_or_default())
+                    } else if let Some(task) = scoped_task.as_deref() {
+                        let closed = self
+                            .close_contained_parked_delivery(task, &worktree.branch, &worktree.parent_branch, &target_tip)
+                            .await;
+                        format!("{receipt}{closed}")
                     } else { receipt };
                     // Preserve the existing behind-local checkout repair, but only
                     // after origin has proved that this source needs no CI/merge.

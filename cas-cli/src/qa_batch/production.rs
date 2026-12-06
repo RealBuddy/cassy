@@ -64,7 +64,7 @@ fn recording_candidate(
         _ => return Err(unresolved()),
     };
     let carry = if walked == base { None } else {
-        let (changed_paths, drifted) = rendered_drift(root, repo, walked, &base).map_err(|_| unresolved())?;
+        let (changed_paths, drifted) = rendered_drift(root, repo, source, walked, &base).map_err(|_| unresolved())?;
         if !drifted.is_empty() {
             return Err(format!("{} walked_base_sha={walked} drifted_paths={}", unresolved(), drifted.join(",")));
         }
@@ -220,14 +220,13 @@ pub(crate) fn admit(
 }
 
 /// How many paths differ between the base a receipt walked and `current`, and the rendered ones
-/// among them: a walk of the same source stands only while none is rendered.
-/// `rendered_surface_paths` is the same classification that decides a delivery owes a browser walk.
-fn rendered_drift(root: &Path, repo: &Path, walked: &str, current: &str) -> Result<(usize, Vec<String>), String> {
+/// the merge of `source` changes between them: a walk of the same source stands only while none is
+/// rendered. `rendered_surface_paths` is the same classification that decides a delivery owes a
+/// browser walk.
+fn rendered_drift(root: &Path, repo: &Path, source: &str, walked: &str, current: &str) -> Result<(usize, Vec<String>), String> {
     let qa = Config::load(root).map_err(|error| error.to_string())?.qa();
-    let diff = git_text(repo, &["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", walked, current, "--"])
-        .ok_or_else(|| format!("cannot diff {walked} against {current}"))?;
-    let paths: Vec<String> = diff.lines().map(str::to_owned).collect();
-    Ok((paths.len(), crate::qa_pass::rendered_surface_paths(&qa, &paths)))
+    crate::delivery_identity::target_drift(repo, &qa, source, walked, current)
+        .ok_or_else(|| format!("cannot compare {walked} with {current} under {source}"))
 }
 
 // gate-audit[has_production_waiver]: selector Revalidates the G-94 waiver already issued and logged for this exact source, base and tree; does not issue a new waiver.
@@ -255,7 +254,7 @@ pub(crate) fn admit_scoped(
         }
         // Main moved after the walk: the same source stays walked while no rendered path changed.
         if walked.source_sha == candidate.source_sha && walked.base_sha != candidate.base_sha {
-            let paths = match rendered_drift(root, repo, &walked.base_sha, &candidate.base_sha) {
+            let paths = match rendered_drift(root, repo, &walked.source_sha, &walked.base_sha, &candidate.base_sha) {
                 Ok((_, paths)) if paths.is_empty() => return Ok(()),
                 Ok((_, paths)) => format!("drifted_paths={}", paths.join(",")),
                 Err(_) => "drift_unresolved=true".into(),
@@ -337,7 +336,7 @@ pub(crate) fn admit_tip(
 }
 
 pub(crate) fn merge_tree_candidate(repo: &Path, base: &str, source: &str) -> Result<ProductionCandidate, String> {
-    let tree = git_text(repo, &["merge-tree", "--write-tree", base, source])
+    let tree = crate::delivery_identity::merged_tree(repo, base, source)
         .and_then(|result| result.lines().next().map(str::to_owned))
         .ok_or_else(|| format!("PRODUCTION_BATCH_QA_CANDIDATE_UNRESOLVED candidate_sha={source}"))?;
     Ok(ProductionCandidate { base_sha: base.into(), source_sha: source.into(), tree })
@@ -421,7 +420,7 @@ fn exact_landing(candidate: &ProductionCandidate, history: &str) -> Option<Strin
 /// The walked source landed as a clean merge onto a base that moved without drifting a rendered path.
 fn drifted_landing(root: &Path, repo: &Path, candidate: &ProductionCandidate, history: &str) -> Option<String> {
     history.lines().find_map(|line| clean_landing(repo, line, &candidate.source_sha, |base|
-        rendered_drift(root, repo, &candidate.base_sha, base).is_ok_and(|(_, paths)| paths.is_empty())))
+        rendered_drift(root, repo, &candidate.source_sha, &candidate.base_sha, base).is_ok_and(|(_, paths)| paths.is_empty())))
 }
 
 /// `line` (`%H %T %P`) merged `source` as its second parent onto a base `accepts`, and its tree is

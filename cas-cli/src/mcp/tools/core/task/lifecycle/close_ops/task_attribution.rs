@@ -1444,10 +1444,10 @@ pub(super) fn final_path_snapshot_proven(
         match delivery_evolution::surviving_line_content(repo, &parent, &commit, measured_target, path).ok()? {
             Some(DeliveryContentPresence::Present { .. } | DeliveryContentPresence::Superseded { .. }) => return Some(true),
             None => {
-                // Binary/deletion-only effects use the existing reverse-patch
-                // proof, still bound to an attributed commit and final tree.
+                // Binary/deletion-only effects use the delivery identity's
+                // effect proof, still bound to an attributed commit and final tree.
                 if tree_path_blob(repo, &commit, path)? == snapshot
-                    && super::reverse_delivery_path_applies_to_tree(repo, &parent, &commit, measured_target, path).ok()? {
+                    && crate::delivery_identity::effect_stands(repo, &parent, &commit, measured_target, path).ok()? {
                     return Some(true);
                 }
             }
@@ -2071,7 +2071,7 @@ fn merge_tip_content_presence_selected(
                         ) {
                             Ok(Some(DeliveryContentPresence::Present { .. }
                                 | DeliveryContentPresence::Superseded { .. })) => true,
-                            Ok(None) => super::reverse_delivery_path_applies_to_tree(
+                            Ok(None) => crate::delivery_identity::effect_stands(
                                 repo, &base, merge_tip, &target_ref, &renamed,
                             ).unwrap_or(false),
                             _ => false,
