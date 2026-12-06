@@ -394,7 +394,7 @@ mod tests {
                 .unwrap();
             }
             let configured_dir = configured.to_string_lossy();
-            let metadata = crate::ui::factory::session::create_metadata(
+            let metadata = crate::ui::factory::create_metadata(
                 "scratch-probe",
                 std::process::id(),
                 "supervisor",
