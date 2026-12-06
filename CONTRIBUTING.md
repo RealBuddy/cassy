@@ -56,7 +56,7 @@ the allowlisted count visible for review.
 
 CI job names are not free text. `docs/branch-protection/main-ruleset.json` lists required
 status checks for `main` by their exact job `name:`: the outer job in
-`.github/workflows/full-validation.yml` for merge-queue and release-train runs, and the
+`.github/workflows/full-validation.yml` for merge-queue runs, and the
 `fast-validation` job in `.github/workflows/ci.yml` for other events. GitHub matches required
 checks by name string.
 

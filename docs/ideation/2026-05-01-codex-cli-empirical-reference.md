@@ -3,7 +3,6 @@ date: 2026-05-01
 topic: codex-cli-empirical-reference
 focus: what Codex CLI actually exposes in 2026 — extensibility surfaces, schemas, paths, ecosystem patterns
 scope: Codex + Claude Code as the only two supported harnesses (no OpenCode, no Cursor)
-related: 2026-04-28-cas-harness-portability-ideation.md (different second-harness scope — OpenCode)
 ---
 
 # Codex CLI Empirical Reference (2026)

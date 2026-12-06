@@ -1112,7 +1112,7 @@ fn live_headful_mode(test: Option<&TargetedTest>, isolated_test_env: Option<&Pat
     if !test.is_some_and(|test| test.package == "cas"
         && test.harness.as_deref() == Some("e2e_test") && test.filter == HEADFUL_FILTER)
     {
-        bail!("Live headful requires the exact headful e2e_test selection documented in CONTRIBUTING");
+        bail!("Live headful requires the exact e2e_test selection {HEADFUL_FILTER} in package cas");
     }
     if host_reason.is_none() {
         bail!("Live headful requires CAS_WORKER_TEST_ALLOW_HOST_PATH with a single-line reason; run from the operator's own terminal");

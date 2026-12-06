@@ -375,7 +375,7 @@ The lockup at the top of the list is `button#app-switcher-toggle` ("Cassy Cloud 
 - ❌ Never put light-scheme ink on `--bg-terminal` or wire ANSI colours to application tokens.
 - ✅ The only shadow is `--shadow-overlay`, on overlays; no inset edge or ring. `tokens.test.ts` and `npm run lint:css` check it.
 - ❌ Never render conversation content inside `.pane-host`, give it a visible size, or add a second presentation beside Conversations.
-- ❌ Never hand-edit or commit `hub-web/dist` on a factory lane. Journey tooling builds a scratch production snapshot bound to the committed source tip and records its content hash. The integration owner generates the committed release bundle from merged sources. Follow [the scratch-build workflow](../cas-cli/docs/CONTRIBUTING.md#scratch-builds-for-exact-tip-journeys).
+- ❌ Never hand-edit or commit `hub-web/dist` on a factory lane. Journey tooling builds a scratch production snapshot bound to the committed source tip and records its content hash. The integration owner generates the committed release bundle from merged sources. Run `scripts/journey-eval.sh <task-artifact-dir>`; it builds the scratch snapshot.
 - ✅ The integration owner produces and commits canonical `hub-web/dist` during `scripts/release.sh` preparation, after merging sources and setting the release version. The queue builds every selected Commander tree; committed-output equality applies to version changes, dist changes and uncertain comparison inputs. A known unchanged-version, unchanged-dist source lane defers that equality to release preparation. Version-only release changes select the existing Commander check even when no web file changed.
 
 ## Behavioural constraints

@@ -3,7 +3,7 @@ date: 2026-05-01
 topic: codex-tui-session-loading-paths
 focus: paths forward to load Codex CLI sessions in Cassy the way Claude Code sessions load today
 scope: Codex + Claude Code as the only two supported harnesses (no OpenCode, no Cursor)
-related: 2026-04-28-cas-harness-portability-ideation.md (different second-harness scope — OpenCode), 2026-05-01-codex-cli-empirical-reference.md, 2026-05-01-codex-session-format-spec.md
+related: 2026-05-01-codex-cli-empirical-reference.md, 2026-05-01-codex-session-format-spec.md
 ---
 
 # Loading Codex Sessions in Cassy — Paths Forward
@@ -181,7 +181,6 @@ For Path C, the change-surface (commit-by-commit ordering):
 
 - What Codex actually exposes (extensibility surfaces, MCP, hooks, plugins): [2026-05-01-codex-cli-empirical-reference.md](./2026-05-01-codex-cli-empirical-reference.md)
 - Parser-ready spec for Codex rollout JSONL: [2026-05-01-codex-session-format-spec.md](./2026-05-01-codex-session-format-spec.md)
-- Prior portability framing (different scope — OpenCode as second harness, now superseded): [2026-04-28-cas-harness-portability-ideation.md](./2026-04-28-cas-harness-portability-ideation.md)
 
 ## Session log
 

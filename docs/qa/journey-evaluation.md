@@ -195,7 +195,7 @@ noticeable, 3 blocking.
 
 - The protocol double is not a hub. Pairing with a real relay, voice capture
   from a real microphone, and live daemon delivery are covered by their
-  existing real-build proofs (`docs/design/hub-web/pairing-verification.md`),
+  existing real-build proofs,
   not by the suite. The catalog marks each journey that has such a gap.
 - The evaluator judges the experience from receipts. It does not replace a
   human walking the product. It makes sure an agent with fresh eyes walked it

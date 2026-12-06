@@ -3779,7 +3779,7 @@ invariants:
     statement: my machine's supervisor appears and I can open its conversation
     check: 'Walk HUB-J1 in hub-web/e2e/journeys/pair-code.journey.ts; verify the expected experience and edge paths
       in docs/qa/journeys.md against the rendered UI and protocol-double state. Gaps: the relay and the machine-side
-      `cas hub authorize` are doubled; real pairing is proven by `docs/design/hub-web/pairing-verification.md`'
+      `cas hub authorize` are doubled'
   HUB-J1-LANDSCAPE-CODE-ACCESS:
     statement: The pairing-code dialog fits or scrolls inside a landscape phone viewport; Copy command, Send the code and Cancel remain reachable without clipped content.
     check: 'Run npm run visual-qa in hub-web (pairing-code, landscape, light and dark) and the landscape pairing-code case in hub-web/e2e/installed-safe-area.spec.ts; every action can receive focus wholly inside the dialog.'
@@ -4523,7 +4523,7 @@ journeys:
     share_pct: null
     basis: 'Accepted debt 2026-10-26: one operator and no Commander usage instrumentation; the only countable source (cas.db prompt_queue commander:* rows) sees reply sends only, so no per-journey share can be apportioned.'
   spec: hub-web/e2e/journeys/pair-code.journey.ts
-  catalog_gaps: the relay and the machine-side `cas hub authorize` are doubled; real pairing is proven by `docs/design/hub-web/pairing-verification.md`
+  catalog_gaps: the relay and the machine-side `cas hub authorize` are doubled
 - id: HUB-J2
   name: Pair a machine from a cas hub pair link
   status: live
