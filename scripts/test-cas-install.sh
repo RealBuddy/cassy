@@ -92,6 +92,21 @@ elif [[ "$url" == */releases/tags/* ]]; then
       body=$(printf '{"tag_name":"v9.9.9","assets":[{"name":"cas-aarch64-apple-darwin.tar.gz","uploader":{"login":"fixture"},"digest":"sha256:%s"},{"name":"cas-x86_64-unknown-linux-gnu.tar.gz","digest":"sha256:%s"}]}\n' \
         "${FIXTURE_RECEIPT_SHA256:?}" "${FIXTURE_RECEIPT_SHA256:?}")
       ;;
+    large)
+      # cas-5d04: the real receipt shape (pretty-printed, nested uploader) with
+      # the selected asset first and 3000 later assets. The flattened
+      # output is then far larger than a pipe, so any parser stage that stops
+      # reading at the first match leaves its upstream writing into a closed pipe.
+      body=$(
+        printf '{\n  "tag_name": "v9.9.9",\n  "assets": [\n'
+        printf '    {\n      "name": "cas-aarch64-apple-darwin.tar.gz",\n      "uploader": {\n        "login": "fixture"\n      },\n      "digest": "sha256:%s"\n    }' \
+          "${FIXTURE_RECEIPT_SHA256:?}"
+        for ((i = 0; i < 3000; i++)); do
+          printf ',\n    {\n      "name": "padding-%s.bin",\n      "uploader": {\n        "login": "fixture"\n      },\n      "digest": "sha256:%064d"\n    }' "$i" "$i"
+        done
+        printf '\n  ]\n}\n'
+      )
+      ;;
   esac
   if [[ -n "$output" ]]; then
     printf '%s\n' "$body" >"$output"
@@ -212,6 +227,27 @@ echo 'ok   a missing release digest fails closed before extraction or replacemen
 assert_rejected_before_extraction \
   invalid-receipt "$tmpdir/release.tar.gz" invalid
 echo 'ok   an invalid release digest cannot borrow another asset digest'
+
+# cas-5d04: a valid receipt must verify however large the response is. A reader
+# that stopped at the first match failed the install intermittently on CI.
+large_install="$tmpdir/large-install"
+PATH="$tmpdir/bin:/usr/bin:/bin" \
+FIXTURE_OS=Darwin \
+FIXTURE_ARCH=arm64 \
+FIXTURE_ARCHIVE="$tmpdir/release.tar.gz" \
+FIXTURE_RECEIPT_MODE=large \
+FIXTURE_RECEIPT_SHA256="$release_sha256" \
+FIXTURE_CURL_LOG="$tmpdir/curl.log" \
+FIXTURE_SLEEP_LOG="$tmpdir/sleep.log" \
+FIXTURE_REAL_TAR="$real_tar" \
+FIXTURE_TAR_LOG="$tmpdir/tar.log" \
+FIXTURE_XATTR_LOG="$tmpdir/xattr.log" \
+CAS_INSTALL_DIR="$large_install" \
+CAS_REPO=fixture/cassy \
+CAS_VERSION=v9.9.9 \
+  "$installer" >/dev/null 2>&1
+test -x "$large_install/cas"
+echo 'ok   a large release receipt still yields the selected asset digest'
 
 # GitHub API failures must retain the HTTP status and response body, retry with
 # the documented backoff, and use a workflow-provided token when available.
