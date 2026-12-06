@@ -149,10 +149,28 @@ test("HUB-J10 printing from dark keeps dark ink on the white page (cas-66a2)", j
     await page.emulateMedia({ media: "screen", colorScheme });
     return { inks, root };
   };
-  const contrastOnWhite = (ink: string) => {
-    expect(ink).toMatch(/^rgb\(/);
-    const [r, g, b] = (ink.match(/[\d.]+/g) ?? []).slice(0, 3).map((part) => { const c = Number(part) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
-    return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05);
+  const luminance = (colour: string) => {
+    expect(colour).toMatch(/^rgb\(/);
+    const [r, g, b] = (colour.match(/[\d.]+/g) ?? []).slice(0, 3).map((part) => { const c = Number(part) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (ink: string, ground: string) => { const [hi, lo] = [luminance(ink), luminance(ground)].sort((a, b) => b - a); return (hi + 0.05) / (lo + 0.05); };
+  const paper = "rgb(255, 255, 255)";
+  // The Raw output transcript paints each cell's own ink inline. Printed, the
+  // ink must agree with the well behind it and with the bare paper under it,
+  // which is all there is when the browser leaves backgrounds out.
+  const rawOutputPrinted = async (colorScheme: "dark" | "light") => {
+    await page.getByRole("button", { name: "Raw output", exact: true }).click();
+    const drawer = page.getByRole("dialog", { name: "Raw output" });
+    await expect(drawer.getByRole("log", { name: "Raw output" })).toContainText("The supervisor is ready.");
+    await page.emulateMedia({ media: "print", colorScheme });
+    const line = drawer.locator(".transcript-line span").filter({ hasText: /\S/ }).first();
+    const ink = await line.evaluate((span) => getComputedStyle(span).color);
+    const well = await line.evaluate((span) => getComputedStyle(span.closest(".transcript")!).backgroundColor);
+    await page.emulateMedia({ media: "screen", colorScheme });
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    return { ink, well };
   };
 
   await journey.stage("Open the conversation in dark", async () => {
@@ -167,10 +185,15 @@ test("HUB-J10 printing from dark keeps dark ink on the white page (cas-66a2)", j
 
   await journey.stage("Printing from dark keeps dark ink on the white page", async () => {
     const fromDark = await printed("dark");
+    const rawFromDark = await rawOutputPrinted("dark");
     await choose("Light");
     const fromLight = await printed("light");
+    const rawFromLight = await rawOutputPrinted("light");
     expect(fromDark.root, "a print from dark asks for the light colour scheme").toBe("light");
     expect(fromDark.inks, "reply, title and message carry the same ink as a print from light").toEqual(fromLight.inks);
-    expect(contrastOnWhite(fromDark.inks[0]), "the reply reads on white paper").toBeGreaterThanOrEqual(4.5);
+    expect(contrast(fromDark.inks[0], paper), "the reply reads on white paper").toBeGreaterThanOrEqual(4.5);
+    expect(rawFromDark.ink, "Raw output carries the same ink as a print from light").toBe(rawFromLight.ink);
+    expect(contrast(rawFromDark.ink, rawFromDark.well), "Raw output reads on its well").toBeGreaterThanOrEqual(4.5);
+    expect(contrast(rawFromDark.ink, paper), "Raw output reads on bare paper").toBeGreaterThanOrEqual(4.5);
   });
 });

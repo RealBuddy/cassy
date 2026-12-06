@@ -5150,7 +5150,8 @@ journeys:
   - High contrast keeps the open conversation and Send marked — with forced colours on, in dark and light, the open
     row is filled with Highlight (under the pointer and with focus too) and Send is a filled button with an edge
   - Printing from dark keeps dark ink on the white page — a print from dark asks for the light colour scheme, the reply,
-    the title and the message carry the same ink as a print from light, and the reply is at least 4.5:1 on white paper
+    the title, the message and the Raw output transcript carry the same ink as a print from light, and the reply and
+    the transcript are at least 4.5:1 on white paper (the transcript on its well too)
   owner_groups:
   - commander_runtime
   - commander_dependencies
