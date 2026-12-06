@@ -1079,20 +1079,19 @@ test("HUB-J12 network switch: re-pairing by code says plainly that starting sess
     const notice = attentionCard(page.getByTestId("attention-panel"), "atlas:launch_dropped").filter({ visible: true });
     await expect(notice).toBeVisible();
     await expect(page.getByTestId("attention-panel")).toBeVisible();
-    // cas-865c: New session keeps its name; without the permission it opens the grant view.
+    // cas-865c: New session keeps its name; without the permission its machine line asks for it.
     const toggle = page.getByRole("button", { name: "New session", exact: true });
     await expect(toggle).toHaveAttribute("data-launch-grant", "true");
     await expect(toggle).toBeVisible();
     await toggle.click();
     const sheet = page.getByRole("dialog", { name: "New session" });
-    await expect(sheet.getByTestId("launch-lead")).toBeVisible();
+    await expect(sheet.getByTestId("launch-machine")).toHaveAttribute("data-state", "grant");
   });
 
   await journey.stage("Allowing it again settles the notice", async () => {
     const sheet = page.getByRole("dialog", { name: "New session" });
     await sheet.getByRole("button", { name: "Allow starting sessions on Atlas · Linux" }).click();
-    const shownView = sheet.getByTestId("launch-view").filter({ visible: true });
-    await expect(shownView).toHaveAttribute("data-launch-view", "form");
+    await expect(sheet.getByTestId("launch-machine")).toHaveAttribute("data-state", "ok");
     await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(attentionCard(page, "atlas:launch_dropped")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "New session", exact: true })).toBeVisible();

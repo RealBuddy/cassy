@@ -793,7 +793,7 @@ test("HUB-J13 real hub starts a supervisor and carries a conversation", {
     tracing = true;
     await page.getByRole("button", { name: "New session", exact: true }).click();
     const sheet = page.getByRole("dialog", { name: "New session" });
-    await sheet.getByRole("tab", { name: "Browse" }).click();
+    await sheet.getByRole("button", { name: "Browse folders", exact: true }).click();
     await sheet.getByRole("radio", { name: /^project/ }).check();
     await page.screenshot({ path: join(directory, "J01-choose-project.png") });
     await sheet.getByRole("button", { name: "Start", exact: true }).click();

@@ -468,7 +468,7 @@ bug_families:
     invariants: [HUB-J17-WORKER-NAME]
     journeys: [HUB-J17]
   launch-sheet-phone-touch-targets:
-    title: New session's project tabs and its Cancel and Start actions are 44px touch targets on a phone
+    title: New session's project rows, step buttons (Cancel, Back, Next) and Start are 44px touch targets on a phone
     tasks: [cas-59e5]
     journeys: [HUB-J13]
   late-close-committed-park:

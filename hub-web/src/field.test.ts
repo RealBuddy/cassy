@@ -34,7 +34,7 @@ it("shows a secret only while its reveal button is pressed", () => {
   expect(control.type).toBe("password");
 });
 
-const RAW_CONTROLS: Record<string, number> = { "composer-markup.ts": 1, "conversation-shell.ts": 1, "launch-session.ts": 6, "pair-dialog-markup.ts": 3 };
+const RAW_CONTROLS: Record<string, number> = { "composer-markup.ts": 1, "conversation-shell.ts": 1, "launch-session.ts": 4, "pair-dialog-markup.ts": 3 };
 
 it("no file but field.ts gains a hand-built input, select or textarea", () => {
   const src = dirname(fileURLToPath(import.meta.url));

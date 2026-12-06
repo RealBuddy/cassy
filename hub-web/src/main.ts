@@ -1431,9 +1431,7 @@ const launchSheet = new LaunchSheet({
     launchDropped: launchDroppedMachines.has(machine.id),
   })),
   currentMachineId: () => selectedMachineId,
-  origin: location.origin,
   projects: (machineId, signal) => launchConnection(machineId).projects(signal),
-  checkUsage: (machineId, account, signal) => launchConnection(machineId).checkAccountUsage(account, signal),
   profiles: (machineId, signal, target) => launchConnection(machineId).launchProfiles(signal, target),
   browse: (machineId, root, path, signal) => launchConnection(machineId).browseProjects(root, path, signal),
   launch: (machineId, request) => launchConnection(machineId).launchSession(request),
@@ -1447,7 +1445,8 @@ const launchSheet = new LaunchSheet({
     // Land on the new session's supervisor, as a palette jump does.
     focusJumpedComposer(openSession(machineId, session));
   },
-  copy: (text) => navigator.clipboard.writeText(text),
+  openAccounts: () => openAccounts(),
+  openPairing: (machineId) => openRepairDialog(machineId),
   returnFocus: () => document.querySelector<HTMLButtonElement>("#new-session-toggle")?.focus(),
 });
 

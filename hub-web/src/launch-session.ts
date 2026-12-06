@@ -1,9 +1,9 @@
-import { AccountUsageChecks, type CheckAccountUsage, type CheckedAccountUsage } from "./account-usage-check";
-import { capacityLine, exclusionText, fillMeters, meterMarkup, NOT_ON_HUB, pickReason, readings, unreachableLine, type PickReason, type WindowReading } from "./account-meters";
+import { capacityLine, exclusionText, readings } from "./account-meters";
 import type { AccountWindow, UsageSource } from "./accounts-model";
 // New session (cas-0f51): start a factory session on a paired machine from
-// Commander — machine → project → supervisor → start — and land on its
-// supervisor. The sheet lives on <body>, outside #app, so a shell rebuild
+// Commander and land on its supervisor. Three steps (project, supervisor,
+// workers) sit under a rail that states the plan; Start is ready as soon as
+// a project is chosen. The sheet lives on <body>, outside #app, so a shell rebuild
 // (render()) never replaces it mid-choice; it talks to the hub only through
 // the LaunchHost it is given.
 //
@@ -14,13 +14,12 @@ import type { AccountWindow, UsageSource } from "./accounts-model";
 //   POST /v1/sessions {target, supervisor_cli, workers?}
 //        202/200 {session, attached} · error {error, detail} · 403 scope_denied
 import { escapeHtml, projectTitle } from "./cloud-brand";
-import { fieldMarkup } from "./field";
 import { bindForm, fieldFeedback } from "./form-submit";
-import { LAUNCH_SCOPE, canEnableSessionLaunch, launchGrantCommand } from "./pairing-scopes";
-import { BROWSER_BLOCKED, BROWSER_UNSUPPORTED, CANT_REACH_RETRYING, NEEDS_PAIRING, UNSTEADY } from "./connection-state";
-import { bindTablist, markSelectedTab } from "./tabs";
-import type { Scope } from "./types";
 import { announce } from "./live-region";
+import { LAUNCH_SCOPE, canEnableSessionLaunch } from "./pairing-scopes";
+import { providerMark } from "./provider-mark";
+import { BROWSER_BLOCKED, BROWSER_UNSUPPORTED, CANT_REACH_RETRYING, NEEDS_PAIRING, UNSTEADY } from "./connection-state";
+import type { Scope } from "./types";
 import { countUsage } from "./usage";
 
 /** The supervisors POST /v1/sessions accepts (hub/server.rs launch_session_blocking). */
@@ -67,28 +66,21 @@ export interface GatewayRouteOption { available: boolean; reason?: string; prese
 /** One account profile a CLI can run as (GET /v1/launch/profiles, cas-7b52). */
 export interface LaunchProfile { name: string; logged_in: boolean; is_default: boolean; recommendation?: string; exclusion?: string; usage?: string; windows?: AccountWindow[]; usage_observed_at?: string | null; usage_source?: UsageSource; usage_last_read_at?: string }
 
-/** Logged-out logins and duplicates can't run a supervisor; they collapse under one disclosure. */
-export const notOffered = (profile: LaunchProfile): boolean => !profile.logged_in || Boolean(profile.exclusion?.startsWith("duplicate of "));
-
 /** One CLI's accounts. A missing CLI is installed=false with no error; a failed check keeps installed=true and names the error. */
 export interface CliProfiles { installed: boolean; profiles: LaunchProfile[]; error?: string }
 
 export type LaunchProfiles = Partial<Record<SupervisorCli, CliProfiles>> & { gateway?: GatewayRouteOption | null };
 
 /**
- * The route step, or hidden when the machine's hub predates routing or no
- * project is chosen. It names exactly which roles the choice moves.
+ * The worker route, or hidden when the machine's hub predates routing or no
+ * project is chosen. `routed` names exactly which workers the gateway moves.
  */
-export function routeStep(option: GatewayRouteOption | null | undefined, chosen: WorkerRoute | undefined, machine: string): { kind: "hidden" } | { kind: "choice"; route: WorkerRoute; gateway: boolean; scope: string; note?: string } {
+export function routeStep(option: GatewayRouteOption | null | undefined, chosen: WorkerRoute | undefined): { kind: "hidden" } | { kind: "choice"; route: WorkerRoute; gateway: boolean; routed: string } {
   if (!option) return { kind: "hidden" };
   const route: WorkerRoute = option.available ? chosen ?? option.preselected : "direct";
-  const routed = option.clients.map(supervisorCliLabel);
-  const workers = routed.length ? `${routed.join(" and ")} workers` : "No workers";
-  const scope = `Home gateway moves ${workers}. The supervisor and other workers stay direct.`;
-  const note = !option.available ? `The home gateway isn't ready on ${machine}${option.reason ? `: ${option.reason}` : ""}.`
-    : route === "gateway" ? "Workers keep their own account for hooks and sessions; the hub picks which of its accounts serves each request. If the hub isn't ready when a worker starts, that worker starts direct and says so."
-    : undefined;
-  return { kind: "choice", route, gateway: option.available, scope, note };
+  const clients = option.clients.map(supervisorCliLabel);
+  const routed = clients.length ? `${clients.join(" and ")} workers go through it. The rest stay direct.` : "No workers go through it yet.";
+  return { kind: "choice", route, gateway: option.available, routed };
 }
 
 /** The supervisors that run as a chosen account; Grok has none. */
@@ -109,44 +101,84 @@ export function accountLoginCommand(cli: SupervisorCli, name: string): string {
 export type AccountStep =
   | { kind: "hidden" }
   | { kind: "loading" }
-  | { kind: "unavailable"; message: string }
+  | { kind: "unavailable"; message: string; signIn: boolean }
   | { kind: "list"; entry: CliProfiles };
 
 /**
- * What the Account step shows for a CLI. Grok and a CLI that is not
- * installed have no step; a failed check says so and the launch falls back
- * to the machine's default account.
+ * What the supervisor step shows under the CLI. Grok and a CLI that is not
+ * installed have no accounts; a failed check says so and the launch falls
+ * back to the machine's default account.
  */
 export function accountStep(cli: SupervisorCli, profiles: { status: string; data?: LaunchProfiles }, machine: string): AccountStep {
   if (!ACCOUNT_CLIS.includes(cli)) return { kind: "hidden" };
   const name = supervisorCliLabel(cli);
   if (profiles.status === "idle" || profiles.status === "loading") return { kind: "loading" };
-  const fallback = "The session uses the machine's default account.";
-  if (profiles.status === "failed") return { kind: "unavailable", message: `Couldn't list ${name} accounts on ${machine}. ${fallback}` };
+  const fallback = "Starting now uses the machine's default account.";
+  if (profiles.status === "failed") return { kind: "unavailable", message: `Couldn't list ${name} accounts on ${machine}. ${fallback}`, signIn: false };
   const entry = profiles.data?.[cli];
   if (!entry || !entry.installed) return { kind: "hidden" };
   if (entry.error) {
-    const why = entry.error === "not_logged_in" ? `${name}'s default account isn't logged in on ${machine}.`
-      : entry.error === "profile_missing" ? `The ${name} account the hub is set to use doesn't exist on ${machine}.`
+    const why = entry.error === "not_logged_in" ? `${name}'s default account is signed out on ${machine}.`
+      : entry.error === "profile_missing" ? `The ${name} account ${machine} is set to use doesn't exist there.`
       : `${machine} couldn't check ${name}'s accounts.`;
-    return { kind: "unavailable", message: `${why} ${fallback}` };
+    return { kind: "unavailable", message: `${why} ${fallback}`, signIn: entry.error === "not_logged_in" };
   }
-  if (!entry.profiles.length) return { kind: "unavailable", message: `No ${name} accounts found on ${machine}. ${fallback}` };
+  if (!entry.profiles.length) return { kind: "unavailable", message: `No ${name} accounts found on ${machine}. ${fallback}`, signIn: false };
   return { kind: "list", entry };
 }
 
-/** "ledger-api · Codex · 2 workers via gateway": the Start bar's one line. */
-export function startLine(input: { project: string; cli: SupervisorCli; workers?: number; route?: WorkerRoute }): string {
-  const crew = input.workers ? `${input.workers} ${input.workers === 1 ? "worker" : "workers"}${input.route === "gateway" ? " via gateway" : ""}` : "no workers";
-  return `${input.project} · ${supervisorCliLabel(input.cli)} · ${crew}`;
-}
+/** What a refusal's button does. Each is a control on the sheet, never a command to run. */
+type RefusalAction = "sign-in" | "use-account" | "accounts" | "use-supervisor" | "try-again" | "use-direct" | "start-gateway" | "reload-projects" | "check-machine" | "pair-again";
 
-/** "Start cas-src with Claude (support@…) and 2 workers on soundwave." */
-export function launchSummary(input: { verb: string; project: string; cli: SupervisorCli; account?: string; workers?: number; machine: string; end: string; route?: WorkerRoute }): string {
-  const who = `${supervisorCliLabel(input.cli)}${input.account ? ` (${input.account})` : ""}`;
-  const crew = input.workers ? ` and ${input.workers} ${input.workers === 1 ? "worker" : "workers"}` : "";
-  const via = input.route === "gateway" ? ", workers via the home gateway," : "";
-  return `${input.verb} ${input.project} with ${who}${crew}${via} on ${input.machine}${input.end}`;
+/** Where a refusal shows: the step whose choice caused it, or the machine line. */
+export interface LaunchRefusal { seat: 1 | 2 | 3 | "machine"; text: string; actions: RefusalAction[] }
+
+/** The 90-second wait ran out: the hub started the session and it never reported in. */
+const NOT_LISTED = "not_listed";
+
+/**
+ * A refused launch as its seat, a sentence and its buttons. Only `use-account`
+ * can drop out when drawn (no other account), so every list also holds another.
+ */
+export function launchRefusal(result: { status: number; code?: string }, context: { cli: string; machine: string; profile?: string; project?: string }): LaunchRefusal {
+  const name = supervisorCliLabel(context.cli);
+  const { machine, profile } = context;
+  switch (result.code) {
+    case "not_logged_in":
+      return { seat: 2, text: `${profile ?? `${name}'s default account`} is signed out on ${machine}. Sign it in, or use another account.`, actions: ["sign-in", "use-account"] };
+    case "invalid_profile":
+      return { seat: 2, text: `That ${name} account isn't on ${machine} any more. Use another account.`, actions: ["use-account", "accounts"] };
+    case "cli_missing":
+      return { seat: 2, text: `${name} isn't installed where ${machine} can find it.`, actions: ["use-supervisor"] };
+    case "profile_missing":
+      return { seat: 2, text: `The ${name} account ${machine} is set to use doesn't exist there.`, actions: ["accounts", "use-supervisor"] };
+    case "cli_probe_failed":
+      return { seat: 2, text: `${machine} couldn't check that ${name} is ready.`, actions: ["try-again", "use-supervisor"] };
+    case "invalid_supervisor_cli":
+      return { seat: 2, text: `${machine} doesn't know the ${name} supervisor.`, actions: ["use-supervisor"] };
+    case "gateway_unavailable":
+      return { seat: 3, text: `The home gateway isn't running on ${machine}. Nothing was started.`, actions: ["use-direct", "start-gateway"] };
+    case "invalid_routing":
+      return { seat: 3, text: `${machine} doesn't know that worker route.`, actions: ["use-direct"] };
+    case "invalid_workers":
+      return { seat: 3, text: `${machine} refused that number of workers.`, actions: ["try-again"] };
+    case "invalid_target":
+      return { seat: 1, text: `${context.project ?? "That folder"} can't be started. It may have moved since the list loaded.`, actions: ["reload-projects"] };
+    case "containment_unavailable":
+      return { seat: "machine", text: `${machine} couldn't start the session somewhere that outlives its hub. Nothing was started.`, actions: ["check-machine", "try-again"] };
+    case "name_in_use":
+      return { seat: "machine", text: `${machine} already has a session with that name. Trying again picks a fresh one.`, actions: ["try-again"] };
+    case "revoked":
+      return { seat: "machine", text: `This browser's pairing with ${machine} is no longer active.`, actions: ["pair-again"] };
+    case "scope_denied":
+      return { seat: "machine", text: `This browser isn't allowed to start sessions on ${machine}.`, actions: ["pair-again"] };
+    case NOT_LISTED:
+      return { seat: "machine", text: `${machine} started ${context.project ?? "the session"}, but it hasn't come up yet. It shows up in your conversations when it does.`, actions: ["check-machine"] };
+    default:
+      if (result.status === 0) return { seat: "machine", text: `Couldn't reach ${machine}. Nothing was started.`, actions: ["try-again", "check-machine"] };
+      if (result.status === 404 || result.status === 405) return { seat: "machine", text: `${machine} can't start sessions yet. It needs a newer Cassy.`, actions: ["check-machine"] };
+      return { seat: "machine", text: `${machine} could not start the session. Nothing was started.`, actions: ["check-machine", "try-again"] };
+  }
 }
 
 export type LaunchResult =
@@ -173,10 +205,8 @@ export interface LaunchMachine {
 export interface LaunchHost {
   machines(): LaunchMachine[];
   currentMachineId(): string | undefined;
-  origin: string;
   projects(machineId: string, signal: AbortSignal): Promise<ProjectCatalog>;
   /** Each CLI's account profiles, recommended using the selected project's policy. */
-  checkUsage: CheckAccountUsage;
   profiles(machineId: string, signal: AbortSignal, target?: LaunchTarget): Promise<LaunchProfiles>;
   browse(machineId: string, rootId: string, path: string, signal: AbortSignal): Promise<BrowseListing>;
   launch(machineId: string, request: LaunchRequest): Promise<LaunchResult>;
@@ -185,7 +215,10 @@ export interface LaunchHost {
   sessionListed(machineId: string, session: string): Promise<boolean>;
   /** Land on the session's supervisor. */
   open(machineId: string, session: string): void;
-  copy(text: string): Promise<void>;
+  /** Where an account signs in and the home gateway starts, until the hub can do either from here. */
+  openAccounts(machineId: string): void;
+  /** Where a machine is checked and paired again. */
+  openPairing(machineId: string): void;
   /** Where focus returns when the sheet closes without landing anywhere. */
   returnFocus?(): void;
 }
@@ -208,19 +241,16 @@ export function launchReachable(machine: Pick<LaunchMachine, "connection"> | und
   return connection === undefined || connection === "Live" || connection === UNSTEADY;
 }
 
-/** The picker's words for a machine: its name, then why it can't start sessions now. */
-export function launchMachineOption(machine: LaunchMachine): string {
+/** The machine list's words for a machine: its name, then why it can't start sessions now. */
+function launchMachineOption(machine: LaunchMachine): string {
   if (!canLaunch(machine)) return `${machine.label} · can't start sessions yet`;
   if (launchReachable(machine)) return machine.label;
   const state = machine.connection === CANT_REACH_RETRYING ? "can't reach" : machine.connection!.replace(/…$/, "").toLowerCase();
   return `${machine.label} · ${state}`;
 }
 
-/**
- * What the sheet says instead of a project list while the machine can't
- * answer, in the banner's words (cas-0e14 F30).
- */
-export function launchOfflineNotice(machine: Pick<LaunchMachine, "label" | "connection">): string {
+/** What the machine line says while the machine can't answer, in the banner's words (cas-0e14 F30). */
+function launchOfflineNotice(machine: Pick<LaunchMachine, "label" | "connection">): string {
   const { label, connection } = machine;
   if (connection === NEEDS_PAIRING) return `${label} needs pairing again before it can start sessions.`;
   // cas-d043 G04: the browser's cause, in the banner's words.
@@ -262,121 +292,57 @@ export function filterProjects(projects: readonly LaunchProject[], query: string
   });
 }
 
-/** The workers field: empty leaves it to the hub (none); otherwise 0–16. */
-export function parseWorkers(value: string): { ok: true; workers?: number } | { ok: false; message: string } {
-  const trimmed = value.trim();
-  if (!trimmed) return { ok: true };
-  if (!/^\d{1,2}$/.test(trimmed) || Number(trimmed) > 16) return { ok: false, message: "Workers must be a whole number from 0 to 16." };
-  return { ok: true, workers: Number(trimmed) };
-}
-
-/**
- * A refused launch in the operator's words. The heading says what is wrong
- * and what to do; the machine's own detail follows verbatim for whoever fixes
- * it.
- */
-export function launchErrorCopy(result: { status: number; code?: string; detail?: string }, cli: string, machine: string, profile?: string): { title: string; advice: string; command?: string } {
-  const name = supervisorCliLabel(cli);
-  if (profile && result.code === "not_logged_in") {
-    // cas-cee5 (journey F32): the command is code with Copy, as a logged-out
-    // account row shows it, not prose to retype.
-    return { title: `The ${name} account ${profile} isn't logged in on ${machine}.`, advice: `Run this on ${machine}, or pick another account, then start again.`, command: accountLoginCommand(cli as SupervisorCli, profile) };
-  }
-  switch (result.code) {
-    case "gateway_unavailable":
-      return { title: `The home gateway isn't ready on ${machine}.`, advice: "Choose Direct, or start the hub on the machine, then start again." };
-    case "invalid_routing":
-      return { title: `${machine} doesn't know that worker route.`, advice: "Choose Direct, or update Cassy on the machine." };
-    case "invalid_profile":
-      return { title: `That ${name} account isn't on ${machine} any more.`, advice: "The account list has been refreshed. Pick another account, then start again." };
-    case "cli_missing":
-      return { title: `${name} isn't installed where ${machine}'s hub can find it.`, advice: `Install ${name} on ${machine}, or add it to the hub service's PATH, then start again.` };
-    case "profile_missing":
-      return { title: `The ${name} account the hub is set to use doesn't exist on ${machine}.`, advice: `Check the hub's launch profile for ${name} on ${machine} (cas doctor shows it), then start again.` };
-    case "not_logged_in":
-      return { title: `${name} isn't logged in on ${machine}.`, advice: `Log in to ${name} on ${machine}, then start again.` };
-    case "cli_probe_failed":
-      return { title: `${machine} couldn't check that ${name} is ready.`, advice: "Try again. If it keeps failing, run cas doctor on the machine." };
-    case "invalid_target":
-      return { title: "That folder can't be started.", advice: "Only a project's main folder can start a session, and it must still be there. Pick it again from the list." };
-    case "invalid_workers":
-      return { title: "The machine refused that number of workers.", advice: "Choose from 0 to 16 workers, or leave it empty for none." };
-    case "invalid_supervisor_cli":
-      return { title: `${machine} doesn't know the ${name} supervisor.`, advice: "Choose another supervisor, or update Cassy on the machine." };
-    case "containment_unavailable":
-      return { title: `${machine} couldn't start the session somewhere that outlives its hub.`, advice: "Nothing was started. Check the hub service on the machine (cas doctor), then try again." };
-    case "name_in_use":
-      return { title: "A session with that name already exists.", advice: "Start again; the machine picks a fresh name." };
-    case "revoked":
-      return { title: `This browser's pairing with ${machine} is no longer active.`, advice: `Pair ${machine} again, then start the session.` };
-    case "scope_denied":
-      return { title: `This browser isn't allowed to start sessions on ${machine}.`, advice: "Pair again with session launch allowed." };
-    default:
-      if (result.status === 0) return { title: `Couldn't reach ${machine}.`, advice: "Check that the machine is awake and on your network, then start again." };
-      if (result.status === 404 || result.status === 405) return { title: `${machine}'s hub can't start sessions yet.`, advice: "Update Cassy on the machine, restart its hub, then try again." };
-      return { title: `${machine} couldn't start the session.`, advice: "Try again. The machine's message is below." };
-  }
-}
-
-type View = "form" | "grant" | "starting" | "error";
-type Mode = "known" | "browse";
+type View = "form" | "starting";
+type Step = 1 | 2 | 3;
 type Selection = { target: LaunchTarget; name: string; path: string };
-type Load<T> = { status: "idle" } | { status: "loading" } | { status: "ready"; data: T } | { status: "failed"; message: string };
+type Load<T> = { status: "idle" } | { status: "loading" } | { status: "ready"; data: T } | { status: "failed" };
+type Refused = LaunchRefusal & { cli: SupervisorCli; profile?: string; detail?: string };
 
 /** How long a started session may take to report in before the sheet says so. */
 export const LAUNCH_SETTLE_MS = 90_000;
 const LAUNCH_POLL_MS = 1_000;
+const MAX_WORKERS = 16;
+const STEPS: ReadonlyArray<{ readonly step: Step; readonly label: string; readonly question: string }> = [
+  { step: 1, label: "Project", question: "Which project?" },
+  { step: 2, label: "Supervisor", question: "Who supervises it?" },
+  { step: 3, label: "Workers", question: "How many workers?" },
+];
+
+const workersWord = (count: number): string => count ? `${count} ${count === 1 ? "worker" : "workers"}` : "No workers";
+const quiet = (action: string, label: string, attrs = ""): string => `<button type="button" class="launch-quiet" data-launch-action="${action}"${attrs}>${escapeHtml(label)}</button>`;
+/** A control's identity across a redraw: a field by its name and value, a button by its data attributes. */
+const focusKey = (node: Element): string => node instanceof HTMLInputElement ? `${node.name}=${node.value}`
+  : node.getAttributeNames().filter((name) => name.startsWith("data-")).map((name) => `${name}=${node.getAttribute(name)}`).join("|");
 
 export function launchSheetMarkup(): string {
-  const clis = SUPERVISOR_CLIS.map((cli) => `<label class="launch-cli-option"><input type="radio" name="launch-cli" value="${cli.id}"><span>${escapeHtml(cli.label)}</span><small class="launch-cli-default" hidden>Default</small></label>`).join("");
+  const clis = SUPERVISOR_CLIS.map((cli) => `<label class="launch-seg-o"><input type="radio" name="launch-cli" value="${cli.id}">${providerMark(cli.id, "launch-mark")}<span>${escapeHtml(cli.label)}</span></label>`).join("");
+  const step = (number: Step, body: string) => `<div class="launch-step" role="group" data-launch-step="${number}" aria-labelledby="launch-q-${number}"${number === 1 ? "" : " hidden"}><h3 class="launch-q" id="launch-q-${number}" tabindex="-1">${STEPS[number - 1]!.question}</h3>${body}</div>`;
+  const note = (number: Step) => `<div class="launch-note" data-launch-note="${number}" hidden></div>`;
   return `<dialog id="launch-dialog" class="launch-sheet" aria-labelledby="launch-title">
-  <div class="launch-flow">
-    <header class="launch-head"><h2 id="launch-title">New session</h2><button type="button" class="launch-close" data-launch-action="close" aria-label="Close new session">×</button></header>
-    ${fieldMarkup({ kind: "select", id: "launch-machine", name: "launch-machine", label: "Machine", fieldClass: "launch-machine", options: [] })}
-    <form class="launch-view" data-testid="launch-view" data-launch-view="form" aria-labelledby="launch-title">
-      <section class="launch-plan" data-testid="launch-plan" aria-label="This session" aria-live="polite"><div data-plan="project"><p class="launch-plan-k">Project</p><p class="launch-plan-v"></p></div><div data-plan="supervisor"><p class="launch-plan-k"></p><p class="launch-plan-v"></p><p class="launch-plan-meta"></p></div><div data-plan="workers"><p class="launch-plan-k">Workers</p><p class="launch-plan-v"></p></div></section>
-      <fieldset class="launch-project">
-        <legend>Project</legend>
-        <div class="launch-tabs" role="tablist" aria-label="How to find the project">
-          <button type="button" role="tab" id="launch-tab-known" data-launch-mode="known" aria-selected="true">Known projects</button>
-          <button type="button" role="tab" id="launch-tab-browse" data-launch-mode="browse" aria-selected="false" hidden>Browse</button>
-        </div>
-        <div id="launch-panel-known" role="tabpanel" aria-labelledby="launch-tab-known" class="launch-panel">
-          ${fieldMarkup({ kind: "search", id: "launch-query", name: "launch-query", label: "Filter projects", enter: "go" })}
-          <div class="launch-list" data-launch-list="known" role="radiogroup" aria-label="Projects" aria-required="true"></div>
-        </div>
-        <div id="launch-panel-browse" role="tabpanel" aria-labelledby="launch-tab-browse" class="launch-panel" hidden>
-          <nav class="launch-crumbs" aria-label="Folder"></nav>
-          <div class="launch-list" data-launch-list="browse" role="radiogroup" aria-label="Folders" aria-required="true" tabindex="-1"></div>
-        </div>
-      </fieldset>
-      <div class="launch-options">
-      <fieldset class="launch-cli" aria-describedby="launch-cli-hint"><legend>Supervisor</legend><div class="launch-cli-options">${clis}</div><small id="launch-cli-hint" class="field-hint">Which assistant runs the supervisor.</small></fieldset>
-      <fieldset class="launch-account" hidden><legend>Account</legend><div class="launch-account-body" data-launch-accounts></div></fieldset>
-      ${fieldMarkup({ kind: "count", id: "launch-workers", name: "launch-workers", label: "Workers", optional: true, enter: "go", hint: "Up to 16. None starts the supervisor alone.", fieldClass: "launch-workers", attrs: { placeholder: "None" } })}
-      <fieldset class="launch-route" data-testid="launch-route" aria-describedby="launch-route-scope" hidden><legend>Workers' model traffic</legend><div class="launch-cli-options"><label class="launch-cli-option"><input type="radio" name="launch-route" value="direct"><span>Direct</span></label><label class="launch-cli-option"><input type="radio" name="launch-route" value="gateway"><span>Home gateway</span></label></div><div class="launch-route-line"><small id="launch-route-scope" class="field-hint"></small><details class="launch-route-more" hidden><summary aria-label="About the home gateway" title="About the home gateway">ⓘ</summary><small class="field-hint launch-route-note"></small></details></div><small class="field-hint launch-route-warn" role="status" hidden></small></fieldset>
+  <form class="launch-form">
+    <header class="launch-head"><h2 id="launch-title" tabindex="-1">New session</h2><button type="button" class="launch-close" data-launch-action="close" aria-label="Close new session">×</button></header>
+    <div class="launch-machine" data-testid="launch-machine" data-state="ok"></div>
+    <ol class="launch-rail" data-testid="launch-rail" aria-label="Steps"></ol>
+    <fieldset class="launch-steps">
+      ${step(1, `${note(1)}<div data-launch-known>
+        <div class="launch-search" role="search"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><input type="search" name="launch-query" aria-label="Filter projects" placeholder="Filter projects" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></div>
+        <div class="launch-list" data-launch-list="known" role="radiogroup" aria-labelledby="launch-q-1" aria-required="true"></div>
+        <div data-launch-asides></div>
       </div>
-      <div class="dialog-actions launch-actions"><p class="launch-summary" aria-live="polite"></p><button type="button" data-launch-action="close">Cancel</button><button type="submit" class="primary" data-launch-action="start">Start</button></div>
-    </form>
-    <section class="launch-view launch-grant" data-testid="launch-view" data-launch-view="grant" hidden>
-      <p class="launch-lead" data-testid="launch-lead"></p>
-      <p class="launch-grant-error" role="alert" hidden></p>
-      <p class="launch-grant-invite">Starting sessions is a separate permission this browser asks for once per machine. Run this on the machine, then open the link it prints in this browser.</p>
-      <div class="pair-code-actions launch-grant-command"><code></code><button type="button" data-launch-action="copy">Copy command</button></div>
-      <p class="field-hint launch-grant-note">The link re-pairs this browser with the machine: what it can do now is kept, and starting sessions is added.</p>
-      <div class="dialog-actions"><button type="button" data-launch-action="close">Close</button><button type="button" class="primary" data-launch-action="allow">Allow starting sessions</button></div>
-    </section>
-    <section class="launch-view launch-starting" data-testid="launch-view" data-launch-view="starting" hidden>
-      <div role="status" class="launch-progress"><p class="launch-progress-title"></p><p class="launch-progress-step"></p></div>
-      <p class="field-hint">You can close this. The session keeps starting on the machine and appears in your conversations.</p>
-      <div class="dialog-actions"><button type="button" data-launch-action="close">Close</button></div>
-    </section>
-    <section class="launch-view launch-error" data-testid="launch-view" data-launch-view="error" hidden>
-      <div role="alert"><h3 class="launch-error-title"></h3><p class="launch-error-advice"></p><span class="launch-login launch-error-command" hidden><code></code><button type="button" data-launch-action="copy">Copy</button></span></div>
-      <details class="launch-error-detail" hidden><summary>The machine's message</summary><pre></pre></details>
-      <div class="dialog-actions"><button type="button" data-launch-action="close">Close</button><button type="button" class="primary" data-launch-action="back">Back</button></div>
-    </section>
-  </div>
+      <div data-launch-browse hidden>
+        <nav class="launch-crumbs" aria-label="Folder"></nav>
+        <div class="launch-list" data-launch-list="browse" role="radiogroup" aria-label="Folders" aria-required="true"></div>
+        <p class="launch-aside">${quiet("known", "Back to projects")}</p>
+      </div>`)}
+      ${step(2, `<div class="launch-seg" role="radiogroup" aria-labelledby="launch-q-2">${clis}</div>${note(2)}<div data-launch-accounts data-state="hidden"></div>`)}
+      ${step(3, `<div class="launch-count"><output data-launch-workers-word></output><span class="launch-stepper" role="group" aria-label="Workers"><button type="button" data-launch-action="fewer" aria-label="Fewer workers">−</button><span data-launch-workers aria-hidden="true"></span><button type="button" data-launch-action="more" aria-label="More workers">+</button></span></div>${note(3)}<div data-launch-route data-testid="launch-route" hidden></div>`)}
+    </fieldset>
+    <dl class="launch-recap" data-testid="launch-recap" hidden></dl>
+    <footer class="dialog-actions launch-foot">
+      <div class="launch-progress" hidden><p class="launch-prog"><span data-launch-prog></span><span class="launch-elapsed" aria-hidden="true"></span></p><p class="launch-sub">You can close this. It keeps starting and shows up in your conversations.</p></div>
+      <button type="button" data-launch-action="close">Cancel</button><button type="button" data-launch-action="back" hidden>Back</button><button type="button" data-launch-action="next">Next</button><button type="submit" class="primary" data-launch-action="start" disabled>Start</button>
+    </footer>
+  </form>
 </dialog>`;
 }
 
@@ -384,9 +350,10 @@ export class LaunchSheet {
   private dialog: HTMLDialogElement | undefined;
   private machineId: string | undefined;
   private view: View = "form";
-  private mode: Mode = "known";
+  private step: Step = 1;
   private query = "";
   private catalog: Load<ProjectCatalog> = { status: "idle" };
+  private browsing = false;
   private browseRoot: string | undefined;
   private browsePath = "";
   private listing: Load<BrowseListing> = { status: "idle" };
@@ -394,26 +361,35 @@ export class LaunchSheet {
   private cli: SupervisorCli = "claude";
   private cliChosen = false;
   private profiles: Load<LaunchProfiles> = { status: "idle" };
-  private account: string | undefined;
+  /** The account chosen by hand per supervisor, so moving along the strip and back keeps it. */
+  private accounts: Partial<Record<SupervisorCli, string>> = {};
+  /** Accounts the machine refused as signed out, as "cli:name", until its list is asked for again. */
+  private signedOut = new Set<string>();
   /** An explicit route choice; otherwise the project's own preselection. */
   private route: WorkerRoute | undefined;
+  private workers = 0;
+  private machinesOpen = false;
+  /** The machine answered 403 to a start: it asks for the permission again. */
+  private denied = false;
+  private granting = new Set<string>();
+  private grantNeedsInvitation = false;
+  private grantFailure: string | undefined;
+  private projectMissing = false;
+  private refusal: Refused | undefined;
   private profilesGeneration = 0;
-  private readonly usageChecks: AccountUsageChecks;
   private loads = new AbortController();
   /** Bumped per launch; a stale wait never lands the operator anywhere. */
   private launchGeneration = 0;
   private startedAt = 0;
   private ticker: number | undefined;
   private landing = false;
-  private grantNeedsInvitation = false;
-  /** Whether the chosen machine could answer when it was chosen (cas-0e14). */
+  /** Whether the chosen machine could answer and was allowed when it was chosen (cas-0e14). */
   private reachable = true;
+  private allowed = true;
   /** The machines as last drawn, so a repeat refresh is free. */
   private signature = "";
 
-  constructor(private readonly host: LaunchHost, private readonly doc: Document = document) {
-    this.usageChecks = new AccountUsageChecks((...args) => host.checkUsage(...args), () => this.dialog, () => this.renderAccounts());
-  }
+  constructor(private readonly host: LaunchHost, private readonly doc: Document = document) {}
 
   get isOpen(): boolean { return this.dialog?.open === true; }
 
@@ -421,34 +397,29 @@ export class LaunchSheet {
    * Open on `machineId` when given; otherwise on the current machine if it
    * can launch and is reachable, else the first such machine, else the
    * current machine if it can launch (saying it is offline), else the first
-   * that can, else the current one (whose grant path then shows) (cas-0e14).
+   * that can, else the current one (whose machine line then asks) (cas-0e14).
    */
   open(machineId?: string): void {
     const dialog = this.ensureDialog();
-    this.usageChecks.reset();
     const machines = this.host.machines();
     const current = this.host.currentMachineId();
     const chosen = (machineId ? machines.find((m) => m.id === machineId) : undefined)
       ?? machines.find((m) => m.id === current && launchUsable(m)) ?? machines.find(launchUsable)
       ?? machines.find((m) => m.id === current && canLaunch(m)) ?? machines.find(canLaunch) ?? machines.find((m) => m.id === current) ?? machines[0];
-    this.view = "form";
     // Every open starts from the machine's defaults: a supervisor, worker
     // count or filter left from the last launch must never ride along
     // unseen (cas-0f51 QA F01).
     this.cliChosen = false;
     this.route = undefined;
     this.query = "";
-    (this.$("input[name=launch-workers]") as HTMLInputElement).value = "";
-    fieldFeedback(this.$("#launch-workers")).clear();
+    this.workers = 0;
+    // Open first: what the machine line says on opening is spoken inside the dialog (cas-5e11).
     if (!dialog.open) dialog.showModal();
     this.selectMachine(chosen?.id);
     this.focusFirst();
   }
 
   close(): void {
-    this.launchGeneration += 1;
-    this.stopTicker();
-    this.loads.abort(); this.usageChecks.reset();
     if (this.dialog?.open) this.dialog.close();
   }
 
@@ -467,83 +438,136 @@ export class LaunchSheet {
     return this.dialog!.querySelector<HTMLElement>(selector)!;
   }
 
+  /** Redraw a region and put focus back on the control that held it, so a reload never drops focus. */
+  private fill(root: HTMLElement, html: string): void {
+    const active = this.doc.activeElement;
+    const key = active && root.contains(active) ? focusKey(active) : undefined;
+    root.innerHTML = html;
+    if (key === undefined) return;
+    const same = [...root.querySelectorAll<HTMLElement>("input, button")].find((node) => focusKey(node) === key);
+    (same ?? root.closest("[data-launch-step]")?.querySelector<HTMLElement>("h3") ?? this.$("#launch-title")).focus();
+  }
+
+  /**
+   * Spoken by Commander's one announcer, which sits inside this dialog while
+   * it is open (cas-5e11): a result politely, a failure assertively, and ""
+   * to clear. A sentence that is true again is heard again.
+   */
+  private say(text: string, assertive = false): void {
+    announce(text, { assertive, repeat: true });
+  }
+
   private bind(dialog: HTMLDialogElement): void {
-    const form = dialog.querySelector<HTMLFormElement>('form[data-launch-view="form"]')!;
-    fieldFeedback(this.$("#launch-workers"));
-    for (const list of form.querySelectorAll<HTMLElement>("[data-launch-list]")) fieldFeedback(list, list.previousElementSibling ?? list);
-    bindForm(form, () => { void this.start(); });
     dialog.addEventListener("close", () => {
       this.launchGeneration += 1;
       this.stopTicker();
-      this.loads.abort(); this.usageChecks.reset();
-      if (!this.landing) this.host.returnFocus?.();
+      this.loads.abort();
+      if (this.landing) return;
+      // The browser returns focus to the opener itself; only a lost focus is put back by hand.
+      const active = this.doc.activeElement;
+      if (!active || active === this.doc.body || !active.isConnected || dialog.contains(active)) this.host.returnFocus?.();
     });
+    const form = dialog.querySelector("form")!;
+    bindForm(form, () => { void this.start(); });
+    // The missing-project line sits above each list, where a long list can't push it off screen.
+    for (const list of form.querySelectorAll<HTMLElement>("[data-launch-list]")) fieldFeedback(list, list.previousElementSibling!);
     dialog.addEventListener("click", (event) => {
-      if (this.usageChecks.handle(event)) return;
-      const target = event.target as HTMLElement;
-      const action = target.closest<HTMLElement>("[data-launch-action]")?.dataset.launchAction;
+      const control = (event.target as HTMLElement).closest<HTMLElement>("[data-launch-action], [data-launch-attach], [data-launch-folder], [data-launch-machine]");
+      if (!control || control.getAttribute("aria-disabled") === "true") return;
+      const machineId = this.machineId;
+      const { launchAction: action, launchAttach: attach, launchMachine: machine, launchFolder: folder } = control.dataset;
       if (action === "close") { this.close(); return; }
-      if (action === "allow") { void this.grant(); return; }
-      if (action === "back") { this.showView("form"); this.focusFirst(); return; }
-      if (action === "copy") { void this.copyCommand(target.closest<HTMLButtonElement>("button")!); return; }
-      if (action === "retry-accounts" && this.machineId) { void this.loadProfiles(this.machineId); return; }
-      const attach = target.closest<HTMLElement>("[data-launch-attach]")?.dataset.launchAttach;
-      if (attach && this.machineId) { this.land(this.machineId, attach); return; }
-      const folder = target.closest<HTMLElement>("[data-launch-folder]");
-      if (folder) { this.navigate(folder.dataset.launchRoot, folder.dataset.launchFolder ?? ""); return; }
+      if (action === "change") { this.machinesOpen = !this.machinesOpen; this.renderMachine(); return; }
+      if (machine !== undefined) { this.selectMachine(machine); this.focusFirst(); return; }
+      if (!machineId) return;
+      if (attach) { this.land(machineId, attach); return; }
+      if (folder !== undefined) { this.navigate(control.dataset.launchRoot, folder); return; }
+      switch (action) {
+        case "next": this.next(); return;
+        case "back": this.go((this.step - 1) as Step); return;
+        case "fewer": case "more": this.setWorkers(this.workers + (action === "more" ? 1 : -1)); return;
+        case "allow": void this.grant(); return;
+        case "browse": this.browse(true); return;
+        case "known": this.browse(false); return;
+        case "retry-accounts": void this.loadProfiles(machineId); return;
+        case "sign-in": case "accounts": case "start-gateway": this.host.openAccounts(machineId); return;
+        case "check-machine": case "pair-again": this.host.openPairing(machineId); return;
+        case "use-account": this.accounts[this.cli] = control.dataset.account!; this.clearRefusal(2); this.renderStep2(); return;
+        case "use-supervisor": this.setCli(control.dataset.cli as SupervisorCli); return;
+        case "use-direct": this.setRoute("direct"); return;
+        case "try-again": void this.start(); return;
+        case "reload-projects": this.selection = undefined; this.clearRefusal(1); void this.loadCatalog(machineId); return;
+      }
     });
     dialog.addEventListener("change", (event) => {
-      const target = event.target as HTMLInputElement | HTMLSelectElement;
-      if (target.name === "launch-machine") { this.selectMachine(target.value); return; }
-      if (target.name === "launch-cli") { this.cli = target.value as SupervisorCli; this.cliChosen = true; this.account = this.defaultAccountFor(this.cli); this.renderAccounts(); this.syncChecked(); this.syncActions(); return; }
-      if (target.name === "launch-account") { this.account = target.value; this.syncChecked(); this.syncActions(); return; }
-      if (target.name === "launch-route") { this.route = target.value as WorkerRoute; this.renderRoute(); this.syncChecked(); this.syncActions(); return; }
-      if (target.name === "launch-project") { this.choose(target as HTMLInputElement); return; }
+      const target = event.target as HTMLInputElement;
+      if (target.name === "launch-cli") { this.setCli(target.value as SupervisorCli); return; }
+      if (target.name === "launch-account") { this.accounts[this.cli] = target.value; this.clearRefusal(2); this.renderStep2(); return; }
+      if (target.name === "launch-route") { this.setRoute(target.value as WorkerRoute); return; }
+      if (target.name === "launch-project" || target.name === "launch-folder") this.choose(target);
     });
     dialog.addEventListener("input", (event) => {
       const target = event.target as HTMLInputElement;
-      if (target.name === "launch-query") { this.query = target.value; this.clearProjectFeedback(); this.renderKnown(); return; }
-      if (target.name === "launch-workers") this.syncActions();
+      if (target.name !== "launch-query") return;
+      this.query = target.value;
+      this.renderKnown();
+      // A filter that leaves nothing says so; one that leaves rows says nothing.
+      this.say(dialog.querySelector('[data-launch-list="known"] .launch-empty')?.textContent ?? "");
     });
-    bindTablist(this.$(".launch-tabs"), "manual", (tab) => this.setMode(tab.dataset.launchMode as Mode));
   }
 
   private machine(): LaunchMachine | undefined {
     return this.host.machines().find((m) => m.id === this.machineId);
   }
 
+  private label(): string {
+    return this.machine()?.label ?? "the machine";
+  }
+
+  /** The chosen machine can start a session now: paired for it, reachable, and not refusing the permission. */
+  private usable(): boolean {
+    return launchUsable(this.machine()) && !this.denied;
+  }
+
   private selectMachine(machineId: string | undefined): void {
-    this.grantNeedsInvitation = false;
-    const grantError = this.$(".launch-grant-error");
-    grantError.hidden = true;
-    grantError.textContent = "";
     this.loads.abort();
     this.loads = new AbortController();
+    this.launchGeneration += 1;
+    this.stopTicker();
     this.machineId = machineId;
+    this.view = "form";
+    this.step = 1;
     this.catalog = { status: "idle" };
     this.profiles = { status: "idle" };
-    this.account = undefined;
     this.listing = { status: "idle" };
+    this.browsing = false;
     this.browseRoot = undefined;
     this.browsePath = "";
     this.selection = undefined;
-    this.mode = "known";
-    this.clearProjectFeedback();
+    this.accounts = {};
+    this.signedOut.clear();
+    this.machinesOpen = false;
+    this.denied = false;
+    this.grantNeedsInvitation = false;
+    this.grantFailure = undefined;
+    this.clearProjectMissing();
+    this.refusal = undefined;
     const machine = this.machine();
     if (!this.cliChosen) this.cli = defaultSupervisorCli(machine);
-    this.renderMachines();
-    if (this.view === "form" || this.view === "grant") this.view = canLaunch(machine) ? "form" : "grant";
-    this.renderAll();
     this.reachable = launchReachable(machine);
+    this.allowed = canLaunch(machine);
     this.signature = this.machinesSignature();
-    if (machine && launchUsable(machine)) { void this.loadCatalog(machine.id); void this.loadProfiles(machine.id); }
+    this.renderAll();
+    // A machine that can't answer says so aloud as well (cas-0e14 F30); any other machine clears the last sentence.
+    this.say(machine && this.allowed && !this.reachable ? launchOfflineNotice(machine) : "");
+    if (machine && this.usable()) { void this.loadCatalog(machine.id); void this.loadProfiles(machine.id); }
   }
 
   /**
    * The app's machines changed (a connection went up or down, a scope was
    * granted, a machine was paired or removed). An open sheet follows: the
-   * picker names each machine's state, and the chosen machine's projects
-   * give way to its outage or load once it is back (cas-0e14 F30).
+   * machine line names the chosen machine's state, and its projects give way
+   * to its outage or load once it is back (cas-0e14 F30).
    */
   refresh(): void {
     if (!this.dialog?.open) return;
@@ -552,11 +576,8 @@ export class LaunchSheet {
     this.signature = signature;
     const machine = this.machine();
     if (!machine) { this.selectMachine(this.host.machines()[0]?.id); return; }
-    this.renderMachines();
-    if (this.view !== "form" && this.view !== "grant") return;
-    const reachable = launchReachable(machine);
-    const wanted = canLaunch(machine) ? "form" : "grant";
-    if (reachable === this.reachable && wanted === this.view) { this.renderGrant(); return; }
+    // A launch in progress keeps its machine; so does a machine whose reach and permission are unchanged.
+    if (this.view === "starting" || (launchReachable(machine) === this.reachable && canLaunch(machine) === this.allowed)) { this.renderMachine(); return; }
     // Reachability or the grant changed: start this machine over, keeping the
     // operator's supervisor choice as an explicit choice.
     this.selectMachine(machine.id);
@@ -566,423 +587,443 @@ export class LaunchSheet {
     return JSON.stringify(this.host.machines().map((m) => [m.id, m.label, [...m.scopes].sort(), launchReachable(m) ? "up" : m.connection, m.launchDropped === true]));
   }
 
-  private defaultAccountFor(cli: SupervisorCli): string | undefined {
-    return this.profiles.status === "ready" ? defaultAccount(this.profiles.data[cli]) : undefined;
-  }
-
   /** Refresh account choices after a machine mutation, preserving project and workers. */
   accountsChanged(machineId: string): void {
     if (this.dialog?.open && this.machineId === machineId) void this.loadProfiles(machineId);
   }
 
-  private async loadProfiles(machineId: string, resetAccount = false): Promise<void> {
+  /** `afterRefusal` keeps the refused account out of the list even when the machine's answer still calls it signed in. */
+  private async loadProfiles(machineId: string, afterRefusal = false): Promise<void> {
     const generation = ++this.profilesGeneration;
     const signal = this.loads.signal;
-    if (resetAccount) this.account = undefined;
+    if (!afterRefusal) this.signedOut.clear();
     this.profiles = { status: "loading" };
-    this.renderAccounts();
-    this.syncActions();
+    this.renderStep2();
+    this.renderWorkers();
     try {
       const data = await this.host.profiles(machineId, signal, this.selection?.target);
       if (signal.aborted || this.machineId !== machineId || generation !== this.profilesGeneration) return;
       this.profiles = { status: "ready", data };
     } catch {
       if (signal.aborted || this.machineId !== machineId || generation !== this.profilesGeneration) return;
-      this.profiles = { status: "failed", message: "" };
+      this.profiles = { status: "failed" };
     }
-    // Keep a choice that is still usable; otherwise the default again.
-    const entry = this.profiles.status === "ready" ? this.profiles.data[this.cli] : undefined;
-    if (!entry?.profiles.some((profile) => profile.name === this.account && profile.logged_in)) this.account = this.defaultAccountFor(this.cli);
-    this.renderAccounts();
-    this.renderRoute();
-    this.syncChecked();
-    this.syncActions();
+    this.renderStep2();
+    this.renderWorkers();
   }
 
-  /** The account step as it stands for the chosen CLI. */
-  private step(): AccountStep {
-    return accountStep(this.cli, this.profiles.status === "ready" ? { status: "ready", data: this.profiles.data } : this.profiles, this.machine()?.label ?? "the machine");
+  /** The supervisor step's accounts as they stand for the chosen CLI; none while the machine can't start one. */
+  private accountState(): AccountStep {
+    return this.usable() ? accountStep(this.cli, this.profiles, this.label()) : { kind: "hidden" };
   }
 
-  /** The account to send: only a listed, logged-in choice. */
+  /** The accounts that can be picked: signed in, not a duplicate, and not just refused as signed out. */
+  private offered(): LaunchProfile[] {
+    const state = this.accountState();
+    if (state.kind !== "list") return [];
+    return state.entry.profiles.filter((profile) => profile.logged_in && !profile.exclusion?.startsWith("duplicate of ") && !this.signedOut.has(`${this.cli}:${profile.name}`));
+  }
+
+  /** The account to send: the one chosen by hand while it can still be picked, else the recommended or default one. */
   private chosenAccount(): string | undefined {
-    const step = this.step();
-    if (step.kind !== "list") return undefined;
-    return step.entry.profiles.some((profile) => profile.name === this.account && profile.logged_in) ? this.account : undefined;
+    const offered = this.offered();
+    const explicit = this.accounts[this.cli];
+    return offered.some((profile) => profile.name === explicit) ? explicit : defaultAccount({ installed: true, profiles: offered });
   }
 
-  private routeStep(): ReturnType<typeof routeStep> {
-    const option = this.profiles.status === "ready" && this.selection ? this.profiles.data.gateway : undefined;
-    return routeStep(option, this.route, this.machine()?.label ?? "the machine");
-  }
-
-  private renderRoute(): void {
-    const fieldset = this.dialog?.querySelector<HTMLElement>(".launch-route");
-    if (!fieldset) return;
-    const step = this.routeStep();
-    fieldset.hidden = step.kind === "hidden";
-    if (step.kind === "hidden") return;
-    for (const input of fieldset.querySelectorAll<HTMLInputElement>("input[name=launch-route]")) {
-      input.checked = input.value === step.route;
-      input.disabled = input.value === "gateway" && !step.gateway;
-      input.closest("label")?.classList.toggle("is-disabled", input.disabled);
-    }
-    fieldset.querySelector<HTMLElement>("#launch-route-scope")!.textContent = step.scope;
-    // One line under the toggle; how the gateway behaves sits behind ⓘ, and only a hub that isn't ready speaks up in place.
-    const more = fieldset.querySelector<HTMLDetailsElement>(".launch-route-more")!;
-    const warn = fieldset.querySelector<HTMLElement>(".launch-route-warn")!;
-    more.hidden = !step.gateway || !step.note;
-    if (more.hidden) more.open = false;
-    fieldset.querySelector<HTMLElement>(".launch-route-note")!.textContent = step.gateway ? step.note ?? "" : "";
-    warn.hidden = step.gateway || !step.note;
-    warn.textContent = step.gateway ? "" : step.note ?? "";
-    this.syncChecked();
+  private routeState(): ReturnType<typeof routeStep> {
+    return routeStep(this.profiles.status === "ready" && this.selection ? this.profiles.data.gateway : undefined, this.route);
   }
 
   /** The route to pin: sent only to a hub that offered the choice. */
   private chosenRoute(): WorkerRoute | undefined {
-    const step = this.routeStep();
-    return step.kind === "choice" ? step.route : undefined;
+    const state = this.routeState();
+    return state.kind === "choice" ? state.route : undefined;
   }
 
-  private renderAccounts(): void {
-    const fieldset = this.dialog?.querySelector<HTMLElement>(".launch-account");
-    if (!fieldset) return;
-    const body = fieldset.querySelector<HTMLElement>("[data-launch-accounts]")!;
-    // cas-0e14: a machine that can't answer has no accounts to load yet; the
-    // project list already says why.
-    const machine = this.machine();
-    if (machine && !launchReachable(machine)) { fieldset.hidden = true; body.innerHTML = ""; return; }
-    const step = this.step();
-    fieldset.hidden = step.kind === "hidden";
-    if (step.kind === "hidden") { body.innerHTML = ""; return; }
-    if (step.kind === "loading") { body.innerHTML = `<p class="launch-empty">Loading accounts…</p>`; return; }
-    if (step.kind === "unavailable") {
-      body.innerHTML = `<p class="launch-empty launch-account-note" role="status">${escapeHtml(step.message)}</p><button type="button" class="launch-retry" data-launch-action="retry-accounts">Try again</button>`;
+  private clearRefusal(seat: LaunchRefusal["seat"]): void {
+    if (this.refusal?.seat === seat) this.refusal = undefined;
+  }
+
+  private setCli(cli: SupervisorCli): void {
+    this.cli = cli;
+    this.cliChosen = true;
+    this.clearRefusal(2);
+    this.renderStep2();
+  }
+
+  private setRoute(route: WorkerRoute): void {
+    this.route = route;
+    this.clearRefusal(3);
+    this.renderWorkers();
+  }
+
+  private setWorkers(count: number): void {
+    this.workers = Math.min(MAX_WORKERS, Math.max(0, count));
+    this.clearRefusal(3);
+    this.renderWorkers();
+  }
+
+  private go(step: Step): void {
+    this.step = step;
+    this.sync();
+    this.$(`#launch-q-${step}`).focus();
+  }
+
+  /** Next asks for a project before it leaves step 1; the other steps arrive answered. */
+  private next(): void {
+    if (!this.usable() || this.step === 3) return;
+    if (this.step === 1 && !this.selection) {
+      this.projectMissing = true;
+      this.sync();
+      const lists = this.$(this.browsing ? "[data-launch-browse]" : "[data-launch-known]");
+      fieldFeedback(lists.querySelector<HTMLElement>("[data-launch-list]")!)
+        .show("Choose a project first.", lists.querySelector<HTMLElement>("input[type=radio]") ?? lists.querySelector<HTMLElement>("input, button")!);
       return;
     }
-    const offered = step.entry.profiles.filter((profile) => !notOffered(profile));
-    const hidden = step.entry.profiles.filter(notOffered);
-    const usage = (profile: LaunchProfile) => this.usageChecks.result(this.machineId!, `${this.cli}:${profile.name}`);
-    const candidates = offered.map((profile) => ({ name: profile.name, list: profileReadings(profile, usage(profile)), exclusion: exclusionText(profile.exclusion) }));
-    // An older hub sends no windows: its own reason is all there is.
-    const reasonFor = (profile: LaunchProfile, index: number) => !profile.recommendation ? undefined
-      : profile.windows || usage(profile) ? pickReason(candidates[index]!, candidates.filter((_, other) => other !== index)) : { text: profile.recommendation, low: false };
-    const rows = offered.map((profile, index) => accountRowMarkup(profile, profile.name === this.account, this.usageChecks.markup(this.machineId!, `${this.cli}:${profile.name}`), usage(profile), reasonFor(profile, index))).join("");
-    const more = hidden.length ? `<details class="launch-not-offered" data-testid="launch-not-offered"><summary>${hidden.length} not offered</summary>${hidden.map((profile) => notOfferedMarkup(this.cli, profile)).join("")}</details>` : "";
-    body.innerHTML = `<div class="launch-list launch-accounts" role="radiogroup" aria-label="${escapeHtml(supervisorCliLabel(this.cli))} accounts">${rows || `<p class="launch-empty">No ${escapeHtml(supervisorCliLabel(this.cli))} account here can start a session.</p>`}</div>${more}`;
-    fillMeters(body);
-    this.syncPlan();
-  }
-
-  /** The profile the plan strip describes: the chosen one, else what the machine falls back to. */
-  private planProfile(): LaunchProfile | undefined {
-    const step = this.step();
-    return step.kind === "list" ? step.entry.profiles.find((profile) => profile.name === this.chosenAccount()) : undefined;
-  }
-
-  /** The two-second answer above every control: project, who supervises, and the workers' route. */
-  private syncPlan(): void {
-    const plan = this.dialog?.querySelector<HTMLElement>("[data-testid=launch-plan]");
-    if (!plan) return;
-    // Each line ellipsises; its title carries the whole text.
-    const set = (part: string, selector: string, text: string) => { const node = plan.querySelector<HTMLElement>(`[data-plan=${part}] ${selector}`)!; node.textContent = text; node.title = text; };
-    set("project", ".launch-plan-v", this.selection?.name ?? "Choose a project");
-    const profile = this.planProfile();
-    set("supervisor", ".launch-plan-k", `Supervisor · ${supervisorCliLabel(this.cli)}`);
-    set("supervisor", ".launch-plan-v", profile?.name ?? (ACCOUNT_CLIS.includes(this.cli) ? "Machine default account" : "One account"));
-    const checked = profile && this.usageChecks.result(this.machineId!, `${this.cli}:${profile.name}`);
-    set("supervisor", ".launch-plan-meta", !profile || !(checked || profile.windows) ? "" : capacityLine(profileReadings(profile, checked)));
-    const workers = parseWorkers((this.$("input[name=launch-workers]") as HTMLInputElement).value);
-    const count = workers.ok ? workers.workers ?? 0 : 0;
-    const route = this.chosenRoute();
-    set("workers", ".launch-plan-k", `Workers · ${count}`);
-    set("workers", ".launch-plan-v", !count ? "Supervisor alone" : route === "gateway" ? "Through the home gateway" : "Direct");
+    this.go((this.step + 1) as Step);
   }
 
   private async loadCatalog(machineId: string): Promise<void> {
     const signal = this.loads.signal;
     this.catalog = { status: "loading" };
     this.renderKnown();
+    this.renderNotes();
+    this.sync();
     try {
       const data = await this.host.projects(machineId, signal);
       if (signal.aborted || this.machineId !== machineId) return;
       this.catalog = { status: "ready", data: { projects: sortProjects(data.projects ?? []), browse_roots: data.browse_roots ?? [] } };
-    } catch (error) {
+    } catch {
       if (signal.aborted || this.machineId !== machineId) return;
-      this.catalog = { status: "failed", message: `Couldn't load ${this.machine()?.label ?? "the machine"}'s projects. ${error instanceof Error ? error.message : ""}`.trim() };
+      this.catalog = { status: "failed" };
+      this.say(`Couldn't load ${this.label()}'s projects.`, true);
     }
-    this.renderAll();
+    this.renderKnown();
     // The sheet opened on its title while the list loaded; the filter is next.
-    if (this.dialog?.open && this.doc.activeElement === this.$(".launch-head h2")) this.focusFirst();
+    if (this.dialog?.open && this.doc.activeElement === this.$("#launch-title")) this.focusFirst();
   }
 
-  private setMode(mode: Mode): void {
-    if (this.mode === mode) return;
-    this.clearProjectFeedback();
-    this.mode = mode;
-    this.selection = undefined;
-    this.renderAll();
-    if (mode === "browse" && this.listing.status === "idle") {
-      const roots = this.catalog.status === "ready" ? this.catalog.data.browse_roots : [];
-      // One root opens straight into it; several start from the list of roots.
-      if (roots.length === 1) this.navigate(roots[0]!.id, "");
-    }
+  /** Browsing folders and coming back never clears the chosen project (it did, once: TAB-10). */
+  private browse(on: boolean): void {
+    this.browsing = on;
+    this.sync();
+    if (!on) { this.$('[data-launch-action="browse"]').focus(); return; }
+    const roots = this.catalog.status === "ready" ? this.catalog.data.browse_roots : [];
+    // One root opens straight into it; several start from the list of roots.
+    if (this.listing.status === "idle" && roots.length === 1) { this.navigate(roots[0]!.id, ""); this.$("#launch-q-1").focus(); return; }
+    this.renderBrowse();
+    this.focusBrowse();
+  }
+
+  private focusBrowse(): void {
+    (this.dialog?.querySelector<HTMLElement>('[data-launch-list="browse"] input, [data-launch-list="browse"] button') ?? this.$("#launch-q-1")).focus();
   }
 
   private navigate(rootId: string | undefined, path: string): void {
     const machineId = this.machineId;
     if (!machineId) return;
-    this.selection = undefined;
-    if (!rootId) {
-      this.browseRoot = undefined;
-      this.browsePath = "";
-      this.listing = { status: "idle" };
-      this.renderBrowse();
-      this.syncActions();
-      return;
-    }
     this.browseRoot = rootId;
-    this.browsePath = path;
-    this.listing = { status: "loading" };
+    this.browsePath = rootId ? path : "";
+    this.listing = { status: rootId ? "loading" : "idle" };
     this.renderBrowse();
-    this.syncActions();
+    if (!rootId) { this.focusBrowse(); return; }
     const signal = this.loads.signal;
+    const current = () => !signal.aborted && this.machineId === machineId && this.browseRoot === rootId && this.browsePath === path;
     this.host.browse(machineId, rootId, path, signal).then((data) => {
-      if (signal.aborted || this.machineId !== machineId || this.browseRoot !== rootId || this.browsePath !== path) return;
+      if (!current()) return;
       this.listing = { status: "ready", data };
       this.renderBrowse();
-      this.dialog?.querySelector<HTMLElement>('[data-launch-list="browse"] :is(input, button)')?.focus();
-    }, (error: unknown) => {
-      if (signal.aborted || this.browseRoot !== rootId || this.browsePath !== path) return;
-      this.listing = { status: "failed", message: `Couldn't open that folder. ${error instanceof Error ? error.message : ""}`.trim() };
+      if (this.browsing) this.focusBrowse();
+    }, () => {
+      if (!current()) return;
+      this.listing = { status: "failed" };
       this.renderBrowse();
+      this.say("Couldn't open that folder.", true);
     });
   }
 
+  /** The projects and folders are two native radio groups; choosing in one clears the other by hand. */
   private choose(input: HTMLInputElement): void {
     const target = JSON.parse(input.dataset.launchTarget ?? "null") as LaunchTarget | null;
     if (!target) return;
     this.selection = { target, name: input.dataset.launchName ?? input.value, path: input.dataset.launchPath ?? "" };
+    for (const other of this.dialog!.querySelectorAll<HTMLInputElement>(`input[name="${input.name === "launch-project" ? "launch-folder" : "launch-project"}"]`)) other.checked = false;
+    this.accounts = {};
+    this.clearProjectMissing();
+    this.clearRefusal(1);
+    this.renderNotes();
     if (this.machineId) void this.loadProfiles(this.machineId, true);
-    this.syncChecked();
-    this.clearProjectFeedback();
-    this.syncActions();
-  }
-
-  private renderMachines(): void {
-    const machines = this.host.machines();
-    const select = this.$("select[name=launch-machine]") as HTMLSelectElement;
-    select.innerHTML = machines.map((m) => `<option value="${escapeHtml(m.id)}"${m.id === this.machineId ? " selected" : ""}>${escapeHtml(launchMachineOption(m))}</option>`).join("");
-    // One machine needs no picker; its name leads the summary instead.
-    this.$(".launch-machine").hidden = machines.length < 2;
   }
 
   private renderAll(): void {
     if (!this.dialog) return;
-    this.showView(this.view);
-    this.renderGrant();
-    const roots = this.catalog.status === "ready" ? this.catalog.data.browse_roots : [];
-    const browseTab = this.$("#launch-tab-browse");
-    browseTab.hidden = roots.length === 0;
-    // One way to find a project needs no tab bar; the fieldset's legend already names it.
-    this.$(".launch-tabs").hidden = browseTab.hidden;
-    if (browseTab.hidden && this.mode === "browse") this.mode = "known";
-    markSelectedTab(this.$(".launch-tabs"), this.$(`[data-launch-mode="${this.mode}"]`));
-    this.$("#launch-panel-known").hidden = this.mode !== "known";
-    this.$("#launch-panel-browse").hidden = this.mode !== "browse";
-    for (const input of this.dialog.querySelectorAll<HTMLInputElement>("input[name=launch-cli]")) {
-      input.checked = input.value === this.cli;
-      const tag = input.parentElement?.querySelector<HTMLElement>(".launch-cli-default");
-      if (tag) tag.hidden = input.value !== defaultSupervisorCli(this.machine());
-    }
+    this.renderMachine();
     this.renderKnown();
     this.renderBrowse();
-    this.renderAccounts();
-    this.syncChecked();
-    this.syncActions();
+    this.renderStep2();
+    this.renderWorkers();
+    this.renderNotes();
+    this.sync();
   }
 
-  /** The checked choice's row carries a class, not only :has(), so browsers without :has still show it. */
-  private syncChecked(): void {
-    for (const input of this.dialog?.querySelectorAll<HTMLInputElement>("input[type=radio]") ?? []) {
-      input.closest("label")?.classList.toggle("is-checked", input.checked);
-      input.closest(".launch-account-entry")?.classList.toggle("is-checked", input.checked);
+  private renderMachine(): void {
+    const root = this.$("[data-testid=launch-machine]");
+    const machines = this.host.machines();
+    const machine = this.machine();
+    const change = machines.length > 1 && this.view === "form" ? `<button type="button" class="launch-link" data-launch-action="change" aria-expanded="${this.machinesOpen}">Change</button>` : "";
+    const picker = change && this.machinesOpen ? `<div class="launch-machines" role="group" aria-label="Machines">${machines.map((m) => `<button type="button" class="launch-quiet" data-launch-machine="${escapeHtml(m.id)}"${m.id === this.machineId ? ' aria-current="true"' : ""}>${escapeHtml(launchMachineOption(m))}</button>`).join("")}</div>` : "";
+    const name = escapeHtml(machine?.label ?? "");
+    const named = (text: string) => escapeHtml(text).replace(name, () => `<b>${name}</b>`);
+    let state = "ok";
+    let text = "";
+    let buttons = "";
+    let more = "";
+    if (!machine) {
+      state = "unpaired";
+      text = "No machine is paired with this browser.";
+    } else if (!canLaunch(machine) || this.denied) {
+      // The machine-named Allow is the consent itself; a pairing without control can only pair again.
+      const eligible = canEnableSessionLaunch(machine.scopes) && !this.grantNeedsInvitation;
+      state = eligible ? "grant" : "invite";
+      text = named(!eligible ? `This browser can't start sessions on ${machine.label} yet. Pair it again with permission to start sessions.`
+        : machine.launchDropped ? `Re-pairing ${machine.label} didn't keep starting sessions. Allow it again from this browser.`
+        : `This browser hasn't been allowed to start sessions on ${machine.label}.`);
+      if (this.grantFailure) more = `<p>${escapeHtml(this.grantFailure)}</p>`;
+      buttons = eligible ? quiet("allow", `Allow starting sessions on ${machine.label}`, this.granting.has(machine.id) ? ' aria-disabled="true"' : "") : quiet("pair-again", "Pair again");
+    } else if (!launchReachable(machine)) {
+      state = "offline";
+      text = named(launchOfflineNotice(machine));
+      if (machine.connection === NEEDS_PAIRING) buttons = quiet("pair-again", "Pair again");
+    } else if (this.refusal?.seat === "machine") {
+      state = "refused";
+      text = named(this.refusal.text);
+      buttons = this.refusalButtons(this.refusal);
+      // The machine's own words, for whoever fixes it; closed until asked for.
+      if (this.refusal.detail) more = `<details class="launch-detail"><summary>What ${name} said</summary><pre>${escapeHtml(this.refusal.detail)}</pre></details>`;
+    }
+    root.dataset.state = state;
+    const dot = '<i class="launch-mdot" aria-hidden="true"></i>';
+    this.fill(root, (state === "ok"
+      ? `<div class="launch-mline"><p>${dot}<b>${name}</b></p>${change}</div>`
+      : `<div class="launch-mline"><p>${dot}<span>${text}</span></p>${more.startsWith("<p>") ? more : ""}<p class="launch-acts">${buttons}${change}</p>${more.startsWith("<details") ? more : ""}</div>`) + picker);
+  }
+
+  private refusalButtons(refusal: Refused): string {
+    return refusal.actions.map((action) => {
+      switch (action) {
+        case "sign-in": return quiet(action, refusal.profile ? `Sign in to ${refusal.profile}` : "Sign in");
+        case "use-account": {
+          const other = defaultAccount({ installed: true, profiles: this.offered().filter((profile) => profile.name !== refusal.profile) });
+          return other ? quiet(action, `Use ${other}`, ` data-account="${escapeHtml(other)}"`) : "";
+        }
+        case "use-supervisor": {
+          const other = SUPERVISOR_CLIS.find((cli) => cli.id !== refusal.cli)!;
+          return quiet(action, `Use ${other.label}`, ` data-cli="${other.id}"`);
+        }
+        case "accounts": return quiet(action, "Open Accounts");
+        case "try-again": return quiet(action, "Try again");
+        case "use-direct": return quiet(action, "Use direct");
+        case "start-gateway": return quiet(action, "Start the gateway");
+        case "reload-projects": return quiet(action, "Reload projects");
+        case "check-machine": return quiet(action, `Check ${this.label()}`);
+        case "pair-again": return quiet(action, "Pair again");
+      }
+    }).join("");
+  }
+
+  private clearProjectMissing(): void {
+    this.projectMissing = false;
+    for (const list of this.dialog?.querySelectorAll<HTMLElement>("[data-launch-list]") ?? []) fieldFeedback(list).clear();
+  }
+
+  /** Each step's note: a refusal that belongs to it, with its buttons. */
+  private renderNotes(): void {
+    for (const { step } of STEPS) {
+      const note = this.$(`[data-launch-note="${step}"]`);
+      const refusal = this.refusal?.seat === step ? this.refusal : undefined;
+      note.hidden = !refusal;
+      this.fill(note, refusal ? `<p>${escapeHtml(refusal.text)}</p><p class="launch-acts">${this.refusalButtons(refusal)}</p>` : "");
     }
   }
 
-  private showView(view: View): void {
-    this.view = view;
-    for (const section of this.dialog!.querySelectorAll<HTMLElement>("[data-launch-view]")) section.hidden = section.dataset.launchView !== view;
-    // The machine picker belongs to choosing; a launch in progress keeps its machine.
-    const machineField = this.$(".launch-machine");
-    if (view === "starting" || view === "error") machineField.hidden = true;
-    else machineField.hidden = this.host.machines().length < 2;
-  }
-
-  private renderGrant(): void {
-    const machine = this.machine();
-    const label = machine?.label ?? "this machine";
-    const command = launchGrantCommand(this.host.origin, machine?.scopes ?? []);
-    const code = this.$(".launch-grant-command code");
-    code.innerHTML = commandTokensMarkup(command);
-    this.$(".launch-grant-command button").dataset.command = command;
-    const eligible = canEnableSessionLaunch(machine?.scopes ?? []) && !this.grantNeedsInvitation;
-    this.$('[data-launch-action="allow"]').hidden = !eligible;
-    this.$('[data-launch-action="allow"]').textContent = `Allow starting sessions on ${label}`;
-    this.$(".launch-grant-invite").hidden = eligible;
-    this.$(".launch-grant-command").hidden = eligible;
-    this.$(".launch-grant-note").hidden = eligible;
-    this.$(".launch-grant .launch-lead").innerHTML = eligible
-      ? machine?.launchDropped
-        ? `Re-pairing <strong>${escapeHtml(label)}</strong> didn't keep starting sessions. Allow it again from this browser.`
-        : `Allow starting sessions on <strong>${escapeHtml(label)}</strong> from this browser.`
-      : `This browser can't start sessions on <strong>${escapeHtml(label)}</strong> yet. Pair with a control invitation to allow it.`;
-  }
-
-  private async grant(): Promise<void> {
-    const machineId = this.machineId;
-    const button = this.$('[data-launch-action="allow"]') as HTMLButtonElement;
-    // The machine-named Allow is the consent itself. Ignore stale/duplicate
-    // actions and never self-grant through the read-only invitation path.
-    if (!machineId || this.view !== "grant" || button.disabled || button.hidden || !canEnableSessionLaunch(this.machine()?.scopes ?? [])) return;
-    const generation = this.launchGeneration;
-    button.disabled = true;
-    try {
-      await this.host.grant(machineId);
-      if (!this.dialog?.open || this.machineId !== machineId || generation !== this.launchGeneration) return;
-      this.view = "grant";
-      this.selectMachine(machineId);
-      this.focusFirst();
-    } catch (error) {
-      if (!this.dialog?.open || this.machineId !== machineId || generation !== this.launchGeneration) return;
-      this.grantNeedsInvitation = error instanceof SessionLaunchGrantError && error.status === 403;
-      this.renderGrant();
-      this.showView("grant");
-      const alert = this.$(".launch-grant-error");
-      alert.textContent = error instanceof Error ? error.message : "Could not enable session launch.";
-      alert.hidden = false;
-      alert.tabIndex = -1;
-      alert.focus();
-    } finally { button.disabled = false; }
-  }
-
-  /**
-   * What the open project pane says about itself, spoken by the one announcer
-   * (cas-5e11): a result or a failure, once, and only from the pane that is
-   * showing. "Loading…" and a normal list say nothing and clear it, so the
-   * same sentence is heard again the next time it is true.
-   */
-  private say(pane: Mode, text: string, assertive = false): void {
-    if (this.mode === pane) announce(text, { assertive });
+  private renderRail(): void {
+    const starting = this.view === "starting";
+    const state = this.accountState();
+    const answers: Record<Step, string> = { 1: this.selection?.name ?? "Not chosen", 2: supervisorCliLabel(this.cli), 3: workersWord(this.workers) };
+    const warned: Record<Step, boolean> = { 1: this.projectMissing || this.refusal?.seat === 1, 2: this.refusal?.seat === 2 || state.kind === "unavailable", 3: this.refusal?.seat === 3 };
+    this.$("[data-testid=launch-rail]").innerHTML = STEPS.map(({ step, label }) => {
+      const current = !starting && step === this.step;
+      const warn = !starting && warned[step];
+      // While starting the recap below carries the answers; the rail only shows all three done.
+      return `<li data-step="${step}" data-state="${current ? "current" : starting || step < this.step ? "done" : "todo"}"${warn ? " data-warn" : ""}${current ? ' aria-current="step"' : ""}><span class="launch-rail-n">${step}</span><span class="launch-rail-t"><span class="launch-k">${label}</span>${starting ? "" : `<span class="launch-rail-a">${escapeHtml(answers[step])}</span>`}${warn ? '<span class="sr-only">needs attention</span>' : ""}</span></li>`;
+    }).join("");
   }
 
   private renderKnown(): void {
-    const list = this.dialog?.querySelector<HTMLElement>('[data-launch-list="known"]');
-    if (!list) return;
+    if (!this.dialog) return;
+    const list = this.$('[data-launch-list="known"]');
+    const asides = this.$("[data-launch-asides]");
     const search = this.$("input[name=launch-query]") as HTMLInputElement;
     if (search.value !== this.query) search.value = this.query;
-    const machine = this.machine();
-    if (machine && canLaunch(machine) && !launchReachable(machine)) {
-      // cas-0e14 F30: the banner's words, not a load that can only fail.
-      list.innerHTML = `<p class="launch-empty launch-offline">${escapeHtml(launchOfflineNotice(machine))}</p>`;
-      this.say("known", launchOfflineNotice(machine));
-      search.disabled = true;
+    search.disabled = this.catalog.status !== "ready";
+    const empty = (text: string, button = "") => `<p class="launch-empty">${escapeHtml(text)}</p>${button}`;
+    if (this.catalog.status !== "ready") {
+      // A machine that can't start one says why on its own line (cas-0e14 F30); nothing is asked of it.
+      this.fill(list, !this.usable() ? "" : this.catalog.status === "failed" ? empty(`Couldn't load ${this.label()}'s projects.`, `<p class="launch-acts">${quiet("reload-projects", "Try again")}</p>`) : empty("Loading projects…"));
+      this.fill(asides, "");
       return;
     }
-    if (this.catalog.status === "loading" || this.catalog.status === "idle") {
-      list.innerHTML = `<p class="launch-empty">Loading projects…</p>`;
-      this.say("known", "");
-      search.disabled = true;
-      return;
-    }
-    if (this.catalog.status === "failed") {
-      list.innerHTML = `<p class="launch-empty">${escapeHtml(this.catalog.message)}</p>`;
-      this.say("known", this.catalog.message, true);
-      search.disabled = true;
-      return;
-    }
-    search.disabled = false;
-    const all = this.catalog.data.projects;
-    const shown = filterProjects(all, this.query);
-    if (all.length && !shown.length) {
-      list.innerHTML = `<p class="launch-empty">No project matches “${escapeHtml(this.query)}”.</p>`;
-      this.say("known", `No project matches “${this.query}”.`);
-      return;
-    }
-    this.say("known", "");
-    if (!all.length) {
-      list.innerHTML = `<p class="launch-empty">No projects on this machine yet.${this.catalog.data.browse_roots.length ? " Browse to find one." : " Run Cassy in a project on the machine once and it appears here."}</p>`;
-      return;
-    }
-    const selectedId = this.selection?.target.kind === "project" ? this.selection.target.id : undefined;
-    list.innerHTML = shown.map((project) => projectRowMarkup(project, project.id === selectedId)).join("");
+    const { projects, browse_roots: roots } = this.catalog.data;
+    const shown = filterProjects(projects, this.query);
+    const selected = this.selection?.target.kind === "project" ? this.selection.target.id : undefined;
+    this.fill(list, !projects.length ? empty(`No projects on ${this.label()} yet.`)
+      : !shown.length ? empty(`No project matches “${this.query}”.`)
+      : shown.filter((project) => !project.running_session).map((project) => projectRowMarkup(project, project.id === selected)).join(""));
+    // One session per project: a running one is opened, not started again.
+    this.fill(asides, shown.filter((project) => project.running_session).map((project) => {
+      const name = escapeHtml(projectName(project));
+      return `<p class="launch-aside"><span><b>${name}</b> is already running.</span><button type="button" class="launch-quiet" data-launch-attach="${escapeHtml(project.running_session!)}">Open ${name}</button></p>`;
+    }).join("") + (roots.length ? `<p class="launch-aside"><span>Not in the list?</span>${quiet("browse", "Browse folders")}</p>` : ""));
+    this.syncChecked();
   }
 
   private renderBrowse(): void {
-    const list = this.dialog?.querySelector<HTMLElement>('[data-launch-list="browse"]');
-    const crumbs = this.dialog?.querySelector<HTMLElement>(".launch-crumbs");
-    if (!list || !crumbs) return;
+    if (!this.dialog) return;
+    const list = this.$('[data-launch-list="browse"]');
     const roots = this.catalog.status === "ready" ? this.catalog.data.browse_roots : [];
     const root = roots.find((r) => r.id === this.browseRoot);
-    crumbs.innerHTML = crumbsMarkup(roots, root, this.browsePath);
-    if (!root) {
-      this.say("browse", "");
-      list.innerHTML = roots.map((r) => `<button type="button" class="launch-row launch-folder" data-launch-root="${escapeHtml(r.id)}" data-launch-folder=""><span class="launch-row-name">${escapeHtml(r.name)}</span><small class="launch-row-path">${escapeHtml(r.path)}</small><span class="launch-chevron" aria-hidden="true">›</span></button>`).join("");
-      return;
-    }
-    if (this.listing.status === "loading" || this.listing.status === "idle") { list.innerHTML = `<p class="launch-empty">Opening folder…</p>`; this.say("browse", ""); return; }
-    if (this.listing.status === "failed") { list.innerHTML = `<p class="launch-empty">${escapeHtml(this.listing.message)}</p>`; this.say("browse", this.listing.message, true); return; }
-    this.say("browse", "");
+    this.fill(this.$(".launch-crumbs"), crumbsMarkup(roots, root, this.browsePath));
+    const folder = (rootId: string, path: string, name: string, meta: string) => `<button type="button" class="launch-opt" data-launch-root="${escapeHtml(rootId)}" data-launch-folder="${escapeHtml(path)}"><span class="launch-opt-t"><span class="launch-opt-n">${escapeHtml(name)}</span><span class="launch-opt-m">${escapeHtml(meta)}</span></span><span class="launch-chevron" aria-hidden="true">›</span></button>`;
+    if (!root) { this.fill(list, roots.map((r) => folder(r.id, "", r.name, r.path)).join("")); return; }
+    if (this.listing.status !== "ready") { this.fill(list, `<p class="launch-empty">${this.listing.status === "failed" ? "Couldn't open that folder." : "Opening folder…"}</p>`); return; }
     const { entries, truncated } = this.listing.data;
     const selected = this.selection?.target.kind === "browse" ? this.selection.target.path : undefined;
     const rows = entries.map((entry) => entry.launchable && entry.target
       ? browseProjectRowMarkup(entry, root, entry.target.kind === "browse" && entry.target.path === selected)
-      : `<button type="button" class="launch-row launch-folder" data-launch-root="${escapeHtml(root.id)}" data-launch-folder="${escapeHtml(entry.path)}"><span class="launch-row-name">${escapeHtml(entry.name)}</span><small class="launch-row-path">Folder</small><span class="launch-chevron" aria-hidden="true">›</span></button>`).join("");
-    list.innerHTML = (rows || `<p class="launch-empty">No folders here.</p>`)
-      + (truncated ? `<p class="launch-empty launch-truncated">Showing the first ${entries.length} folders. Open a folder to narrow it down.</p>` : "");
+      : folder(root.id, entry.path, entry.name, "Folder")).join("");
+    this.fill(list, (rows || `<p class="launch-empty">No folders here.</p>`)
+      + (truncated ? `<p class="launch-empty">Showing the first ${entries.length} folders. Open a folder to narrow it down.</p>` : ""));
+    this.syncChecked();
   }
 
-  private syncActions(): void {
+  /** The supervisor strip, its accounts and its note, then everything that reads them. */
+  private renderStep2(): void {
     if (!this.dialog) return;
-    const start = this.$('[data-launch-action="start"]');
-    const summary = this.$(".launch-summary");
-    const machine = this.machine();
-    start.setAttribute("aria-disabled", String(!launchUsable(machine)));
-    const workers = parseWorkers((this.$("input[name=launch-workers]") as HTMLInputElement).value);
-    // One line by Start: the plan strip above carries the detail.
-    summary.textContent = this.selection && machine
-      ? startLine({ project: this.selection.name, cli: this.cli, workers: workers.ok ? workers.workers : undefined, route: this.chosenRoute() })
-      : "Choose a project to start.";
-    summary.title = summary.textContent;
-    this.syncPlan();
+    for (const input of this.dialog.querySelectorAll<HTMLInputElement>("input[name=launch-cli]")) input.checked = input.value === this.cli;
+    const body = this.$("[data-launch-accounts]");
+    const state = this.accountState();
+    const machine = escapeHtml(this.label());
+    const name = escapeHtml(supervisorCliLabel(this.cli));
+    body.dataset.state = state.kind;
+    if (state.kind === "hidden") this.fill(body, "");
+    else if (state.kind === "loading") this.fill(body, `<div class="launch-list" aria-hidden="true">${'<div class="launch-skeleton"><i></i><i></i></div>'.repeat(3)}</div><p class="launch-aside"><span>Finding accounts on ${machine}. Starting now uses its default account.</span></p>`);
+    else if (state.kind === "unavailable") this.fill(body, `<div class="launch-note"><p>${escapeHtml(state.message)}</p><p class="launch-acts">${quiet("retry-accounts", "Try again")}${state.signIn ? quiet("sign-in", "Sign in") : ""}</p></div>`);
+    else {
+      const offered = this.offered();
+      const chosen = this.chosenAccount();
+      const out = state.entry.profiles.filter((profile) => !profile.logged_in || this.signedOut.has(`${this.cli}:${profile.name}`));
+      const rows = offered.map((profile) => accountRowMarkup(profile, profile.name === chosen)).join("")
+        + out.map((profile) => `<div class="launch-opt launch-opt-out" data-account="${escapeHtml(profile.name)}"><span class="launch-opt-t"><span class="launch-opt-n">${escapeHtml(profile.name)}</span><span class="launch-opt-m">Signed out on ${machine}</span></span>${quiet("sign-in", "Sign in", ` data-account="${escapeHtml(profile.name)}" aria-label="Sign in to ${escapeHtml(profile.name)}"`)}</div>`).join("");
+      this.fill(body, rows ? `<div class="launch-list" role="radiogroup" aria-label="${name} accounts">${rows}</div>`
+        : `<p class="launch-aside"><span>No ${name} account on ${machine} can start a session.</span>${quiet("accounts", "Open Accounts")}</p>`);
+    }
+    this.renderNotes();
+    this.syncChecked();
+    this.sync();
   }
 
-  private clearProjectFeedback(): void {
-    for (const list of this.dialog!.querySelectorAll<HTMLElement>("[data-launch-list]")) fieldFeedback(list).clear();
+  /** The worker count and, with workers to route and a route on offer, where their model traffic goes. */
+  private renderWorkers(): void {
+    if (!this.dialog) return;
+    this.$("[data-launch-workers-word]").textContent = workersWord(this.workers);
+    this.$("[data-launch-workers]").textContent = String(this.workers);
+    this.$('[data-launch-action="fewer"]').setAttribute("aria-disabled", String(this.workers <= 0));
+    this.$('[data-launch-action="more"]').setAttribute("aria-disabled", String(this.workers >= MAX_WORKERS));
+    const region = this.$("[data-launch-route]");
+    const state = this.routeState();
+    const shown = state.kind === "choice" && this.workers > 0;
+    region.hidden = !shown;
+    const option = (route: WorkerRoute, title: string, meta: string) => `<label class="launch-opt"><input type="radio" name="launch-route" value="${route}"${state.kind === "choice" && state.route === route ? " checked" : ""}><span class="launch-opt-t"><span class="launch-opt-n">${title}</span><span class="launch-opt-m">${escapeHtml(meta)}</span></span></label>`;
+    this.fill(region, !shown ? "" : `<p class="launch-k" id="launch-route-k">Their model traffic</p><div class="launch-list" role="radiogroup" aria-labelledby="launch-route-k">${state.gateway
+      ? option("gateway", "Home gateway", state.routed)
+      : `<div class="launch-opt launch-opt-out"><span class="launch-opt-t"><span class="launch-opt-n">Home gateway</span><span class="launch-opt-m">Not running on ${escapeHtml(this.label())}</span></span>${quiet("start-gateway", "Start the gateway")}</div>`}${option("direct", "Direct", "Every worker uses its own account.")}</div>`);
+    this.renderNotes();
+    this.syncChecked();
+    this.sync();
+  }
+
+  /** The chosen row carries a class, not only :has(), so browsers without :has still show it. */
+  private syncChecked(): void {
+    for (const input of this.dialog?.querySelectorAll<HTMLInputElement>("input[type=radio]") ?? []) input.closest("label")?.classList.toggle("is-on", input.checked);
+  }
+
+  /** Which step shows, what the footer offers, and the rail that states the plan. */
+  private sync(): void {
+    if (!this.dialog) return;
+    const starting = this.view === "starting";
+    const usable = this.usable();
+    const steps = this.$(".launch-steps") as HTMLFieldSetElement;
+    steps.hidden = starting;
+    steps.disabled = !usable;
+    for (const group of this.dialog.querySelectorAll<HTMLElement>("[data-launch-step]")) group.hidden = Number(group.dataset.launchStep) !== this.step;
+    this.$("[data-launch-known]").hidden = this.browsing;
+    this.$("[data-launch-browse]").hidden = !this.browsing;
+    this.$("[data-testid=launch-recap]").hidden = !starting;
+    this.$(".launch-progress").hidden = !starting;
+    const foot = (action: string) => this.$(`.launch-foot [data-launch-action="${action}"]`) as HTMLButtonElement;
+    foot("close").hidden = !starting && this.step !== 1;
+    foot("close").textContent = starting ? "Close" : "Cancel";
+    foot("back").hidden = starting || this.step === 1;
+    foot("next").hidden = starting || this.step === 3;
+    foot("next").disabled = !usable;
+    foot("start").hidden = starting;
+    foot("start").disabled = !(usable && this.selection);
+    this.renderRail();
+  }
+
+  private async grant(): Promise<void> {
+    const machine = this.machine();
+    // Ignore a repeat while one Allow is pending, and never self-grant through the read-only invitation path.
+    if (!machine || this.granting.has(machine.id) || this.grantNeedsInvitation || !canEnableSessionLaunch(machine.scopes)) return;
+    const machineId = machine.id;
+    this.granting.add(machineId);
+    this.renderMachine();
+    let failure: unknown;
+    try { await this.host.grant(machineId); } catch (error) { failure = error ?? new Error(); }
+    this.granting.delete(machineId);
+    if (!this.dialog?.open || this.machineId !== machineId) return;
+    if (failure === undefined) { this.selectMachine(machineId); this.focusFirst(); return; }
+    this.grantNeedsInvitation = failure instanceof SessionLaunchGrantError && failure.status === 403;
+    this.grantFailure = failure instanceof Error && failure.message ? failure.message : "Could not allow starting sessions.";
+    this.renderMachine();
+    this.say(this.grantFailure, true);
+    this.focusFirst();
   }
 
   private async start(): Promise<void> {
     const machine = this.machine();
-    if (this.view !== "form" || !machine || !launchUsable(machine)) return;
-    if (!this.selection) {
-      const list = this.$(`[data-launch-list="${this.mode}"]`);
-      const focus = this.mode === "known" ? this.$('[name="launch-query"]') : list.querySelector<HTMLElement>("input, button") ?? list;
-      fieldFeedback(list).show("Choose a project first.", focus);
-      return;
-    }
-    const workers = parseWorkers((this.$("input[name=launch-workers]") as HTMLInputElement).value);
-    if (!workers.ok) {
-      fieldFeedback(this.$("#launch-workers")).show(workers.message);
-      return;
-    }
+    if (!machine || !this.selection || !this.usable() || this.view === "starting") return;
     const generation = ++this.launchGeneration;
     const selection = this.selection;
     const cli = this.cli;
     const profile = this.chosenAccount();
     const routing = this.chosenRoute();
-    const request: LaunchRequest = { target: selection.target, supervisor_cli: cli, ...(workers.workers === undefined ? {} : { workers: workers.workers }), ...(profile ? { profile } : {}), ...(routing ? { routing } : {}) };
-    this.showStarting(launchSummary({ verb: "Starting", project: selection.name, cli, account: profile, workers: workers.workers, machine: machine.label, end: "…", route: routing }), `Asking ${machine.label} to start it.`);
+    const request: LaunchRequest = { target: selection.target, supervisor_cli: cli, ...(this.workers ? { workers: this.workers } : {}), ...(profile ? { profile } : {}), ...(routing ? { routing } : {}) };
+    const refuse = (result: { status: number; code?: string; detail?: string }) => {
+      this.stopTicker();
+      this.view = "form";
+      this.refusal = { ...launchRefusal(result, { cli, machine: machine.label, profile, project: selection.name }), cli, profile, detail: result.detail };
+      if (result.code === "not_logged_in" && profile) this.signedOut.add(`${cli}:${profile}`);
+      if (this.refusal.seat !== "machine") this.step = this.refusal.seat;
+      this.renderAll();
+      this.say(this.refusal.text, true);
+      const seat = this.refusal.seat === "machine" ? "[data-testid=launch-machine]" : `[data-launch-note="${this.refusal.seat}"]`;
+      // A machine that went offline meanwhile says so instead and may offer no button.
+      (this.dialog!.querySelector<HTMLElement>(`${seat} .launch-acts button`) ?? this.$("#launch-title")).focus();
+    };
+    this.refusal = undefined;
+    this.showStarting(selection.name, machine.label, `${supervisorCliLabel(cli)}${profile ? ` · ${profile}` : ""}`, routing);
     let result: LaunchResult;
     try {
       result = await this.host.launch(machine.id, request);
@@ -992,107 +1033,62 @@ export class LaunchSheet {
     if (generation !== this.launchGeneration) return;
     if (!result.ok) {
       if (result.status === 403 && (result.code === "scope_denied" || result.code === undefined)) {
+        // The pairing lost the permission: the machine line asks for it again.
         this.stopTicker();
-        this.view = "grant";
+        this.view = "form";
+        this.denied = true;
         this.renderAll();
+        this.focusFirst();
         return;
       }
-      this.showError(launchErrorCopy(result, cli, machine.label, profile), result.detail);
-      // An account that vanished or logged out: Back shows the list as it is now.
-      if (result.code === "invalid_profile" || result.code === "not_logged_in" || result.code === "gateway_unavailable") void this.loadProfiles(machine.id);
+      refuse(result);
+      // An account that vanished or signed out, or a gateway that stopped: the step shows them as they are now.
+      if (result.code === "invalid_profile" || result.code === "not_logged_in" || result.code === "gateway_unavailable") void this.loadProfiles(machine.id, true);
       return;
     }
     countUsage("session.launch");
     if (result.attached) { this.land(machine.id, result.session); return; }
-    // cas-cee5 (journey F34): the project the operator chose, never the
-    // generated codename they never saw (the cas-71f4 rule).
-    this.$(".launch-progress-step").textContent = `Waiting for the ${selection.name} supervisor to come up on ${machine.label}.`;
     const deadline = Date.now() + LAUNCH_SETTLE_MS;
     while (generation === this.launchGeneration) {
       let listed = false;
       try { listed = await this.host.sessionListed(machine.id, result.session); } catch { /* keep waiting: the machine may be busy starting it */ }
       if (generation !== this.launchGeneration) return;
       if (listed) { this.land(machine.id, result.session); return; }
-      if (Date.now() >= deadline) {
-        this.showError({
-          title: `${machine.label} started the ${selection.name} supervisor, but it hasn't come up yet.`,
-          advice: "It may still be starting. It appears in your conversations when it does; if it never does, check cas doctor on the machine.",
-        });
-        return;
-      }
+      if (Date.now() >= deadline) { refuse({ status: 200, code: NOT_LISTED }); return; }
       await new Promise((resolve) => setTimeout(resolve, LAUNCH_POLL_MS));
     }
   }
 
-  private showStarting(title: string, step: string): void {
-    this.showView("starting");
-    this.$(".launch-progress-title").textContent = title;
-    this.$(".launch-progress-step").textContent = step;
+  /** The plan as it was sent, a quiet elapsed count (not a looping animation, DESIGN.md), and Close. */
+  private showStarting(project: string, machine: string, supervisor: string, routing: WorkerRoute | undefined): void {
+    this.view = "starting";
+    const workers = !this.workers ? "None" : `${this.workers}${routing === "gateway" ? ", through the home gateway" : routing === "direct" ? ", direct" : ""}`;
+    this.$("[data-testid=launch-recap]").innerHTML = [["Project", project], ["Supervisor", supervisor], ["Workers", workers]].map(([term, value]) => `<div><dt>${term}</dt><dd>${escapeHtml(value!)}</dd></div>`).join("");
+    this.$("[data-launch-prog]").innerHTML = `Starting <b>${escapeHtml(project)}</b> on ${escapeHtml(machine)}`;
+    this.renderAll();
+    this.say(`Starting ${project} on ${machine}`);
     this.startedAt = Date.now();
     this.stopTicker();
-    // A quiet elapsed count, not a looping animation (DESIGN.md).
-    const elapsed = this.doc.createElement("span");
-    elapsed.className = "launch-elapsed";
-    elapsed.setAttribute("aria-hidden", "true");
-    this.$(".launch-progress-title").append(" ", elapsed);
-    const tick = () => { elapsed.textContent = `${Math.floor((Date.now() - this.startedAt) / 1000)} s`; };
+    const tick = () => { this.$(".launch-elapsed").textContent = `${Math.floor((Date.now() - this.startedAt) / 1000)} s`; };
     tick();
     this.ticker = window.setInterval(tick, 1000);
-    this.$(".launch-starting [data-launch-action=close]").focus();
-  }
-
-  private showError(copy: { title: string; advice: string; command?: string }, detail?: string): void {
-    this.stopTicker();
-    this.showView("error");
-    this.$(".launch-error-title").textContent = copy.title;
-    this.$(".launch-error-advice").textContent = copy.advice;
-    const command = this.$(".launch-error-command");
-    command.hidden = !copy.command;
-    command.querySelector("code")!.textContent = copy.command ?? "";
-    const copyButton = command.querySelector<HTMLButtonElement>("button")!;
-    copyButton.dataset.command = copy.command ?? "";
-    copyButton.setAttribute("aria-label", copy.command ? `Copy ${copy.command}` : "Copy");
-    const details = this.$(".launch-error-detail") as HTMLDetailsElement;
-    details.hidden = !detail;
-    details.querySelector("pre")!.textContent = detail ?? "";
-    this.$('.launch-error [data-launch-action="back"]').focus();
+    this.$('.launch-foot [data-launch-action="close"]').focus();
   }
 
   private land(machineId: string, session: string): void {
-    this.launchGeneration += 1;
-    this.stopTicker();
-    this.loads.abort();
     // Landing moves focus to the conversation, not back to the opener.
     this.landing = true;
-    try { if (this.dialog?.open) this.dialog.close(); } finally { this.landing = false; }
+    try { this.close(); } finally { this.landing = false; }
     this.host.open(machineId, session);
   }
 
-  private async copyCommand(button: HTMLButtonElement): Promise<void> {
-    const command = button.dataset.command ?? "";
-    const label = button.textContent ?? "Copy command";
-    try {
-      await this.host.copy(command);
-      button.textContent = "Copied";
-    } catch {
-      button.textContent = "Select and copy the command";
-    }
-    window.setTimeout(() => { button.textContent = label; }, 2000);
-  }
-
+  /** The machine line's button when it asks for something, else the filter, else the title. */
   private focusFirst(): void {
     queueMicrotask(() => {
       if (!this.dialog?.open) return;
-      if (this.view === "grant") {
-        const allow = this.$('.launch-grant [data-launch-action="allow"]');
-        (allow.hidden ? this.$('.launch-grant [data-launch-action="copy"]') : allow).focus();
-        return;
-      }
+      const ask = this.dialog.querySelector<HTMLElement>('[data-testid=launch-machine] .launch-acts button:not([data-launch-action="change"])');
       const search = this.$("input[name=launch-query]") as HTMLInputElement;
-      if (!search.disabled && !search.closest("[hidden]")) { search.focus(); return; }
-      const title = this.$(".launch-head h2");
-      title.tabIndex = -1;
-      title.focus();
+      (ask ?? (search.matches(":disabled") || search.closest("[hidden]") ? this.$("#launch-title") : search)).focus();
     });
   }
 
@@ -1102,14 +1098,35 @@ export class LaunchSheet {
   }
 }
 
+const projectName = (project: LaunchProject): string => project.name || projectTitle(project.path) || project.path;
+
+/** One pickable row: a native radio, a name and one quiet line under it. */
+function optionMarkup(input: string, name: string, meta: string, checked: boolean, mono = false): string {
+  return `<label class="launch-opt"><input type="radio" ${input}${checked ? " checked" : ""}><span class="launch-opt-t"><span class="launch-opt-n">${name}</span>${meta ? `<span class="launch-opt-m${mono ? " launch-mono" : ""}">${meta}</span>` : ""}</span></label>`;
+}
+
 function projectRowMarkup(project: LaunchProject, checked: boolean): string {
-  const name = escapeHtml(project.name || projectTitle(project.path) || project.path);
+  const name = escapeHtml(projectName(project));
   const path = escapeHtml(project.path);
-  if (project.running_session) {
-    // Already running: one session per project, so the choice is to attach.
-    return `<div class="launch-row launch-running"><span class="launch-row-text"><span class="launch-row-name">${name}</span><small class="launch-row-path">${path}</small><small class="launch-row-state"><span class="launch-dot" aria-hidden="true"></span>Running · <span class="codename">${escapeHtml(project.running_session)}</span></small></span><button type="button" class="launch-attach primary" data-launch-attach="${escapeHtml(project.running_session)}" aria-label="Attach to ${name} (${escapeHtml(project.running_session)})">Attach</button></div>`;
-  }
-  return `<label class="launch-row launch-choice"><input type="radio" name="launch-project" value="${escapeHtml(project.id)}" data-launch-name="${name}" data-launch-path="${path}" data-launch-target="${escapeHtml(JSON.stringify(project.target))}"${checked ? " checked" : ""}><span class="launch-row-text"><span class="launch-row-name">${name}</span><small class="launch-row-path">${path}</small></span></label>`;
+  return optionMarkup(`name="launch-project" value="${escapeHtml(project.id)}" data-launch-name="${name}" data-launch-path="${path}" data-launch-target="${escapeHtml(JSON.stringify(project.target))}"`, name, path, checked, true);
+}
+
+function browseProjectRowMarkup(entry: BrowseEntry, root: BrowseRoot, checked: boolean): string {
+  const name = escapeHtml(entry.name);
+  const path = escapeHtml(`${root.path.replace(/\/$/, "")}/${entry.path}`);
+  return optionMarkup(`name="launch-folder" value="${escapeHtml(entry.path)}" data-launch-name="${name}" data-launch-path="${path}" data-launch-target="${escapeHtml(JSON.stringify(entry.target))}"`, name, "Project folder", checked);
+}
+
+/** One account that can be picked: its name, one tag, and what it has left in one line. */
+function accountRowMarkup(profile: LaunchProfile, checked: boolean): string {
+  const name = escapeHtml(profile.name);
+  const tag = profile.recommendation ? "Recommended" : profile.is_default ? "Default" : "";
+  const list = readings(profile.windows, profile.usage_observed_at, Date.now(), profile.usage_source, profile.usage_last_read_at);
+  const exclusion = exclusionText(profile.exclusion);
+  // An unreachable hub and a login the hub doesn't carry say so in place of numbers; an older hub sends one sentence and no windows.
+  const unread = profile.usage_source === "hub_unreachable" || profile.usage_source === "not_on_hub";
+  const line = profile.windows || unread ? [capacityLine(list), exclusion].filter(Boolean).join(" · ") : exclusion ?? profile.usage ?? "";
+  return optionMarkup(`name="launch-account" value="${name}"`, `${name}${tag ? `<span class="launch-tag">${tag}</span>` : ""}`, escapeHtml(line), checked);
 }
 
 /**
@@ -1122,42 +1139,6 @@ export function commandTokensMarkup(command: string): string {
     .split(" ")
     .map((word) => word.split(/(?<=,)/).map((piece) => `<span class="launch-command-piece">${escapeHtml(piece)}</span>`).join("<wbr>"))
     .join(" ");
-}
-
-/** The readings a profile's row draws: an explicit check's, else the listed ones. Both come from the same reader. */
-export function profileReadings(profile: LaunchProfile, usage: CheckedAccountUsage | undefined): WindowReading[] {
-  return usage ? readings(usage.windows, usage.observed_at, Date.now(), usage.usage_source, usage.usage_last_read_at)
-    : readings(profile.windows, profile.usage_observed_at, Date.now(), profile.usage_source, profile.usage_last_read_at);
-}
-
-/** One pickable account: radio, name, why it leads (from its own readings), two brief meters, and ↻. */
-function accountRowMarkup(profile: LaunchProfile, checked: boolean, checkMarkup: string, usage: CheckedAccountUsage | undefined, reason: PickReason | undefined): string {
-  const name = escapeHtml(profile.name);
-  const list = profileReadings(profile, usage);
-  const pick = profile.recommendation ? '<small class="launch-account-pick" data-testid="account-recommended">Recommended</small>' : "";
-  const exclusion = exclusionText(profile.exclusion);
-  const why = reason ? `<small class="launch-account-why${reason.low ? " launch-account-low" : ""}" data-testid="account-pick-reason"${reason.reset ? ` data-reset="${reason.reset}"` : ""}${reason.soonest === undefined ? "" : ` data-soonest="${reason.soonest}"`}>${escapeHtml(reason.text)}</small>`
-    : exclusion ? `<small class="launch-account-why">${escapeHtml(exclusion)}</small>` : "";
-  const meters = list.every((reading) => reading.kind === "off_hub") ? `<small class="launch-account-why" data-testid="account-not-on-hub">${NOT_ON_HUB}</small>`
-    : list.every((reading) => reading.kind === "unreachable") ? `<small class="launch-account-why" data-testid="account-hub-unreachable">${escapeHtml(unreachableLine(list))}</small>`
-    : usage || profile.windows ? `<span class="launch-meters">${list.map((reading) => meterMarkup(reading, { labelled: true, brief: true })).join("")}</span>`
-    : profile.usage ? `<small class="launch-account-why">${escapeHtml(profile.usage)}</small>` : "";
-  return `<div class="launch-account-entry"><label class="launch-row launch-choice launch-account-row"><input type="radio" name="launch-account" value="${name}"${checked ? " checked" : ""}><span class="launch-row-text"><span class="launch-account-line"><span class="launch-row-name">${name}</span>${pick}${profile.is_default ? '<small class="launch-account-tag">Default</small>' : ""}</span>${why}${meters}</span></label>${checkMarkup}</div>`;
-}
-
-/** A logged-out login or a duplicate: listed so every account is accounted for, never selectable. A logged-out one carries the command that fixes it. */
-function notOfferedMarkup(cli: SupervisorCli, profile: LaunchProfile): string {
-  const name = escapeHtml(profile.name);
-  const command = accountLoginCommand(cli, profile.name);
-  const login = profile.logged_in ? "" : `<span class="launch-login"><code>${escapeHtml(command)}</code><button type="button" data-launch-action="copy" data-command="${escapeHtml(command)}" aria-label="Copy login command for ${name}">Copy</button></span>`;
-  const state = profile.logged_in ? profile.exclusion ?? "" : "Logged out. Log in on the machine:";
-  return `<div class="launch-row launch-account-row launch-account-out" data-account="${name}"><span class="launch-row-text"><span class="launch-row-name">${name}</span><small class="launch-account-state">${escapeHtml(state)}</small></span>${login}</div>`;
-}
-
-function browseProjectRowMarkup(entry: BrowseEntry, root: BrowseRoot, checked: boolean): string {
-  const name = escapeHtml(entry.name);
-  const path = escapeHtml(`${root.path.replace(/\/$/, "")}/${entry.path}`);
-  return `<label class="launch-row launch-choice"><input type="radio" name="launch-project" value="${escapeHtml(entry.path)}" data-launch-name="${name}" data-launch-path="${path}" data-launch-target="${escapeHtml(JSON.stringify(entry.target))}"${checked ? " checked" : ""}><span class="launch-row-text"><span class="launch-row-name">${name}</span><small class="launch-row-path">Project folder</small></span></label>`;
 }
 
 function crumbsMarkup(roots: readonly BrowseRoot[], root: BrowseRoot | undefined, path: string): string {

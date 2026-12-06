@@ -8,7 +8,7 @@ import { pairDialogMarkup } from "../src/pair-dialog-markup";
 import { createPairingDraft } from "../src/pairing-draft";
 import { DEFAULT_PAIRING_SCOPES } from "../src/pairing-relay";
 import type { Scope } from "../src/types";
-import { LaunchSheet, type LaunchHost, type LaunchResult } from "../src/launch-session";
+import { LaunchSheet, type LaunchHost, type LaunchProfiles, type LaunchResult } from "../src/launch-session";
 
 export const FIXTURE_NAMES = [
   "paired-machines", "paired-machines-down", "conversations-machine-down-long", "conversations-machine-label-overlong", "conversations-list", "conversations-lanes", "conversation", "conversation-replied", "conversation-error",
@@ -47,16 +47,14 @@ export const FIXTURE_NAMES = [
   "conversation-unconfirmed-dismissed",
   "conversations-loading",
   "conversations-unpaired",
-  "launch-form",
-  "launch-browse",
-  "launch-error",
+  "launch-open",
+  "launch-ready",
+  "launch-accounts-loading",
+  "launch-signed-out",
+  "launch-gateway-down",
+  "launch-refused-account",
+  "launch-refused-machine",
   "launch-starting",
-  "launch-grant",
-  "launch-offline",
-  "launch-account",
-  "launch-account-unavailable",
-  "launch-account-default-out",
-  "launch-grant-command",
   "accounts",
   "accounts-read-only",
   "accounts-gateway",
@@ -133,7 +131,7 @@ function appendOpenPairingDialog(view: PairingFixture): void {
   }
 }
 
-type LaunchFixture = "launch-form" | "launch-browse" | "launch-error" | "launch-starting" | "launch-grant" | "launch-grant-command" | "launch-offline" | "launch-account" | "launch-account-unavailable" | "launch-account-default-out";
+type LaunchFixture = "launch-open" | "launch-ready" | "launch-accounts-loading" | "launch-signed-out" | "launch-gateway-down" | "launch-refused-account" | "launch-refused-machine" | "launch-starting";
 
 /**
  * The production New session sheet (LaunchSheet, cas-0f51) driven through its
@@ -143,15 +141,14 @@ async function openLaunchSheet(view: LaunchFixture): Promise<void> {
   const control: Scope[] = ["machine-read", "session-read", "pane-read", "pane-input", "message-send", "pane-interrupt"];
   const target = (id: string) => ({ kind: "project" as const, id });
   const root = { id: "root-code", name: "code", path: "/home/dev/code" };
+  const later = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  const observed = new Date().toISOString();
   const host: LaunchHost = {
     machines: () => [
-      // cas-0e14: the offline view's machine is reconnecting.
-      { id: "atlas", label: "Atlas · Linux", scopes: [...control, "session-launch"], ...(view === "launch-offline" ? { connection: "Reconnecting" } : {}) },
-      // cas-cee5: a read-only pairing cannot allow launch here, so the sheet shows the command to run on the machine.
-      { id: "studio", label: "Studio Mac · macOS", scopes: view === "launch-grant-command" ? ["machine-read", "session-read"] : control },
+      { id: "atlas", label: "Atlas · Linux", scopes: [...control, "session-launch"] },
+      { id: "studio", label: "Studio Mac · macOS", scopes: control },
     ],
-    currentMachineId: () => (view === "launch-grant" || view === "launch-grant-command" ? "studio" : "atlas"),
-    origin: window.location.origin,
+    currentMachineId: () => "atlas",
     projects: async () => ({
       projects: [
         { id: "p-ledger", name: "ledger-api", path: "/home/dev/ledger-api", last_touched_at: "2026-09-28T08:00:00Z", touch_count: 12, running_session: null, target: target("p-ledger") },
@@ -160,55 +157,49 @@ async function openLaunchSheet(view: LaunchFixture): Promise<void> {
       ],
       browse_roots: [root],
     }),
-    profiles: async () => ({
+    profiles: (): Promise<LaunchProfiles> => view === "launch-accounts-loading" ? new Promise(() => {}) : Promise.resolve({
       claude: { installed: true, profiles: [
-        // cas-c107: the default account logged out, so one row shows the
-        // account's "Default" beside the logged-out Copy control.
-        { name: "main", logged_in: view !== "launch-account-default-out", is_default: true },
-        { name: "support@petrastella.io", logged_in: true, is_default: false, recommendation: "resets Tue 14:00 (in 6h), 41% left", usage: "5h 20%, resets Tue 14:00 (in 6h); weekly 59%, resets Sat Oct 31 09:00 (in 4d 1h)" },
+        { name: "main", logged_in: view !== "launch-signed-out", is_default: true, windows: [{ name: "5h", used_percent: 88, resets_at: later(1) }, { name: "weekly", used_percent: 61, resets_at: later(40) }], usage_observed_at: observed },
+        { name: "support@petrastella.io", logged_in: true, is_default: false, recommendation: "Most weekly capacity left", windows: [{ name: "5h", used_percent: 23, resets_at: later(2) }, { name: "weekly", used_percent: 38, resets_at: later(60) }], usage_observed_at: observed },
         { name: "customer-success-escalations@petrastella-international.example", logged_in: true, is_default: false },
         { name: "old@petrastella.io", logged_in: false, is_default: false },
       ] },
       codex: { installed: true, profiles: [], error: "cli_probe_failed" },
       grok: { installed: true, profiles: [] },
+      gateway: { available: view !== "launch-gateway-down", preselected: view === "launch-gateway-down" ? "direct" : "gateway", clients: ["claude", "codex"] },
     }),
     browse: async () => ({ root, path: "clients", truncated: true, entries: [
       { name: "archive", path: "clients/archive", launchable: false, project_id: null, target: null },
       { name: "acme-portal", path: "clients/acme-portal", launchable: true, project_id: null, target: { kind: "browse", root_id: root.id, path: "clients/acme-portal" } },
     ] }),
-    launch: (): Promise<LaunchResult> => view === "launch-error"
-      ? Promise.resolve({ ok: false, status: 422, code: "not_logged_in", detail: "claude: not logged in for profile main (run `claude /login`)" })
+    launch: (): Promise<LaunchResult> => view === "launch-refused-account" ? Promise.resolve({ ok: false, status: 422, code: "not_logged_in" })
+      : view === "launch-refused-machine" ? Promise.resolve({ ok: false, status: 500, code: "containment_unavailable", detail: "systemd user manager did not answer within 5 s" })
       : new Promise(() => {}),
     sessionListed: async () => false,
     open: () => {},
-    copy: async () => {},
+    openAccounts: () => {},
+    openPairing: () => {},
     grant: async () => {},
   };
   const sheet = new LaunchSheet(host);
-  sheet.open(view === "launch-grant" || view === "launch-grant-command" ? "studio" : "atlas");
+  sheet.open("atlas");
   const dialog = document.querySelector<HTMLDialogElement>("#launch-dialog");
   if (!dialog?.open) throw new Error("Launch fixture sheet did not open");
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const press = (action: string) => dialog.querySelector<HTMLButtonElement>(`[data-launch-action="${action}"]`)!.click();
   await settle();
-  if (view === "launch-browse") {
-    dialog.querySelector<HTMLButtonElement>("#launch-tab-browse")!.click();
-    await settle();
-    dialog.querySelector<HTMLInputElement>('[data-launch-list="browse"] input[type=radio]')?.click();
-    return;
+  if (view === "launch-open") return;
+  dialog.querySelector<HTMLInputElement>('[data-launch-list="known"] input[type=radio]')!.click();
+  await settle();
+  if (view === "launch-accounts-loading" || view === "launch-signed-out") press("next");
+  if (view === "launch-gateway-down" || view === "launch-starting") {
+    press("next");
+    press("next");
+    for (let count = 0; count < 3; count += 1) press("more");
   }
-  if (view === "launch-account" || view === "launch-account-unavailable" || view === "launch-account-default-out") {
-    dialog.querySelector<HTMLInputElement>('[data-launch-list="known"] input[type=radio]')!.click();
+  if (view === "launch-refused-account" || view === "launch-refused-machine" || view === "launch-starting") {
+    press("start");
     await settle();
-    if (view === "launch-account-unavailable") dialog.querySelector<HTMLInputElement>('input[name="launch-cli"][value="codex"]')!.click();
-    else dialog.querySelector<HTMLInputElement>('input[name="launch-account"][value^="customer-success"]')!.click();
-    return;
-  }
-  if (view === "launch-form" || view === "launch-error" || view === "launch-starting") {
-    dialog.querySelector<HTMLInputElement>('[data-launch-list="known"] input[type=radio]')!.click();
-    if (view === "launch-form") return;
-    dialog.querySelector<HTMLButtonElement>('[data-launch-action="start"]')!.click();
-    await settle();
-    if (view === "launch-error") dialog.querySelector<HTMLDetailsElement>(".launch-error-detail")!.open = true;
   }
 }
 
