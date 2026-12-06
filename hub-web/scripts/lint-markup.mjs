@@ -20,6 +20,7 @@ export const EXCEPTIONS = [
   { file: 'project-navigation.ts', rule: 'label-needs-role', count: 1, reason: 'project card badge; the card rebuild owns it (audit: Project card rows)' },
   { file: 'image-viewer.ts', rule: 'alt-text', count: 1, reason: 'the artifact carries only its name; a markdown caption already arrives as that name (reply-images.ts)' },
   { file: 'rich-media.ts', rule: 'alt-text', count: 1, reason: 'the artifact carries only its name; a markdown caption already arrives as that name (reply-images.ts)' },
+  { file: 'conversation-shell.ts', rule: 'label-in-name', count: 1, reason: 'the label is interruptLabel(), which always opens with the shown word Interrupt' },
   { file: 'main.ts', rule: 'region', count: 1, reason: 'Saved messages is a landmark the operator is taken to by name' },
   { file: 'team-view.ts', rule: 'region', count: 1, reason: 'Needs you is a landmark the operator jumps to by name' },
   { file: 'paired-machines.ts', rule: 'repeated-name', count: 1, reason: 'one Remove per paired machine, inside that machine\'s own headed section; not in the sweep list' },
@@ -63,7 +64,7 @@ const visibleText = (el) => textOf(el, hiddenFromSight);
 const nameOf = (el) => el.getAttribute('aria-label') ?? textOf(el, hiddenFromReaders);
 
 function labelMissing(label, shown) {
-  if (!norm(label)) return undefined;
+  if (!norm(label) && !label.includes(HOLE)) return undefined;
   return shown.split(HOLE).map(norm).filter(Boolean).find(chunk => !contains(label, chunk));
 }
 
