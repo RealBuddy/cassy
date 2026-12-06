@@ -1,136 +1,107 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
-import { applySheetSemantics, findByFocusKey, focusKey, layerAboveSheet, sheetFocusables, sheetKeydown } from "./attention-sheet";
+import { describe, expect, it } from "vitest";
+import { createSheetHost, findByFocusKey, focusKey, modalAbove, returnRail, seatedRail, seatRail, sheetHost } from "./attention-sheet";
 
-/** A conversation shell as conversationShellMarkup builds it: sidebar, main (badge), rail (sheet). */
-function shell(): { root: HTMLElement; badge: HTMLButtonElement; rail: HTMLElement; close: HTMLButtonElement; details: HTMLElement; send: HTMLButtonElement } {
-  const root = document.createElement("div"); root.className = "conversation-shell thread-open";
-  root.innerHTML = '<aside class="conversation-sidebar"><nav id="conversation-list"><button class="conversation-row">row</button></nav></aside>'
-    + '<main class="conversation-main"><button id="conversation-attention" aria-expanded="false">1</button><button id="message-send">Send</button></main>'
-    + '<aside class="conversation-context" aria-label="Conversation context"><button class="context-sheet-close">×</button><section data-section="attention"><button class="dismiss">Dismiss</button><button class="later" disabled>Later</button><details><summary>Details</summary><pre>payload</pre><button class="copy">Copy</button></details></section></aside>';
-  document.body.replaceChildren(root);
-  return {
-    root,
-    badge: root.querySelector("#conversation-attention")!,
-    rail: root.querySelector(".conversation-context")!,
-    close: root.querySelector(".context-sheet-close")!,
-    details: root.querySelector("summary")!,
-    send: root.querySelector("#message-send")!,
-  };
+const RAIL = '<aside class="conversation-context" aria-label="Conversation context"><button class="context-sheet-close">×</button><section data-section="attention"><button class="dismiss">Dismiss</button></section><section data-section="progress"><h2 id="context-progress-heading">Tasks</h2><p class="context-sheet-where" id="context-sheet-where">cas-src on Atlas</p></section></aside>';
+
+/** The page as render() leaves it: the app holds a shell, whose last child but the grip is the rail. */
+function page(): { app: HTMLElement; shell: HTMLElement; rail: HTMLElement } {
+  document.body.innerHTML = `<div id="app"><div class="conversation-shell thread-open"><main class="conversation-main"></main>${RAIL}<div class="context-resize"></div></div></div>`;
+  const app = document.querySelector<HTMLElement>("#app")!;
+  return { app, shell: app.querySelector(".conversation-shell")!, rail: app.querySelector(".conversation-context")! };
 }
-const all = () => true;
 
-describe("phone Attention sheet (cas-a5c6)", () => {
-  it("is a modal dialog over an inert page while open, and a plain rail again once closed", () => {
-    const { root, rail } = shell();
-    applySheetSemantics(root, true);
-    expect(rail.getAttribute("role")).toBe("dialog");
-    expect(rail.getAttribute("aria-modal")).toBe("true");
-    expect(rail.getAttribute("aria-label")).toBeTruthy();
-    expect(root.querySelector(".conversation-sidebar")!.hasAttribute("inert")).toBe(true);
-    expect(root.querySelector(".conversation-main")!.hasAttribute("inert")).toBe(true);
-    expect(rail.hasAttribute("inert")).toBe(false);
-    // Closing, or the viewport becoming a desktop, takes every trace of the dialog away.
-    applySheetSemantics(root, false);
-    expect(rail.hasAttribute("role")).toBe(false);
-    expect(rail.hasAttribute("aria-modal")).toBe(false);
+describe("phone context sheet host (cas-9169)", () => {
+  it("seats the rail in one dialog that a redraw leaves open, and gives the rail back to the shell", () => {
+    const { app, shell, rail } = page();
+    const host = createSheetHost(app);
+    expect(sheetHost(document)).toBe(host);
+    // Ahead of the app, so a palette or pairing dialog opened over it is still the last open dialog.
+    expect(host.nextElementSibling).toBe(app);
 
-    expect(root.querySelectorAll("[inert]")).toHaveLength(0);
-    expect(root.classList.contains("attention-sheet-open")).toBe(false);
+    seatRail(host, rail, "attention");
+    expect(seatedRail(host)).toBe(rail);
+    expect(shell.querySelector(".conversation-context")).toBeNull();
+    // The dialog is the landmark and the name; the rail no longer announces itself again.
+    expect(rail.getAttribute("role")).toBe("none");
+    expect(rail.hasAttribute("aria-label")).toBe(false);
+    expect(host.dataset.section).toBe("attention");
+    expect(host.getAttribute("aria-label")).toBeTruthy();
+
+    // A redraw rebuilds the app and its shell; the dialog is outside it. The new rail takes the old one's place.
+    app.innerHTML = `<div class="conversation-shell thread-open"><main class="conversation-main"></main>${RAIL}<div class="context-resize"></div></div>`;
+    const nextShell = app.querySelector<HTMLElement>(".conversation-shell")!;
+    const next = app.querySelector<HTMLElement>(".conversation-context")!;
+    seatRail(host, next, "attention");
+    expect(sheetHost(document)).toBe(host);
+    expect(host.querySelectorAll(".conversation-context")).toHaveLength(1);
+    expect(seatedRail(host)).toBe(next);
+    expect(rail.isConnected).toBe(false);
+    // Seating the rail already seated moves nothing: focus inside it is not dropped.
+    next.querySelector<HTMLElement>(".dismiss")!.focus();
+    seatRail(host, next, "attention");
+    expect(document.activeElement).toBe(next.querySelector(".dismiss"));
+
+    returnRail(host, nextShell);
+    expect(seatedRail(host)).toBeNull();
+    expect(next.parentElement).toBe(nextShell);
+    expect(next.nextElementSibling).toBe(nextShell.querySelector(".context-resize"));
+    expect(next.hasAttribute("role")).toBe(false);
+    expect(next.getAttribute("aria-label")).toBeTruthy();
   });
 
-  it("cycles Tab and Shift+Tab within the sheet and pulls stray focus back in", () => {
-    const { rail, close, details, send } = shell();
-    const shut = vi.fn();
-    details.focus();
-    expect(sheetKeydown({ key: "Tab", shiftKey: false }, rail, document.activeElement, shut, all)).toBe(true);
-    expect(document.activeElement).toBe(close);
-    expect(sheetKeydown({ key: "Tab", shiftKey: true }, rail, document.activeElement, shut, all)).toBe(true);
-    expect(document.activeElement).toBe(details);
-    // Between its own controls it steps in document order, skipping what Tab cannot reach.
-    rail.querySelector<HTMLButtonElement>(".dismiss")!.tabIndex = -1;
-    close.focus();
-    expect(sheetKeydown({ key: "Tab", shiftKey: false }, rail, document.activeElement, shut, all)).toBe(true);
-    expect(document.activeElement).toBe(details);
-    // Focus behind the sheet (the composer's Send) comes back to it.
-    send.focus();
-    expect(sheetKeydown({ key: "Tab", shiftKey: true }, rail, document.activeElement, shut, all)).toBe(true);
-    expect(document.activeElement).toBe(details);
-    expect(shut).not.toHaveBeenCalled();
+  it("names the Tasks section differently and describes it by whose tasks they are", () => {
+    const { app, rail } = page();
+    const host = createSheetHost(app);
+    seatRail(host, rail, "attention");
+    const attentionName = host.getAttribute("aria-label");
+    expect(host.hasAttribute("aria-describedby")).toBe(false);
+    seatRail(host, rail, "progress");
+    expect(host.dataset.section).toBe("progress");
+    expect(host.getAttribute("aria-label")).not.toBe(attentionName);
+    expect(host.getAttribute("aria-describedby")).toBe("context-sheet-where");
+    seatRail(host, rail, "attention");
+    expect(host.hasAttribute("aria-describedby")).toBe(false);
   });
 
-  it("closes on Escape wherever focus is", () => {
-    const { rail, send } = shell();
-    const shut = vi.fn();
-    send.focus();
-    expect(sheetKeydown({ key: "Escape", shiftKey: false }, rail, document.activeElement, shut, all)).toBe(true);
-    expect(shut).toHaveBeenCalledOnce();
-    expect(sheetKeydown({ key: "a", shiftKey: false }, rail, document.activeElement, shut, all)).toBe(false);
-  });
-
-  it("skips what Tab cannot reach: a collapsed Details' contents, disabled and hidden controls (QA F01)", () => {
-    const { rail, close, details } = shell();
-    const names = () => sheetFocusables(rail, all).map((node) => node.textContent);
-    expect(names()).toEqual(["×", "Dismiss", "Details"]);
-    // Shift+Tab from Close (where the sheet opens) reaches Details, not the hidden Copy.
-    close.focus();
-    expect(sheetKeydown({ key: "Tab", shiftKey: true }, rail, document.activeElement, vi.fn(), all)).toBe(true);
-    expect(document.activeElement).toBe(details);
-    // Opened, the Details' Copy is a stop; Tab from it wraps to Close.
-    rail.querySelector("details")!.open = true;
-    expect(names()).toEqual(["×", "Dismiss", "Details", "Copy"]);
-    rail.querySelector<HTMLButtonElement>(".copy")!.focus();
-    sheetKeydown({ key: "Tab", shiftKey: false }, rail, document.activeElement, vi.fn(), all);
-    expect(document.activeElement).toBe(close);
-  });
-
-  it("leaves Escape and Tab to a palette opened over it (QA F02)", () => {
-    const { rail, close } = shell();
-    const palette = document.createElement("dialog"); palette.id = "command-palette";
-    palette.innerHTML = '<input aria-label="Filter commands">';
-    document.body.append(palette);
-    palette.setAttribute("open", "");
-    const shut = vi.fn();
-    palette.querySelector("input")!.focus();
-    expect(layerAboveSheet(rail)).toBe(true);
-    expect(sheetKeydown({ key: "Escape", shiftKey: false }, rail, document.activeElement, shut, all)).toBe(false);
-    expect(sheetKeydown({ key: "Tab", shiftKey: false }, rail, document.activeElement, shut, all)).toBe(false);
-    expect(shut).not.toHaveBeenCalled();
-    // Palette closed: Escape is the sheet's again.
+  it("counts a dialog outside the sheet as above it, and its own nested dialog as not", () => {
+    const { app, rail } = page();
+    const host = createSheetHost(app);
+    seatRail(host, rail, "progress");
+    host.setAttribute("open", "");
+    expect(modalAbove(host)).toBe(false);
+    const nested = document.createElement("dialog"); nested.setAttribute("open", ""); rail.append(nested);
+    expect(modalAbove(host)).toBe(false);
+    const palette = document.createElement("dialog"); palette.setAttribute("open", ""); app.append(palette);
+    expect(modalAbove(host)).toBe(true);
     palette.removeAttribute("open");
-    close.focus();
-    expect(sheetKeydown({ key: "Escape", shiftKey: false }, rail, document.activeElement, shut, all)).toBe(true);
-    expect(shut).toHaveBeenCalledOnce();
+    expect(modalAbove(host)).toBe(false);
   });
 
-  it("finds the same notice's control again after a redraw, never a look-alike (QA rounds 2 and 3)", () => {
-    const { rail } = shell();
+  it("finds the same notice's control again after a redraw, never a look-alike (cas-a5c6 QA rounds 2 and 3)", () => {
+    const { rail } = page();
     const section = rail.querySelector("section")!;
     const notice = (id: string) => `<article data-attention-id="${id}"><button data-role="dismiss">Dismiss</button></article>`;
     section.innerHTML = notice("A") + notice("B");
-    const key = focusKey(rail, section.querySelector<HTMLElement>("[data-attention-id='B'] button")!);
+    const key = focusKey(section.querySelector<HTMLElement>("[data-attention-id='B'] button")!);
     // A redraw with a new notice above: position would say A's Dismiss is B's.
     section.innerHTML = notice("NEW") + notice("A") + notice("B");
-    const found = findByFocusKey(rail, key, all)!;
+    const found = findByFocusKey(rail, key, () => true)!;
     expect(found.closest<HTMLElement>("[data-attention-id]")!.dataset.attentionId).toBe("B");
     // B is gone: nothing matches, and the caller falls back to Close, never a sibling's Dismiss.
     section.innerHTML = notice("NEW") + notice("A");
-    expect(findByFocusKey(rail, key, all)).toBeUndefined();
+    expect(findByFocusKey(rail, key, () => true)).toBeUndefined();
+    // A key several controls share (one Actions button among many rows) names none of them.
+    section.innerHTML = '<button class="row-action">A</button><button class="row-action">B</button>';
+    const shared = focusKey(section.querySelector<HTMLElement>("button")!);
+    expect(findByFocusKey(rail, shared, () => true)).toBeUndefined();
+    section.innerHTML = '<button class="row-action">A</button>';
+    expect(findByFocusKey(rail, shared, () => true)).toBe(section.querySelector("button"));
+    // Row controls that name themselves are told apart, so the one that opened the palette is the one found again.
+    const trigger = (row: string) => `<button class="fleet-ops-trigger" data-fleet-focus="agent:${row}:trigger">${row}</button>`;
+    section.innerHTML = trigger("a") + trigger("b");
+    const second = focusKey(section.querySelectorAll<HTMLElement>("button")[1]!);
+    section.innerHTML = trigger("c") + trigger("b");
+    expect(findByFocusKey(rail, second, () => true)).toBe(section.querySelectorAll("button")[1]);
   });
-});
-
-
-it("gives Tasks & progress the same modal guard while letting its nested native action dialog own Escape", () => {
-  const { root, rail } = shell();
-  applySheetSemantics(root, true, "progress");
-  expect(rail.getAttribute("aria-label")).toBe("Tasks & progress");
-  expect(root.classList.contains("fleet-sheet-open")).toBe(true);
-  const dialog = document.createElement("dialog"); dialog.setAttribute("open", ""); rail.append(dialog);
-  const close = vi.fn();
-  expect(layerAboveSheet(rail)).toBe(true);
-  expect(sheetKeydown({ key: "Escape", shiftKey: false }, rail, document.activeElement, close, all)).toBe(false);
-  expect(close).not.toHaveBeenCalled();
-  dialog.remove(); applySheetSemantics(root, false);
-  expect(root.querySelectorAll("[inert]")).toHaveLength(0);
-  expect(root.classList.contains("fleet-sheet-open")).toBe(false);
 });
