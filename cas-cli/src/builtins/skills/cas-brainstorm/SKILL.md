@@ -46,7 +46,7 @@ Facts are agent work: inspect the codebase, Cassy context, tools, or delegated r
 ## Output Guidance
 
 - **Keep outputs concise.** Short sections, brief bullets, only enough detail to support the next decision.
-- **Use repo-relative paths.** When referencing files, use paths relative to the repo root (e.g., `src/lib.rs`), never absolute paths.
+- **Use repo-relative paths.** When referencing files, use paths relative to the repo root (e.g., `cas-cli/src/cli.rs`), never absolute paths.
 - **Today's date is in the system prompt.** Use it when dating requirements documents.
 
 ## Feature Description

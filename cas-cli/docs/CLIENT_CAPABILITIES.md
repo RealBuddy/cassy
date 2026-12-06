@@ -78,10 +78,12 @@ Clients send `ClientMessage::Ping` messages, and the server responds with `Serve
 When `raw_pty_output: true`, the server sends `ServerMessage::PaneOutput` containing raw VT100/ANSI escape sequences. This is preferred for clients with native terminal emulation.
 
 **Clients using this mode:**
+
 - **Desktop (Tauri)**: Uses ghostty-web for native VT100 processing
 - **Web**: Uses ghostty-web WASM module
 
 **Benefits:**
+
 - Native cursor handling
 - Full VT100 feature support
 - Lower server CPU (no parsing)
@@ -91,9 +93,11 @@ When `raw_pty_output: true`, the server sends `ServerMessage::PaneOutput` contai
 When `row_snapshots: true`, the server sends `ServerMessage::PaneRowsUpdate` with pre-rendered `RowData` including styled cells and cursor position. This is for clients without native terminal emulation.
 
 **Clients using this mode:**
+
 - **TUI**: Uses ratatui for rendering server-provided rows
 
 **Benefits:**
+
 - Simpler client implementation
 - Consistent rendering across clients
 - Server-side scrollback management

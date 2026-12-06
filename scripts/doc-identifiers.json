@@ -93,5 +93,12 @@
     ".cas/",
     "hub-web/node_modules"
   ],
-  "allow": []
+  "allow": [
+    {
+      "class": "path",
+      "identifier": "cas-cli/src/cli.rs",
+      "origin": "cas-cli/src/builtins/skills/cas-brainstorm/SKILL.md",
+      "reason": "example path in a shipped skill, not a claim about this repo"
+    }
+  ]
 }
