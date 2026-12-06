@@ -8,6 +8,7 @@ import { pairDialogMarkup } from "../src/pair-dialog-markup";
 import { createPairingDraft } from "../src/pairing-draft";
 import { DEFAULT_PAIRING_SCOPES } from "../src/pairing-relay";
 import type { Scope } from "../src/types";
+import { renderThemeSpecimen } from "./theme-specimen";
 import { LaunchSheet, type LaunchHost, type LaunchProfiles, type LaunchResult } from "../src/launch-session";
 
 export const FIXTURE_NAMES = [
@@ -59,6 +60,7 @@ export const FIXTURE_NAMES = [
   "accounts-read-only",
   "accounts-gateway",
   "accounts-gateway-unreachable",
+  "theme-specimen",
 ] as const;
 
 export type FixtureName = (typeof FIXTURE_NAMES)[number];
@@ -264,7 +266,8 @@ function plantBrokenContrast(): void {
   document.querySelector("main")?.append(defect);
 }
 
-if (fixtureName === "attention-notice-details") renderAttentionNoticeFixture(app);
+if (fixtureName === "theme-specimen") renderThemeSpecimen(app);
+else if (fixtureName === "attention-notice-details") renderAttentionNoticeFixture(app);
 else if (fixtureName.startsWith("fleet-ops-")) renderFleetOpsFixture(app, fixtureName);
 else if (fixtureName.startsWith("pairing") || fixtureName.startsWith("launch") || fixtureName.startsWith("accounts")) renderDialogFixture();
 else renderConversationFixture(app, fixtureName);
