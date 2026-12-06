@@ -416,7 +416,6 @@ test("HUB-J4 headings and labeled caveats stay distinct from actionable cards", 
         const headings = [...node.querySelectorAll<HTMLElement>(".markdown-heading")].map(h => parseFloat(getComputedStyle(h).fontSize));
         const caveats = [...node.querySelectorAll<HTMLElement>(".markdown-callout")].map(c => ({
           background: getComputedStyle(c).backgroundColor,
-          border: getComputedStyle(c).borderInlineStartStyle,
           width: parseFloat(getComputedStyle(c).borderInlineStartWidth),
         }));
         return { headings, caveats, width: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth };
@@ -426,8 +425,7 @@ test("HUB-J4 headings and labeled caveats stay distinct from actionable cards", 
       expect.soft(layout.caveats).toHaveLength(3);
       for (const caveat of layout.caveats) {
         expect.soft(caveat.background).toMatch(/^rgba\([\d, ]+, 0\)$/);
-        expect.soft(caveat.border).toBe("solid");
-        expect.soft(caveat.width).toBeGreaterThan(0);
+        expect.soft(caveat.width).toBe(0);
       }
       expect.soft(layout.scroll).toBe(layout.width);
     });
