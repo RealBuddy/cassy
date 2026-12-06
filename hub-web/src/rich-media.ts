@@ -1,5 +1,5 @@
 import "./rich-content.css";
-import type { ArtifactViewResult } from "./artifact-open";
+import { artifactOpenFailure, type ArtifactViewResult } from "./artifact-open";
 import type { ArtifactRef } from "./types";
 
 /** Connection callbacks let cached conversation nodes leave and re-enter safely. */
@@ -53,46 +53,58 @@ export function installMediaPreviews(document: Document): void {
   });
 }
 
-/** Tickets stay in ephemeral DOM and are never added to the reply journal. */
-export async function loadMedia(viewport: HTMLElement, file: ArtifactRef, fetchView: () => Promise<ArtifactViewResult | undefined>): Promise<void> {
+/** Why a preview is not showing, in the operator's words; `data-preview-reason` carries it to whoever draws the failure. */
+const PREVIEW_REASONS = {
+  noConnection: "No connection to the machine right now. This loads when it's back.",
+  unreadable: "This file couldn't be loaded. It may be damaged or gone from the machine.",
+  wrongFile: "The machine answered with a different file, so it wasn't shown.",
+  unsafeAddress: "The machine's preview address wasn't safe to open.",
+} as const;
+
+/**
+ * Tickets stay in ephemeral DOM and are never added to the reply journal.
+ * `explain` words a machine refusal (its label and reach live with the caller).
+ */
+export async function loadMedia(viewport: HTMLElement, file: ArtifactRef, fetchView: () => Promise<ArtifactViewResult | undefined>, explain: (refusal: Extract<ArtifactViewResult, { ok: false }>) => string = (refusal) => artifactOpenFailure(refusal, "that machine")): Promise<void> {
   const document = viewport.ownerDocument;
   let refreshed = false;
   let resume: { time: number; playing: boolean } | undefined;
-  const fallback = (waiting = false) => {
+  const fallback = (reason: string, waiting = false) => {
+    const text = document.createElement("p"); text.textContent = reason; viewport.replaceChildren(text);
+    viewport.dataset.previewReason = reason;
     viewport.dataset.previewState = waiting ? "waiting" : "failed";
-    const text = document.createElement("p"); text.textContent = "Preview unavailable"; viewport.replaceChildren(text);
   };
   const attempt = async (): Promise<void> => {
     try {
       if (!viewport.isConnected) return;
       const result = await fetchView();
       if (!viewport.isConnected) return;
-      if (!result) { fallback(true); return; }
-      if (!result.ok) { fallback(result.status === 408 || result.status === 429 || result.status >= 500); return; }
-      if (result.view.artifact_id !== file.artifact_id) { fallback(); return; }
+      if (!result) { fallback(PREVIEW_REASONS.noConnection, true); return; }
+      if (!result.ok) { fallback(explain(result), result.status === 408 || result.status === 429 || result.status >= 500); return; }
+      if (result.view.artifact_id !== file.artifact_id) { fallback(PREVIEW_REASONS.wrongFile); return; }
       const url = new URL(result.view.url);
       const loopback = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-      if (url.protocol !== "https:" && !loopback || url.username || url.password) { fallback(); return; }
+      if (url.protocol !== "https:" && !loopback || url.username || url.password) { fallback(PREVIEW_REASONS.unsafeAddress); return; }
       let media: HTMLImageElement | HTMLVideoElement | HTMLAudioElement | undefined;
       let restart: HTMLMediaElement | undefined;
       let wantedPlayback = false;
       const expired = () => Boolean(result.view.expires_at && Date.parse(result.view.expires_at) <= Date.now());
       const failed = async (status?: number): Promise<void> => {
-        if (refreshed || !viewport.isConnected) { fallback(); return; }
+        if (refreshed || !viewport.isConnected) { fallback(PREVIEW_REASONS.unreadable); return; }
         let unauthorized = status === 401;
         if (!expired() && status === undefined) {
           try {
             const probe = await fetch(url, { headers: { Range: "bytes=0-0" }, credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
             unauthorized = probe.status === 401;
             await probe.body?.cancel();
-          } catch { fallback(true); return; }
+          } catch { fallback(PREVIEW_REASONS.noConnection, true); return; }
         }
-        if (!viewport.isConnected) { fallback(); return; }
+        if (!viewport.isConnected) { fallback(PREVIEW_REASONS.unreadable); return; }
         if (expired() || unauthorized) {
           if (media instanceof HTMLMediaElement) resume = { time: media.currentTime, playing: wantedPlayback };
           refreshed = true; await attempt();
         }
-        else fallback();
+        else fallback(PREVIEW_REASONS.unreadable);
       };
       if (expired()) { await failed(401); return; }
       const mime = file.mime.split(";")[0]!.trim().toLowerCase();
@@ -105,7 +117,7 @@ export async function loadMedia(viewport: HTMLElement, file: ArtifactRef, fetchV
         return;
       }
       if (mime.startsWith("image/")) {
-        const image = document.createElement("img"); image.alt = file.name; image.width = viewport.classList.contains("rich-thumbnail") ? 48 : 640; image.height = viewport.classList.contains("rich-thumbnail") ? 48 : 360; image.loading = "lazy"; image.decoding = "async"; image.referrerPolicy = "no-referrer"; media = image;
+        const image = document.createElement("img"); image.alt = file.name; image.width = 640; image.height = 360; image.loading = "lazy"; image.decoding = "async"; image.referrerPolicy = "no-referrer"; media = image;
       } else {
         const player = document.createElement(mime.startsWith("video/") ? "video" : "audio"); player.controls = true; player.preload = "none"; player.setAttribute("aria-label", file.name);
         player.addEventListener("play", () => { wantedPlayback = true; });
@@ -126,7 +138,7 @@ export async function loadMedia(viewport: HTMLElement, file: ArtifactRef, fetchV
       viewport.replaceChildren(media);
       viewport.dataset.previewState = "ready";
       if (restart) void restart.play().catch(() => { /* Native controls remain available. */ });
-    } catch { fallback(true); }
+    } catch { fallback(PREVIEW_REASONS.noConnection, true); }
   };
   await attempt();
 }

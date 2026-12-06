@@ -121,9 +121,9 @@ for (const [width, height, colorScheme] of [[1440, 800, "light"], [1440, 800, "d
           await image.scrollIntoViewIfNeeded();
           await expect(image).toBeVisible();
           await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBe(640);
-          // The thumbnail sits in the card's own plate.
+          // The picture is the image card's own content, scaled to the thread, not a 48px thumbnail.
           await expect(fileCard(target, "screenshot.png").getByRole("img", { name: "screenshot.png", exact: true })).toBeVisible();
-          expect(await image.evaluate((node) => node.getBoundingClientRect().width)).toBe(48);
+          expect(await image.evaluate((node) => node.getBoundingClientRect().width)).toBeGreaterThan(48);
           expect(await target.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
         };
         await assertFiles(page);
@@ -154,7 +154,7 @@ for (const [width, height, colorScheme] of [[1440, 800, "light"], [1440, 800, "d
           } finally { await phone.close(); }
         }
       });
-      await journey.stage("A missing preview stays on its own file card", async () => {
+      await journey.stage("A missing image says why in its own box", async () => {
         // Forward a real HTTP 404 from this run's static server. The ticket and
         // artifact request still take the normal application path.
         const missing = await page.request.get(`${new URL(baseURL!).origin}/commander/attachment-preview-missing.png`);
@@ -162,15 +162,14 @@ for (const [width, height, colorScheme] of [[1440, 800, "light"], [1440, 800, "d
         await page.route(`https://atlas.test/v1/sessions/${PELICAN}/artifacts/*/content?*`, route => route.fulfill({ response: missing }));
         await page.reload();
         const sent = fileCard(page, "screenshot.png");
-        await expect(sent.getByRole("status", { name: "Preview status", exact: true })).toBeVisible();
-        await expect(sent.getByTestId("rich-media")).toBeHidden();
+        await expect(sent.getByTestId("rich-media").getByRole("status", { name: "Preview status", exact: true })).toBeVisible();
         hub.supervisorSays(PELICAN, "This screenshot is unavailable too.", { attachments: [{ artifact_id: "art-failed-preview", name: "Unavailable.png", mime: "image/png", size_bytes: 2048, sha256: "9f".repeat(32) }] });
         const received = fileCard(page, "Unavailable.png");
-        await expect(received.getByRole("status", { name: "Preview status", exact: true })).toBeVisible();
-        await expect(received.getByTestId("rich-media")).toBeHidden();
+        await expect(received.getByTestId("rich-media").getByRole("status", { name: "Preview status", exact: true })).toBeVisible();
         for (const card of [sent, received]) {
           await card.scrollIntoViewIfNeeded();
-          expect((await card.boundingBox())!.height).toBeLessThan(104);
+          // A compact placeholder, not a full image box.
+          expect((await card.boundingBox())!.height).toBeLessThan(160);
         }
         await page.screenshot({ path: `${process.env.JOURNEY_RECEIPTS ?? "e2e/.results"}/unavailable-${width}-${colorScheme}.png` });
       });

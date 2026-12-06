@@ -44,15 +44,15 @@ test("HUB-J22 a cached failed thumbnail recovers after an offscreen reconnect", 
   await page.route(`**/v1/sessions/${PELICAN}/artifacts/art-cached-image/content?*`, route => route.fulfill({
     contentType: "image/png", body: readFileSync(new URL("../media/evidence.png", import.meta.url)),
   }));
-  await journey.stage("A failed image collapses into its own card", async () => {
+  await journey.stage("A failed image keeps its box and says why inside it", async () => {
     await journey.open();
     await conversationRow(page).click();
     await expect(connection(page)).toHaveAttribute("data-phase", "live"); await expect(connection(page)).toHaveAttribute("data-degraded", "false");
     await hub.socketOpen(PELICAN);
     hub.supervisorSays(PELICAN, "Keep this image while reading later updates.", { attachments: [file("art-cached-image", "Cached image.png", "image/png")] });
     await expect(preview).toHaveAttribute("data-preview-state", "waiting");
-    await expect(preview).toBeHidden();
-    await expect(previewNote(cachedLink)).toBeVisible();
+    await expect(preview).toBeVisible();
+    await expect(previewNote(preview)).toBeVisible();
   });
   const cached = (await preview.elementHandle())!;
   await journey.stage("Scroll the failed card out of the DOM, then reconnect the machine", async () => {
@@ -81,7 +81,7 @@ test("HUB-J22 a cached failed thumbnail recovers after an offscreen reconnect", 
     const image = preview.getByRole("img", { name: "Cached image.png", exact: true });
     await expect(image).toBeVisible();
     await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBe(640);
-    await expect(previewNote(cachedLink)).toHaveCount(0);
+    await expect(previewNote(preview)).toHaveCount(0);
     expect(attempts).toBe(beforeReconnect + 1);
   });
 });
@@ -249,8 +249,8 @@ for (const [index, variant] of variants.entries()) {
           await expect(connection(page)).toHaveAttribute("data-phase", /^(?:backoff|resolving|dialing|auth|attaching|failed)$/);
           abortTicket();
           const preview = attachmentCard(page, "Evidence screenshot.png").getByTestId("rich-media");
-          await expect(previewNote(attachmentLink(log, "Evidence screenshot.png"))).toBeVisible();
-          await expect(preview).toBeHidden();
+          await expect(previewNote(preview)).toBeVisible();
+          await expect(preview).toBeVisible();
           hub.release(PELICAN);
           await expect(connection(page)).toContainText("Live", { timeout: 30_000 });
           await expect(image).toBeAttached(); await image.scrollIntoViewIfNeeded();
@@ -332,8 +332,7 @@ for (const [index, variant] of variants.entries()) {
         // thread resize can otherwise restore the previous reading anchor.
         await unavailable.getByRole("link").focus();
         await unavailable.scrollIntoViewIfNeeded();
-        await expect(previewNote(unavailable.getByRole("link"))).toBeVisible();
-        await expect(unavailable.getByTestId("rich-media")).toBeHidden();
+        await expect(previewNote(unavailable.getByTestId("rich-media"))).toBeVisible();
         await expect(unavailable.getByRole("link")).toBeVisible();
         // Read back the transport: exactly one renewal, for the expired video only.
         for (const id of ["art-inline-image", "art-inline-pdf", "art-inline-video", "art-inline-audio", "art-local-preview"]) expect(hub.previewTicketRequests.filter((value) => value === id)).toHaveLength(id === "art-inline-video" ? 2 : 1);

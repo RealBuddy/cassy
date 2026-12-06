@@ -327,7 +327,9 @@ installAttachmentSheet((sheet, file, context) => {
   if (!thread) return sheet;
   const available = () => connectionStates.get(thread.machineId)?.phase === "live";
   const fetchImage = async (image: ArtifactRef) => available() ? connections.get(thread.machineId)?.artifactPreview(thread.session, image.artifact_id) : undefined;
-  return inlineAttachment(sheet, file, () => fetchImage(file), { machineId: thread.machineId, available, gallery: context.reply.attachments, fetchImage });
+  // A refused preview says why in the words an opened file would: this machine's label and reach.
+  const explain = (refusal: Extract<ArtifactViewResult, { ok: false }>) => artifactOpenFailure(refusal, machines.get(thread.machineId)?.label ?? "that machine", artifactMachineReach(thread.machineId));
+  return inlineAttachment(sheet, file, () => fetchImage(file), { machineId: thread.machineId, available, gallery: context.reply.attachments, fetchImage, explain });
 }, async (artifactId, context) => {
   const thread = threadOf(context);
   return thread ? (await visualPageView(thread.machineId, thread.session, artifactId))?.url : undefined;
