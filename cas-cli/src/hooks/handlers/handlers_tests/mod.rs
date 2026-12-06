@@ -13,6 +13,7 @@ mod process_signal_guard;
 mod reload_skills;
 mod reviews;
 mod ripple_path_scope;
+mod role_tool_gates;
 mod send_message_policy;
 mod session_title;
 mod slack_transport;

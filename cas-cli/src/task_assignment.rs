@@ -149,7 +149,7 @@ pub(crate) const WORKER_ASSIGNMENT_TEST_POLICY: &str = concat!(
     " ",
     "Docs-only and no-code tasks prove their acceptance check instead (e.g. ",
     "markdownlint, `cas codemap status`, a published artifact); don't add code tests to them. ",
-    "Your close parks the delivery; the merge verdict closes it. Never re-close, spawn a verifier or ask anyone to close for you."
+    "Your close parks the delivery; the merge verdict closes it. Never re-close or ask anyone to close for you."
 );
 
 /// Queue the assignment once for the current worker in its factory session. This
