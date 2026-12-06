@@ -2,22 +2,9 @@
 
 ## API surfaces
 
-`qa.api_paths` selects non-rendered API/server code, including server-only TSX;
-keep rendered components out of these globs. Follow [Fewest tests](../../cas-writing-tests/SKILL.md#fewest-tests):
-one transcript per changed status/error code, including refusal cases. The only
-required artifacts are `LEDGER.md` (the transcript itself) and `contracts.diff`
-(captured comparison against vendored contract fixtures, empty when they agree).
-Start with `cas qa ledger init --task <id>` and keep its matrix header/counts.
-The transcript may follow the rows in the same file; an inline transcript row
-uses `LEDGER.md` as its readable evidence path. Run
-`cas qa ledger check <path> --task <id>` before submitting it.
-Record `head_sha: <delivered SHA>` and `origin: <HTTP origin>` in the transcript,
-a PASS/real-build ledger row for approval, then `request: <METHOD> <absolute URL>`,
-`status: <numeric code>` and `body: <captured response>` for each cell.
-Exercise the real server build (for example `next build` then `next start`), or
-an origin in `qa.deployed_origins` with project-provided sandbox credentials.
-For deployed runs, add `deployed_sha: <SHA>` covering this delivery and
-`deployment_proof: <version endpoint response naming that SHA>` inline.
+`qa.api_paths` selects non-rendered API/server code; keep rendered components
+out of these globs. The required artifacts are `LEDGER.md` (the transcript itself)
+and `contracts.diff`; record `request:`, `status:` and `body:` for each cell.
 Record sandbox reset and verified zero smoke rows inline. API-only evidence
 needs no screenshots, trace or `bundle.json`; mixed rendered changes still
 require the web bundle below.
@@ -26,181 +13,16 @@ require the web bundle below.
 
 Rendered web/hub cells use the latest stable locked Playwright and matching browser binaries under the project's supported Node runtime. [cas-playwright-tests](../../cas-playwright-tests/SKILL.md) owns authoring and configuration; this reference owns evidence packaging.
 
-## Layout
-
-The bundle lives at `~/.cas/artifacts/<project-key>/<task-id>/qa/`. `LEDGER.md` stays one
-level up. An independent QA round uses `independent-qa/<full-head>/<pass-id>/round-<n>/` and a
-journey uses `journeys/<journey-id>/`, each with the same shape and its own
-`bundle.json`. Use the dispatched pass's directory; leave historical round-only
-directories unchanged.
-
-| `files` key | name | required |
-| --- | --- | --- |
-| `trace` | `trace.zip` | always |
-| `trace_actions` | `trace-actions.txt` (`npx playwright trace actions`, ≥1 `Expect` row) | always |
-| `receipt` | `receipt.webm` (screencast with action annotations and one chapter per cell) | `visual_change: true` |
-| `aria_yaml`, `aria_json` | `final.aria.yml`, `final.aria.json` (final state) | always |
-| `cells` | `M01.png`, `M02.png`, … one per run cell, named by ledger id | always |
-| `polish_screenshots` | `visual-qa/<slug>-{light,dark}-{desktop,phone}.png` | always |
-| `visual_qa`, `visual_qa_json`, `visual_qa_stdout` | `visual-qa/visual-qa.md`, `visual-qa/visual-qa.json`, `visual-qa.stdout` | always |
-| `visual_qa_baseline_json` | `visual-qa-baseline/visual-qa.json` (the same strict run against a local build of the base commit) | `visual_qa_status: "scoped"` |
-| `critique` | `critique.md` (the cas-ui-craft rubric table) | always |
-| `a11y` | `a11y-forced-colors.png`, `a11y-reduced-motion.png`, `a11y-contrast-more.png` | visual change |
-| `pairs` | `pairs/pairs.json` ([before/after pairs](#beforeafter-pairs)) | visual change with qa.capture configured, unless reasoned unavailable |
-
-Use the existing `visual_change` flag for changes to rendered appearance:
-layout, colour, typography, imagery or motion. For `visual_change: false`, omit
-`files.receipt`, screencast/chapter calls and media-mode captures. Keep the
-trace, assertions, ARIA, cell captures, polish and affected journey receipts/logs.
-A recording listed voluntarily still needs to be valid and fresh.
-
-Every web bundle cited at a delivery close needs polish evidence, a `journey`
-bundle ([journeys.md](journeys.md)) included.
-
-`bundle.json` records:
-
-- `schema: 1`, `task_id`, and `producer` (`cas-qa-craft`, `independent-qa`, or `journey`)
-- `head_sha`: the full SHA of the build under test
-- `pass_id`: for `independent-qa`, the immutable pass id from the dispatched QA task.
-- `build_url`, `playwright_version`, `created_at` (RFC 3339)
-- `visual_change` (boolean) and `visual_qa_status` (`pass`, `fail`, or `unavailable`).
-  `pass` is a claim that close checks against the run's own report,
-  `visual-qa/visual-qa.json`. The bundled script reports `"status": "PASS"`.
-  A project script's single-source report may instead say `"totalIssues": 0`
-  with nonempty `renders`, `validRenders` equal to the render count, and
-  `"strict": true`. Either way the JSON report is the verdict. Its
-  `generatedAt` must be later than the delivered commit, it must not record
-  `"strict": false`, and every URL in `urls` (or a single-source `input`) must
-  be a local build (loopback, `*.localhost` or a file): a remote origin checks
-  what is deployed there, not this commit. With no run, write `unavailable`.
-  `scoped` is for a page that already had findings before this delivery. It
-  needs `files.visual_qa_baseline_json`: the same strict script run against a
-  local build of the base commit (`git merge-base <target> <head>`) over the
-  same pages. Close accepts it when every finding in the delivered build's
-  report pairs once with a base finding by type, rule/reason, page, render
-  state, scheme and full viewport. Element identity uses role + accessible
-  name when supplied, or matching text + shared bounds within 0.5 CSS pixels.
-  CSS class renames do not add a finding when that identity agrees; reports
-  without identity evidence need matching selectors. The delivered run must
-  still be fresh, strict and local. Classify base-build findings under
-  [independent-pass §3](independent-pass.md#3-correctness-paths); only findings
-  outside the delivery's scope are pre-existing follow-ups in the ledger.
-  Both reports must record their findings in one of two shapes: a top-level
-  `findings` list (the builtin visual-qa.mjs), or per render as
-  `renders[].issues` with the page in `input` (a per-source project
-  visual-qa.mjs). Close compares either shape the same way.
-- `files`: the keys above, with paths relative to the bundle
-- `critique_score`: `distinctiveness`, `fit`, `hierarchy`, `craft`, and `accessibility`, each 0–5, matching `critique.md`
-- `pairs_status` (visual change only): `complete`, `partial`, or `unavailable`, as defined in
-  [before/after pairs](#beforeafter-pairs)
-- `deployed` (optional): use it only when a local build cannot
-  authenticate, for example when the staging backend's CORS rejects
-  localhost on its session endpoint. The run then goes against the deployed
-  origin, with these fields:
-  - `origin`: the deployment, which must be listed in the project's
-    `qa.deployed_origins`. A supervisor sets it with
-    `cas config set qa.deployed_origins <origin>[,<origin>]`. Hosts minted
-    per deployment, such as Vercel previews, take one pattern with a `*` in
-    the leftmost label: `https://<project>-*-<team>.vercel.app`;
-  - `reason`: why local auth is impossible, in a full sentence;
-  - `deployed_sha`: the full commit the deployment serves. It must be the
-    delivered head or a descendant of it;
-  - `deployment_proof`: a bundle file recording what the deployment reports
-    about itself (its version endpoint or deployment metadata). It must name
-    `deployed_sha`.
-
-  The visual-QA report's URLs may then be on that origin. The bundle must
-  carry no credential: no storage state, cookie, session JWT, bearer token
-  or auth header, including the headers Playwright records in `trace.zip`'s
-  network log; close refuses such a bundle and names the file. Log in through
-  an untraced setup project and scrub the runner's trace with
-  `visual-qa.mjs --scrub-trace` ([Config](#config)), which replaces each
-  entire cookie or authorization value with `[REDACTED]`.
-
 ## Before/after pairs
-
-Reports and release notes read screenshots from one place per delivery task:
-`~/.cas/artifacts/<project-key>/<task-id>/qa/pairs/`. An independent round or a
-journey that captures a pair writes it there too. For `visual_change: true`, run
-`cas deliverable capture --task <task-id> --target <target> --side both`; it
-captures both sides in one bounded run, writes the files and `pairs.json`, and
-reports `pairs_status`. On deploy-only projects, run
-`cas deliverable capture --task <task-id> --side before` at task start, before
-deploying. Projects with `[qa.capture]` configured require `files.pairs`, or
-`pairs_status: "unavailable"` with a one-line `pairs_reason` in the bundle and
-ledger; an unavailable capture permits close when no pairs are cited. Without
-capture configuration, absence is advisory.
-
-The capture contract, whether the command or you produce it:
-
-1. **Both sides in one session.** Before comes from a local build of the merge
-   base (`git merge-base <target> <head>`), or, when that cannot be served, from
-   the deployed production origin while the change is live only on staging.
-   After comes from the delivered build. Viewport, scheme, login, data and
-   masks are identical. Real captures only; never mock, edit or reconstruct a side.
-2. **Files.** `<id>.before.png`/`<id>.after.png` are the full captures;
-   `<id>.before.jpg`/`<id>.after.jpg` are embed copies at most 1440 px wide,
-   quality 80 and 250 KB each. `<id>` is a stable kebab-case shot name, reused
-   for the same surface in later deliveries.
-3. **`pairs.json` (schema 2).** Each side records its files, PNG and JPG SHA-256
-   digests, the commit or origin, its source and capture time; paths resolve
-   inside the directory holding `pairs.json`. A shot with one side goes in
-   `unpaired[]` (same row shape), kept for the record and never rendered.
-
-   ```json
-   {"schema": 2, "task_id": "<task-id>", "base_sha": "<full SHA>", "head_sha": "<full SHA>", "origin": "<build URL>",
-    "pairs": [{"id": "saved-filters", "surface": "/projects", "viewport": [1280,800], "scheme": "light", "masked": [".avatar"],
-      "before": {"jpg": "saved-filters.before.jpg", "png": "saved-filters.before.png", "sha256": "<PNG hex>", "jpg_sha256": "<JPG hex>", "ref": "<base SHA>", "source": "merge-base", "captured_at": "<RFC 3339>"},
-      "after": {"jpg": "saved-filters.after.jpg", "png": "saved-filters.after.png", "sha256": "<PNG hex>", "jpg_sha256": "<JPG hex>", "ref": "<head SHA>", "source": "delivered-build", "captured_at": "<RFC 3339>"}}],
-    "unpaired": []}
-   ```
-
-   Keep every baseline cell: AFTER must contain every BEFORE id across
-   `pairs[]` and `unpaired[]`, and may add ids. Close refuses a comparison that
-   drops BEFORE cells and names them; capture them, or cite an existing
-   exact-tip `qa_waive` or `supervisor_override` (a manifest flag or ledger
-   reason does not waive). BEFORE may predate the delivery; AFTER and
-   `pairs.json` must be fresh for the delivered build, with task and head
-   matching the bundle, including after documentation-only rebinds.
-4. **Status.** In `bundle.json`, set `files.pairs` to `pairs/pairs.json` and
-   `pairs_status` to `complete` (at least one pair, no unpaired rows or
-   findings), `partial` or `unavailable`; omit `files.pairs` when the manifest
-   cannot pass validation.
 
 Consumers render only `pairs[]` entries, Before first, from the JPG copies, one
 pair per change. The [release-notes rubric](../../cas-release-notes/references/RUBRIC-template.md)
 and the [report contract](../../cas-html-reports/references/technical-contract.md)
 add the per-surface limits.
 
-## Affected journeys
-
-<!-- cas-src:begin -->
-For hub-web deliveries, workers run touched vitest files and tsc. Release batch QA runs source-impact-selected journeys with `scripts/journey-eval.sh <task-artifact-dir>` or `--affected <base>`.
-<!-- cas-src:else -->
-For browser deliveries, workers run touched unit and type checks; release batch QA owns affected journeys through the project's existing runner.
-<!-- cas-src:end -->
-
-Named failure iteration may produce receipts; batch QA consumes matching
-receipts before running missing checks (see [independent-pass.md](independent-pass.md)).
-A failure control may rerun the failing spec at one worker, keeping the original failure.
-
-Documentation or ledger edits do not require a browser rerun of the QA bundle:
-set optional `executed_head_sha` in the bundle when rebinding, and keep
-`head_sha` as the final reviewed tip. Close proves ancestor history,
-documentation-only changes and unchanged hub-web, selector, runner, bundler,
-catalog and build inputs. A catalog edit is not exempt documentation.
-This bundle rebind does not itself carry an independent QA verdict; use
-[correction proof](../../cas-supervisor/references/correction-proof.md) for
-the separate source-review, verdict and CI limits, including test-only changes.
-
 ## Config
 
 Use the journey/evidence project in [the canonical authoring configuration](../../cas-playwright-tests/references/configuration.md). Keep its full reports and successful trace/video/ARIA capture; set outputDir to this bundle's test-results directory. This reference adds evidence packaging, not another runner configuration.
-
-The evidence trace is always the test runner's own `trace.zip`. Close counts
-assertions from its `test.trace`, which records every assertion's outcome and
-test-level errors. A library `context.tracing` zip (including one saved with
-`saveQaTrace`) has no `test.trace`, so close refuses it.
 
 For an authenticated run, sign in through a setup project with `trace: 'off'` that
 saves `storageState`, and give the evidence project `dependencies: ['setup']`, that
@@ -208,11 +30,6 @@ saves `storageState`, and give the evidence project `dependencies: ['setup']`, t
 can still carry credentials, so scrub the runner's zip before listing it. The scrub
 replaces cookie, authorization and token values with `[REDACTED]` and leaves
 `test.trace` intact:
-
-```bash
-QA_TRACE_SECRETS="$SESSION_VALUE" node <skills-dir>/cas-ui-craft/scripts/visual-qa.mjs \
-  --scrub-trace "$QA"/test-results/<test>/trace.zip "$QA/trace.zip"
-```
 
 `QA_TRACE_SECRETS` holds extra literal values to remove, one per line; never pass
 them as arguments. A failed scrub writes nothing. Delete the raw `test-results`
@@ -330,50 +147,13 @@ test('cas-1234 demo: filter to no matches', async ({ page }) => {
 });
 ```
 
-Run and package the bundle against the real build. Run the trace commands from
-the bundle directory, because `trace open` extracts into `./.playwright-cli/`
-under the current directory. Outside the project, use
-`npx --prefix <project> playwright` so that the project's pinned version runs.
-
-```bash
-export QA=~/.cas/artifacts/cas-1234/qa BASE_URL=http://127.0.0.1:4173
-QA_ARTIFACTS=$QA npx playwright test tests/qa-evidence.spec.ts
-cp "$QA"/test-results/*/trace.zip "$QA/trace.zip"
-cd "$QA" && npx playwright trace open trace.zip
-npx playwright trace actions > trace-actions.txt
-npx playwright trace close && rmdir .playwright-cli
-npm exec --yes --package=playwright -- node <skills-dir>/cas-ui-craft/scripts/visual-qa.mjs --strict --artifact-dir "$QA/visual-qa" "$BASE_URL/" > "$QA/visual-qa.stdout" 2>&1
-```
-
-For polish evidence, also score what the delivery changed with the cas-ui-craft
-`references/critique-rubric.md` into `critique.md`, not the page's older
-backlog. Then write `bundle.json`.
-The floor is distinctiveness, fit, and hierarchy each ≥ 4, and no dimension at
-0. A score below the floor is a defect task, not a note. The script ships with
-the cas-ui-craft skill. If it is missing, take the four renders at 1280×800 and
-390×800 in light and dark with `page.screenshot`, set
-`visual_qa_status: "unavailable"` and say so in the Honesty section; close then
-needs a supervisor override, so ask with a `blocker=true` message before closing.
-Point `BASE_URL` at your own local serve of the delivered commit's build, never
-the deployed site.
-
-Cite the bundle in the ledger rows: the evidence path is `qa/M01.png`. Also
-cite it in one typed note,
-`task action=notes note_type=platform_proof notes="qa-bundle: <abs>/qa/bundle.json"`,
-and repeat that path in the close reason.
-
 ## Supervisor review
 
-1. Open `bundle.json`. Check that `head_sha` is the delivered commit and that
-   `critique_score` holds the floor.
-2. `cd <bundle> && npx playwright trace open trace.zip`, then:
-   - `npx playwright trace actions --errors-only` must print no rows.
-   - `npx playwright trace actions --grep Expect` lists the assertions.
-3. Drill into a doubtful step:
+1. Drill into a doubtful step:
    - `npx playwright trace action <N>` shows its log and source line.
    - `npx playwright trace snapshot <N> --phase after` prints the aria tree at that moment.
    - Run `npx playwright trace close` when done.
-4. For `visual_change: true`, watch `receipt.webm`: every chapter names a
+2. For `visual_change: true`, watch `receipt.webm`: every chapter names a
    ledger cell and the action captions show the interaction. For either kind
    of change, skim the four polish renders and `visual-qa/visual-qa.md`.
 

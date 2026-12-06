@@ -87,8 +87,6 @@ watch_dirs = ["<routes/pages/CLI/tool directory>"]
 -->
 ```
 
-End the doc with the `cas:project-overview` block: TOML naming the files whose any change (`domain_paths`) and the directories whose added, deleted or renamed files (`watch_dirs`) should refresh this overview. It is tracked with the doc, so the freshness hook reads it on every checkout; a `[project_overview]` section in `.cas/config.toml` overrides it per key. Preserve an existing block on regeneration, and update it when the domain model or surfaces move. Without a block, Cassy derives only `schema.prisma` files and common pages/routes directories that exist, and warns when nothing derives.
-
 ## Quality bar — zero generic-SaaS sentences
 
 Every sentence must fail this test:
@@ -111,12 +109,6 @@ Follow [../codemap/references/doc-hygiene.md](../codemap/references/doc-hygiene.
 
 - **Keep-blocks** most often wrap `## Core Concepts` entries the team wrote by hand. Put them back in the section they came from.
 - **Pointer memory title:** `project_<slug>_domain` (slug = lowercase kebab-case of project name). Body example: `See [docs/PRODUCT_OVERVIEW.md](docs/PRODUCT_OVERVIEW.md) — creator-brand campaign performance platform.`
-- **Commit** `docs/PRODUCT_OVERVIEW.md`. Git history is the primary freshness signal, so an uncommitted regeneration keeps reporting drift:
-
-  ```bash
-  git add docs/PRODUCT_OVERVIEW.md
-  git commit -m "docs: regenerate PRODUCT_OVERVIEW.md"
-  ```
 
 - **Report back:** a 3-bullet summary of the pitch — one bullet each for what, for whom, why.
 
@@ -128,28 +120,14 @@ Follow [../codemap/references/doc-hygiene.md](../codemap/references/doc-hygiene.
 cas knowledge build --max-sources 5
 ```
 
-It costs at most five model calls. Rust bounds the build to 90 seconds and cleans up after itself, so this is one invocation observed once — do not detach it, background it, or poll. A non-zero exit is non-blocking: note the command and status and carry on, because the doc on disk is still the artifact. Confirm it landed:
-
 ```bash
 cas knowledge search "product overview"
 ```
 
 If the store is not initialized in this project, the command says so and there is nothing to fix — the doc on disk is still the artifact of record.
 
-### Clear the freshness counter
-
-After the commit, run:
-
-```bash
-cas project-overview clear
-```
-
-This resets the pending-change counter that `SessionStart` uses to warn about drift. Skipping this step means the next session will keep nagging about staleness even though the doc was just refreshed.
-
 ## When to run
 
-- **First time:** no `docs/PRODUCT_OVERVIEW.md` exists → generate from scratch.
-- **Drift warning:** `SessionStart` reports the domain model changed → regenerate and keep-blocks survive.
 - **Release prep:** factory deliveries never edit `docs/PRODUCT_OVERVIEW.md`. Where the project keeps `docs/product-overview.d/`, each delivery adds a `<task>.md` fragment of `## <Section>` blocks and release prep deletes them without appending; regenerate the doc there when the fragments or the domain model call for it.
 - **Manual:** user invokes `/project-overview` or asks for a product overview.
 - **Periodic:** if the doc is more than ~8 weeks old and the domain model has moved, refresh it.
@@ -160,7 +138,3 @@ This resets the pending-change counter that `SessionStart` uses to warn about dr
 - Listing every model in the schema. Pick the 5–12 that drive the product.
 - Copying the README verbatim. This doc is a distillation, not a rehash.
 - Writing "the user" when you mean "the brand manager" or "the creator" or "the on-call engineer". Name the persona.
-- Skipping the keep-block check on regeneration. Destroying hand-edits is a trust breaker.
-- Forgetting to write the memory pointer or forgetting to run `cas project-overview clear`.
-- Regenerating from scratch without checking `cas knowledge search` first. A current page is a draft you should be reconciling, not discarding.
-- Forgetting `cas knowledge build` after writing the doc. The store then keeps serving a stale page to every agent that queries it.

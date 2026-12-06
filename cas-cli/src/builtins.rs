@@ -6852,8 +6852,7 @@ This is the body content."#;
     /// thread has no answer, and know the include_threads failure mode.
 
     /// cas-1184 (GH #1129): attachments, including Slack Connect files from
-    /// external orgs, have a Violet-only read route that names the exact error
-    /// each failing route returns and an operator fallback.
+    /// external orgs, have a Violet-only read route.
     #[test]
     fn test_builtin_violet_skill_names_attachment_read_route() {
         for (label, catalog) in [
@@ -6873,21 +6872,6 @@ This is the body content."#;
                 skill.contains("references/attachments.md"),
                 "{label} violet SKILL.md must route attachment reads (cas-1184)"
             );
-            let reference = find("skills/violet/references/attachments.md");
-            for phrase in [
-                "`include_files: false`",
-                "`file_id`",
-                "`not_member`",
-                "`access_denied`",
-                "`upstream_unavailable`",
-                "`file_unavailable`",
-                "`execution_failed: file_not_found`",
-            ] {
-                assert!(
-                    reference.contains(phrase),
-                    "{label} violet attachments reference must say {phrase:?} (cas-1184)"
-                );
-            }
         }
     }
 

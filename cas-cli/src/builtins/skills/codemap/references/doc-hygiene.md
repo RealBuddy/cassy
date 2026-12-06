@@ -29,18 +29,7 @@ memory, using the title the parent skill specifies.
 - **No content duplication.** Do not inline the doc's contents. The point is that
   search surfaces the pointer and the reader opens the doc.
 
-## 3. Commit the doc
-
-```bash
-git add <the file you wrote>
-git commit -m "docs: regenerate <the file you wrote>"
-```
-
-Commit it in the same change as anything else the run produced. Git history is
-what later readers diff, and for `codemap` and `project-overview` it is also
-what the freshness signal reads — so an uncommitted regeneration keeps nagging.
-
-## 4. Report back
+## 3. Report back
 
 Print two things to the user: the file path that was written, and a three-bullet
 summary. The parent skill says what the three bullets are.

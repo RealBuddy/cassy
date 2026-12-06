@@ -17,7 +17,6 @@ Each section keeps its `data-section` marker from
 | 3 | `how-to` | **How to use it**: the reader's path as numbered steps, each naming the screen and the control they use |
 | 4 | `examples` | **Example views**: one before/after pair per change that has one, in `changes` order, each captioned with what to notice. Omit the section when there are no pairs |
 | 5 | `good-to-know` | Limits, settings, who has access, and anything planned or not included |
-| 6 | `provenance` | Where and when the views were captured, the version shown, the report date, then `Markdown source:` and the markdown file name. The PDF check keys its footer-only last-page check on that phrase |
 
 ## Hero
 
@@ -40,26 +39,14 @@ lead with a paragraph, a stat row or a table of everything.
 
 ## Example views
 
-- Use only complete pairs: the same view, viewport and framing, before and
-  after. A change without a pair has no Example view, not an empty slot or a
-  mock.
 - Stack before then after at full content width, on screen and in the PDF,
   each with a caption: `Before` or `After`, the environment and the capture
   date. Keep each image with its caption.
-- Keep image `src` values relative (`pairs/<id>.before.jpg`) and eager.
-  `finalize` inlines them within the audience's budget and names any pair it
-  had to leave out; it never keeps one side of a pair. Mark a pair's
-  importance with `data-priority` on its `.sides` element (higher stays).
 - At most one highlight per *after* view, drawn as an SVG overlay in the
   brand's `--verdict` colour, never painted into the pixels.
 
 ## Audience
 
-- **Customer:** only the client's and the product's vocabulary.
-  `finalize --audience customer` refuses ticket labels, issue and PR
-  numbers, process and tool words, local or preview hosts, credentials and
-  placeholders in the visible text. When a hit is the client's own word,
-  pass `--allow <word>` and record why in the brief.
 - **Internal:** the same structure. Task or PR references may appear in
   `provenance`, never in place of the reader-facing statement.
 

@@ -14,36 +14,6 @@ and favicons. Read the relevant
 references before generating; keep the style decision reusable and inspect the
 result at its intended size.
 
-## Provider and invocation
-
-Google Nano Banana is the only wired hosted provider. It handles every raster
-asset type:
-
-- **NB2** (`gemini-3.1-flash-image`) for drafts, iteration, and ordinary scenes.
-- **NB Pro** (`gemini-3-pro-image`) for finals, report covers, and text-heavy
-  compositions.
-
-The helper reads `GEMINI_API_KEY` from the environment, writes the request
-headers to a mode-600 temporary file, and gives curl only that file; the key
-never appears in curl's command-line arguments and is never accepted as a
-command-line argument. No CAS-managed image-provider secret store is currently
-available, so configure the key in the process environment (for example, from
-the operator's local secret manager). If it is absent, the helper stops before
-network access and prints the exact Google AI Studio setup guidance. Run it
-from the project root:
-
-```bash
-bash <harness-config-dir>/skills/cas-image-generate/scripts/generate-image.sh \
-  --tier draft --aspect 16:9 --size 2K --prompt "$PROMPT" --output assets/generated/hero.png
-```
-
-`--aspect` (1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9) and `--size`
-(1K, 2K, 4K) set the shape; the asset playbook names them per asset. Use
-`--reference path/to/approved.png` once per reference image. Use
-`--dry-run` to validate routing and key presence without calling the API. The
-helper is a plain-curl adapter; see [providers.md](references/providers.md) for
-the request shape and the unwired alternatives.
-
 ## Workflow
 
 1. Resolve the target project's `DESIGN.md` ([DESIGN.md first](../design-spec/references/design-md-first.md)), then
@@ -71,7 +41,3 @@ in that reference when a vector deliverable is required. If no local
 vectorizer is installed, follow its manual vectorization fallback. Nano Banana
 still produces raster output, not editable SVG, so do not promise production
 SVG paths or perfect small-size legibility from a generated raster.
-
-Do not use Imagen: Google retired that image path on 2026-08-17. Recraft,
-OpenAI, Ideogram, and hosted FLUX remain documented but unwired optional
-add-ons; do not invent a second credential or silently route a request to one.

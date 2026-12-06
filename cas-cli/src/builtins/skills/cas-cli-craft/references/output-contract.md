@@ -19,15 +19,6 @@ the body once; no double rules, no boxes around paragraphs.
 
 ## Colour as meaning
 
-| Meaning | Where it appears | Glyph (UTF-8 / ASCII) | Colour |
-| --- | --- | --- | --- |
-| success | verdict, mark | `✓` / `[OK]` | green |
-| warning | verdict, mark | `⚠` / `[WARN]` | amber |
-| error | verdict, mark | `✗` / `[ERROR]` | red |
-| info | mark | `ℹ` / `[INFO]` | blue |
-| muted | receipts, rules, hints | none | dim or gray |
-| emphasis | verdict word, group label, table header | none | bold, default foreground |
-
 - Colour is applied to the glyph, never to a word, a whole line, or a paragraph. The verdict
   word, body text, values, and remedies use the terminal's default foreground.
 - Each meaning is also carried by its glyph or word, so a monochrome reader loses nothing.
@@ -61,16 +52,6 @@ the body once; no double rules, no boxes around paragraphs.
 - Not a TTY: append one line per phase transition with a timestamp. The receipt line is
   identical in both modes.
 - Anything over two seconds shows progress; anything over thirty names what it is waiting on.
-- Literal progress `...` or `…` passes the gate for a whole line starting with a capitalized
-  `-ing` verb and ending in a complete noun: `Cassy`, `dependencies`, `packages`, `files`,
-  or `configuration` by default. Declare additional complete nouns with repeatable
-  `--progress-noun` flags: `--progress-noun project --progress-noun updates` admits
-  `Building project...` and `Fetching updates…`. Keep this invocation in the project's
-  concept brief; the report records declarations as `progress_nouns`. Programmatic callers
-  pass `progressNouns: ["project", "updates"]` to `runTerminalQa` or `analyzeCapture`.
-  Declare whole words, never cut prefixes. Use single spaces between words; indentation
-  and trailing padding are allowed. Cut words, column gaps, undeclared nouns and trailing
-  counters still require the truncation escape. Unicode still needs an ASCII C-locale fallback.
 
 ## Errors and warnings
 

@@ -33,7 +33,7 @@ before/after pair.
 ## Status vocabulary
 
 Only `Met (live)`, `Met (measured)` and `Partial` appear. A `Gap` row never
-reaches a completion report (SKILL step 3). Pair every status with its label
+reaches a completion report . Pair every status with its label
 and a mark shape, never colour alone. A Met (measured) row says where it was
 measured, and its evidence caption reads "from the report delivered on
 {date}" for an artifact shot, so the client never reads an experiment as a
@@ -56,13 +56,6 @@ this variant instead of the completion report:
 
 ## Before/after pairs
 
-- Each pair has the same shot id, the same viewport and the same framing.
-  Stack before then after, each at full content width, on screen and in the
-  PDF. Keep each image with its caption; a pair may span pages rather than
-  shrink into two print columns. Each side carries a caption with its label
-  (`Before`, `After`), round, environment and capture date.
-- When no *before* exists, the left slot reads "Before not captured" and names
-  the reason. Never leave a blank image or substitute a mock.
 - Use at most one highlight per *after* image: an outline or numbered marker
   on the changed region, drawn in the brand's verdict colour as an SVG overlay
   on the image. Position it for that screenshot and check that no stroke crosses
@@ -77,10 +70,6 @@ Screenshots are the evidence here, so this report embeds raster images where
 other reports draw SVG. Record this exception in the brief's *Deliberately
 omitted* field.
 
-- Embed JPEG at quality 80, 1440px wide at most. `cas deliverable capture` writes both
-  this copy and a full-resolution PNG.
-- Aim for under 250 KB per image and under 8 MB per file. Above that, crop
-  to the region that proves the row rather than lowering the quality further.
 - Inspect the screenshot text in A4 at 100%, not only its caption. Crop the
   proving region, with identical framing for before and after, when a full
   application screen makes that text too small to read.
@@ -88,23 +77,6 @@ omitted* field.
   it.
 
 ## Vocabulary and hygiene
-
-The report goes to the client, so it carries only the client's and the SOW's
-vocabulary. `cas deliverable finalize --audience customer` checks the text a
-reader sees in the final HTML. It exits 1 and names each line that holds a
-ticket label, a PR number, a branch, commit, agent, worker, supervisor, epic,
-sprint or ticket word, a tool name (Cassy, Claude, Codex), a local or preview
-URL, a credential, a home path, `TODO` or placeholder text.
-
-The checker accepts common identifier families by default: COVID-19, SHA
-hash names, UTF encodings, ISO standard numbers, GPT model numbers, and
-four-digit Q1–Q4, H1–H2 or FY periods. CAS IDs and known PROJ/ENG tracker
-prefixes are checked in either case; other numeric tracker prefixes use their
-canonical uppercase form. A standard identifier on a line does not exempt a
-tracker label elsewhere on that line.
-
-If a hit is the client's own word (a product genuinely named "Epic"), pass
-`--allow Epic` to `finalize` and record the reason in the brief. Other forbidden content:
 
 - internal team or agent names;
 - process narration ("after three attempts…");

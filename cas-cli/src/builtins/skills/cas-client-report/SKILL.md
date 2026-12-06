@@ -44,7 +44,7 @@ and print rules here without replacing those contracts or producing a second rep
    [accounting entries](references/accounting-entries.md) before emitting any grids; reports
    without entries skip this branch.
 4. **Render for the reader.** Follow [DESIGN.md first](../design-spec/references/design-md-first.md)
-   and the [technical contract](../cas-html-reports/references/technical-contract.md#4-theme-and-design-language)
+   and the [technical contract](../cas-html-reports/references/technical-contract.md)
    for the project's default theme on screen and in print.
    Write the [cas-ui-craft](../cas-ui-craft/SKILL.md) brief, then HTML with no required
    JavaScript. Use the project's brand, high contrast, a restrained

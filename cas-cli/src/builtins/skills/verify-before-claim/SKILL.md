@@ -72,6 +72,4 @@ A proof is observable and deterministic: anyone re-running it on the same commit
 - **Standalone documentation**: prove its syntax/render acceptance. When text drives installation, routing or a parser, verify that consumer; never add a wording test. Record unexercised runtime routes explicitly.
 - **Spike / decision tasks** (`task_type=spike`): the proof is the decision note's existence and content.
 
-Close does not parse a pasted proof; the close gate and the verifier are the mechanical layer, and they cite this skill when a close claims done without evidence.
-
 Done when every claim carries a verdict, a rung and a safety fact, and each proof ran after your last change with its result in a task note.

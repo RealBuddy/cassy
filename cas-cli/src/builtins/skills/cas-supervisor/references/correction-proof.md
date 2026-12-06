@@ -21,18 +21,5 @@ QA and CI as separate records.
 
 ## Binding limits
 
-- **Source review:** follow [patch-id review](workflow.md#re-verify-a-rebased-lane-by-patch-id);
-  a new diff needs review of that delta only.
 - **If a gate rejects reuse:** name the gate, its missing proof and owner, and
   use its correction path.
-
-## Share one immutable candidate
-
-Inspect the delivery's existing candidate receipt before requesting a build.
-One build owner supplies one immutable path to implementer and reviewer, with
-the commit, build command, binary path, version, SHA-256 and environment
-recorded in the task note or ledger header
-([binary evidence](../../cas-qa-craft/references/evidence-ledger.md)).
-Consumers verify identity and use that candidate instead of rebuilding the
-same inputs. A new candidate gets a new path; never relabel an old run as
-execution of a new tip. Missing or invalidated proof gets a named owner.

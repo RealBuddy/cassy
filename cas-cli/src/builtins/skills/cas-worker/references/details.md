@@ -11,68 +11,18 @@ first. If insufficient, note the missing evidence, then snapshot the store with
 not RAM-backed temporary storage. For live inspection use a read-only URI such
 as `file:/abs/path/to/.cas/cas.db?mode=ro`. Workers never edit the shared database.
 
-The task artifacts directory is `[factory] artifacts_root/<project-key>/<task-id>/`;
-the assignment brief prints the exact path. Leave historical flat
-`<base>/<task-id>/` evidence in place.
-
-## Requested sync
-
-Checkpoint dirty work as a commit (all worktrees share the stash stack), then
-`git rebase <branch>` onto the exact branch the supervisor named only while
-its task is InProgress and has no parked completion receipt or active review.
-A commit-captured anchor or a checkpoint push alone is not a park. Publish the
-rebase with an explicit `--force-with-lease=refs/heads/<branch>:<observed-tip>`;
-a changed remote tip refuses. Merge the target into parked/reviewed work instead.
-A frozen parked delivery stays on its original branch; a new assignment uses its own per-task branch from the target tip.
-
-## Resume state
-
-After a context clear, read task state with `action=show` or
-`action=start brief=true`. Supplement milestone notes with a bounded `state_patch`:
-
-```text
-task action=update id=<task-id> state_patch='{"phase":"verify","receipts":[{"command":"python3 scripts/check.py","exit_status":0}],"files_touched":["scripts/check.py"],"next_step":"push branch"}'
-```
-
-Fields are `phase`, `receipts`, `files_touched`, `decisions` and `next_step`;
-`null` deletes one.
-
 ## Credentials and routing
 
-A database branch needs no request where the project records a `dev` or `staging`
-Neon branch: task start says the branch is being made and `.env.cas-db` appears in
-your worktree within about a minute. Elsewhere, ask the supervisor with
-`blocker=true`, task ID and reason. The supervisor writes `DATABASE_URL` to
-`.env.cas-db`; source it without printing or committing it.
-Your ports: `CAS_PORT_BASE` and `CAS_PORT_COUNT` name the range only you own;
-`server_start` refuses a port in another worker's range.
 To read production data, do not ask: in a project with a production Neon branch,
 task start gives the line `. <worktree>/.env.cas-prod-ro && psql "$CAS_PROD_RO_URL"`.
 That login is a read-only Postgres role, so Postgres refuses every write; owner
 URLs, `neonctl` credentials and `NEON_API_KEY` stay refused. Use it for SELECT
 only and never print or commit it.
-For an assigned QA-pass task, load `verification` and record your verdict with
-`verification action=qa_record task_id=<delivery-id>` and the round's ledger;
-that closes the QA task. `server_start`/`server_list`/`server_stop` (owned
-servers only, with `cas-servers`) and `factory action=candidate_request
-task_id=<own-task> revision=<full-sha>` are the worker exceptions; never run
-Cargo for a candidate. Where the daemon cannot sandbox a build, its refusal says
-so; then ask the supervisor, who runs `cas qa candidate build`. Fleet, merges,
-cleanup and database control belong to the supervisor.
-
-Operational bugs use `cas config get issues.repo` and
-`issues.components.{cassy,violet,cloud}`. File in the matching tracker before
-moving on; CAS source bugs become in-repo fix tasks. With no tracker, record a
-task note. Put long evidence in the task artifacts directory; for peer proofs,
-follow [cross-machine proof logs](close-gate.md#cross-machine-proof-logs).
 
 ## Batch QA
 
 In qa.mode=batch (the default) the release's batch QA round at the frozen tip
-is the only journey walk. A batch park opens no per-task round. The supervisor
-owns the release's one epic-tip candidate, shared PASS ledger and `verification action=batch_receipt`.
-In qa.mode=batch, QA receipts retry ordinary close using existing merge approvals. A QA receipt cannot replace a missing code approval; the worker does nothing.
-Explicit `qa_request` reviews remain available.
+is the only journey walk.
 
 ## Worker peer lane
 

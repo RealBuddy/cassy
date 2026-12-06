@@ -5,25 +5,6 @@ description: Use when writing any Slack message body (a violet_post message, thr
 
 # Format Slack messages for humans
 
-Use `violet_post` with **blocks plus fallback text** by default for status
-updates, release-note threads and decisions. Fill one of the three templates
-below; the project's release rubric still owns audiences, wording, order and
-reply count. The layouts follow violet_ps `apps/violet/DESIGN.md` “Slack posts”.
-
-`blocks` contains Violet layout objects, not raw Slack Block Kit: `header{text}`,
-`section{text}`, `fields{fields:[{label,value}]}`, `bullets{items,ordered?}`,
-`divider`, `context{text}`, or `table{rows}`. Put `type` on each object. Use one
-header first, short fields for figures, tight bullets for steps, and context
-last. Tables have a header row and equal-width rows; at most one per message.
-See [the contract](../violet/references/contract.md#layout-blocks-default) for
-all limits (header ≤100 characters; ≤10 fields; 1–50 blocks). Readability limits
-apply to all visible strings as well as the separate fallback.
-
-Always supply meaningful `text`: the one-part notification and screen-reader
-fallback. Text-only thread replies carry their own `blocks` and `text`.
-File replies keep the file workflow. Do not invent `kind: "blocks"`, a
-`template` parameter, or raw Slack `rich_text` objects.
-
 ## The ten rules
 
 1. **Verdict first.** The header or fallback gives the verdict, decision or ask in at most ~100 characters. A short title is fine when the next section supplies the answer. A reader who stops here still knows the one thing that matters.
@@ -34,34 +15,6 @@ File replies keep the file workflow. Do not invent `kind: "blocks"`, a
 6. **End with the ask or the next step**, on its own line: who does what, by when. If nothing is needed, say so in three words or say nothing.
 7. **Meaning before data.** Every section opens with a one-line takeaway in words ("All post types on time except 2 deleted reels"), then the figures. A list of bare numbers is a spreadsheet, not a message. Short is not the goal; easy to understand is.
 8. **Numbers must reconcile on sight.** If 253 were due and 251 were on time, the reader must see where the other 2 went in the same line. Never print "0 missed" beside a gap you explain somewhere else.
-9. **Never name a file the reader can't open.** Don't mention a path, filename or artifact id unless that file is attached to the same message as a downloadable file. Otherwise attach it, or describe what it shows without naming it. A link to a page people can open is fine.
-10. **Times in CT, never UTC.** Write `2:08 PM CT`. ET is fine when labelled. Never write UTC, GMT, `13:08Z`, or ISO timestamps ending in `Z` or `+00:00`. Convert receipts and log times before posting.
-
-## Rules 9 and 10 are hard rules
-
-The operator set these two, and they are never traded for brevity or tone. They apply to prose: text inside a fenced code block and inside a Slack `<url|label>` link is exempt. `cas violet post|thread` refuses a draft that breaks them before sending, and the hub refuses it with `format_unreadable` (`unattached_file`, `utc_time`).
-
-**Rule 9 catches** `~/` paths and paths under `/home`, `/tmp`, `/mnt`, `/Users` or `/var`; relative paths (a slash plus a known extension); bare filenames with a document or data extension (`notes.md`, `report.pdf`, `data.csv`); and `art-xxxxxxxx` artifact ids. A relative path to code (`.ts`, `.js`, `.py`, `.rs`) counts only with two or more slashes or an all-lowercase first folder, so `src/App.ts` is refused while `React/three.js`, `Svelte/d3.js` and `Node.js` pass. Backticks do not exempt a name, but every URL is exempt. It passes only when the same message attaches a file of that name (compared case-insensitively).
-
-- Don't: `Full breakdown in ~/reports/stall-summary.md`
-- Don't: `See docs/postmortem.md and art-1234abcd for details`
-- Do: post with `cas violet post --file postmortem.md` and the comment `postmortem.md attached: the stall began at 8:05 PM CT.`
-- Do: `The breakdown is in the thread.`, with the figures written into a reply
-
-**Rule 10 catches** `UTC`, `GMT`, `HH:MMZ`, and ISO timestamps ending in `Z` or `+00:00`. CT and ET pass.
-
-- Don't: `Deploy finished at 2026-10-20T14:42:00Z`
-- Don't: `Queue run started 22:40 UTC`
-- Do: `Deploy finished at 9:42 AM CT.`
-- Do: `Queue run started at 5:40 PM CT (6:40 PM ET).`
-
-## Tables
-
-Use a native `table` block for a small comparison: `rows` is a rectangular
-array of strings and its first row is the header. Keep wide/long tables in a
-reply. Use `fields` for a few label/value pairs. Never space-pad columns in
-proportional text. In the plain-text fallback use one bullet per row, or a
-monospace fenced table with the takeaway above it.
 
 ## Slack mrkdwn (sections and plain-text fallback)
 
@@ -74,7 +27,7 @@ monospace fenced table with the takeaway above it.
 | Section label | `*Label*` on its own line | `#` headings |
 | Quote / callout | `>` at line start | |
 | Link | `<https://url\|short label>` | bare long URLs |
-| Code, IDs | backticks | unattached file paths (rule 9) |
+| Code, IDs | backticks | unattached file paths |
 
 Use emoji only as status markers that also carry a word: `✅ fixed`, `⚠️ needs you`, `🔴 blocked`. Never use emoji as decoration or as the only signal.
 
@@ -148,14 +101,6 @@ Question header, options in fields, recommendation, then owner/deadline.
 
 ### Plain-text fallback
 
-If the client is text-only or a confirmed older hub cannot accept blocks,
-omit `blocks` and put the complete message in `text`: verdict, short labelled
-sections and tight `•` lists. A release-note reply still includes Was → Now
-for every item. Use CT or labelled ET. Keep the same audiences, thread shape,
-idempotency key and receipts; do not replay an uncertain structured write as
-plain text. Resolve its receipt first. A normal structured post keeps its
-fallback to one meaningful part rather than duplicating the entire layout.
-
 For a direct answer, the value or yes/no first, then at most three supporting
 points; use a section or a short plain-text reply when a layout adds nothing.
 
@@ -174,8 +119,6 @@ The rules above are the target. The Violet hub refuses a post outright, with `fo
 | `bold_sentence` | a body bold span is over 80 characters; a whole-bold first-line title ≤100 characters is allowed in fallback text |
 
 Before you send, also check what the hub cannot: the first line is the verdict, sections lead with a takeaway, figures add up, and emoji are status markers, not decoration.
-
-`cas violet post|thread` refuses a draft that breaks rule 9 or 10 before sending, and the hub refuses the other limits. Both print each violation's rule, line, excerpt and fix, and the fix for a file or time names the exact token. Apply the fixes and post again.
 
 ## Over-correction (also don't)
 

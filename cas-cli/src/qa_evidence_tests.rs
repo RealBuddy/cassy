@@ -767,6 +767,7 @@ fn an_unscrubbed_signed_in_runner_trace_is_refused_cas_b10d() {
     let refusal = fx.validate_with_origins(&staging()).unwrap_err();
 
     assert!(refusal.problem.contains("trace.network"), "{}", refusal.problem);
+    assert!(refusal.command.contains("--scrub-trace"), "{}", refusal.command);
 }
 
 #[test]
@@ -822,6 +823,135 @@ fn polish_proof_and_critique_floor_are_enforced() {
     fx.write_bundle(|manifest| manifest["critique_score"]["craft"] = serde_json::json!(0));
     let refusal = fx.validate(&fx.notes()).unwrap_err();
     assert!(refusal.problem.contains("craft=0"), "{refusal:?}");
+}
+
+fn assert_names_remedy(case: &str, refusal: &EvidenceRefusal, tokens: &[&str]) {
+    assert!(
+        !refusal.command.trim().is_empty(),
+        "{case}: refusal has no remedy: {refusal:?}"
+    );
+    for token in tokens {
+        assert!(
+            refusal.command.contains(token),
+            "{case}: remedy lacks `{token}`: {refusal:?}"
+        );
+    }
+}
+
+fn refusal_after(
+    edit: impl FnOnce(&mut serde_json::Value),
+    tamper: impl FnOnce(&Fixture),
+) -> EvidenceRefusal {
+    let fx = Fixture::new();
+    fx.write_bundle(edit);
+    tamper(&fx);
+    fx.validate(&fx.notes()).unwrap_err()
+}
+
+#[test]
+fn refusals_name_the_remedy_the_contract_reference_used_to_explain() {
+    let fx = Fixture::new();
+    fx.write_bundle(|_| {});
+    assert_names_remedy(
+        "no citation",
+        &fx.validate("no citation here").unwrap_err(),
+        &["note_type=platform_proof", BUNDLE_CITATION],
+    );
+
+    assert_names_remedy(
+        "trace_actions missing",
+        &refusal_after(|_| {}, |fx| {
+            std::fs::remove_file(fx.bundle_dir().join("trace-actions.txt")).unwrap();
+        }),
+        &["playwright trace actions"],
+    );
+    assert_names_remedy(
+        "trace_actions without an Expect step",
+        &refusal_after(|_| {}, |fx| {
+            std::fs::write(
+                fx.bundle_dir().join("trace-actions.txt"),
+                "   1. 0:00.1  Click   2ms\n",
+            )
+            .unwrap();
+        }),
+        &["playwright trace actions"],
+    );
+    assert_names_remedy(
+        "unreadable trace",
+        &refusal_after(|_| {}, |fx| {
+            std::fs::write(fx.bundle_dir().join("trace.zip"), "not a zip").unwrap();
+        }),
+        &["--scrub-trace"],
+    );
+    assert_names_remedy(
+        "missing polish render",
+        &refusal_after(
+            |manifest| {
+                manifest["files"]["polish_screenshots"] =
+                    serde_json::json!(["visual-qa/app-light-desktop.png"]);
+            },
+            |_| {},
+        ),
+        &["visual-qa.mjs"],
+    );
+    assert_names_remedy(
+        "polish unavailable",
+        &refusal_after(
+            |manifest| manifest["visual_qa_status"] = "unavailable".into(),
+            |_| {},
+        ),
+        &["visual-qa.mjs", "supervisor_override"],
+    );
+    assert_names_remedy(
+        "journey bundle without polish",
+        &refusal_after(
+            |manifest| {
+                manifest["producer"] = "journey".into();
+                manifest["visual_qa_status"] = "unavailable".into();
+            },
+            |_| {},
+        ),
+        &["visual-qa.mjs"],
+    );
+    assert_names_remedy(
+        "critique below the floor",
+        &refusal_after(
+            |manifest| manifest["critique_score"]["fit"] = serde_json::json!(3),
+            |_| {},
+        ),
+        &["critique_score"],
+    );
+    assert_names_remedy(
+        "file older than the delivery",
+        &refusal_after(|_| {}, |fx| {
+            set_mtime_secs_ago(&fx.bundle_dir().join("M01.png"), 3600);
+        }),
+        &["executed_head_sha"],
+    );
+
+    let fx = Fixture::new();
+    fx.write_bundle(|_| {});
+    let ctx = EvidenceContext {
+        task_id: TASK,
+        task_artifacts_dir: &fx.task_dir,
+        repo: &fx.repo,
+        delivered_head: &fx.head,
+        notes: &fx.notes(),
+        deployed_origins: &[],
+        capture_configured: true,
+        rebind_scope: None,
+    };
+    assert_names_remedy(
+        "visual change without pairs",
+        &validate_cited_pair_coverage(&ctx).unwrap_err(),
+        &[format!("cas deliverable capture --task {TASK} --side both").as_str()],
+    );
+}
+
+#[test]
+#[should_panic(expected = "refusal has no remedy")]
+fn a_refusal_without_a_remedy_fails_the_remedy_check() {
+    assert_names_remedy("control", &EvidenceRefusal::new("stale", ""), &[]);
 }
 
 #[test]

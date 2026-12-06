@@ -5,7 +5,7 @@ and 120 columns on four palettes live beside the source under `docs/design/cli/c
 
 ## Before (80 columns, 248 lines; first 30 shown)
 
-```
+```text
 cas doctor · cas-src · 3.17.2
 ────────────────────────────────────────────────────────────────────────────────
 Store         ✓ cas directory  ✓ database  ✓ schema
@@ -46,7 +46,7 @@ Mechanical zeros: `overflow` (the remedy line), `word-split` (three scope ids), 
 
 ## After (80 columns, 21 lines)
 
-```
+```text
 ⚠ 2 warnings · 21 ok · cas-src · 3.17.2
 ────────────────────────────────────────────────────────────────────────────────
 Store         ✓ cas directory  ✓ database  ✓ schema  ✓ factory session
@@ -77,12 +77,3 @@ Only the marks carry colour; everything else is the terminal's own foreground an
 | Craft | 4 | no split tokens, no overflow; the widened name column is the seam |
 | Theme safety | 5 | four palettes pass; `NO_COLOR` reads identically |
 | Machine contract | 5 | unchanged array |
-
-## What changed, in the renderer
-
-- A `verdict()` line replaced the command-name header.
-- `write_report_line` stopped colouring whole lines; `mark()` colours one glyph.
-- `wrap_report_text` truncates a token wider than the column instead of splitting it.
-- Findings with the same name and status fold into one row with a count.
-- Remedies wrap at word boundaries under a hanging indent.
-- The receipt keeps the old summary grammar and names the escape flag.

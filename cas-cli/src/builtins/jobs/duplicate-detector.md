@@ -2,10 +2,6 @@
 
 Find and consolidate duplicate memory entries to keep the knowledge base lean.
 
-## Input
-
-The queued job prompt lists the entry IDs for this run (at most 15). Process exactly those IDs; do not fetch a different set. This is a bounded one-shot job with no task of its own, so it cannot file task notes.
-
 ## Process
 
 For each entry ID from the queued prompt:

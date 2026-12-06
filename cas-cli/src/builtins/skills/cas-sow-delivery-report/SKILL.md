@@ -20,12 +20,6 @@ It adds only what an SOW delivery needs and reuses the rest:
   audience row and the client-deliverable type.
 - `cas-ui-craft`: concept brief, design language, rubric and visual QA.
 - `cas-qa-craft`: evidence from the real build and honest labels.
-- `cas deliverable finalize`: brand fill from `DESIGN.md`, single-file
-  inlining within the customer budget, client hygiene, print and the PDF
-  check, in one command.
-
-Nothing reaches the client or the client channel without the operator's
-explicit go. Client messages carry commitments the operator owns.
 
 `<skills-dir>` below is the harness skill directory: `.claude/skills`,
 `.codex/skills` or `.grok/skills`.
@@ -36,7 +30,7 @@ explicit go. Client messages carry commitments the operator owns.
 | --- | --- |
 | Delivery rules | `docs/sow/DELIVERY.md`: PM, channels, review cycle, rounds, approval threshold, environments, QA login pointer, brand sources (step 1) |
 | SOW | `docs/sow/<sow-slug>/SOW.md`. Its **Outcome** section is the Definition of Done (DoD). If the SOW lives outside the repo, import it as markdown first, because the report cites it by path. |
-| Gap check | `docs/sow/<sow-slug>/GAP-CHECK.md` (step 3) |
+| Gap check | `docs/sow/<sow-slug>/GAP-CHECK.md` |
 | Round | `n = 1` for the first delivery. The next bundle of client feedback opens `n + 1` |
 | Brand | The `DESIGN.md` and logo asset that `DELIVERY.md` names |
 
@@ -68,11 +62,6 @@ explicit go. Client messages carry commitments the operator owns.
      **Gap → PM** when the gap comes from ambiguity in the SOW itself, and
      take it to the PM first.
 
-   Run `python3 <skills-dir>/cas-sow-delivery-report/scripts/check-sow.py gap GAP-CHECK.md`.
-   Done when it exits 0. A Gap row makes it exit 1 and name the rows: the SOW
-   is not done, so the completion report and the client message stop there.
-   When the PM needs a status before then, produce the **status variant** in
-   [references/report-contract.md](references/report-contract.md) instead.
 4. **Open the round in `ROUNDS.md`.** Follow the format in
    [references/rounds.md](references/rounds.md). For `n > 1`, list every item
    from the client's bundled feedback with its estimate in hours (QA
@@ -109,22 +98,9 @@ explicit go. Client messages carry commitments the operator owns.
    `login_path` and an anchored `success_url`, for example
    `^https://[^/]+/admin/`, plus the project's form selectors. Never put the
    account secret in config or a report. Keep the session in memory.
-   - Run `cas deliverable capture --task <task> --target <branch>` for a
-     merge-base/head pair from immutable checkouts in one bounded QA run.
-   - For production/staging, configure the environment and run
-     `cas deliverable capture --task <task> --side before`, then configure the
-     delivered environment and run the same command with `--side after`.
-     Both runs use the same shot IDs, framing and masks. Preserve the receipt
-     source; never label a deployed screenshot as a Git build.
-   - Without a catalog, the core runs affected browser checks at both revisions and
-     pairs their final-stage screenshots only when both runs pass.
-   - Mask personal data with `qa.capture.mask` or each shot's `mask`. A missing
-     requested mask fails capture. Auth failures produce a finding without an
-     unmasked failure screenshot. Follow the normal PM handoff for unavailable
-     evidence; never create an account or start third-party consent.
 
-   Run `cas deliverable pairs --task <task>` to select verified complete pairs
-   from `<task-artifacts>/qa/pairs/pairs.json`. An unpaired capture is excluded.
+   Run `cas deliverable pairs --task <task>` to select verified complete pairs;
+   an unpaired capture is excluded.
    View every image and re-shoot loading states, errors, logged-out screens or
    empty data. Done when capture exits 0, every required shot has both sides
    with matching framing/masks, and every image has been viewed.
@@ -136,12 +112,6 @@ explicit go. Client messages carry commitments the operator owns.
    hero is the one in report-contract.md. Fill a copy of
    [references/report-skeleton.html](references/report-skeleton.html) with the
    markdown's content, keeping its brand marker, then run
-   `cas deliverable finalize <draft.html> --audience customer --out <final.html> --pdf a4,letter --author <report_author> --check-dir <artifacts_dir>/pdf`.
-   It brands the page from the project's `DESIGN.md`, inlines every shot
-   within the customer budget (it names any pair it had to leave out), checks
-   the visible text for internal vocabulary, then prints A4 and Letter and
-   checks both. Exit 1 names each finding; fix the source, not the output.
-   Done when it exits 0.
 9. **Critique and view every page.** Run the strict visual QA from the
    `cas-ui-craft` critique rubric on the final HTML. This is a public
    surface, so distinctiveness, fit and hierarchy must each score at least 4.
@@ -174,3 +144,5 @@ When the client's next bundle of feedback arrives, return to step 3 with
 merge announcements. This skill does not grant permission to post. The gap
 check judges the SOW's own Outcome text, never a ticket list: the client
 signed the SOW, not the backlog.
+
+Commands: `cas deliverable --help`, `cas violet --help`.

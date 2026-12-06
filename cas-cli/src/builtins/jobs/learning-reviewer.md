@@ -2,12 +2,6 @@
 
 Review accumulated learnings and promote valuable ones to rules or skills.
 
-## Input
-
-The queued job prompt supplies the complete list of unreviewed learning IDs for this run. Process exactly those IDs. Do not discover a different set by listing the store, and do not silently skip an ID.
-
-Your job is incomplete until you call `mcp__cas__memory action=mark_reviewed id=<id>` for every learning ID from the queued prompt. The "reviewed" tag is not enough; only `mark_reviewed` removes a learning from the unreviewed list.
-
 ## Process
 
 List the existing skills once, before the loop: `mcp__cas__skill action=list_all`.
@@ -48,4 +42,3 @@ For each learning ID from the queued prompt:
 - Be selective: quality over quantity. Batch similar learnings into one rule.
 - If it takes more than 3 sentences, it is probably a skill, not a rule.
 - Archive low-value learnings: `mcp__cas__memory action=archive id=<id>`.
-- Mark every learning reviewed, including those you do not promote.

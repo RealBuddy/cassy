@@ -33,5 +33,3 @@ Reuse storageState, not mutable pages. Default to hermetic fixtures, fullyParall
 Load [current-api.md](references/current-api.md) for live fixtures, Cancel/Save proof, media, timers and authoring APIs. Locks coordinate a single run; independent invocations need unique resources or external coordination.
 
 The healer may diagnose one named failure only in scratch with a reviewed patch: locator/wait fixes may ship after rerun, assertion/expected-value changes never do. Correct tests exposing product defects stay red and get a bug owner; do not suppress them.
-
-Done when the final assertion fulfills the title, sabotage and restored proof are retained, no required coverage silently skipped, and changed consumers share the canonical config/locator policy.
