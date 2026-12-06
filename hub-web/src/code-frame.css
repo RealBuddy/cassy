@@ -2,7 +2,6 @@
   min-width: 0;
   max-width: 100%;
   margin-block-start: var(--space-2);
-  border: var(--line-width) solid var(--line-subtle);
   border-radius: var(--radius-container);
   background: var(--sheet-bg);
   color: var(--ink);
@@ -106,4 +105,7 @@ html[data-scheme="dark"] .code-frame {
 .code-frame .syntax-literal { color: var(--syntax-literal); }
 @media (forced-colors: active) {
   .code-frame :is(.syntax-keyword, .syntax-string, .syntax-comment, .syntax-literal) { color: CanvasText; }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .code-frame { border: var(--line-width) solid var(--line-strong); }
 }

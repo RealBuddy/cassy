@@ -6,7 +6,6 @@
   margin: auto;
   padding: var(--space-3);
   box-sizing: border-box;
-  border: var(--line-width) solid var(--line-strong);
   border-radius: var(--radius-container);
   background: var(--bg-panel);
   color: var(--ink);
@@ -29,6 +28,7 @@
 .image-viewer output { min-width: 4ch; text-align: center; font: var(--fs-meta)/var(--line-ui) var(--font-mono); }
 .image-viewer-retry { align-self: flex-start; }
 @media (forced-colors: none) { .image-viewer { box-shadow: var(--shadow-overlay); } }
+@media (prefers-contrast: more), (forced-colors: active) { .image-viewer { border: var(--line-width) solid var(--line-strong); } }
 @media (max-width: 480px) {
   .image-viewer { width: 100vw; height: 100dvh; border-radius: 0; }
   .image-viewer footer { gap: var(--space-1); }

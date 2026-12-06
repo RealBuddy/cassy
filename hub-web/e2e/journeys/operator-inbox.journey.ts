@@ -619,7 +619,7 @@ test("HUB-J19 Ask to reply upgrades the same browser after its owner approves (c
         const expected = document.createElement("textarea");
         expected.style.background = "var(--panel)";
         expected.style.border = "var(--line-width) solid var(--line-strong)";
-        expected.style.borderRadius = "23px";
+        expected.style.borderRadius = "var(--radius-tag)";
         expected.style.color = "var(--ink)";
         expected.style.font = getComputedStyle(field).font;
         expected.style.padding = "12px 22px";

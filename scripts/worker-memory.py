@@ -96,6 +96,8 @@ def estimate(command, cwd=None, depth=0):
         return max(weights, default=heavy)
     if name == 'tsc' and not any(arg.startswith('--watch') or arg == '-w' for arg in args):
         return host_memory.GIB
+    if name == 'stylelint':
+        return host_memory.GIB
     if name == 'vite' and args[:1] == ['build'] and not any(arg.startswith('--watch') for arg in args):
         return host_memory.GIB
     if name in ('node', 'nodejs') and args:

@@ -165,7 +165,7 @@ class AdmissionTests(unittest.TestCase):
 
     def test_cas_4cb9_weights_follow_shell_and_actual_package_scripts(self):
         cases = [
-            (['tsc', '--noEmit'], 1), (['vite', 'build'], 1),
+            (['tsc', '--noEmit'], 1), (['vite', 'build'], 1), (['stylelint', 'src/**/*.css'], 1),
             (['node', 'scripts/generate-tokens.mjs', '--check'], 1),
             (['node', 'scripts/build-cassy-tokens.mjs'], 1),
             (['node', 'scripts/build-cassy-tokens.mjs', '--check'], 1),
