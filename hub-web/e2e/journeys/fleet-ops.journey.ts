@@ -601,8 +601,14 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
         await page.emulateMedia({ colorScheme });
         const { hub, agent } = await openPhoneFleet(page, journey);
         const sheet = page.getByRole("dialog", { name: "Tasks & progress", exact: true });
-        await journey.stage("A redraw keeps the same modal dialog, its rows and focus", async () => {
-          await agent("swift-lark-3").getByRole("button", { name: "Actions for swift-lark-3" }).focus();
+        const trigger = agent("swift-lark-3").getByRole("button", { name: "Actions for swift-lark-3" });
+        const scrolled = () => sheet.locator(".conversation-context").evaluate((node) => Math.round(node.scrollTop));
+        let before = 0;
+        await journey.stage("A redraw keeps the same modal dialog, its rows, focus and scroll", async () => {
+          await trigger.focus();
+          await trigger.evaluate((node) => node.scrollIntoView({ block: "start" }));
+          before = await scrolled();
+          expect(before, "the sheet is scrolled down to the control").toBeGreaterThan(0);
           await page.evaluate(() => {
             document.querySelector("dialog.context-sheet")!.setAttribute("data-before-redraw", "");
             document.querySelector(".conversation-shell")!.setAttribute("data-before-redraw", "");
@@ -614,7 +620,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
           expect(await sheet.evaluate((node) => (node as HTMLDialogElement).open && node.matches(":modal")), "the same node is still a modal dialog").toBe(true);
           await expect(agent("swift-lark-3")).toBeVisible();
           await expect(sheetWhere(page)).toBeVisible();
-          await expect(agent("swift-lark-3").getByRole("button", { name: "Actions for swift-lark-3" }), "focus stays on the control it was on").toBeFocused();
+          await expect(trigger, "focus stays on the control it was on").toBeFocused();
+          await expect.poll(scrolled, { message: "the sheet keeps its scroll position" }).toBe(before);
         });
         await journey.stage("Escape on the command palette over the sheet returns to the control that opened it", async () => {
           const palette = page.getByRole("dialog", { name: "Commands", exact: true });
@@ -623,7 +630,9 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
           await page.keyboard.press("Escape");
           await expect(palette).toBeHidden();
           await expect(sheet, "the sheet is still open").toBeVisible();
-          await expect(agent("swift-lark-3").getByRole("button", { name: "Actions for swift-lark-3" }), "focus is back on the control that opened the palette").toBeFocused();
+          await expect(trigger, "focus is back on the control that opened the palette").toBeFocused();
+          await expect.poll(scrolled, { message: "the sheet keeps its scroll position through the palette" }).toBe(before);
+          await expect(trigger, "the control is on screen").toBeInViewport();
         });
         await journey.stage("Escape closes the sheet and returns to More", async () => {
           await page.keyboard.press("Escape");
