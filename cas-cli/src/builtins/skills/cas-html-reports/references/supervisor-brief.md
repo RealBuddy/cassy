@@ -22,16 +22,11 @@ them; at most the three cases that change the answer appear on the page">
 Workflow (cas-html-reports, in order; each file is committed):
 1. `docs/<area>/<date>-<topic>.md` first: the analysis in plain text, judging the originating
    goal against its success criteria before choosing the verdict. Label extra bars separately.
-2. `<basename>.brief.md` from cas-ui-craft concept-brief.md, with `Audience: <audience>` on its
-   own line and the plan alignment record from cas-html-reports review-checklist.md section 0.
-3. `<basename>.html` beside it, wearing the project's DESIGN.md (`cas deliverable brand`); system
-   fonts, no network, one `data-verdict` element (the answer, at most 40 words) before any section.
-4. The cas-ui-craft rubric table under `## Critique` in the brief: distinctiveness, fit and
-   hierarchy at least 4, no dimension 0, with visual QA (`visual-qa.mjs --strict`) as the craft
-   evidence.
-5. Height: at most 4,000 px at 1280 px for an executive or external reader, 8,000 px for a
-   practitioner; depth goes into collapsed `<details>` or the markdown.
-6. Business readers see no task ids and no internal vocabulary (workers, lanes, file paths, PR numbers).
+2. `<basename>.brief.md` from cas-ui-craft concept-brief.md, with the plan alignment record from
+   cas-html-reports review-checklist.md section 0.
+3. `<basename>.html` beside it.
+4. The cas-ui-craft rubric table under `## Critique` in the brief, with visual QA
+   (`visual-qa.mjs --strict`) as the craft evidence.
 
 Return: the three paths, the plan alignment record, the critique table, and screenshots at 1280×800 and 390×844.
 The close gate (G7) enforces report form; the author and supervisor also review plan alignment.

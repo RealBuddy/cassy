@@ -20,7 +20,6 @@ Step-by-step workflows for common fallow usage scenarios.
 - [Combined Dead Code + Duplication](#combined-dead-code--duplication)
 - [Custom Plugin Setup](#custom-plugin-setup)
 - [GitHub Code Scanning Integration](#github-code-scanning-integration)
-- [Guard `git push` with a Claude Code PreToolUse hook](#guard-git-push-with-a-claude-code-pretooluse-hook)
 
 ---
 
@@ -395,6 +394,7 @@ fallow migrate
 ```
 
 Creates `.fallowrc.json` with mapped settings:
+
 - knip `rules`/`exclude`/`include` → fallow `rules` (error/warn/off)
 - knip `ignore` → fallow `ignorePatterns`
 - knip `ignoreDependencies` → fallow `ignoreDependencies`
@@ -434,6 +434,7 @@ fallow migrate
 ```
 
 Maps jscpd settings:
+
 - `minTokens` → `duplicates.minTokens`
 - `minLines` → `duplicates.minLines`
 - `threshold` → `duplicates.threshold`
@@ -467,6 +468,7 @@ fallow fix --dry-run --format json --quiet
 ### Step 2: Review each proposed change
 
 Parse the JSON `changes` array. Each entry shows:
+
 - `path`: file to be modified
 - `action`: what will happen (`remove_export`, `remove_dependency`)
 - `name`: the symbol or dependency being removed
@@ -511,17 +513,20 @@ fallow dead-code --format json --quiet --production
 ```
 
 Differences:
+
 - Excludes: `*.test.*`, `*.spec.*`, `*.stories.*`, `__tests__/**`, `__mocks__/**`
 - Only analyzes: `start`, `build`, `serve`, `preview`, `prepare` scripts
 - Skips: unused devDependency detection
 - Adds: type-only production dependency detection
 
 Use production mode for:
+
 - Checking what ships to users
 - Finding dependencies that should be devDependencies
 - CI pipelines focused on production bundle
 
 Use full mode for:
+
 - Complete codebase hygiene
 - Finding unused test utilities
 - Auditing devDependency usage
@@ -589,6 +594,7 @@ This adds duplication context to dead code findings, identifying clone instances
 ### Step 2: Prioritize cleanup
 
 Focus on findings that are BOTH dead code and duplicated:
+
 - Unused files containing duplicate code → delete the file entirely
 - Unused exports that are clones of other exports → remove the duplicate
 

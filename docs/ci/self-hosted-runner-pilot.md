@@ -81,26 +81,23 @@ and macOS set the 7m39s whole-run total.
 
 `Richards-LLC/cassy` is public. GitHub warns that persistent self-hosted runners
 should almost never execute public-repository pull request workflows because a
-fork can persistently compromise the machine. This runner therefore has four
+fork can persistently compromise the machine. This runner therefore has three
 layered restrictions:
 
-1. `.github/workflows/self-hosted-fast-validation.yml` has only a canonical
-   repository `push` trigger for `main`, `epic/**`, and `factory/**`. It has no
-   pull-request, pull-request-target, workflow-run, comment, or dispatch event.
-2. The `cassy-public-trusted` organization runner group selects only repository
+1. The `cassy-public-trusted` organization runner group selects only repository
    `Richards-LLC/cassy`; it deliberately has `restricted_to_workflows=false`.
    GitHub matches that policy against the synthetic
    `refs/heads/gh-readonly-queue/...` ref for `merge_group`, not `main`, and
    selected-workflow wildcards are rejected. A `ci.yml@refs/heads/main`
    restriction therefore makes a self-hosted queue job unclaimable.
-3. The job repeats the canonical repository, non-fork, push-event, and trusted
+2. The job repeats the canonical repository, non-fork, push-event, and trusted
    ref conditions in a server-evaluated job `if` before runner assignment. The
    same guard requires repository variable `CASSY_SELF_HOSTED_PILOT=enabled`;
    absent or disabled is a clean skip, so registration or maintenance cannot
    create a red/queued advisory run. These checked-in conditions are defense
    in depth, not an independent boundary against a fork's pull-request head:
    that head can modify its own workflow definition.
-4. The organization Actions fork-PR contributor approval policy is
+3. The organization Actions fork-PR contributor approval policy is
    `approval_policy=all_external_contributors`. Every fork workflow run from a
    user who is not an organization member requires a maintainer with write
    access to approve it before it executes. This is the required compensating

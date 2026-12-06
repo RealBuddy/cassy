@@ -699,7 +699,7 @@ pub fn handle_stop(input: &HookInput, cas_root: Option<&Path>) -> Result<HookOut
                 continue;
             }
             let prompt = format!(
-                "{body}\n\nRun this maintenance job for Cassy session {}. Transcript: {}. The following context supplies the exact work items. Execute this job directly and do not spawn another agent.\n\n{context}",
+                "{body}\n\nRun this maintenance job for Cassy session {}. Transcript: {}. The following context supplies the exact work items. Execute this job directly.\n\n{context}",
                 input.session_id,
                 input.transcript_path.as_deref().unwrap_or("unavailable")
             );

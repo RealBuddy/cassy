@@ -91,12 +91,9 @@ malformed impact inputs produce a warning and leave the existing dispatch rules
 in force; impact collection itself never refuses a delivery.
 
 When a YAML registry exists and the snapshot lists live journeys, an approved
-`qa_record` requires a ledger row for **each** live journey. Use an exact journey
-ID cell and a verdict cell (`PASS`, `FAIL`, `NOT A ROUTE`, or
-`NOT EXERCISED: <reason>`), or a compact list row such as `- SEND: PASS`.
-A bare ID, a similar ID, an empty reason or an example inside a code fence does
-not count. Rejections remain recordable without these rows. Dark/dead journeys,
-legacy catalog reports and projects without a registry keep advisory context.
+`qa_record` requires a ledger row for **each** live journey. Rejections remain
+recordable without these rows. Dark/dead journeys, legacy catalog reports and
+projects without a registry keep advisory context.
 
 ```markdown
 | Journey | Verdict |

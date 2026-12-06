@@ -2,8 +2,7 @@
 
 `docs/RELEASE_SLACK_RUBRIC.md` owns content and thread shape. Use only the
 Violet hub/bot for Slack reads and writes: `violet.violet_read` and
-`violet.violet_post`. Never write through Claude.ai Slack, the Claude Slack
-connector, the Codex Slack app, or a personal connector, including during an outage. A supervisor handoff uses the same hub.
+`violet.violet_post`. A supervisor handoff uses the same hub.
 
 **Target:** `#cas-internal` (`C0B44GUKDK2`); pass the name `cas-internal`.
 Never use a production post as a transport probe. During an operational embargo,

@@ -1,3 +1,4 @@
+mod role_tool_gates;
 mod shell_effects;
 
 /// Commands remain paired with the cwd alternatives from their own source
@@ -481,11 +482,11 @@ fn shadowed_by_sandbox(input: &HookInput, tool_name: &str, cas_root: Option<&Pat
 
 /// Pre-tool guards that keep denying: the census KEEP rows. Every other guard
 /// records a fact and warns, whatever its code family.
-const BLOCKING_GUARDS: [&str; 36] = [
+const BLOCKING_GUARDS: [&str; 41] = [
     "H-03", "H-04", "H-06", "H-09", "H-11", "H-12", "H-14", "H-16", "H-17", "H-22", "H-23",
-    "H-28", "H-29", "H-31", "H-33", "G-19", "G-36", "G-59", "G-73", "G-92", "G-104", "G-111", "G-135",
-    "G-136", "G-137", "G-138", "G-139", "G-140", "G-143", "G-144", "G-145", "G-154", "G-156", "G-165",
-    "G-173", "G-179",
+    "H-28", "H-29", "H-31", "H-33", "H-52", "H-53", "H-54", "H-55", "H-56", "G-19", "G-36",
+    "G-59", "G-73", "G-92", "G-104", "G-111", "G-135", "G-136", "G-137", "G-138", "G-139",
+    "G-140", "G-143", "G-144", "G-145", "G-154", "G-156", "G-165", "G-173", "G-179",
 ];
 
 /// `Some(deny)` for a blocking refusal; a demoted guard records its fact, queues a
@@ -754,7 +755,7 @@ fn handle_pre_tool_use_checked(
     {
         return Ok(HookOutput::with_pre_tool_permission(
             "deny",
-            &crate::gates::tag("H-16", "FACTORY PROCESS SIGNAL: pattern-based kills can terminate another worker's processes on this shared host. Kill by the PID you started: capture $! or use your own PID file, then run `kill <pid>` (or `kill -0 <pid>` to inspect it). Do not use pkill, killall, or pgrep results to send signals."),
+            &crate::gates::tag("H-16", "FACTORY PROCESS SIGNAL: pattern-based kills can terminate another worker's processes on this shared host. Kill by the PID you started: capture $! or use your own PID file, then run `kill <pid>` (or `kill -0 <pid>` to inspect it)."),
         ));
     }
 
@@ -885,6 +886,14 @@ fn handle_pre_tool_use_checked(
                 return Ok(denial);
             }
         }
+    }
+
+    // cas-9fe8: root-independent Agent/Task gates, before any auto-approval.
+    if let Some(reason) = role_tool_gates::worker_verifier_spawn_denial(input, tool_name)
+        .or_else(|| role_tool_gates::maintenance_job_spawn_denial(tool_name))
+        && let Some(denial) = refuse(input, cas_root, reason, warnings)
+    {
+        return Ok(denial);
     }
 
     // Launch argv excludes factory questions and supervisor native messages.
@@ -1153,6 +1162,15 @@ fn handle_pre_tool_use_checked(
     // Create shared store cache — all store accesses below go through this
     // instead of calling open_*() directly, reducing ~11 SQLite connections to ~3-4.
     let mut stores = ToolHookStores::new(cas_root);
+
+    // cas-9fe8: a Cassy project tracks work in Cassy tasks, and its supervisor
+    // delegates source edits.
+    if let Some(reason) = role_tool_gates::builtin_tracker_denial(tool_name)
+        .or_else(|| role_tool_gates::supervisor_source_edit_denial(input, cas_root))
+        && let Some(denial) = refuse(input, Some(cas_root), reason, warnings)
+    {
+        return Ok(denial);
+    }
 
     // Durable workspace contract (GH #196, GH #528). Factory file creation is
     // intentionally narrow: the checked-out worktree, a configured durable
@@ -1502,6 +1520,13 @@ fn handle_pre_tool_use_checked(
             }
         }
     } // End of worktrees_enabled block
+
+    // cas-9fe8: a worker edits files only while a task of its own is started.
+    if let Some(reason) = role_tool_gates::worker_edit_before_start_denial(&mut stores, input)
+        && let Some(denial) = refuse(input, Some(cas_root), reason, warnings)
+    {
+        return Ok(denial);
+    }
 
     // Get file path from tool input (if applicable)
     let file_path = input
@@ -3302,7 +3327,7 @@ fn check_worker_git_commit_scope_at_target(
             return Some(format!(
                 "🚫 WORKER COMMIT GUARD: Your current directory ({cwd}) is outside \
                 your assigned worktree ({clone_path}).\n\n\
-                Workers MUST commit inside their worktree. Switch first:\n  \
+                Switch first:\n  \
                 {change_dir}\n  {switch}\n\n\
                 Then retry your commit from there.\n\n\
                 Note: --no-verify does NOT bypass this guard (it only skips git hooks,\n\
@@ -3364,7 +3389,7 @@ fn check_worker_git_commit_scope_at_target(
             };
             return Some(format!(
                 "🚫 WORKER COMMIT GUARD: HEAD is detached — cannot determine branch.\n\n\
-                Commits require a named branch. Switch to your work branch first:\n  \
+                Switch to your work branch first:\n  \
                 {switch}   # or your feature/fix branch\n\n\
                 Your staged changes are preserved — only the branch matters.\n\n\
                 Note: --no-verify does NOT bypass this guard (it only skips git hooks,\n\
@@ -3437,7 +3462,7 @@ fn check_worker_git_commit_scope_at_target(
                 {remedy}\n\
                 Your staged changes are preserved — only the branch matters.\n\n\
                 Note: --no-verify does NOT bypass this guard (it only skips git hooks,\n\
-                not the Claude Code PreToolUse harness). Switching branches is the only option."
+                not the Claude Code PreToolUse harness)."
             ));
         }
         Some(branch) => branch,
@@ -6383,7 +6408,7 @@ fn cas_config_file_write_denial(input: &HookInput) -> Option<String> {
         ));
     }
     Some(format!(
-        "{CASSY_CONFIG_DENIAL} (cas-0d4f0): agents do not write {target} directly. Change an ordinary key with `cas config set <key> <value>`; keys that relax a Cassy guard (slack.transport, verification.force_bypass_allowed, factory.supervisor_only_mcp, the qa gates, …) are operator-only, so ask the supervisor to request the operator's approval."
+        "{CASSY_CONFIG_DENIAL} (cas-0d4f0): agents do not write {target} directly. Change an ordinary key with `cas config set <key> <value>`; keys that relax a Cassy guard are operator-only, so ask the supervisor to request the operator's approval."
     ))
 }
 
@@ -6769,7 +6794,7 @@ fn operator_policy_command_denial(command: &str) -> Option<String> {
             Some(ParsedConfigWrite::Policy) => return Some(OPERATOR_POLICY_COMMAND_DENIAL.to_string()),
             Some(ParsedConfigWrite::GuardedKey(key)) => {
                 return Some(format!(
-                    "🚫 OPERATOR-ONLY (cas-0d4f0): {key} relaxes a Cassy guard, so only the operator changes it, from their own terminal, never an agent. Ask the supervisor to request the operator's approval; the operator runs `cas config set {key} …` themselves. Ordinary keys stay settable with `cas config set`."
+                    "🚫 OPERATOR-ONLY (cas-0d4f0): {key} relaxes a Cassy guard, so only the operator changes it, from their own terminal, never an agent. Ask the supervisor to request the operator's approval; the operator runs `cas config set {key} …` themselves."
                 ));
             }
             None => {}
@@ -6795,7 +6820,7 @@ fn operator_policy_command_denial(command: &str) -> Option<String> {
         });
         if let Some(key) = guarded_key {
             return Some(format!(
-                "🚫 OPERATOR-ONLY (cas-0d4f0): {key} relaxes a Cassy guard, so only the operator changes it, from their own terminal, never an agent. Ask the supervisor to request the operator's approval; the operator runs `cas config set {key} …` themselves. Ordinary keys stay settable with `cas config set`."
+                "🚫 OPERATOR-ONLY (cas-0d4f0): {key} relaxes a Cassy guard, so only the operator changes it, from their own terminal, never an agent. Ask the supervisor to request the operator's approval; the operator runs `cas config set {key} …` themselves."
             ));
         }
         if refused {
@@ -7616,7 +7641,7 @@ const ROLE_ENV_NAMES: &[&str] = &["CAS_AGENT_ROLE", "CAS_FACTORY_MODE"];
 // gate-audit[forward]: H-12 Returned denial is tagged by the environment-role spoof guard.
 fn role_env_denial(what: &str) -> String {
     format!(
-        "🚫 ROLE SPOOF REFUSED (cas-3c26): {what}. {} tell Cassy which role this agent has; an agent may not set, unset or clear them for the commands it runs. Run the command as you are. Operator-only actions are the operator's to run from their own terminal.",
+        "🚫 ROLE SPOOF REFUSED (cas-3c26): {what}. {} tell Cassy which role this agent has. Run the command as you are. Operator-only actions are the operator's to run from their own terminal.",
         ROLE_ENV_NAMES.join(" and ")
     )
 }
@@ -8283,7 +8308,7 @@ fn factory_workspace_contract_denial(
     }
     let scratchpad = harness_session_scratchpad_pattern(&input.session_id).join("/");
     format!(
-        "{WORKSPACE_CONTRACT_DENIAL}: file creation outside the assigned worktree, durable artifacts root, configured scratch root, or harness exceptions is blocked: {}. Assigned worktree: `{}`. Use your worktree, `{}/<task-id>/` for durable proof{}; this session's harness scratchpad `/{scratchpad}` (also `/private/{scratchpad}`) is sanctioned for ephemeral notes. Bare /tmp and stray $HOME files are not sanctioned.",
+        "{WORKSPACE_CONTRACT_DENIAL}: file creation outside the assigned worktree, durable artifacts root, configured scratch root, or harness exceptions is blocked: {}. Assigned worktree: `{}`. Use your worktree, `{}/<task-id>/` for durable proof{}; this session's harness scratchpad `/{scratchpad}` (also `/private/{scratchpad}`) is sanctioned for ephemeral notes.",
         violation.resolved_path.display(),
         worktree.display(),
         artifacts,
@@ -12275,6 +12300,10 @@ EOF
         agent.role = AgentRole::Worker;
         agent.metadata.insert("clone_path".to_string(), clone_path);
         agent_store.register(&agent).expect("register worker");
+        let mut task = cas_types::Task::new("cas-nested".into(), "Nested cwd edit".into());
+        task.status = cas_types::TaskStatus::InProgress;
+        task.assignee = Some("registered-session".into());
+        crate::store::open_task_store(cas_root.path()).expect("task store").add(&task).expect("task");
 
         let input = HookInput {
             session_id: "native-session-id".to_string(),

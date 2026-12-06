@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# gate[C-42 ci]: Lane guard for the generated overview and codemap (doc-fragments.py lane-guard)
 """Per-task doc fragments: lint them in the lane, compile them at release prep.
 
 Deliveries never edit the shared generated docs (cas-4b33). They add:
@@ -23,11 +24,18 @@ sections. `compile` runs `check`, folds every bug family into the registry,
 deletes both kinds of fragment and verifies the result; `scripts/release.sh`
 runs it once while preparing a release.
 
+`lane-guard --base <ref>` fails (C-42) when a commit on a `factory/` lane since
+<ref> edits `docs/PRODUCT_OVERVIEW.md` or `.claude/CODEMAP.md`: those files are
+regenerated at release prep, and a lane describes its change in an overview
+fragment instead. Merge commits and the history they bring in are not the
+lane's own edits, so only its first-parent, non-merge commits count.
+
 Exit 0 when clean or compiled, 1 on problems, 2 on usage errors.
 """
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -39,6 +47,7 @@ REGISTRY = "docs/qa/journeys.yaml"
 FAMILIES = "docs/qa/bug-families"
 OVERVIEW = "docs/PRODUCT_OVERVIEW.md"
 OVERVIEW_FRAGMENTS = "docs/product-overview.d"
+GENERATED = (OVERVIEW, ".claude/CODEMAP.md")
 LIST_FIELDS = ("tasks", "fixed_by", "journeys", "invariants")
 
 
@@ -264,6 +273,31 @@ def needs_upkeep(root: Path, base: str) -> bool:
     return any(pattern.match(path) for path in changed for pattern in patterns)
 
 
+def lane_guard(root: Path, base: str, branch: str) -> Problems:
+    """Problems for each lane commit since `base` that edits a generated doc."""
+    problems = Problems()
+    if not branch.startswith("factory/"):
+        return problems
+
+    def git_lines(*args: str) -> list[str]:
+        return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.split()
+
+    for sha in git_lines("rev-list", "--first-parent", "--no-merges", f"{base}..HEAD"):
+        for path in git_lines("diff-tree", "--no-commit-id", "--name-only", "-r", sha):
+            if path in GENERATED:
+                problems.add(path, "lane_edit", f"commit {sha[:10]} on {branch} edits a file release prep regenerates",
+                             f"drop the edit and describe the change in {OVERVIEW_FRAGMENTS}/<task>.md")
+    return problems
+
+
+def current_branch(root: Path) -> str:
+    named = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME")
+    if named:
+        return named
+    head = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=root, capture_output=True, text=True)
+    return head.stdout.strip()
+
+
 def report(problems: Problems) -> None:
     for subject, code, message, fix in problems:
         print(f"ERROR {subject} [{code}]: {message}")
@@ -272,15 +306,26 @@ def report(problems: Problems) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("check", "compile", "needs-upkeep"))
+    parser.add_argument("command", choices=("check", "compile", "needs-upkeep", "lane-guard"))
     parser.add_argument("--root", type=Path, default=Path("."))
-    parser.add_argument("--base", help="needs-upkeep: diff base")
+    parser.add_argument("--base", help="needs-upkeep, lane-guard: diff base")
+    parser.add_argument("--branch", help="lane-guard: the lane's branch (default: the CI or checked-out branch)")
     args = parser.parse_args(argv)
     root = args.root.resolve()
     if args.command == "needs-upkeep":
         if not args.base:
             parser.error("needs-upkeep requires --base")
         print("yes" if needs_upkeep(root, args.base) else "no")
+        return 0
+    if args.command == "lane-guard":
+        if not args.base:
+            parser.error("lane-guard requires --base")
+        problems = lane_guard(root, args.base, args.branch or current_branch(root))
+        if problems:
+            report(problems)
+            print("[C-42]", file=sys.stderr)
+            return 1
+        print("doc-fragments: lane-guard PASS")
         return 0
     problems = check(root)
     if problems:

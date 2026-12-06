@@ -59,7 +59,7 @@ google-chrome --headless --remote-debugging-port=9333 --user-data-dir="$(mktemp 
 # Playwright: --cdp-endpoint=http://127.0.0.1:9333   chrome-devtools: --browser-url=http://127.0.0.1:9333
 ```
 
-Kill only the PID you started. Never attach to a profile that holds the operator's sessions.
+Never attach to a profile that holds the operator's sessions.
 
 ## Measure a flake
 

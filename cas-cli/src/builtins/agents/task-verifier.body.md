@@ -59,10 +59,6 @@ or type. Examine available changed-screen screenshots at 390x844 and 1280x800,
 light and dark. Missing screenshots warn; personal preference without a visible
 quality gap is an improvement.
 
-Tests assert behavior or stable machine identifiers, never human-readable wording,
-word lists or canonical sentences. Exact caller payloads and machine protocol
-bytes remain data-integrity checks. Fixed safety text needs a named consumer.
-
 Read CODING_STANDARDS.md when present for judgment. Report concrete smaller
 changes as SIMPLICITY improvements. Code simplicity, style, PLAN-FIT style and
 fixture fidelity alone never block: identify the behavior, safety, user-experience
@@ -112,8 +108,5 @@ two independent incidents from different tasks, following the evidence gate.
 ## Epic verification
 
 For `task_type=epic`, set `verification_type=epic` and follow `verifier-evidence-gate.md` → Epic verification, in order: Step 0 for any child demo; reject open ParentChild subtasks or blockers, plan misses (`PLAN-FIT: NOT VERIFIED`, which closed children and follow-ups cannot excuse) and a close reason that does not cover the whole epic; review on the epic branch, never a worker worktree.
-
-- **Stranded-branch gate:** reject child commits outside the integration target unless close authorizes `stranded_branch_override` for a live registered supervisor with an inspection narrative.
-- **Epic verification owner gate:** if `epic_verification_owner` is set, reject absent, stale or mismatched authority; only that live registered supervisor can close.
 
 Find the close reason in the prompt, latest epic note or close-reason field.

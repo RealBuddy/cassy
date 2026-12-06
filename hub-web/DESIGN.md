@@ -241,7 +241,6 @@ Commander supports Chrome and Edge 122+, Firefox 125+, and Safari 17.4+ on macOS
 - **Panel (level 1).** The conversation heading, context rail, composer, project cards and bubbles: opaque `--bg-panel`, no border and no shadow. The tone step is the separation.
 - **Well (level 2).** Fields, search, worker cards and Team lanes inside a panel: `--bg-raised`.
 - **Overlay (level 3).** Dialogs, menus, popovers, drawers, the emoji picker and the image viewer are `--bg-panel` with `--shadow-overlay`, the only shadow, over the `--overlay-backdrop` scrim. Full-screen phone sheets are square and carry no shadow.
-- ❌ No blur, gradient, glow, left-edge bar or second shadow. A new surface picks a tone step; `npm run lint:css` fails on a backdrop filter, a gradient, a literal radius, a literal colour, a serif, a left-edge accent or a shadow other than `--shadow-overlay`.
 - Accessibility: the bands and panel geometry sit inside `@media (forced-colors: none)`. More contrast firms `--ink-mid` and `--line-subtle`, draws card edges in `--line-strong` and removes the bands; more contrast or reduced transparency make the status washes opaque. Strata adds no motion.
 
 ## Shapes
@@ -258,7 +257,6 @@ Four radii, chosen by what a thing is, never by its size:
 - **Round means press.** A pill is a promise that pressing does something. A fact takes `--radius-tag`.
 - A nested shape is one step smaller than its parent (container card → control rows), so corners never collide. Ledgers and tables inside a card stay ruled, never boxed.
 - Bubbles are asymmetric by step: supervisor `control container container control`, operator `container control control container`, the first bubble of a run takes `container` on its top corner. Reply fields (both composers) are `tag`.
-- A rule names a step; a literal radius fails `npm run lint:css`.
 - Lines: `--line-width` 1px hairlines, `--state-rule-width` 2px critical rules, `--rule-verdict` 2.5px and `--rule-hero` 3px (launch progress). The open conversation row takes `--bg-active`; a state is a word with a dot, never a bar or an outline.
 - Focus: `--focus-ring-width` 2px in `--color-focus`, following the element's own radius.
 
@@ -275,7 +273,7 @@ Four radii, chosen by what a thing is, never by its size:
 - **Project badge.** `--bg-active` fill, `--color-action` text, 15px semibold, wraps; named from the catalog `project_dir` with an honest missing state.
 - **New session** (`#launch-dialog`, `launch-session.ts`). Three steps (project, supervisor, workers) under a rail that states the plan in a word per step; Start is its only `.primary` and is ready as soon as a project is chosen. Chosen rows and the chosen supervisor carry `.is-on`. The worker count is a stepper. A refusal sits on the step that caused it, or on the machine line, with a button, and marks that step in the rail; it and an unavailable machine are a `--bg-raised` well (one tone step from the `--bg-panel` sheet) with an amber dot and no border outside more-contrast and forced colors; it is never a separate sheet and never a command to copy. The title is in the UI sans face. Progress is the plan as sent with a quiet elapsed count, never a spinner.
 - **Field** (`field.ts`). The one way to build a labelled control: `field` returns the node, `fieldMarkup` the markup. A `.field` is a grid with a `--space-1` gap holding the `.field-label` (`--fs-meta`, with a `--text-mid` "(required)" or "(optional)" `.field-mark`), the `.field-control`, then the `.field-hint` and the error from `form-submit.ts`. Choices are a `fieldset.field` whose legend is the label. The kind (`prose`, `person`, `identifier`, `count`, `search`, `url`, `email`, `secret`, `select`, `radios`, `checkboxes`) sets the keyboard, autofill and correction hints. At `max-width: 53rem` or on a coarse pointer every `.field-control` is at least 16px and `--space-12` (48px) tall.
-- ❌ Never write an `<input>`, `<select>` or `<textarea>` by hand, put a format rule in a placeholder, or hide a label without recording the exception in the web-standards audit; `field.test.ts` holds each file at its count of hand-built controls.
+- ❌ Never put a format rule in a placeholder, or hide a label without recording the exception in the web-standards audit.
 - **Toast** (`#toast`, `main.ts`). Solid `--bg-panel`; slides but never fades through the page.
 - **Inbox reply composer** (`form.operator-inbox-composer`, `inbox/inbox-view.ts`; `styles.css`). The offline inbox's reply field reuses the conversation composer's rounded field so a reply looks the same in both places: a column with a `--space-2` gap; the textarea is full width with `--line-width` `--line-strong` edge, `--radius-tag`, `--panel` fill, `--ink` text, inherited font at line-height 1.55 and `resize: none`. Text is inset `12px 22px` so no line touches the rounded edge, including a long reply that scrolls. Unlike the conversation field it keeps `--panel` rather than `--bg-raised`. HUB-J19 (`e2e/journeys/operator-inbox.journey.ts`) compares the field's fill, edge, radius, ink, inset, line height and resize against these tokens.
 
@@ -365,16 +363,11 @@ The lockup at the top of the list is `button#app-switcher-toggle` ("Cassy Cloud 
 
 ## Do's & Don'ts
 
-- ✅ Change type, space and motion in `docs/design/design-tokens.json` and colour, radius and the shadow in `hub-web/design-tokens.json`, run `npm run tokens`, and update this frontmatter in the same commit; `tokens.test.ts` fails on any drift.
-- ❌ Never hand-edit `tokens.css` or `public/cassy-tokens.css`, add a `:root` palette to `styles.css`, or restore retired aliases (`--text-lo`, `--fs-sm`, `--space-5`, …).
-- ✅ Add a colourway as one more entry in `hub-web/design-tokens.json` and `COLOURWAYS` (`scheme.ts`), in the same order; generation refuses it under AA and `tokens.test.ts` pins the order.
-- ❌ Never add a blur, a glow, a gradient token or a second shadow, or reintroduce a look switch (`data-look`, `?look=`).
+- ❌ Never reintroduce a look switch (`data-look`, `?look=`).
 - ✅ Use the accent only for actions, links, the selection and focus; amber only for what needs the operator.
 - ❌ Never use the accent, a machine accent or `--bg-hover` to mean status, never give a colourway an amber or orange accent, and never make a fact a pill.
 - ✅ Keep text on one of the measured fields (`--bg-root`, `--bg-band`, `--bg-panel`, `--bg-raised`, `--bg-active`); give a new dark background the generated dark-well scope.
-- ❌ Never put light-scheme ink on `--bg-terminal` or wire ANSI colours to application tokens.
-- ✅ The only shadow is `--shadow-overlay`, on overlays; no inset edge or ring. `tokens.test.ts` and `npm run lint:css` check it.
-- ❌ Never render conversation content inside `.pane-host`, give it a visible size, or add a second presentation beside Conversations.
+- ❌ Never wire ANSI colours to application tokens.
 - ❌ Never hand-edit or commit `hub-web/dist` on a factory lane. Journey tooling builds a scratch production snapshot bound to the committed source tip and records its content hash. The integration owner generates the committed release bundle from merged sources. Run `scripts/journey-eval.sh <task-artifact-dir>`; it builds the scratch snapshot.
 - ✅ The integration owner produces and commits canonical `hub-web/dist` during `scripts/release.sh` preparation, after merging sources and setting the release version. The queue builds every selected Commander tree; committed-output equality applies to version changes, dist changes and uncertain comparison inputs. A known unchanged-version, unchanged-dist source lane defers that equality to release preparation. Version-only release changes select the existing Commander check even when no web file changed.
 

@@ -195,9 +195,6 @@ curl -fsSL https://raw.githubusercontent.com/Richards-LLC/cassy/main/scripts/cas
 
 Installs the latest release binary to `~/.local/bin/cas`. Override with `CAS_INSTALL_DIR`, `CAS_VERSION`, or `CAS_REPO`.
 
-Pipe it to `bash`, not `sh` — a piped script has no shebang, and the installer
-is written for bash.
-
 Before extracting anything, the installer requires the selected archive's
 SHA-256 from the published GitHub Release metadata and verifies the downloaded
 bytes. A missing digest or mismatch aborts without replacing an existing
@@ -338,7 +335,7 @@ One binary crate (`cas-cli`) plus 16 libraries under `crates/`:
 
 Built with Rust, SQLite, Tantivy, Ratatui, Ghostty VT and rmcp.
 
-Deeper material: [ARCHITECTURE.md](cas-cli/docs/ARCHITECTURE.md) (crates, stores, hook scoring, search reality check) · [CONTRIBUTING.md](cas-cli/docs/CONTRIBUTING.md) (adding commands, MCP tools, migrations, tests) · [CODEMAP.md](.claude/CODEMAP.md) (module-level navigation) · [CHANGELOG.md](CHANGELOG.md).
+Deeper material: [ARCHITECTURE.md](cas-cli/docs/ARCHITECTURE.md) (crates, stores, hook scoring, search reality check) · [CONTRIBUTING.md](cas-cli/docs/CONTRIBUTING.md) (adding commands, MCP tools, migrations, tests) · [CODEMAP.md](.claude/CODEMAP.md) (module-level navigation).
 
 Trace retention: [TRACE-ARCHIVES.md](docs/TRACE-ARCHIVES.md) describes the
 30-day live window, compressed archive format, finite byte cap, read API, and

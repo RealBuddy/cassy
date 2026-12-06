@@ -277,8 +277,7 @@ pub(crate) fn neon_production_write_denial(
          Workers may write only to a non-production branch.\n\n\
          Workers cannot create Neon branches. {steps} \
          The supervisor's db_branch_create writes DATABASE_URL to .env.cas-db in your worktree. \
-         If a non-production branch is already recorded for this task, pass its id as `branchId`. \
-         Read-only statements (SELECT, SHOW, EXPLAIN) need no branch and are not blocked.",
+         If a non-production branch is already recorded for this task, pass its id as `branchId`.",
         steps = super::worker_denied_tools::blocker_steps("db branch for <task-id>", "..."),
     ))
 }

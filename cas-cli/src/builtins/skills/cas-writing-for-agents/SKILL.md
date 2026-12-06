@@ -11,8 +11,6 @@ metadata:
 
 # Writing for agents
 
-Tests assert behavior or stable machine identifiers such as error codes and rule IDs. Never require human-readable wording, word lists, canonical sentences or phrase presence; changing prose alone must not fail a test. Exact caller payloads and machine protocol bytes remain data-integrity checks. Fixed safety text needs a named consumer that requires those bytes; a writing preference is insufficient.
-
 Write agent-facing documents as instructions for a repeated process, not prose for a one-time reader.
 
 ## Context pointers
@@ -22,11 +20,11 @@ Prune pointers harder than bodies because they cost context every turn. Front-lo
 
 ## Steps
 
-1. **Write the description as a context pointer:** `Use when <trigger>; not for <sibling>.`, where the trigger names what the skill does. Put the key use case first, keep it within 250 characters, and use no emphasis words. The 1,024-character limit is the hard ceiling, but every harness fits all descriptions into one shared listing budget (Claude: 1% of context; Codex: 2%, or 8,000 characters) and drops or shortens the longest first. Add the `not for` clause only when a sibling or bundled skill competes for the same prompts.
+1. **Write the description as a context pointer:** `Use when <trigger>; not for <sibling>.`, where the trigger names what the skill does. Put the key use case first and use no emphasis words. Every harness fits all descriptions into one shared listing budget (Claude: 1% of context; Codex: 2%, or 8,000 characters) and drops or shortens the longest first. Add the `not for` clause only when a sibling or bundled skill competes for the same prompts.
 2. **Write the body as imperative steps**, each with an observable done-state. A reader must be able to tell, without judgement, whether a step finished.
 3. **State each rule exactly once.** Delete any instruction the harness already enforces: a `PreToolUse` denial lands better than a paragraph asking nicely, and the paragraph costs context forever.
 4. **Add a file only for a branch that earns it.** A reference earns one when it needs independent model invocation or a real invocation boundary; anything under ~15 lines stays inline. Keep references one level deep and give one over 100 lines a table of contents. Put executable helpers in `scripts/` and tell the agent to run them, not read them.
-5. **Name Cassy tools by bare name** (`task action=start`, the `coordination` tool). Harnesses read each other's skill directories, so a prefixed name fails in the others; the role skills state each harness's prefix once, and `builtin_flavor_drift_test` rejects a prefix anywhere else. `cas-cli/src/builtins/skills/<name>/` is the one copy: there is no `codex/` or `grok/` twin tree. Register every new file in `BUILTIN_SKILLS`, `CODEX_BUILTIN_SKILLS` and `GROK_BUILTIN_SKILLS` in `builtins.rs`, each embedding that file (an unregistered file is never installed), then run `scripts/gen-builtin-reference-history.sh`. The only per-harness files are Codex-only files under `builtins/codex/` (the no-hooks supervisor checklist and `agents/openai.yaml` explicit-invocation policies); a per-harness difference inside a shared file, such as an agent's `tools:` line, is generated in `builtins.rs`.
+5. **Name Cassy tools by bare name** (`task action=start`, the `coordination` tool). Harnesses read each other's skill directories, so a prefixed name fails in the others; the role skills state each harness's prefix once, and `builtin_flavor_drift_test` rejects a prefix anywhere else. `cas-cli/src/builtins/skills/<name>/` is the one copy. Register every new file in `BUILTIN_SKILLS`, `CODEX_BUILTIN_SKILLS` and `GROK_BUILTIN_SKILLS` in `builtins.rs`, each embedding that file (an unregistered file is never installed), then run `scripts/gen-builtin-reference-history.sh`.
 
 **Done when** the body fits its line budget (methodology skills under 80 lines, procedural skills under 200, never over 500 lines or ~5,000 tokens: split into references instead), every line is live, `builtin_flavor_drift_test` passes (supervisors run it; factory workers use capped checks and targeted nextest; full suites stay at assembly), and no sentence restates another.
 
@@ -35,8 +33,7 @@ Prune pointers harder than bodies because they cost context every turn. Front-lo
 | Field | Honoured by | Notes |
 |---|---|---|
 | `name`, `description`, `license`, `compatibility`, `metadata` | every harness and the open standard | `name` matches the directory. Only these (plus `allowed-tools`) pass claude.ai, the Skills API and the spec validator. |
-| `metadata.managed_by: cas` | Cassy | Required for a builtin: sync overwrites only managed files. The legacy top-level `managed_by` still counts for one release. |
-| `disable-model-invocation: true` | Claude, Grok | Makes the skill user-invoked only; its description becomes human-facing. Codex ignores `disable-model-invocation`: ship a Codex-only `agents/openai.yaml` with `policy: {allow_implicit_invocation: false}`. |
+| `disable-model-invocation: true` | Claude, Grok | Makes the skill user-invoked only; its description becomes human-facing. Codex ignores `disable-model-invocation`. |
 | `allowed-tools`, `argument-hint`, `when_to_use`, `paths`, `model`, `effort` | Claude, Grok | `allowed-tools` pre-approves; it never restricts. |
 | `disallowed-tools`, `context`, `agent`, `hooks`, `shell`, `arguments` | Claude only | `disallowed-tools` is turn-scoped (cleared at the next user message), so it is not a guard; enforce a ban in a hook. |
 | `user-invocable: false` | differs | Hidden from the user only in Claude, from the model too in Grok. Avoid it. |
@@ -74,4 +71,4 @@ Say what to do rather than what not to do; a prohibition earns space only for a 
 
 Context load is always-loaded text; cognitive load is the human effort of knowing which document to reach for. Material behind a pointer reduces the first and raises the second, so split only when a sequence or invocation branch earns the pointer.
 
-Treat environment facts as lookups, not prose caches. Remove stale exposition, irrelevant branches and no-op instructions. Ticket-phase narration ("Phase 2", "v1 ships as advisory"), dated verification notes and operator-specific facts (an e-mail address, an absolute home path, one downstream framework's conventions) mark text that has gone stale; they belong in project rubrics, config keys or memories, never in a file installed for every user.
+Treat environment facts as lookups, not prose caches. Remove stale exposition, irrelevant branches and no-op instructions. Ticket-phase narration ("Phase 2", "v1 ships as advisory"), dated verification notes and operator-specific facts (one downstream framework's conventions) mark text that has gone stale; they belong in project rubrics, config keys or memories, never in a file installed for every user.
