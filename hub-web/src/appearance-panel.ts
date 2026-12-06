@@ -1,4 +1,5 @@
 import { accountTime } from "./accounts-model";
+import { fieldMarkup } from "./field";
 import { colourway as BUILT_IN } from "../design-tokens.json";
 import "./appearance-panel.css";
 import { html, setHtml, type SafeHtml } from "./html";
@@ -17,6 +18,10 @@ function chipColours(choice: Choice, scheme: "light" | "dark"): string[] {
   if ("custom" in choice) return CHIP_ROLES.map(role => choice.custom[scheme][role]);
   return CHIP_ROLES.map(role => BUILT_IN[choice.colourway][scheme][role].$value);
 }
+
+/** What identifies a control across a rebuild: its marked name, or for a field's choice its group and value. */
+const focusKey = (control: Element | null): string | undefined =>
+  control instanceof HTMLInputElement && control.name ? `${control.name}=${control.value}` : (control as HTMLElement | null)?.dataset?.focus;
 
 /** The Appearance sheet: the one place a theme is both named and shown. Lazy, body-mounted, renders from the controller. */
 export class AppearanceSheet {
@@ -67,7 +72,7 @@ export class AppearanceSheet {
   /** Rebuild in place and put focus back on the same control. */
   private render(): void {
     const dialog = this.dialog!;
-    const focused = (this.doc.activeElement as HTMLElement | null)?.dataset?.focus;
+    const focused = focusKey(this.doc.activeElement);
     const snapshot = this.source.snapshot();
     const scheme = this.doc.documentElement.dataset.scheme === "dark" ? "dark" : "light";
     const schemeChoice = schemePreference(), colour = customActive() ? undefined : colourwayPreference();
@@ -90,14 +95,14 @@ export class AppearanceSheet {
       </div>
       ${reachable ? "" : html`<p class="appearance-local" role="status">Choices apply on this device only.</p>`}
       <div class="appearance-pickers">
-        <fieldset><legend>Scheme</legend>${SCHEMES.map(([key, name]) => html`<label><input type="radio" name="appearance-scheme" value="${key}" data-focus="scheme-${key}" ${schemeChoice === key ? html`checked` : ""}>${name}</label>`)}</fieldset>
-        <fieldset><legend>Colour</legend>${COLOURWAYS.map(({ key, name }) => html`<label><input type="radio" name="appearance-colour" value="${key}" data-focus="colour-${key}" ${colour === key ? html`checked` : ""}>${name}</label>`)}</fieldset>
+        ${fieldMarkup({ kind: "radios", id: "appearance-scheme-field", label: "Scheme", name: "appearance-scheme", options: SCHEMES, value: schemeChoice })}
+        ${fieldMarkup({ kind: "radios", id: "appearance-colour-field", label: "Colour", name: "appearance-colour", options: COLOURWAYS.map(({ key, name }) => [key, name] as const), value: colour })}
       </div>
       <section aria-labelledby="appearance-history"><h3 id="appearance-history">History</h3>
         ${snapshot.history.length ? html`<ol class="appearance-timeline" data-testid="appearance-history">${snapshot.history.map(entry)}</ol>` : html`<p class="appearance-reason">No themes applied yet.</p>`}
       </section>
       <div class="appearance-footer">
-        <label class="appearance-mood"><input type="checkbox" name="appearance-mood" data-focus="mood" ${snapshot.moodThemes ? html`checked` : ""} ${reachable ? "" : html`disabled`}>Let supervisors theme Commander to their mood</label>
+        ${fieldMarkup({ kind: "checkboxes", id: "appearance-mood-field", label: "Supervisor themes", name: "appearance-mood", options: [["on", "Let supervisors theme Commander to their mood"]], value: snapshot.moodThemes ? "on" : undefined, attrs: { disabled: !reachable } })}
         <p class="appearance-reason" data-testid="appearance-holder">${snapshot.moodThemes ? (snapshot.owner === "operator" ? "You hold the theme now." : "The theme is open to supervisors.") : "Supervisors can only apply a theme you ask for."}</p>
         <div class="appearance-actions">
           <button type="button" data-act="default" data-focus="default">Default</button>
@@ -106,6 +111,6 @@ export class AppearanceSheet {
       </div>`);
     // Chip colours are set through the CSSOM: an inline style attribute would not pass the hosted CSP.
     for (const chip of dialog.querySelectorAll<HTMLElement>("[data-chip]")) chip.style.setProperty("--chip", chip.dataset.chip!);
-    if (focused) [...dialog.querySelectorAll<HTMLElement>("[data-focus]")].find(control => control.dataset.focus === focused)?.focus();
+    if (focused) [...dialog.querySelectorAll<HTMLElement>("[data-focus], input")].find(control => focusKey(control) === focused)?.focus();
   }
 }

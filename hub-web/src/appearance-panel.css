@@ -8,9 +8,7 @@
 .appearance-verdict p { flex: 1 1 12rem; margin: 0; font: var(--weight-semibold) var(--fs-base)/var(--line-ui) var(--font-ui); overflow-wrap: anywhere; }
 .appearance-reason, .appearance-local { margin: 0; color: var(--ink-mid); font-size: var(--fs-meta); }
 .appearance-pickers { display: grid; gap: var(--space-3); }
-.appearance-pickers fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-4); margin: 0; padding: 0; border: 0; min-width: 0; }
-.appearance-pickers legend { padding: 0; margin-bottom: var(--space-2); color: var(--ink-mid); font: var(--weight-semibold) var(--fs-xs)/var(--line-ui) var(--font-ui); letter-spacing: var(--tracking-label); font-variant-caps: all-small-caps; }
-.appearance-pickers label, .appearance-mood { display: flex; align-items: center; gap: var(--space-2); min-height: var(--rail-item-min); }
+.appearance-sheet legend.field-label { color: var(--ink-mid); font: var(--weight-semibold) var(--fs-xs)/var(--line-ui) var(--font-ui); letter-spacing: var(--tracking-label); font-variant-caps: all-small-caps; }
 .appearance-sheet h3 { margin: 0 0 var(--space-2); color: var(--ink-mid); font: var(--weight-semibold) var(--fs-xs)/var(--line-ui) var(--font-ui); letter-spacing: var(--tracking-label); font-variant-caps: all-small-caps; }
 /* The spine is a hairline; each entry's node sits on it and the current one is filled. */
 .appearance-timeline { display: grid; margin: 0; padding: 0 0 0 var(--space-4); list-style: none; border-inline-start: var(--line-width) solid var(--line-strong); }
