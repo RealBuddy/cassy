@@ -32,5 +32,8 @@ export function renderThemeSpecimen(app: HTMLElement, search = window.location.s
     }
   }
   renderConversationFixture(app, "theme-specimen");
+  // A short dialog leaves the thread's bubbles and code frame visible above and
+  // below it, so one capture shows every role instead of a dialog hiding them.
+  app.querySelector<HTMLElement>("#paired-machines-dialog")?.style.setProperty("max-height", "min(46dvh, 340px)");
   root.dataset.themeSpecimen = "ready";
 }
