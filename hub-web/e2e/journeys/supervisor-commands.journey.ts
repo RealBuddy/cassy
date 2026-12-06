@@ -661,7 +661,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         expect(clearConsequence).toMatch(/\S/);
         await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
         expect(mutations()).toHaveLength(3);
-        await expect(input).toBeFocused();
+        // Cancel hands focus back to the control that opened the confirmation.
+        await expect(page.getByRole("button", { name: phone ? "More conversation actions" : "Supervisor commands", exact: true })).toBeFocused();
         await input.fill("/exit"); await input.press("Enter");
         await expect(dialog).toBeVisible();
         // Exit states its own consequence (not Clear's), and the dialog is described by it.
