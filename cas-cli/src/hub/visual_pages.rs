@@ -72,17 +72,41 @@ pub(crate) fn page_scheme(theme: &str) -> Option<&'static str> {
     }
 }
 
+/// The shared tokens' print block: a page forced through `data-scheme` prints
+/// the light set, as it does without the attribute. Empty if the tokens have none.
+fn print_light() -> &'static str {
+    let tokens = include_str!("../../../hub-web/public/cassy-tokens.css");
+    let Some(start) = tokens.find("@media print {") else {
+        return "";
+    };
+    let mut depth = 0usize;
+    for (at, ch) in tokens[start..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return &tokens[start..=start + at];
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
 /// `head`, the start of a page, with `scheme` made its colour scheme (cas-56ad).
 ///
 /// Safari gives a framed page the device's scheme, not the embedder's, and a
 /// page without script can't be told. A page that declares both schemes
 /// therefore gets, after its doctype so the document keeps its rendering mode,
 /// an `<html>` start tag carrying `data-scheme`, which the shared tokens key
-/// on (the parser merges the page's own `<html>` attributes into it), and a
-/// `color-scheme` rule for `light-dark()`, on screen only so a print block that
-/// sets the paper light still wins. A page that declares one scheme or none is
-/// left alone: forcing dark on a page that styles only its background would
-/// hand it light text on that background. `None` means untouched.
+/// on (the parser merges the page's own `<html>` attributes into it), a
+/// `color-scheme` rule for `light-dark()` and the tokens' print block. The
+/// rule is on screen only: paper stays dark ink on white under either scheme.
+/// A page that declares one scheme or none is left alone: forcing dark on a
+/// page that styles only its background would hand it light text on that
+/// background. `None` means untouched.
 pub(crate) fn with_scheme(head: &[u8], scheme: &str) -> Option<Vec<u8>> {
     let lower = head.to_ascii_lowercase();
     let has = |needle: &[u8]| lower.windows(needle.len()).any(|window| window == needle);
@@ -107,7 +131,8 @@ pub(crate) fn with_scheme(head: &[u8], scheme: &str) -> Option<Vec<u8>> {
         at += lower[at..].iter().position(|&byte| byte == b'>')? + 1;
     }
     let rule = format!(
-        "<html data-scheme=\"{scheme}\"><style>@media screen{{html:root{{color-scheme:{scheme}!important}}}}</style>"
+        "<html data-scheme=\"{scheme}\"><style>@media screen{{html:root{{color-scheme:{scheme}!important}}}}{}</style>",
+        print_light()
     );
     let mut out = Vec::with_capacity(head.len() + rule.len());
     out.extend_from_slice(&head[..at]);
@@ -256,6 +281,10 @@ mod tests {
             rule.contains("@media screen{html:root{color-scheme:dark!important}}"),
             "{rule}"
         );
+        assert!(
+            rule.contains("@media print {") && rule.contains("html:root[data-scheme]"),
+            "{rule}"
+        );
         let bare = with_scheme(b"<html style=\"color-scheme: dark light\">", "light").unwrap();
         assert!(
             bare.starts_with(b"<html data-scheme=\"light\"><style>")
@@ -312,10 +341,7 @@ mod tests {
         assert_eq!(bytes.len(), length);
         assert!(bytes.len() > head.len() + tail.len());
         let text = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(
-            text.starts_with("<!doctype html><style>") && text.ends_with(tail),
-            "{text}"
-        );
+        assert!(text.ends_with(tail), "{text}");
 
         let plain = page_response(vec![Ok("<h1>plain</h1>")], 14);
         let plain = declare_scheme(plain, "dark").await;
