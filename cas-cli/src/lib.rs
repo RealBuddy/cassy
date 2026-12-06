@@ -158,6 +158,7 @@ pub mod sync;
 pub mod telemetry;
 pub mod temp_hygiene;
 pub mod test_paths;
+pub mod theme;
 pub mod tools_manifest;
 pub mod tracing;
 pub mod ui;
