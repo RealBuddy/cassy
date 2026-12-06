@@ -7,6 +7,59 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.77.0] - 2026-12-06
+
+### Fixed — Production batch QA
+
+- **A production walk is briefed and checked by the receipt's own rule** — Was: `PRODUCTION_BATCH_QA_REQUIRED` asked for a browser walk without saying what its ledger had to contain, and `cas qa ledger check` passed ledgers that `batch_receipt` then refused for a missing strict sweep report or journey rows citing no capture from the candidate. Now: the refusal lists the required build header, sweep report path, sweep flags and affected journeys, `cas qa ledger init --task <walk task>` prints the same list in a checkout of the candidate, and `cas qa ledger check --task <walk task>` refuses the same ledgers the receipt refuses, before publishing.
+
+### Fixed — Commander
+
+- **Readable machine names in narrow conversation headers** — The machine name gets room beside the loaded Cassy version. The load time stays in the badge description when the header is narrow.
+- **Notices are seen and heard inside a dialog** — Was: a notice such as "Command copied" was painted in the page behind an open dialog, so a phone showed nothing and a screen reader said nothing, and "Loading" was read out at every folder step. Now: one announcer writes the message inside the open dialog and the notice appears on top of it; a failure stays until dismissed and is read at once; "Loading" is not announced; the launch sheet, installation list, inbox and composer uploads change text in a status line that is already there.
+- **Arrow keys on New session's project tabs keep your project** — Was: pressing an arrow key on Known projects / Browse cleared the chosen project, disabled Start and started loading a folder listing; the selected tab also changed weight, shifting the labels. Now: arrows, Home and End only move focus, and a click, Enter or Space picks the tab. One tab strip behaviour and one selected-tab look (underline, forced-colors safe) serve both this strip and Conversation / Team.
+- **Reply images no longer push the thread down when they load** — Was: an inline image in a supervisor reply started as a small placeholder and grew to its real size when the bytes arrived, so the line you were reading moved (133px on desktop, 107px on a phone). Now: the image's box is reserved at a fixed 16:9 before it loads and the image fits inside it, so the text below stays put.
+
+### Fixed — Batch QA
+
+- **A finished production walk survives an unrelated merge to main** — Was: once main moved, `verification action=batch_receipt` refused a passing walk of a prepared merge candidate with `PRODUCTION_BATCH_QA_CANDIDATE_UNRESOLVED`, even when the merge touched nothing the walk rendered, so the walk had to be repeated. Now: the receipt is recorded for the candidate as walked and names the base it walked, the base it was carried to and how many paths changed between them, none rendered. A rendered change on main still refuses and names the drifted paths.
+
+### Fixed — Close gate
+
+- **Process rules no longer demand a code site** — Was: naming a stakeholder rule without `paths` (a branching or PR-target rule) in a brief made park refuse with "RULE REFERENCES REQUIRED ... no declared site", and a supervisor override did not bypass it. Now: only a stakeholder rule with `paths` asks for a declared code site; a rule without `paths` explains the work and parks.
+
+### Fixed — Factory
+
+- **A recycle waits for the worker's close or build without waking the supervisor** — Was: a context recycle that met a worker's pending close, or a detached build still draining, was refused and queued again on every pass, and each refusal reached the supervisor as its own message: 12 in 25 seconds for one worker. Now: the request waits for that close or build to finish and recycles the worker once, telling nobody; the supervisor gets one message only when the owner is still there after 10 minutes or the recycle fails for another reason.
+
+### Changed — Commander
+
+- **Project cards group supervisors by machine** — Was: every row repeated its machine name and a version pill, and an install, an outage or a stale hub was stated row by row. Now: each machine has one line above its supervisors that states an update and its progress, an outage and when it began, and a version only when machines differ, an update is running or the hub lags. A project on one machine folds that line into the card head, rows keep one quiet word during an update, and the blocked count is no longer red.
+- **One line for an update that spans projects** — Was: an install was read card by card. Now: when an update touches more than one project, a single line above the cards names the version, when it began and how far each machine is.
+- **Restart hub is a button** — Was: a hub still running the build from before an install told you to run a command on that machine. Now: its machine line and its paired-machine card carry a Restart hub button for a pairing that may manage the machine; the hub restarts on the installed binary and the note clears when it reconnects.
+- **The hub reports when its binary was installed** — Was: Commander could only guess when an update began from the first reload it saw. Now: each machine publishes the install time, so the update window starts at the install.
+- **Strata replaces Glass** — Was: Commander sat on a violet-to-teal aurora with frosted, blurred panels, nine shadows and eight corner radii. Now: the page is flat tone steps on soft bands, with opaque panels, one accent, amber kept for what needs you, one shadow for dialogs and menus, and four radii.
+- **Five colourways in Appearance** — Was: one palette. Now: Appearance offers Slate (the default), Petrol, Graphite, Midnight and Moss beside System, Light and Dark; the choice is kept on this browser, and every colourway is refused at build time if any text pair falls under WCAG AA.
+- **Shared token sheet** — Was: `cassy-tokens.css` carried the Glass roles. Now: it carries the Strata roles, so a product that vendors it loses every `--look-*`, `--glass-*` and `--lift*` name and the old radius names (`--radius-card`, `--radius-pane`, `--radius-surface`, `--radius-sheet`, `--radius-inline`) and reads `--radius-container`, `--radius-control`, `--radius-tag`, `--radius-pill` and `--shadow-overlay` instead.
+
+### Fixed — QA waiver
+
+- **Waiving production QA on a UI delivery answers in time** — Was: `verification action=qa_waive` rebuilt the merge candidate, including the hub-web bundle, inside the call; that takes about two minutes, so the tool hit its 55-second deadline and `qa_status` showed no pass. Now: the waiver binds the candidate the held merge already prepared for the same target and tip, and rebuilds only when none exists.
+
+### Fixed — Task close
+
+- **Close accepts a delivery merged onto a newer main** — Was: a verified delivery that Cassy merged after main had moved, with generated bundles rebuilt on both sides, was refused with "not contained" and could not close. Now: close accepts the clean merge of the same source when its source effect, generated output aside, equals the verified candidate's; a landing with any other effect still refuses.
+
+### Fixed — Friction ledger
+
+- **Park-to-merge counts deliveries merged to main** — Was: the scorecard counted only merges into an epic branch, so every release since deliveries began landing on main read "0 of N parks merged", and sensor health called that OK. Now: a first park is paired with the delivery's merge on whichever branch it targeted, and the nightly phase waterfall reads the same merges.
+- **Impossible readings are BROKEN** — Was: no merges counted for a window that had parks, and a duration sample of up to 30 days, both read OK. Now: zero merges against one or more first parks is BROKEN, and so is any duration sample longer than a week.
+- **Release prep refuses on a broken sensor** — Was: releases shipped with BROKEN sensors in the scorecard. Now: `cas scorecard --offline --check` exits 76 and names each BROKEN sensor, and `scripts/release.sh` refuses to prepare a release on that status.
+
+### Removed — Friction ledger
+
+- **Sensors that never measured anything** — Was: the scorecard carried hosted runner losses and daily issues (no GitHub capture since late November), cross-machine parks, the estimates tally, and the hold-notices-per-receipt, release-held-ready and idle-with-ready-work scorers, each BROKEN or EMPTY in every recent release. Now: they are gone, with `--park-visibility-minutes`; `--capture` still retains CI and delivery timings for the date-window scorecard.
+
 ## [4.76.0] - 2026-12-05
 
 ### Fixed — Factory

@@ -1543,6 +1543,16 @@ Commander supports Chrome and Edge 122+, Firefox 125+, Safari 17.4+ on macOS, an
 
 Scoped PR CI can carry a passed check forward when its declared inputs, workflow, PR base, and runner image still match. The current run executes failed, changed, and unproven checks and reports the results GitHub uses for merge admission.
 
+A production merge refusal that asks for a browser walk states what the walk must publish (`walk_build`, `walk_bundle`, `walk_sweep`, `walk_journeys`), and `cas qa ledger check --task <walk task>` refuses a walk ledger before publishing whenever its batch receipt would.
+
+Commander announces status through one helper (`hub-web/src/live-region.ts`, `announce`). It keeps a polite and an assertive region that persist in the open modal dialog, or in the page when none is open, and only changes their text; the toast is visual and moves into the open dialog's top layer, and a failure toast stays until dismissed. Interstitial "Loading" text is not a live region.
+
+- **Machine lines in Commander** - a project card groups its supervisors under the machine they run on. The machine line states an update and its progress, an outage, and a version only when it is out of step; a hub still on the build from before an install gets a Restart hub button there. One line above the cards covers an update that spans several projects.
+
+- **Commander's Strata look and colourways** — Commander is flat and opaque: tone steps on a softly banded page, one accent, amber only for what needs you, one shadow for overlays and four corner radii. Appearance offers five colourways (Slate, the default, then Petrol, Graphite, Midnight and Moss) beside System, Light and Dark, kept per browser. Colours live in `hub-web/design-tokens.json`, and token generation refuses a colourway whose text falls under WCAG AA.
+
+The scorecard's park-to-merge sensor pairs each first park with the delivery's merge on whichever branch it targeted, `main` or an epic. Sensor health marks a reading BROKEN when it is impossible: no merge counted for a window that has first parks, or a duration sample longer than a week. `cas scorecard --offline --check` exits 76 and names each BROKEN sensor, and release preparation refuses on that status. Hosted runner losses, daily issue counts, cross-machine park visibility, the estimates tally, the hold-notice, release-held and idle-with-ready-work scorers and `--park-visibility-minutes` are removed; `--capture` still retains CI and delivery timings for the date-window scorecard.
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
