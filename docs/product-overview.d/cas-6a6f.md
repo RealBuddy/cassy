@@ -1,3 +1,0 @@
-## Core Concepts
-
-- **Commander theme sync and Appearance** — Commander applies the theme each paired machine's hub holds (its built-in colourway or an agent's solved custom theme, painted only through an allow-listed adopted sheet that needs no CSP change), takes the newest `set_at` across machines, and repaints every open window on `ThemeChanged`. The operator's choice, the mood switch and "Hand back to supervisors" fan out to every reachable machine. The Appearance sheet (palette entry, or the header chip an agent's look raises) names who set the look, lists the last ten with Apply, and offers Revert and Default. Ctrl/Cmd+Alt+0 restores the default at once, hub reachable or not (HUB-J10). Motion durations are tokens an agent's pace can set and reduced motion zeroes.

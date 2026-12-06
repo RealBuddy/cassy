@@ -1,4 +1,0 @@
-### Added — Commander hub
-
-- **The machine hub keeps a theme and announces changes** — Was: Commander's colourway lived only in each browser. Now: the hub stores the chosen theme in `~/.cas/hub/theme/state.json` (revision, last ten looks, who set it, mood opt-in), serves it at `GET`/`PUT /v1/theme` and `POST /v1/theme/revert`, and emits `ThemeChanged` on every change, including writes from other processes.
-- **Agent themes are solved for contrast before they apply** — Was: only built-in colourways were checked, by the token generator. Now: a theme spec (canvas and accent seeds, optional role overrides) is solved in OKLCH lightness until every `$contrast` pair passes in light and dark; an impossible spec is refused naming the pair, and an amber accent is refused because amber means "needs you".
