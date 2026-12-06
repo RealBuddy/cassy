@@ -1014,6 +1014,11 @@ fn every_action_field_publishes_its_dispatch_list_as_an_enum() {
             owned(TEAM_ACTIONS),
         ),
         (
+            "theme",
+            schemars::schema_for!(ThemeRequest),
+            owned(THEME_ACTIONS),
+        ),
+        (
             "pattern",
             schemars::schema_for!(PatternRequest),
             owned(PATTERN_ACTIONS),

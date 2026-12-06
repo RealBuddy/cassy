@@ -1372,7 +1372,7 @@ mod ops_secondary;
 
 pub use crate::types::ops_secondary::{
     ArtifactRequest, CoordinationRequest, ExecuteRequest, FactoryRequest, KnowledgeRequest,
-    SearchContextRequest, SystemRequest, TeamRequest, VerificationRequest,
+    SearchContextRequest, SystemRequest, TeamRequest, ThemeRequest, VerificationRequest,
 };
 
 #[cfg(test)]

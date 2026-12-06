@@ -9,6 +9,7 @@
 pub mod capture;
 mod color;
 mod contrast;
+pub mod ops;
 mod solver;
 pub mod store;
 #[cfg(test)]
@@ -268,6 +269,12 @@ pub enum RefusalCode {
     OperatorHoldsTheme,
     MoodRateLimited,
     HubStateUnwritable,
+    /// `set` was given a spec, or a preview this machine has no record of.
+    PreviewRequired,
+    /// The preview is older than 30 minutes.
+    PreviewExpired,
+    /// Only supervisors and interactive sessions may change the theme.
+    RoleRefused,
 }
 
 /// Why nothing was solved or saved.
