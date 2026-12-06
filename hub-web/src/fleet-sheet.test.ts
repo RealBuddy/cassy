@@ -39,3 +39,10 @@ it("rebuilding a sheet in place closes it without resetting the panel state", ()
   expect(dialog.open).toBe(false);
   expect(leave).not.toHaveBeenCalled();
 });
+
+it("titles a confirmation sheet by its question, as a heading", () => {
+  const { dialog } = present('<div class="fleet-ops-confirm" role="group" aria-label="Stop otter?"><p class="fleet-ops-question">Stop otter?</p><button type="button">Stop</button></div>');
+  const title = document.getElementById(dialog.getAttribute("aria-labelledby")!)!;
+  expect(title.tagName).toBe("H2");
+  expect(title.textContent).toBe("Stop otter?");
+});

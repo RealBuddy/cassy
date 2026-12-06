@@ -23,8 +23,14 @@ export function presentFleetSheet(container: HTMLElement, options: FleetSheetOpt
   const labelledBy = content.getAttribute("aria-labelledby");
   // cas-5d53: a menu's sheet shows the name it acts on ("Actions for swift-lark-3") as its title.
   const title = content.matches(".fleet-ops-menu, .fleet-ops-task-action") ? document.createElement("h2") : undefined;
+  const lead = content.matches(".fleet-ops-confirm, .fleet-ops-preview") ? content.querySelector<HTMLElement>(".fleet-ops-question, .fleet-ops-preview-lead") : null;
   if (labelledBy) { sheet.setAttribute("aria-labelledby", labelledBy); content.removeAttribute("aria-labelledby"); }
-  else if (title) {
+  else if (lead) {
+    const heading = document.createElement("h2");
+    heading.id = "fleet-sheet-title"; heading.className = lead.className; heading.textContent = lead.textContent;
+    lead.replaceWith(heading);
+    sheet.setAttribute("aria-labelledby", heading.id);
+  } else if (title) {
     title.id = "fleet-sheet-title"; title.className = "fleet-sheet-title"; title.textContent = content.getAttribute("aria-label") ?? "Fleet actions";
     sheet.setAttribute("aria-labelledby", title.id);
   } else sheet.setAttribute("aria-label", content.getAttribute("aria-label") ?? "Fleet actions");

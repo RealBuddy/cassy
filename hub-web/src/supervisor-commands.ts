@@ -63,7 +63,6 @@ export class SlashCommands {
   private open = false;
   private escaped = false;
   private anchor?: HTMLElement;
-  /** The open confirmation: a native modal dialog on the page, not a part of the menu panel. */
   private confirmation?: { readonly dialog: HTMLDialogElement; readonly buttons: readonly HTMLButtonElement[] };
   private readonly events = new AbortController();
   constructor(private readonly input: HTMLTextAreaElement, private readonly options: Options) {
@@ -172,7 +171,6 @@ export class SlashCommands {
     this.stopWatching?.();
     const command = commandsForHarness(this.options.harness()).find(item => item.id === intent.command);
     if (command?.confirm && intent.phase !== "failed") {
-      // The confirmation is a modal dialog of its own; the menu panel stays closed behind it.
       this.panel.hidden = true; this.panel.dataset.intentPhase = intent.phase;
       (this.anchor ?? this.input).setAttribute("aria-expanded", "false");
       this.visibleAnchor()?.setAttribute("aria-expanded", "false");
@@ -257,7 +255,7 @@ export class SlashCommands {
     const sending = intent.phase === "sending";
     if (this.confirmation) { for (const button of this.confirmation.buttons) button.disabled = sending; return; }
     const dialog = document.createElement("dialog"); dialog.className = "supervisor-command-confirmation"; dialog.setAttribute("role", "alertdialog");
-    const subject = document.createElement("strong"); subject.textContent = this.options.label();
+    const subject = document.createElement("h2"); subject.textContent = this.options.label();
     subject.id = `${this.panel.id}-subject`; dialog.setAttribute("aria-labelledby", subject.id);
     const consequence = document.createElement("p"); consequence.textContent = command.confirm ?? null;
     consequence.id = `${this.panel.id}-consequence`; dialog.setAttribute("aria-describedby", consequence.id);

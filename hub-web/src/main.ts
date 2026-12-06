@@ -2782,7 +2782,6 @@ function rawOutputDialog(): HTMLDialogElement {
   document.body.append(dialog);
   const opened = dialog;
   opened.querySelector<HTMLButtonElement>(".raw-output-close")!.onclick = () => { dismissModal(opened); };
-  // Escape and Close both land here; modal.ts returns focus to the opener.
   opened.addEventListener("close", () => {
     if (selectedMachineId && selectedSession && rawOutputThread === sessionKey(selectedMachineId, selectedSession)) {
       releasePaneControl(selectedMachineId, selectedSession);
@@ -6361,8 +6360,6 @@ function bindEvents(): void {
   const paletteToggle = document.querySelector<HTMLButtonElement>("#command-palette-toggle");
   if (paletteToggle) paletteToggle.onclick = openCommandPalette;
   const palette = document.querySelector<HTMLDialogElement>("#command-palette")!;
-  // A command closes the palette at once and acts; the close button and
-  // Escape let it fade. Both end with focus back on the opener.
   const closePalette = () => {
     commandPaletteOpen = false;
     closeModal(palette);
@@ -6889,7 +6886,6 @@ function renderMachineRegister(): void {
   };
   const footerToggle = document.getElementById('paired-machines-toggle');
   if (footerToggle) footerToggle.onclick = () => open(footerToggle);
-  // The palette's entry leaves the focus where the palette found it.
   const paletteEntry = document.getElementById('palette-paired-machines');
   if (paletteEntry) paletteEntry.onclick = () => open();
   document.getElementById('paired-machines-close')!.onclick = () => { dismissModal(dialog); };

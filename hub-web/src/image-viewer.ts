@@ -94,9 +94,7 @@ export function openImageViewer(opener: HTMLElement, images: readonly GalleryIma
     const next = Math.max(0, Math.min(images.length - 1, index + step));
     if (next !== index) { index = next; void load(); }
   };
-  // The dialog has closed (Escape, Close, or a newer viewer replacing it): stop
-  // its loads and listeners and put the page back as it was. Focus returns
-  // through the shared modal module, ahead of the scroll restore below.
+  // The shared modal returns focus when the dialog closes, ahead of this scroll restore.
   const teardown = () => {
     if (closed) return;
     closed = true; generation++; pointers.clear();

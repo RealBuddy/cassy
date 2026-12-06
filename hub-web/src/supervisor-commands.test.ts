@@ -215,6 +215,9 @@ describe("supervisor slash commands", () => {
     expect(run).not.toHaveBeenCalled();
     const confirm = document.querySelector<HTMLButtonElement>("[data-command-confirm]")!;
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("test supervisor");
+    // Heading navigation reaches the confirmation's title, and the dialog is named by it.
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(document.getElementById(dialog.getAttribute("aria-labelledby")!)?.tagName).toBe("H2");
     confirm.click(); await Promise.resolve();
     expect(run).toHaveBeenCalledWith({ SupervisorCommand: { client_ref: expect.any(String), command: "clear", confirmed: true } });
     await vi.waitFor(() => expect(input.value).toBe(""));
