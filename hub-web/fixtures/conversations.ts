@@ -291,6 +291,19 @@ export function renderConversationFixture(app: HTMLElement, state: string): void
       reply(54, 53, 'Spawning one worker on the warning now.', 'answer', at(10, 3));
       working = true;
     }
+  } else if (state === 'theme-specimen') {
+    // cas-5c55: one screen that paints every themed role. The open row (select),
+    // the operator's bubble (you, on-you), a link, a code frame (sunken), the
+    // blocker and the pinned ask with its chips (action, on-action), the
+    // composer field (edge) and, in the register opened at the end, pills, tags
+    // and the overlay shadow over its scrim.
+    history.submit('directive', supervisor, 'Merge the two green lanes, then cut 3.26.0 once the gate is green.', at(9, 41));
+    history.acknowledge({ client_ref: 'directive', notification_id: 41, target: supervisor, stamped: true });
+    reply(42, 41, 'On it. Both lanes are green on their own CI. Read the [receipt](https://example.com/reports/pass-two), then the one change that matters:\n\n```ts src/gate.ts\nconst floor = 4.5; // text on any field\n```', 'answer', at(9, 44));
+    reply(43, 41, 'Both lanes are on the epic branch. The release gate is running.', 'receipt', at(9, 47));
+    reply(44, null, 'Gate 8 of 14 targets green', 'status', at(9, 53));
+    reply(51, null, BLOCKER_TEXT, 'blocker', at(9, 58));
+    history.reply({ notification_id: 52, reply_to: null, message: ASK_TEXT, summary: '', device_id: 'fixture', operator_label: 'Daniel', kind: 'ask', options: ['Fix in-train', 'Ship with allowlist'] }, at(9, 58));
   } else if (state === 'conversation-blocker') {
     // A blocker alone: nothing answers it, so the row waits and the composer stays plain.
     history.submit('directive', supervisor, 'Cut 3.26.0 once the gate is green.', at(9, 41));
@@ -519,6 +532,8 @@ export function renderConversationFixture(app: HTMLElement, state: string): void
   if (state === 'conversation-raw-output') openRawOutputFixture(machine.project);
   if (showWork) app.querySelector<HTMLButtonElement>('#conversation-show-work')?.setAttribute('aria-pressed', 'true');
   if (state === 'conversation-worker-timeline') openWorkerTimelineFixture();
+  // The register's modal is the specimen's dialog over the scrim.
+  if (state === 'theme-specimen') dialog.showModal();
 }
 
 /** cas-ff22: one worker's timeline, newest first, with its task and state. */

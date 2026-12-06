@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 // A content receipt stays stable after commit and identifies the actual bundle.
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -27,7 +27,10 @@ export default defineConfig({
     name: "theme-bootstrap",
     transformIndexHtml: {
       order: "post",
-      handler(html, { server }) {
+      handler(html, { server, filename }) {
+        // The theme specimen (vite.specimen.config.ts) is photographed in a
+        // throwaway profile and must not run the boot cache.
+        if (basename(filename) !== "index.html") return html;
         const src = base + (server ? themeBootstrapPath : themeBootstrapName);
         return html.replace("<title>", `<script blocking="render" src="${src}"></script>\n    <title>`);
       },
