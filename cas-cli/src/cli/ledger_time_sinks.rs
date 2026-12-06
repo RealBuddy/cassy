@@ -838,12 +838,8 @@ fn waterfall(db: &Connection, events: &[QualityEvent], window: Span) -> Result<W
             .or_insert(parse_time(&at).context("invalid task start")?);
     }
     let mut merges = BTreeMap::<String, Time>::new();
-    let mut stmt = db.prepare("SELECT task_id,created_at FROM observed_delivery_merges WHERE target_branch LIKE 'epic/%' ORDER BY created_at")?;
-    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-        let (task, at) = row?;
-        merges
-            .entry(task)
-            .or_insert(parse_time(&at).context("invalid merge timestamp")?);
+    for (task, at) in sensors::merges(db)? {
+        merges.entry(task).or_insert(at);
     }
     let mut stmt = db.prepare("SELECT id,created_at,closed_at FROM tasks")?;
     let mut out = Waterfall {
@@ -1559,7 +1555,7 @@ mod tests {
         release.occurred_at = at + Duration::minutes(50);
         assert!(crate::quality_ledger::emit(&root, &release));
         let mut db = Connection::open(root.join("cas.db")).unwrap();
-        let report = super::super::window::build(&root, window.0, window.1, 10).unwrap();
+        let report = super::super::window::build(&root, window.0, window.1).unwrap();
         let report = serde_json::to_value(report).unwrap();
         let s = &report["efficiency"]["time_sinks"];
         assert!(
