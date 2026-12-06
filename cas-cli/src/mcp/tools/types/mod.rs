@@ -6,6 +6,7 @@
 mod agent;
 mod common;
 mod defaults;
+mod fixy;
 mod looping;
 mod memory;
 mod rules_skills;
@@ -20,6 +21,7 @@ mod worktree;
 
 pub use agent::*;
 pub use common::*;
+pub use fixy::*;
 pub use looping::*;
 pub use memory::*;
 pub use rules_skills::*;

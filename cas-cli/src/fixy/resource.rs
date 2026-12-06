@@ -5,6 +5,7 @@
 //! item create whose outcome is unknown is kept in `.cas/fixy-creates.json`
 //! until a repeat of it finds the item or proves there is none.
 use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
 use std::path::Path;
 
 use anyhow::Context;
@@ -116,6 +117,14 @@ pub(super) fn save<T: Serialize>(cas_dir: &Path, file: &str, value: &T) -> anyho
     std::fs::rename(&temp, &path).with_context(|| format!("writing {}", path.display()))
 }
 
+fn lock_item_state(cas_dir: &Path) -> anyhow::Result<File> {
+    let path = cas_dir.join("fixy-items.lock");
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    fs2::FileExt::lock_exclusive(&lock).with_context(|| format!("locking {}", path.display()))?;
+    Ok(lock)
+}
+
 /// Keep the version of `item` that Fixy just sent; none sent forgets it, so
 /// the next edit reads first.
 fn remember(cas_dir: &Path, item: &ItemRef, value: &Value) -> anyhow::Result<()> {
@@ -129,6 +138,11 @@ fn remember(cas_dir: &Path, item: &ItemRef, value: &Value) -> anyhow::Result<()>
 
 /// The full item, with its notes, attachments, assets and chats.
 pub fn show_item(client: &FixyClient, cas_dir: &Path, item: &ItemRef) -> anyhow::Result<Value> {
+    let _lock = lock_item_state(cas_dir)?;
+    read_item(client, cas_dir, item)
+}
+
+fn read_item(client: &FixyClient, cas_dir: &Path, item: &ItemRef) -> anyhow::Result<Value> {
     let value = client.get(&item.path())?;
     remember(cas_dir, item, &value)?;
     Ok(value)
@@ -158,11 +172,12 @@ fn versioned(
     path: &[&str],
     mut body: Map<String, Value>,
 ) -> anyhow::Result<Value> {
+    let _lock = lock_item_state(cas_dir)?;
     if !body.contains_key("expectedVersion") {
         let read: BTreeMap<String, u64> = load(cas_dir, READ_FILE);
         let version = match read.get(&item.link()) {
             Some(version) => *version,
-            None => show_item(client, cas_dir, item)?["version"].as_u64().context("Fixy sent no item version")?,
+            None => read_item(client, cas_dir, item)?["version"].as_u64().context("Fixy sent no item version")?,
         };
         body.insert("expectedVersion".to_owned(), json!(version));
     }
@@ -214,7 +229,8 @@ pub fn create_item(
     task: Option<&str>,
     mut fields: Map<String, Value>,
 ) -> anyhow::Result<Created> {
-    let mut task = task.map(|id| store.get(id)).transpose()?;
+    let _lock = lock_item_state(cas_dir)?;
+    let task = task.map(|id| store.get(id)).transpose()?;
     if let Some(task) = &task {
         if let Some(link) = task.external_ref.as_deref().filter(|link| link.starts_with("fixy:")) {
             anyhow::bail!("task {} is already linked to {link}", task.id);
@@ -255,9 +271,13 @@ pub fn create_item(
         }
     };
     let item = ItemRef { workspace: workspace.to_owned(), item: record_id(&value).context(retry)? };
-    if let Some(task) = &mut task {
-        task.external_ref = Some(item.link());
-        store.update(task).with_context(|| format!("Fixy item {} was created; link it to {} by hand", item.link(), task.id))?;
+    if let Some(task) = task {
+        let link_error = || format!("Fixy item {} was created; link it to {} by hand", item.link(), task.id);
+        let current = store.get(&task.id).with_context(link_error)?;
+        anyhow::ensure!(current.external_ref == task.external_ref, "{} (task's external reference changed)", link_error());
+        let mut linked = current.clone();
+        linked.external_ref = Some(item.link());
+        store.update_if_current(&linked, &current).with_context(link_error)?;
     }
     remember(cas_dir, &item, &value)?;
     if !found {

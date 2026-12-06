@@ -405,6 +405,7 @@ fn call_shape_action_lists() -> Vec<(&'static str, Vec<&'static str>)> {
             .concat(),
         ),
         ("artifact", accepted::ARTIFACT_ACTIONS.to_vec()),
+        ("fixy", accepted::FIXY_ACTIONS.to_vec()),
         ("knowledge", accepted::KNOWLEDGE_ACTIONS.to_vec()),
         ("team", accepted::TEAM_ACTIONS.to_vec()),
         ("theme", accepted::THEME_ACTIONS.to_vec()),
@@ -735,7 +736,8 @@ fn published_action_enums_equal_their_dispatch_tables() {
         checked += 1;
     }
     assert_eq!(
-        checked, 15,
+        checked,
+        call_shape_action_lists().len(),
         "every multi-action tool publishes an action enum"
     );
     // cas-2d86: and the reverse: every handler arm in the shared table is

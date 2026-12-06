@@ -204,6 +204,19 @@
         "workers"
       ]
     },
+    "fixy": {
+      "actions": [
+        "create",
+        "edit"
+      ],
+      "fields": [
+        "action",
+        "fields",
+        "item",
+        "task_id",
+        "workspace"
+      ]
+    },
     "knowledge": {
       "actions": [
         "list",
