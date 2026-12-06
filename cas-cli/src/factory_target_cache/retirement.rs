@@ -259,10 +259,10 @@ pub(super) fn registered_live_owner(cas_root: &Path, worktree: &Path) -> io::Res
     }) {
         return Ok(true);
     }
-    use crate::ui::factory::process_groups::{self, ProcessGroupStatus};
+    use crate::ui::factory::process_groups;
     Ok(process_groups::list(cas_root)?.iter().any(|record| {
         worktree.file_name().is_some_and(|name| name == record.worker_name.as_str())
-            && matches!(process_groups::status(record), ProcessGroupStatus::Live | ProcessGroupStatus::Unverifiable)
+            && process_groups::may_be_live(record)
     }))
 }
 
@@ -613,6 +613,84 @@ mod tests {
         fs::write(worker.join("target/nextest/junit.xml"), "proof receipt").unwrap();
         let artifacts = temp.path().join("artifacts/cas-fixture");
         (temp, root, worker, artifacts)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn fresh_worker_reclaims_kept_predecessor_slot_cas_10cd() {
+        use super::super::{owner, tests::git};
+        use crate::ui::factory::process_groups;
+        use cas_types::{Agent, AgentRole, AgentStatus, Task};
+        use std::io::Read;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let (temp, root, predecessor, _) = fixture();
+        let root = root.canonicalize().unwrap();
+        let predecessor = predecessor.canonicalize().unwrap();
+        let successor = root.join("worktrees/successor");
+        let origin = temp.path().join("origin.git");
+        fs::create_dir(&origin).unwrap();
+        git(&origin, &["init", "--bare", "-q"]);
+        git(
+            &predecessor,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&predecessor, &["push", "-qu", "origin", "HEAD"]);
+        git(
+            root.parent().unwrap(),
+            &["worktree", "add", "-qb", "factory/successor", successor.to_str().unwrap()],
+        );
+        let artifacts_base = temp.path().join("artifacts");
+        fs::write(
+            root.join("config.toml"),
+            format!("[factory]\nartifacts_root = {artifacts_base:?}\n"),
+        ).unwrap();
+        let (_, unsafe_worktree) = crate::mcp::tools::service::factory_ops::shutdown_worktree_safety(
+            &predecessor, false, &[],
+        );
+        assert!(!unsafe_worktree);
+
+        let task_id = "cas-fixture";
+        crate::store::open_task_store_local(&root).unwrap()
+            .add(&Task::new(task_id.into(), "Repair task".into())).unwrap();
+        let mut agent = Agent::new_with_role("retired-id".into(), "retired".into(), AgentRole::Worker);
+        agent.status = AgentStatus::Shutdown;
+        agent.metadata.insert("clone_path".into(), predecessor.to_str().unwrap().into());
+        crate::store::open_agent_store(&root).unwrap().register(&agent).unwrap();
+        owner::assign_slot(&root, &predecessor, Some(task_id)).unwrap();
+        let target = crate::factory_scratch::worker_target_dir(&predecessor);
+        let evidence = target.join("selected.log");
+        fs::write(&evidence, b"worker evidence").unwrap();
+        let prepare = || prepare_task_slot_for_launch(&root, &successor, task_id);
+
+        let mut child = Command::new("sh")
+            .args(["-c", "exec 3<\"$1\" || exit; printf ready; read -r ignored", "sh"])
+            .arg(&evidence)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn().unwrap();
+        let pgid = child.id();
+        let mut ready = [0; 5];
+        child.stdout.as_mut().unwrap().read_exact(&mut ready).unwrap();
+        let while_live = prepare();
+        let _ = child.wait().unwrap();
+        assert_eq!(while_live.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(crate::factory_scratch::worker_target_dir(&predecessor), target);
+        assert!(evidence.is_file());
+
+        let record = process_groups::track(&root, &agent.name, "retired-session", pgid).unwrap();
+        assert!(record.pid_starttime.is_none());
+        prepare().unwrap();
+        assert_eq!(crate::factory_scratch::worker_target_dir(&successor), target);
+        assert_ne!(crate::factory_scratch::worker_target_dir(&predecessor), target);
+        assert!(!evidence.exists());
+        assert!(predecessor.join("source").is_file());
+        let artifacts = crate::config::project_factory_artifacts_root(&root, &artifacts_base).join(task_id);
+        assert!(WalkDir::new(artifacts).into_iter().flatten().any(|entry|
+            entry.file_name() == "selected.log" && fs::read(entry.path()).unwrap() == b"worker evidence"));
     }
 
     #[test]
