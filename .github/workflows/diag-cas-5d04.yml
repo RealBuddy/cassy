@@ -1,0 +1,72 @@
+name: diag-cas-5d04
+on:
+  push:
+    branches:
+      - "factory/patient-robin-53"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Probe release receipt as the lane sees it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          out="$RUNNER_TEMP/probe"; mkdir -p "$out"
+          echo "== env"; echo "LANG=${LANG:-} LC_ALL=${LC_ALL:-} LC_CTYPE=${LC_CTYPE:-}"; locale
+          for t in tr grep sed curl bash printf; do echo "-- $t: $(command -v $t)"; ( $t --version 2>&1 | head -1 ); done
+          echo "-- signals"; grep -E 'Sig(Ign|Blk|Cgt)' /proc/$$/status
+          for mode in auth anon; do
+            echo "== fetch mode=$mode"
+            if [ "$mode" = auth ]; then
+              curl -sS --location --header "Authorization: Bearer $GH_TOKEN" -D "$out/h-$mode.txt" -o "$out/body-$mode.json" -w 'http=%{http_code} size=%{size_download}\n' https://api.github.com/repos/Richards-LLC/cassy/releases/tags/v4.77.0
+            else
+              curl -sS --location -D "$out/h-$mode.txt" -o "$out/body-$mode.json" -w 'http=%{http_code} size=%{size_download}\n' https://api.github.com/repos/Richards-LLC/cassy/releases/tags/v4.77.0
+            fi
+            grep -iE '^(HTTP|content-type|content-encoding|x-ratelimit-(limit|remaining|resource)|x-github-api-version-selected|x-github-request-id)' "$out/h-$mode.txt"
+            sha256sum "$out/body-$mode.json"
+            head -c 300 "$out/body-$mode.json"; echo
+            python3 -I - "$out/body-$mode.json" <<'PY'
+          import json, sys
+          try:
+              d = json.load(open(sys.argv[1]))
+          except Exception as e:
+              print("not json:", e); sys.exit(0)
+          print("keys:", sorted(d.keys())[:40])
+          for a in d.get("assets", []):
+              print("asset", a.get("name"), "digest=", a.get("digest"), "state=", a.get("state"))
+          PY
+          done
+          cmp "$out/body-auth.json" "$out/body-anon.json" && echo "auth==anon bodies"
+          eval "$(sed -n '/^release_asset_sha256() {/,/^}/p' scripts/cas-install.sh)"
+          for mode in auth anon; do
+            for sig in default ignored; do
+              (
+                set -euo pipefail
+                [ "$sig" = ignored ] && trap '' PIPE
+                rc=0
+                r="$(<"$out/body-$mode.json")"
+                got="$(printf '%s\n' "$r" | release_asset_sha256 cas-x86_64-unknown-linux-gnu.tar.gz)" || rc=$?
+                echo "release_asset_sha256 mode=$mode sigpipe=$sig rc=$rc got=$got"
+              )
+            done
+          done
+          echo "== installer end to end"
+          for mode in auth anon; do
+            d="$RUNNER_TEMP/inst-$mode"; mkdir -p "$d" "$RUNNER_TEMP/t-$mode"
+            if [ "$mode" = auth ]; then
+              TMPDIR="$RUNNER_TEMP/t-$mode" CAS_INSTALL_DIR="$d" CAS_WIRE_PATH=0 bash scripts/cas-install.sh 2>&1 | tail -12
+            else
+              env -u GH_TOKEN -u GITHUB_TOKEN TMPDIR="$RUNNER_TEMP/t-$mode" CAS_INSTALL_DIR="$d" CAS_WIRE_PATH=0 bash scripts/cas-install.sh 2>&1 | tail -12
+            fi
+            echo "installer mode=$mode rc=${PIPESTATUS[0]}"
+          done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: probe
+          path: ${{ runner.temp }}/probe/
