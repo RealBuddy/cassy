@@ -43,10 +43,11 @@ import { clearTransientAttachmentNotes, installAttachmentSheet, isVisualPage, re
 import { inlineAttachment, retryAttachmentPreviews } from "./rich-attachment";
 import { sentAttachments } from "./sent-attachments";
 import { artifactFailureFollowsConnection, artifactFailureIsAboutTheFile, artifactIdFromHref, artifactIsLocalOnly, artifactLinkFor, artifactOpenFailure, openArtifact, type ArtifactMachineReach } from "./artifact-open";
-import { focusConversationAction, applyActionAvailability, arrangeConversationShell, contextSheetWhere, ensureConversationStage, rawOutputDrawerMarkup, type ConversationRegions, bindKeyboardViewport, conversationAttentionBadge, loadedBadgeContent, keyboardViewportHeight, conversationListState, conversationNoMatchText, conversationSearchPlaceholder, conversationSkeletonMarkup, KEYBOARD_HINT_MEDIA_QUERY, fitConversationHost } from "./conversation-shell";
+import { focusConversationAction, applyActionAvailability, arrangeConversationShell, contextSheetWhere, ensureConversationStage, rawOutputDrawerMarkup, type ConversationRegions, bindKeyboardViewport, conversationAttentionBadge, loadedBadgeContent, keyboardViewportHeight, conversationListState, conversationNoMatchText, conversationSearchPlaceholder, conversationSkeletonMarkup, KEYBOARD_HINT_MEDIA_QUERY, fitConversationHost, applePlatform } from "./conversation-shell";
 import { clockLabel } from "./thread-model";
 import { syncContextRail, waitingOnOperator } from "./context-rail";
-import { applyScheme, colourwayPreference, COLOURWAYS, markAppearanceCommands, schemePreference, setColourway, setScheme, type Colourway, type SchemePreference } from "./scheme";
+import { applyScheme, colourwayPreference, COLOURWAYS, markAppearanceCommands, schemePreference, setScheme, type Colourway, type SchemePreference } from "./scheme";
+import { ThemeController, themeVerdict } from "./theme";
 import { applyAttentionEnrichment, attentionUrl, coalesceAttention, createAttentionItem, dismissableInfoItems, groupAttention, machineEventAttention, machineEventRaisesAttention, mergeAttentionItem, type AttentionAction, type AttentionContent, type AttentionEnrichment } from "./attention";
 import { renderAttentionPanel } from "./attention-view";
 import { AuthenticationError, HubConnectionSupervisor, HubRequestError, type ConnectionState, type HubMachineInfo } from "./connection";
@@ -281,6 +282,14 @@ const catalogExpiryTimers = new Map<string, number>();
 const fleetCatalogUpdatedAt = new Map<string, string>();
 const connections = new Map<string, HubConnectionSupervisor>();
 const connectionStates = new Map<string, ConnectionState>();
+/** One look for this browser across every paired machine: it syncs on connect and on ThemeChanged. */
+const themes = new ThemeController({
+  hubs: () => [...machines.keys()].filter(id => connectionStates.get(id)?.phase === "live"),
+  read: id => connections.get(id)!.theme(),
+  write: (id, body) => connections.get(id)!.writeTheme(body),
+  revert: (id, to) => connections.get(id)!.revertTheme(to),
+});
+themes.onChange(() => renderThemeChip());
 const lastLiveAt = new Map<string, number>();
 const attachStates = new Map<string, AttachSnapshot>();
 /** Sessions whose socket has been live this visit: a later drop is a reconnect, not a first connect. */
@@ -947,6 +956,7 @@ function createConnection(machine: StoredMachine): HubConnectionSupervisor {
       // machine is a recovery.
       if (state.phase === "live" && !wasLive && lastLiveAt.has(machine.id) && machine.id === selectedMachineId) countUsage("connection.recovered");
       connectionStates.set(machine.id, state);
+      if (state.phase === "live" && !wasLive) void themes.sync(machine.id);
       // Native lifecycle changes need no fleet mutation or Show work reader.
       // The existing health heartbeat refreshes the open session's status,
       // independently of a slow catalog read and without subscribing to output.
@@ -1149,6 +1159,7 @@ function createConnection(machine: StoredMachine): HubConnectionSupervisor {
     },
     onMachineEvent: (event) => {
       const kind = String(event.kind ?? "hub_event");
+      if (kind === "theme_changed") void themes.sync(machine.id, event.payload);
       if ((["daemon_disconnected", "daemon_error", "pane_exited", "session_removed"].includes(kind) || event.enrichment !== undefined)
         && machineEventRaisesAttention(kind, event.payload ?? event.diagnostic)) {
         void upsertMachineEventAttention(machine, event);
@@ -1456,6 +1467,15 @@ function openAccounts(): void {
   void accountsSheet.then(sheet => sheet.open()).catch(() => {
     accountsSheet = undefined;
     toast("Could not open Accounts. Try again or reload Commander.", { failure: true });
+  });
+}
+
+let appearanceSheet: Promise<import("./appearance-panel").AppearanceSheet> | undefined;
+function openAppearance(): void {
+  appearanceSheet ??= import("./appearance-panel").then(({ AppearanceSheet }) => new AppearanceSheet(themes));
+  void appearanceSheet.then(sheet => sheet.open()).catch(() => {
+    appearanceSheet = undefined;
+    toast("Could not open Appearance. Try again or reload Commander.", { failure: true });
   });
 }
 
@@ -4858,6 +4878,8 @@ function render(captureDraft = true, stoppedSelection = false): void {
           <section class="palette-group" data-palette-group="appearance" role="group" aria-labelledby="palette-group-appearance">
             <h3 id="palette-group-appearance" class="palette-group-heading" data-testid="palette-group-heading">Appearance</h3>
             ${(["system", "light", "dark"] as const).map((scheme) => `<button type="button" class="palette-command" role="menuitemradio" aria-checked="${schemePreference() === scheme}" data-palette-scheme="${scheme}"><span>Appearance · ${scheme === "system" ? "System" : scheme === "light" ? "Light" : "Dark"}</span><small data-testid="palette-command-hint">${scheme === "system" ? "Follow this device" : "Use this scheme"}</small></button>`).join("")}
+            <button type="button" class="palette-command" data-palette-action="appearance"><span>Appearance · Themes and history</span><small>Who set this look, and go back</small></button>
+            <button type="button" class="palette-command" data-palette-action="default-theme"><span>Appearance · Default theme</span><small data-testid="palette-command-hint">${applePlatform() ? "⌘⌥0" : "Ctrl+Alt+0"}</small></button>
             <div class="palette-colourways" role="group" aria-label="Colour">${COLOURWAYS.map(({ key, name, hint }) => `<button type="button" class="palette-command" role="menuitemradio" aria-checked="${colourwayPreference() === key}" data-palette-colourway="${key}"><span>Colour · ${name}</span><small data-testid="palette-command-hint">${hint}</small></button>`).join("")}</div>
           </section>
           <details class="palette-group palette-advanced" data-palette-group="advanced">
@@ -6206,6 +6228,13 @@ function openCommandPalette(event?: MouseEvent): void {
 
 function globalShortcut(event: KeyboardEvent): void {
   const command = event.metaKey || event.ctrlKey;
+  // Ctrl/Cmd+Alt+0: the default look at once, whatever a theme did and whether or not a machine answers.
+  if (command && event.altKey && event.code === "Digit0") {
+    event.preventDefault();
+    event.stopPropagation();
+    void themes.restoreDefault();
+    return;
+  }
   if (command && event.key.toLowerCase() === "k") {
     event.preventDefault();
     event.stopPropagation();
@@ -6219,6 +6248,30 @@ function globalShortcut(event: KeyboardEvent): void {
     }
     openCommandPalette();
   }
+}
+
+/** An agent's look is always named in the header, with the way back; the operator's own look needs no chip. */
+function renderThemeChip(): void {
+  const chip = document.querySelector<HTMLElement>("#theme-chip");
+  if (!chip) return;
+  const { look, canRevert } = themes.snapshot();
+  chip.hidden = !look || look.author.name === "operator";
+  if (chip.hidden) { chip.replaceChildren(); return; }
+  const name = document.createElement("button");
+  name.type = "button";
+  name.className = "theme-chip-name";
+  name.textContent = `Theme: ${themeVerdict(look)}`;
+  name.onclick = openAppearance;
+  const buttons = [name];
+  if (canRevert) {
+    const revert = document.createElement("button");
+    revert.type = "button";
+    revert.className = "theme-chip-revert";
+    revert.textContent = "Revert";
+    revert.onclick = () => { void themes.revertPrevious(); };
+    buttons.push(revert);
+  }
+  chip.replaceChildren(...buttons);
 }
 
 function bindEvents(): void {
@@ -6474,6 +6527,7 @@ function bindEvents(): void {
     };
   }
   markAppearanceCommands(palette);
+  renderThemeChip();
   for (const command of palette.querySelectorAll<HTMLButtonElement>("[data-palette-scheme]")) {
     command.onclick = () => {
       const next = command.dataset.paletteScheme as SchemePreference;
@@ -6482,8 +6536,12 @@ function bindEvents(): void {
     };
   }
   for (const command of palette.querySelectorAll<HTMLButtonElement>("[data-palette-colourway]")) {
-    command.onclick = () => { setColourway(command.dataset.paletteColourway as Colourway); markAppearanceCommands(palette); closePalette(); };
+    command.onclick = () => { void themes.chooseColourway(command.dataset.paletteColourway as Colourway); markAppearanceCommands(palette); closePalette(); };
   }
+  const paletteAppearance = palette.querySelector<HTMLButtonElement>("[data-palette-action='appearance']");
+  if (paletteAppearance) paletteAppearance.onclick = () => { closePalette(); openAppearance(); };
+  const paletteDefaultTheme = palette.querySelector<HTMLButtonElement>("[data-palette-action='default-theme']");
+  if (paletteDefaultTheme) paletteDefaultTheme.onclick = () => { void themes.restoreDefault(); markAppearanceCommands(palette); closePalette(); };
   const paletteDormant = palette.querySelector<HTMLButtonElement>("[data-palette-action='dormant']");
   if (paletteDormant) paletteDormant.onclick = () => { closePalette(); setDormantRevealed(!revealDormant); };
   const paletteQuality = palette.querySelector<HTMLButtonElement>("[data-palette-action='quality']");
@@ -6908,7 +6966,7 @@ async function forgetPairedMachine(id: string): Promise<void> {
   }
   catch { if (error) { error.hidden = false; error.textContent = 'Could not remove this pairing. Try again.'; } else toast('Could not remove this pairing. Try again.', { failure: true }); return; }
   connections.get(id)?.stop(); firstConnections.forget(id);
-  connections.delete(id); machines.delete(id); sessions.delete(id); cachedCatalogs.delete(id);
+  connections.delete(id); machines.delete(id); sessions.delete(id); cachedCatalogs.delete(id); themes.forget(id);
   if (previewedSession?.machineId === id) previewedSession = undefined;
   // cas-093d: a removed machine has no start-sessions permission to re-allow.
   if (launchDroppedMachines.delete(id)) saveLaunchDropped(launchDroppedStorage, launchDroppedMachines);

@@ -115,6 +115,11 @@ export function themeProperties(theme: SolvedTheme): ThemeProperties {
 }
 
 export const choiceName = (choice: Choice): string => "custom" in choice ? choice.custom.name : COLOURWAYS.find(({ key }) => key === choice.colourway)?.name ?? choice.colourway;
+/** Who put a look there, always in words; the operator's own choice reads "you". */
+export const authorLabel = (applied: AppliedTheme): string => applied.author.name === "operator" ? "you" : applied.author.name;
+/** "Forest night · agile-hawk-33 · mood": the verdict line and the header chip say the same thing. */
+export const themeVerdict = (applied: AppliedTheme | undefined): string =>
+  applied ? `${choiceName(applied.choice)} · ${authorLabel(applied)} · ${applied.intent}` : `${COLOURWAYS[0].name} · default`;
 const choiceKey = (applied: AppliedTheme): string => "custom" in applied.choice ? `custom:${applied.id}` : `colourway:${applied.choice.colourway}`;
 
 export interface ThemeHost {

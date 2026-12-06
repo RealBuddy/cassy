@@ -5,21 +5,13 @@ import { html, setHtml, type SafeHtml } from "./html";
 import { dismissModal, openModal } from "./modal";
 import { colourwayPreference, COLOURWAYS, setScheme, schemePreference, type Colourway, type SchemePreference } from "./scheme";
 import { customActive } from "./theme-paint";
-import { choiceName, instant, type AppliedTheme, type Choice, type ThemeController } from "./theme";
+import { authorLabel, choiceName, instant, themeVerdict, type AppliedTheme, type Choice, type ThemeController } from "./theme";
 
 /** Everything the sheet needs from the theme controller; fixtures pass a still one. */
 export type AppearanceSource = Pick<ThemeController, "snapshot" | "onChange" | "chooseColourway" | "restoreDefault" | "applyHistory" | "revertPrevious" | "setMoodThemes" | "handBack">;
 
 const SCHEMES: ReadonlyArray<readonly [SchemePreference, string]> = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
 const CHIP_ROLES = ["canvas", "surface", "ink", "action", "link"] as const;
-const INTENT_WORD = { manual: "manual", requested: "requested", mood: "mood" } as const;
-
-/** Who put a look there, always in words; the operator's own choice reads "you". */
-export const authorLabel = (applied: AppliedTheme): string => applied.author.name === "operator" ? "you" : applied.author.name;
-
-/** "Forest night · agile-hawk-33 · mood": the verdict line and the header chip say the same thing. */
-export const themeVerdict = (applied: AppliedTheme | undefined): string =>
-  applied ? `${choiceName(applied.choice)} · ${authorLabel(applied)} · ${INTENT_WORD[applied.intent]}` : `${COLOURWAYS[0].name} · default`;
 
 function chipColours(choice: Choice, scheme: "light" | "dark"): string[] {
   if ("custom" in choice) return CHIP_ROLES.map(role => choice.custom[scheme][role]);
@@ -85,7 +77,7 @@ export class AppearanceSheet {
       const now = snapshot.look?.id === item.id;
       return html`<li class="appearance-entry" data-testid="appearance-entry"${now ? html` aria-current="true"` : ""}>
         <span class="appearance-chips" aria-hidden="true">${chipColours(item.choice, scheme).map((hex, at) => html`<span class="appearance-chip" data-chip="${hex}" data-role="${CHIP_ROLES[at]}"></span>`)}</span>
-        <span class="appearance-entry-text"><strong>${choiceName(item.choice)}</strong><span>${authorLabel(item)} · ${INTENT_WORD[item.intent]} · ${accountTime(new Date(instant(item.set_at)).toISOString())}</span></span>
+        <span class="appearance-entry-text"><strong>${choiceName(item.choice)}</strong><span>${authorLabel(item)} · ${item.intent} · ${accountTime(new Date(instant(item.set_at)).toISOString())}</span></span>
         ${now ? html`<span class="appearance-now">Now</span>` : html`<button type="button" data-act="apply" data-id="${item.id}" data-focus="apply-${item.id}" aria-label="Apply ${choiceName(item.choice)}">Apply</button>`}
       </li>`;
     };
