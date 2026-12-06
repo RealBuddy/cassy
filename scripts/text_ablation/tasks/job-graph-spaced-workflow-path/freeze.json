@@ -1,0 +1,9 @@
+{
+  "files": {
+    "probes/orig_cases.py": "e931569e6899b83f2f8cb3f47c0d1569b6a59fc3d981fe0ac4d4d4cfd8881736",
+    "probes/stress_cases.py": "b73cd29e38fbcfe5a87211e86a328e7c9cb06856ed216e39c6e0f403631c3074",
+    "prompt.txt": "05446cb5e9e3b0ef0a276c9c3a8dd8ff85a59553156654a60097fbd4c633976b",
+    "rubric.json": "7eee48427a1f0214fd4015604bd117fffa366fdcc6623cebf34421dcf2bb4aa4",
+    "task.json": "13a4eb0780de54d7179ed8b31b078b4b26537a02633fd2e51e56fab161cce6d6"
+  }
+}

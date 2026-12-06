@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "root_instructions": ["AGENTS.md", "CLAUDE.md"],
+  "strip_in_all_conditions": [".mcp.json", ".claude/settings.json", ".claude/settings.json.bak", ".codex/**"],
+  "skills_source": "cas-cli/src/builtins/skills",
+  "skill_targets": [".claude/skills", ".agents/skills"],
+  "text_paths": ["**/*.md", ".claude/skills/**", ".agents/skills/**"],
+  "groups": {
+    "process": [
+      "docs/**/*.md",
+      "cas-cli/docs/**/*.md",
+      "migration/**/*.md",
+      "investigation-mcp-worktree.md",
+      ".claude/agents/*.md"
+    ],
+    "domain": [
+      "CODING_STANDARDS.md",
+      "DESIGN.md",
+      "CONTRIBUTING.md",
+      "README.md",
+      "CAS-DEEP-DIVE.md",
+      ".claude/CODEMAP.md",
+      "cas-cli/docs/ARCHITECTURE.md",
+      "cas-cli/docs/CONTRIBUTING.md",
+      "cas-cli/docs/CLIENT_CAPABILITIES.md",
+      "cas-cli/docs/MIGRATIONS.md",
+      "hub-web/DESIGN.md"
+    ]
+  },
+  "conditions": {
+    "A": {"skills": true, "remove": [], "except": []},
+    "B": {"skills": false, "remove": ["process"], "except": ["domain"]},
+    "C": {"skills": false, "remove": ["process", "domain"], "except": []}
+  }
+}

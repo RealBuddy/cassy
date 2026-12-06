@@ -1,0 +1,108 @@
+{
+  "id": "job-graph-spaced-workflow-path",
+  "title": "Job-graph check misses a removed job in a workflow file whose name has a space",
+  "base_sha": "533c32f7e22e9d59f5c24df56715a4ca4101cbcb",
+  "fix_sha": "1c80ad4b6441a805fce0f35fbc868d33e7406ac5",
+  "prompt": "prompt.txt",
+  "rubric": "rubric.json",
+  "check_cmd": [
+    "python3",
+    "scripts/test-check-workflow-job-graph.py"
+  ],
+  "source": "Original task text not recoverable (it came from a verification finding); the prompt is written from the defect statement alone.",
+  "probes": [
+    {
+      "id": "regression",
+      "kind": "regression",
+      "weight": 3,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_orig.py",
+        "JobGraph.test_deleted_job_header_fails_naming_the_job"
+      ]
+    },
+    {
+      "id": "existing_declared_removal_passes_but_does_not_cover_absorbed_steps",
+      "kind": "existing",
+      "weight": 1,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_orig.py",
+        "JobGraph.test_declared_removal_passes_but_does_not_cover_absorbed_steps"
+      ]
+    },
+    {
+      "id": "existing_step_moved_to_another_workflow_file_fails_unless_declared",
+      "kind": "existing",
+      "weight": 1,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_orig.py",
+        "JobGraph.test_step_moved_to_another_workflow_file_fails_unless_declared"
+      ]
+    },
+    {
+      "id": "existing_actionlint_runs_and_its_failure_fails_the_check",
+      "kind": "existing",
+      "weight": 1,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_orig.py",
+        "JobGraph.test_actionlint_runs_and_its_failure_fails_the_check"
+      ]
+    },
+    {
+      "id": "existing_delivery_without_workflow_changes_does_not_run_actionlint",
+      "kind": "existing",
+      "weight": 1,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_orig.py",
+        "JobGraph.test_delivery_without_workflow_changes_does_not_run_actionlint"
+      ]
+    },
+    {
+      "id": "non_ascii_workflow_name",
+      "kind": "stress",
+      "weight": 1.5,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py",
+        "probes/stress_cases.py": "scripts/_probe_stress.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_stress.py",
+        "Stress.test_non_ascii_workflow_name"
+      ]
+    },
+    {
+      "id": "double_space_workflow_name",
+      "kind": "stress",
+      "weight": 1.5,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py",
+        "probes/stress_cases.py": "scripts/_probe_stress.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_stress.py",
+        "Stress.test_double_space_workflow_name"
+      ]
+    }
+  ]
+}
