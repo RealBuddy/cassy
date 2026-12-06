@@ -123,6 +123,8 @@ class ConditionsTest(unittest.TestCase):
             a, b, c = tracked("A"), tracked("B"), tracked("C")
             self.assertTrue({".claude/skills/foo/SKILL.md", ".agents/skills/foo/ref.md"} <= a)
             self.assertEqual((a - b) & {"docs/process.md"}, {"docs/process.md"})
+            self.assertTrue({"cas-cli/src/builtins/skills/foo/SKILL.md"} <= a)
+            self.assertTrue({"cas-cli/src/builtins/skills/foo/SKILL.md", ".claude/skills/foo/SKILL.md"}.isdisjoint(b | c))
             self.assertTrue({"README.md", "cas-cli/docs/ARCHITECTURE.md"} <= b)
             self.assertTrue({"README.md", "cas-cli/docs/ARCHITECTURE.md"}.isdisjoint(c))
             for tree in (a, b, c):
@@ -138,6 +140,7 @@ class ConditionsTest(unittest.TestCase):
     def test_root_instructions_cannot_be_removed_and_globs_span_directories(self):
         config = conditions.load_config()
         config["groups"]["process"] = ["**/*.md"]
+        config["conditions"]["B"]["except"] = []
         with self.assertRaises(HarnessError):
             conditions.removal_set(["AGENTS.md", "docs/x.md"], config, "B")
         self.assertTrue(glob_to_regex("docs/**/*.md").match("docs/a/b/c.md"))
