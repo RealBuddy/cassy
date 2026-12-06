@@ -32,13 +32,7 @@ in the close reason.
 Read the diff and trace callers, struct literals and match arms across
 consumers. Before the push, cut the tests you added to the
 [fewest that fail without the change](../../cas-writing-tests/SKILL.md#fewest-tests).
-Never run cargo test, clippy, rustc or scoped-test scripts. Rust: never record a
-scoped `--proof`, `SCOPED_PROOF:` or `loaded_proof` receipt. Missing per-crate receipts do not block park.
-
-Read receipts; never rerun a passing check. After a CI failure, rerun only the
-failing spec. Without a queue, the
-supervisor's run records `ASSEMBLY_PROOF: head=<tested sha> result=PASS command=<cmd> log=<path>`
-on the epic.
+After a CI failure, rerun only the failing spec.
 
 ## Clean-CI environment
 

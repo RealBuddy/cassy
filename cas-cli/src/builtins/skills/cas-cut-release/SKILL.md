@@ -15,13 +15,9 @@ is a version-bump PR from green `main`, through that same queue.
    to read the version and draft path. The supervisor writes the draft per
    `docs/release-notes/RUBRIC.md` and `docs/RELEASE_SLACK_RUBRIC.md`; workers never
    draft release notes. Keep `changelog.d/` and product overview fragments on main.
-   Refresh `.claude/CODEMAP.md` during release preparation. Use fixture versions
-   `9.99.x` in tests.
+   Refresh `.claude/CODEMAP.md` during release preparation.
 2. Run `scripts/release.sh --notes <draft>` from `main` (`--hotfix` chooses the next
-   patch). The command requires green CI at the exact fetched main SHA before
-   creating `release/v<version>`, and refuses while `cas scorecard --offline --check`
-   A factory worker cutting the release needs its task labelled `release-cut`;
-   its commit and push guards then admit only the branch this command computed.
+   patch).
 3. Fill draft checksums with `release-published-receipt.sh --write-draft`, post
    through the Violet hub using `cas-release-notes`, and publish `cas-release-report`.
    Report main landing from GitHub `mergedAt`, publication from `publishedAt` and

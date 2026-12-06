@@ -2,7 +2,7 @@
 
 ## Batch default
 
-In `qa.mode=batch` a rendered delivery must cite a changed-state screenshot from its strict visual sweep in a PASS or FAIL ledger row before park. The supervisor walks one combined matrix per release; an explicit
+The supervisor walks one combined matrix per release; an explicit
 `qa_request` review follows the procedure below.
 
 ## 1. Build the exact tip

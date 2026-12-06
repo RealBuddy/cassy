@@ -776,7 +776,7 @@ fn active_peer_supervisor_banner(cas_root: &Path, current_name: Option<&str>) ->
         .collect();
     (!peers.is_empty()).then(|| {
         format!(
-            "⚠️ CONCURRENT SUPERVISORS ACTIVE: {}\nPlanning under a shared epic can race. Review existing children before creating tasks; Cassy will require confirmation for recent competing plans and duplicate titles.",
+            "⚠️ CONCURRENT SUPERVISORS ACTIVE: {}",
             peers.join(", ")
         )
     })
@@ -1126,7 +1126,6 @@ mod large_artifact_staging_tests {
         let context =
             additional_context(handle_session_start(&input, Some(with_peer.path())).unwrap());
         assert!(context.contains("CONCURRENT SUPERVISORS ACTIVE: peer-supervisor"));
-        assert!(context.contains("Planning under a shared epic can race."));
 
         let no_peer = tempfile::tempdir().unwrap();
         let input = session_input(no_peer.path().to_str().unwrap());
@@ -1654,7 +1653,7 @@ pub(crate) fn build_worker_worktree_assertion(cwd: &str, context: String) -> Str
         None => {
             let switch = switch.clone().unwrap_or_else(|refusal| refusal);
             warnings.push(format!(
-                "⚠️  DETACHED HEAD: Cannot determine current branch — DO NOT commit here!\n   \
+                "⚠️  DETACHED HEAD: Cannot determine current branch.\n   \
                 Switch first: {switch}"
             ));
         }
@@ -1684,7 +1683,7 @@ pub(crate) fn build_worker_worktree_assertion(cwd: &str, context: String) -> Str
                 let switch = switch.unwrap_or_else(|refusal| refusal);
                 let branch = crate::worktree::GitOperations::visible_git_label(branch);
                 warnings.push(format!(
-                    "⚠️  WRONG BRANCH: HEAD is on '{branch}' ({owner}) — DO NOT commit here!\n   \
+                    "⚠️  WRONG BRANCH: HEAD is on '{branch}' ({owner}).\n   \
                     Workers may only commit on factory/{worker_name} or \
                     factory/{worker_name}-<task-id>. Switch first:\n   {switch}"
                 ));

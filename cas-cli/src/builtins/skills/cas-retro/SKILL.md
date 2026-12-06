@@ -15,9 +15,9 @@ metadata:
 Imported and adapted from mattpocock/skills `retro`, MIT © 2026 Matt Pocock.
 See [LICENSE](LICENSE) for the upstream permission notice.
 
-Run only on an explicit invocation. The supervisor invokes this after each
-release and for a weekly review; this skill installs no schedule. Improve the
-agent's environment by filing work, rather than patching it during the review.
+The supervisor invokes this after each release and for a weekly review; this
+skill installs no schedule. Improve the agent's environment by filing work,
+rather than patching it during the review.
 
 ## Procedure
 

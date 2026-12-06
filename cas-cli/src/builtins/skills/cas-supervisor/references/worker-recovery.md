@@ -28,7 +28,7 @@ The supervisor TUI is not ground truth: the usual false positive is a worker mid
    | `approval-hang` | `cas factory approve <worker>` or `cas factory deny <worker> --reason "<why>"`. |
 
 2. **Read the transcript tail:** `cas factory debug <worker> --tail 20`. It reads the worker's own config dir, so a worker spawned with `config_dir=~/.claude-alt` writes under that directory. Use it to decide whether in-flight work is salvageable before killing.
-3. **Recover** only on `wedged` or `dead`. `cas factory kill` resets the leased tasks only once death is confirmed; investigate before passing `--force`. A pane that only looks broken is no reason for `shutdown_workers`, which destroys in-progress work.
+3. **Recover** only on `wedged` or `dead`. Investigate before passing `--force`. A pane that only looks broken is no reason for `shutdown_workers`, which destroys in-progress work.
 
 ## Verify Lifecycle Notifications Before Acting
 

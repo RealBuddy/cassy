@@ -61,7 +61,6 @@ Back every finding with a command output or an exact line reference. Run tests o
 
 - `test-first` is advisory; no failing-first run or receipt is required.
 - `characterization-first`: expect added or changed tests that pin current behaviour before the change; if none, reject naming the posture.
-- `additive-only`, `value-only`, `no-code`, or none: nothing to check here; the close gate enforces those.
 
 ## Quality checklist
 
@@ -172,7 +171,6 @@ in the summary; fixture fidelity without behavior or proof impact does not block
 1. **All subtasks closed:** every child from `task action=dep_list id=<epic-id>` is `closed`, with no open blockers.
 2. **Plan outcome:** apply Plan conformance to the assembled epic's full planned scope and measurable targets, with receipts. A missed target or omitted behaviour is `PLAN-FIT: NOT VERIFIED` even if every child's card passed; follow-ups cannot excuse it.
 3. **Close reason covers the whole epic**, not only the last child; future-epic follow-ups may not defer this epic's obligations.
-4. **Stranded branches and owner:** reject child `factory/<assignee>` commits outside the epic's integration target unless the close authorizes `stranded_branch_override` with an inspection narrative. When `epic_verification_owner` is set, reject absent, stale or mismatched caller authority; only that live registered supervisor can close. Close enforces both too; a clean review overrides neither.
 
 ## Verdict recording
 

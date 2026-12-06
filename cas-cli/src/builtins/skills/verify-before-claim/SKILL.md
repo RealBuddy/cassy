@@ -31,7 +31,7 @@ A measurable claim (faster, smaller, fewer, fixed) needs a before and an after f
 
 ## Protocol
 
-1. Name, in a task note, the one command whose success proves the claim: `curl -fsS http://localhost:3000/api/foo` for "the route returns 200", `./scripts/export.sh --json | jq .status` for "the script accepts `--json`". If you cannot name one in a sentence, narrow the claim. Factory workers proving Rust use the capped `check: PASS` and `test: PASS` receipts from [cas-worker/references/discipline.md](../cas-worker/references/discipline.md) instead of raw Cargo.
+1. Name, in a task note, the one command whose success proves the claim: `curl -fsS http://localhost:3000/api/foo` for "the route returns 200", `./scripts/export.sh --json | jq .status` for "the script accepts `--json`". If you cannot name one in a sentence, narrow the claim.
 2. Run each proof command in the current worktree at your latest commit.
 3. Record the result:
 
@@ -52,7 +52,7 @@ A measurable claim (faster, smaller, fewer, fixed) needs a before and an after f
 
 | Claim | Proof |
 |---|---|
-| Tests pass (factory worker) | Committed tests plus nonzero targeted receipts per [close-gate.md](../cas-worker/references/close-gate.md); the full suite follows the landing-tree owner |
+| Tests pass (factory worker) | Committed tests; lane CI on the exact tip per [close-gate.md](../cas-worker/references/close-gate.md); the full suite follows the landing-tree owner |
 | Tests pass (supervisor / non-factory, Rust) | `cargo test [--lib --test --workspace]` for the relevant scope |
 <!-- cas-src:begin -->
 | Build is clean (supervisor / non-factory) | `cargo build` for the touched crate(s); `cargo build --workspace` for `pub` type changes |
@@ -71,6 +71,5 @@ A proof is observable and deterministic: anyone re-running it on the same commit
 
 - **Standalone documentation**: prove its syntax/render acceptance. When text drives installation, routing or a parser, verify that consumer; never add a wording test. Record unexercised runtime routes explicitly.
 - **Spike / decision tasks** (`task_type=spike`): the proof is the decision note's existence and content.
-- **`execution_note=additive-only`**: verify presence of the new files (`ls`, `git status`); the close gate refuses modified or deleted files.
 
 Done when every claim carries a verdict, a rung and a safety fact, and each proof ran after your last change with its result in a task note.

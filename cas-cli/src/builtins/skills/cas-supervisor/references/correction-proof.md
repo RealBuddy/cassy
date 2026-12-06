@@ -21,24 +21,5 @@ QA and CI as separate records.
 
 ## Binding limits
 
-- **Implementer bundle:** `executed_head_sha` keeps the execution commit and
-  `head_sha` names the delivered tip. Reuse needs the `doc_only_rebind`
-  validator to accept it; a filename or an unchanged-runtime assertion is no
-  substitute.
-- **Independent QA:** inspect `verification action=qa_status task_id=<task-id>`.
-  Cassy carries a verdict when the source patch matches; require that recorded
-  carry at the new tip, since a bundle rebind alone carries no verdict.
-  Otherwise get a current-tip round scoped to this delta, or a logged,
-  authorized waiver.
-- **Test-only limits:** no test-only attestation replaces bundle validation or
-  current-tip QA. If a gate rejects reuse, name the gate, its missing proof and
-  owner, and use its correction path.
-- **CI:** the new code or test tip needs its own CI before merge; red holds.
-  For a documentation tail, use only the code-check SHA the merge receipt
-  accepts. Neither patch-id equality nor an old candidate is a CI result.
-  <!-- cas-src:begin -->
-  The merge queue owns final integration proof; add no duplicate build or suite.
-  <!-- cas-src:else -->
-  The final integration gate (CI on the landing SHA) owns that proof; add no
-  duplicate build or suite.
-  <!-- cas-src:end -->
+- **If a gate rejects reuse:** name the gate, its missing proof and owner, and
+  use its correction path.

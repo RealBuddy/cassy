@@ -24,8 +24,7 @@
    ownership. Dump visible terminal-state text from every affected surface: a
    surface fixed by one child must not contradict another child's. Map
    conflicting claims to child IDs and captures in Contradictions.
-5. At the deadline, mark unrun cells `NOT EXERCISED: <reason>` as owed work.
-   List each finding with severity and reach ([triage](workflow.md#phase-1-plan)).
+5. At the deadline, list each finding with severity and reach ([triage](workflow.md#phase-1-plan)).
    Finish the ledger with status `complete` and add exactly one epic note headed
    `Epic flow walk` with tip, child coverage, ledger path, counts and label
    split. Stop registered QA servers. A complete pass may still hold FAIL or

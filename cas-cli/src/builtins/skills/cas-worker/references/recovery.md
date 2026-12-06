@@ -26,10 +26,8 @@ never rebase those reviewed tips. A pushed checkpoint on an owned InProgress
 task is not a park, even when commit-time branch/anchor capture exists. After an
 explicit supervisor sync request, checkpoint first, rebase onto its named target,
 and push with `--force-with-lease=refs/heads/<branch>:<observed-checkpoint-sha>`.
-H-40 checks task ownership, recorded start ancestry and delivery/review state;
-unknown state refuses. A stale lease refuses rather than replacing a peer push. A fresh task whose checkout
-still holds an earlier PR starts on `factory/<name>-<task>` from the target and
-leaves the earlier branch alone.
+A fresh task whose checkout still holds an earlier PR starts on
+`factory/<name>-<task>` from the target and leaves the earlier branch alone.
 
 ## Blockers and review waits
 
@@ -55,10 +53,9 @@ read task state and send one follow-up.
 
 If every MCP call is denied or fails, keep the error, inspect `.mcp.json` and the
 `cas serve` process, and report it; a stale runtime may need a respawn. Never
-edit SQLite or change identity or environment to bypass a denial. A
-workspace-path denial means using the worktree, task artifacts directory or
-harness scratchpad. A recurring "fixed" CAS bug is a runtime/source mismatch to
-report before filing a duplicate.
+edit SQLite or change identity or environment to bypass a denial. A recurring
+"fixed" CAS bug is a runtime/source mismatch to report before filing a
+duplicate.
 
 ## Interrupted assignment or checkout
 

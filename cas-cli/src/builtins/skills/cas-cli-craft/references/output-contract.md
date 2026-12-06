@@ -22,17 +22,15 @@ the body once; no double rules, no boxes around paragraphs.
 - Colour is applied to the glyph, never to a word, a whole line, or a paragraph. The verdict
   word, body text, values, and remedies use the terminal's default foreground.
 - Each meaning is also carried by its glyph or word, so a monochrome reader loses nothing.
-- Choose colours per detected background (OSC 11, then `COLORFGBG`, then dark). Every colour
-  must measure ≥ 3:1 for a mark and ≥ 4.5:1 for text on the dark, light, and both Solarized
-  palettes in the gate; ANSI yellow and green fail on light backgrounds, so amber and green are
-  theme values, not ANSI 3 and 2.
-- `NO_COLOR` set, or stdout not a TTY: emit no SGR at all.
+- Choose colours per detected background (OSC 11, then `COLORFGBG`, then dark). ANSI yellow
+  and green fail on light backgrounds, so amber and green are theme values, not ANSI 3 and 2.
+- Stdout not a TTY: emit no SGR at all.
 
 ## Tables and alignment
 
-- Numbers right-aligned; text left-aligned; the unit once in the header (`Time (ms)`), never
-  per cell. Thousands separators for counts ≥ 10 000; one decimal for seconds.
-- Column widths come from the data at the current width; a row never wraps. When the table
+- The unit once in the header (`Time (ms)`), never per cell. Thousands separators for counts
+  ≥ 10 000; one decimal for seconds.
+- Column widths come from the data at the current width. When the table
   cannot fit, drop the lowest-value column first, then truncate the widest text column with
   `…` and name the escape once, muted, beneath the table (`--full for untruncated values`, or
   `--verbose` where the command already has one).
@@ -41,10 +39,9 @@ the body once; no double rules, no boxes around paragraphs.
 
 ## Width
 
-- Design for 80 columns; verify at 80 and 120. At 120 the table gains room, the prose does not
-  widen past ~100 cells, and nothing new appears.
-- Wrap prose at word boundaries with a hanging indent under the value column; never break
-  inside a token, path, or identifier — truncate those with `…` instead.
+- Design for 80 columns. At 120 the table gains room, the prose does not widen past ~100
+  cells, and nothing new appears.
+- Wrap prose at word boundaries with a hanging indent under the value column.
 - Width comes from the pty (`TIOCGWINSZ`), then `COLUMNS`, then 80. Below 40 columns render as
   at 80 and let the terminal wrap.
 
@@ -52,8 +49,8 @@ the body once; no double rules, no boxes around paragraphs.
 
 - TTY: one status line that redraws in place (`\r` + erase) with phase name, count, and elapsed;
   a spinner only while nothing measurable moves. Finished phases print once and stay.
-- Not a TTY: append one line per phase transition with a timestamp; no redraws, no spinner,
-  no cursor movement. The receipt line is identical in both modes.
+- Not a TTY: append one line per phase transition with a timestamp. The receipt line is
+  identical in both modes.
 - Anything over two seconds shows progress; anything over thirty names what it is waiting on.
 
 ## Errors and warnings
@@ -70,15 +67,12 @@ count and one remedy; the reader sees the instances under `--verbose`.
 
 ## `--json`
 
-- One JSON document on stdout, nothing else — no banner, no colour, no progress. Diagnostics go
-  to stderr. Exit code carries the verdict.
+- Diagnostics go to stderr. Exit code carries the verdict.
 - Field names are stable, snake_case, and typed; counts are numbers, not strings; times are
   RFC 3339 or integer milliseconds, named for their unit (`duration_ms`).
 - The human render is derived from the same data as the JSON, never the other way round.
 
 ## Unicode
 
-- Glyphs and box drawing require a UTF-8 locale (`LANG`/`LC_ALL`/`LC_CTYPE` contains `UTF-8`);
-  otherwise use the ASCII column of the table above and `-`/`|`/`+`.
-- Measure display width, not bytes or chars: East Asian wide and emoji cells count 2, combining
-  marks 0. Emoji in output is a defect outside a deliberate brand mark.
+- Glyphs and box drawing require a UTF-8 locale (`LANG`/`LC_ALL`/`LC_CTYPE` contains `UTF-8`).
+- Emoji in output is a defect outside a deliberate brand mark.

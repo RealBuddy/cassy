@@ -10,7 +10,6 @@ metadata:
 ## Codex constraints
 
 - Codex runs Cassy's lifecycle hooks once they are installed and trusted (`cas update` writes and trusts them; spawns refuse while they are untrusted). Hooks only orient and guard. Codex loads no `.md` agents, so call the Cassy tools explicitly with the Codex prefix. Triage from the supervisor core in your developer instructions, and after a compaction continue from it. Open a `cas-supervisor` reference only for epic planning, releases, worker recovery or an unfamiliar refusal.
-- Read and post Slack only through the `violet` skill (`violet.violet_read` / `violet.violet_post`), never the Codex Slack app; an older or untrusted hook install does not enforce this.
 
 ## Session Start
 
@@ -30,4 +29,4 @@ Run the [intake gate](../cas-supervisor/references/intake.md); log any user over
 
 ## Before Closing an EPIC
 
-Require **Phase outcome met (plan metric receipt)**, then run the [Phase 4 closeout](../cas-supervisor/references/workflow.md#phase-4-complete) once, with the [queue precheck](../cas-supervisor/references/workflow.md#queue-precheck) during the full review. Epic close verification needs the release `batch_receipt` and uses `verification_type=epic`.
+Run the [Phase 4 closeout](../cas-supervisor/references/workflow.md#phase-4-complete) once, with the [queue precheck](../cas-supervisor/references/workflow.md#queue-precheck) during the full review. Epic close verification needs the release `batch_receipt` and uses `verification_type=epic`.

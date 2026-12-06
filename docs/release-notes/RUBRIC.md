@@ -19,10 +19,10 @@ For **how** to post when the session has no Slack connection of its own, see
 ## Transport ownership
 
 Use only the Violet hub/bot via the builtin `violet` skill and the
-runbook's authenticated preflight and bounded dedupe read. Never use Claude.ai
-Slack or a personal connector. A worker with no hub connection saves the exact
-draft and hands its path, channel, deploy target and receipt request to the
-supervisor, who must use the same hub and return message IDs and permalinks.
+runbook's authenticated preflight and bounded dedupe read. A worker with no hub
+connection saves the exact draft and hands its path, channel, deploy target and
+receipt request to the supervisor, who must use the same hub and return message
+IDs and permalinks.
 
 If the hub cannot complete publication, preserve the draft and partial receipts
 and report the measured failure. Never claim `POSTED` without returned message
@@ -65,9 +65,7 @@ Post order: user top-level → capture `message.message_id` → user reply → d
 - **No agent / factory / supervisor / worker / coordination narration and no drama.**
   Describe the product, not how it got built.
 - **One punch per top-level message.**
-- **No line over 300 characters** (a `<url|label>` link counts as its label).
-  The Violet hub refuses the whole post. A Was → Now item too long for one line
-  starts `→ Now:` on a second line.
+- A Was → Now item too long for one line starts `→ Now:` on a second line.
 - **Plain language** in the User thread.
 - **Honest reverts:** if something shipped and came back out, say so plainly.
 - **Before/after screenshots:** when a change in the User reply has a real

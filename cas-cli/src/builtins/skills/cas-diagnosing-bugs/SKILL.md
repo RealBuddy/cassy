@@ -30,6 +30,7 @@ artifacts, not suite members.
 
 Completion requires one already-run command whose redacted output proves it is
 red-capable, deterministic (or has a stated high repro rate), fast, and
+agent-runnable (human steps use the structured template).
 An already-run captured log, installed CLI or script that proves the exact symptom is a valid non-Rust loop.
 If no loop can be built, state
 what was tried and request the reproducing environment, a redacted capture, or

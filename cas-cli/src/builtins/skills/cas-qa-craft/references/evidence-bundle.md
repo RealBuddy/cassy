@@ -5,9 +5,9 @@
 `qa.api_paths` selects non-rendered API/server code; keep rendered components
 out of these globs. The required artifacts are `LEDGER.md` (the transcript itself)
 and `contracts.diff`; record `request:`, `status:` and `body:` for each cell.
-Redact entire auth/cookie values; record sandbox reset and verified zero smoke
-rows inline. API-only evidence needs no screenshots, trace or `bundle.json`;
-mixed rendered changes still require the web bundle below.
+Record sandbox reset and verified zero smoke rows inline. API-only evidence
+needs no screenshots, trace or `bundle.json`; mixed rendered changes still
+require the web bundle below.
 
 ## Playwright evidence bundle
 

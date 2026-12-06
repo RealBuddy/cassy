@@ -22,5 +22,21 @@ only and never print or commit it.
 ## Batch QA
 
 In qa.mode=batch (the default) the release's batch QA round at the frozen tip
-is the only journey walk. A rendered delivery still needs a strict visual sweep
-and a PASS or FAIL ledger row citing its changed-state screenshot at park.
+is the only journey walk.
+
+## Worker peer lane
+
+`coordination action=message target=<worker-name> summary="collision warning" message="Task cas-123 touches the same files."`
+reaches a registered worker in the same factory session, and Cassy copies it
+to that session's supervisor. Use this local lane only for collision warnings.
+
+For a shared API contract across machines, use `target=<worker-name>@<machine>`.
+Both workers must be live registrations of your account and repository with
+active task claims under the same epic. The receiving daemon rechecks scope;
+expired claims, stale workers and other accounts or epics are refused. Both
+supervisors receive quiet inbox copies when the message is delivered. Reply
+with the delivered notification's `in_reply_to`; retry/ack stays idempotent.
+This channel is advisory. Use only untyped messages, `kind=ask`, `answer` or
+`receipt`; `wake=false` remains quiet. Send status, blockers, handoffs and
+assignment decisions to `target=supervisor`. No urgency, merge escalation,
+broadcast or cross-project worker mail is authorized.

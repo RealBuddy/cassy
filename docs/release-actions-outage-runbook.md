@@ -65,7 +65,7 @@ Copy that archive to the Linux release checkout (or another trusted release host
 
 ## Manual publication after both assets exist
 
-First verify no release object already exists. Existing or partial releases must follow [the recovery procedure](RELEASE_SLACK_RUBRIC.md#recovering-a-failed-or-partial-release); never replace assets in place.
+Existing or partial releases must follow [the recovery procedure](RELEASE_SLACK_RUBRIC.md#recovering-a-failed-or-partial-release); never replace assets in place.
 
 ```bash
 REPO=Richards-LLC/cassy

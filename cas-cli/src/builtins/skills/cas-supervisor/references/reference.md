@@ -34,7 +34,7 @@ task action=update id=<task> assignee=<worker>
 task action=transfer id=<task> to_agent=<worker>
 ```
 
-`transfer` needs a claimed lease. To take a task from a live worker, add `supervisor_override=true notes="<reason>"`; it releases that worker's lease silently, so message them, and do it only once they have pushed or agreed. If the atomic path fails, `reset`, then `update` and message the new worker.
+A `supervisor_override=true` transfer releases a live worker's lease silently, so message them, and do it only once they have pushed or agreed. If the atomic path fails, `reset`, then `update` and message the new worker.
 
 ## Peer supervisors on the same repo
 

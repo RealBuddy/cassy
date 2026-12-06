@@ -9,15 +9,8 @@ verification, not account classification or advice about posting.
    python3 <cas-html-reports-dir>/scripts/accounting-journals.py <entries.json> --format json > <journal-check.json>
    ```
 
-   A nonzero result stops the build. Render Markdown/HTML fragments from that same saved model
-   with the validator's `--format markdown|html --output <file>` modes; do not retype amounts.
-2. Keep one entry block per date/type/document/customer-or-vendor, with Account | Debit | Credit,
-   debit lines before indented credits, right-aligned two-decimal amounts, declared currency and
-   balanced totals. Use exact saved account names and only enabled, exported account numbers;
-   an internal object ID is not an account number. Numeric cells contain amounts only.
-3. Put the short memo, conditions, variants and recommendations below each grid. Label unposted
-   entries as illustrations, give each variant a balanced grid, and disclose when a void's reversal
-   view is illustrative rather than a separately posted entry.
-4. Keep saved provenance or an explicit hypothetical label for every amount. Retain the previous
-   model and disclose every changed, added or removed figure outside the grids, including totals.
-   Reconcile figures elsewhere in the report too; the journal validator covers grid amounts.
+   Render Markdown/HTML fragments from that same saved model with the validator's
+   `--format markdown|html --output <file>` modes; do not retype amounts.
+2. Put the short memo, conditions, variants and recommendations below each grid.
+3. Reconcile figures outside the grids too, including totals; the journal validator covers grid
+   amounts.
