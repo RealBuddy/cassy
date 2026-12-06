@@ -9,7 +9,8 @@
         "/var\\(--font-display/",
         "/(?<!sans-)\\bserif\\b/i"
       ],
-      "/^border(?:-(?:top|bottom|start|end)-(?:left|right|start|end))?-radius$/": ["/[\\d.]+(?:px|rem|em|%|ch|vw|vh|vmin|vmax)/i"]
+      "/^border(?:-(?:top|bottom|start|end)-(?:left|right|start|end))?-radius$/": ["/[\\d.]+(?:px|rem|em|%|ch|vw|vh|vmin|vmax)/i"],
+      "/^transition(?:-duration)?$/": ["/(?<![\\w.-])(?=[\\d.]*[1-9])(?:\\d+\\.?\\d*|\\.\\d+)m?s\\b/i"]
     },
     "declaration-property-value-allowed-list": {
       "/^border-(?:left|inline-start)(?:-width|-color|-style)?$/": [
