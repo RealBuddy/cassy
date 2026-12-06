@@ -14,6 +14,9 @@ const railStep = (sheet: Locator, step: 1 | 2 | 3) => sheet.getByTestId("launch-
 const accounts = (sheet: Locator) => sheet.locator("[data-launch-accounts]");
 const footer = (sheet: Locator, name: "Cancel" | "Back" | "Next" | "Start") => sheet.getByRole("button", { name, exact: true });
 const closeSheet = (sheet: Locator) => sheet.getByRole("button", { name: "Close new session", exact: true });
+// A refusal and an unavailable machine have no border: only a fill unlike the sheet's makes them a card.
+const fill = (node: Locator) => node.evaluate(el => getComputedStyle(el).backgroundColor);
+const expectCard = async (sheet: Locator, card: Locator) => expect(await fill(card), "card fill differs from the sheet").not.toBe(await fill(sheet));
 
 /** Atlas with one live supervisor on cas-src; ledger-api and old-notes are idle projects. */
 const ATLAS: Machine = {
@@ -188,6 +191,7 @@ test("HUB-J13 recover from a refused launch by browsing a folder", journeyPart, 
     await footer(sheet, "Start").tap();
     const note = sheet.locator('[data-launch-note="2"]');
     await expect(note).toBeVisible();
+    await expectCard(sheet, note);
     await expect(railStep(sheet, 2)).toHaveAttribute("data-state", "current");
     await expect(railStep(sheet, 2)).toHaveAttribute("data-warn");
     await expect(machineLine(sheet)).toHaveAttribute("data-state", "ok");
@@ -228,6 +232,7 @@ test("HUB-J13 a read-only pairing is offered Pair again on a phone", journeyPart
     await expect(newSession(page)).toHaveAttribute("data-launch-grant", "true");
     await newSession(page).tap();
     await expect(machineLine(sheet)).toHaveAttribute("data-state", "invite");
+    await expectCard(sheet, machineLine(sheet));
     await expect(sheet.getByRole("button", { name: /^Allow starting sessions/ })).toHaveCount(0);
     await expect(sheet.locator("code, pre")).toHaveCount(0);
     // Nothing can be chosen or started until the machine allows it.
