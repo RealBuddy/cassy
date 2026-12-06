@@ -42,6 +42,9 @@ mod local_image;
 
 #[path = "dismissed_sessions.rs"]
 mod dismissed_sessions;
+#[path = "theme_routes.rs"]
+mod theme_routes;
+pub use theme_routes::watch_theme;
 
 const MACHINE_PROTOCOL_VERSION: u32 = 2;
 const MACHINE_PROTOCOL_MAGIC: &[u8; 4] = b"CAS2";
@@ -215,6 +218,8 @@ pub fn router<R: SessionReadModel>(state: HubState<R>) -> Router {
         .route("/v1/accounts/operations", post(account_routes::operate::<R>).options(preflight::<R>))
         .route("/v1/machine", get(machine::<R>).options(preflight::<R>))
         .route("/v1/machine/restart", post(restart_machine_hub::<R>).options(preflight::<R>))
+        .route("/v1/theme", get(theme_routes::read::<R>).put(theme_routes::write::<R>).options(preflight::<R>))
+        .route("/v1/theme/revert", post(theme_routes::revert::<R>).options(preflight::<R>))
         .route(
             "/v1/launch/profiles",
             get(launch_profiles::<R>).options(preflight::<R>),
@@ -580,7 +585,7 @@ async fn preflight<R: SessionReadModel>(
     output.insert("vary", HeaderValue::from_static("Origin"));
     output.insert(
         "access-control-allow-methods",
-        HeaderValue::from_static("GET, HEAD, POST, DELETE, OPTIONS"),
+        HeaderValue::from_static("GET, HEAD, POST, PUT, DELETE, OPTIONS"),
     );
     output.insert(
         "access-control-allow-headers",
