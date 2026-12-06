@@ -1,0 +1,23 @@
+{
+  "rules": {
+    "property-disallowed-list": ["backdrop-filter", "-webkit-backdrop-filter"],
+    "declaration-property-value-disallowed-list": {
+      "/.*/": ["/gradient\\(/i"],
+      "/^(?!--)/": [
+        "/#[0-9a-f]{3,8}\\b/i",
+        "/\\b(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch)\\(/i",
+        "/var\\(--font-display/",
+        "/\\bserif\\b/i"
+      ],
+      "/^border(?:-(?:top|bottom|start|end)-(?:left|right|start|end))?-radius$/": ["/[\\d.]+(?:px|rem|em|%|ch|vw|vh|vmin|vmax)/i"]
+    },
+    "declaration-property-value-allowed-list": {
+      "/^border-(?:left|inline-start)(?:-width|-color|-style)?$/": [
+        "0",
+        "none",
+        "/^var\\(--line-width\\) solid (?:var\\(--line-(?:subtle|strong)\\)|CanvasText)$/"
+      ],
+      "/^(?:-webkit-)?box-shadow$/": ["none", "/^var\\(--shadow-[\\w-]+\\)$/"]
+    }
+  }
+}

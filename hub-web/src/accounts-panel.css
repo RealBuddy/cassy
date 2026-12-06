@@ -50,7 +50,7 @@ code.accounts-sub { font-family: var(--font-mono); }
 .accounts-span { grid-column: 2 / -1; display: grid; gap: var(--space-2); }
 .accounts-num { font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
 .accounts-hub-row:hover { background: transparent; }
-.accounts-skeleton .skeleton-dot { inline-size: 40px; block-size: 40px; border-radius: 50%; background: var(--bg-active); }
+.accounts-skeleton .skeleton-dot { inline-size: 40px; block-size: 40px; border-radius: var(--radius-pill); background: var(--bg-active); }
 .accounts-skeleton .skeleton-name { display: grid; gap: var(--space-2); }
 .accounts-skeleton .skeleton-line { display: block; inline-size: 70%; block-size: 10px; border-radius: var(--radius-pill); background: var(--bg-active); }
 .accounts-skeleton .skeleton-short { inline-size: 45%; }

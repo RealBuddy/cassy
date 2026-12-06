@@ -272,8 +272,7 @@ main {
   color: var(--text-hi);
   background: var(--bg-raised);
   border: 0;
-  border-left: var(--rule-verdict) solid var(--color-verdict);
-  border-radius: 0;
+  border-radius: var(--radius-pill);
   font-size: var(--fs-meta);
 }
 
@@ -330,7 +329,7 @@ main {
 .terminal-connecting-title {
   max-width: 22ch;
   color: var(--text-hi);
-  font-family: var(--font-display);
+  font-family: var(--font-ui);
   font-size: var(--fs-verdict);
   font-weight: var(--weight-regular);
   letter-spacing: -0.015em;
@@ -432,7 +431,6 @@ main {
   /* Plain words in the body font, not a log line (cas-a447). */
   font-family: var(--font-ui);
   font-size: var(--fs-meta);
-  border-left: var(--rule-verdict) solid var(--state-warn);
 }
 .terminal-disconnected-banner .banner-text { flex: 1 1 12rem; }
 .terminal-disconnected-banner .banner-diagnose { flex: none; min-height: 44px; }
@@ -440,7 +438,7 @@ main {
 /* cas-d15c: the pairing-lost banner carries Re-pair beside its sentence,
    since a phone hides the rail that otherwise offers it. */
 .terminal-disconnected-banner[data-scope="pairing"] { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
-.terminal-disconnected-banner .banner-repair { flex: none; min-height: 32px; padding: 0 var(--space-3); border: 1.5px solid var(--line-strong); border-radius: 999px; background: transparent; color: var(--text-hi); font: var(--weight-medium) var(--fs-meta)/1.2 var(--font-ui); cursor: pointer; }
+.terminal-disconnected-banner .banner-repair { flex: none; min-height: 32px; padding: 0 var(--space-3); border: 1.5px solid var(--line-strong); border-radius: var(--radius-pill); background: transparent; color: var(--text-hi); font: var(--weight-medium) var(--fs-meta)/1.2 var(--font-ui); cursor: pointer; }
 .terminal-disconnected-banner .banner-repair:hover { border-color: var(--text-hi); }
 .terminal-disconnected-banner .banner-repair:focus-visible { outline: 2px solid var(--text-hi); outline-offset: 2px; }
 @media (max-width: 53rem), (pointer: coarse) {
@@ -580,7 +578,6 @@ main {
   content: "";
 }
 
-.attention-item--critical { border-left: var(--rule-verdict) solid var(--color-verdict); }
 .attention-item--critical::before { background: var(--color-verdict); }
 .attention-item:hover { background: var(--color-transparent); }
 
@@ -854,7 +851,7 @@ main {
 /* cas-97d58 F12: a destructive action's result, where the Undo would be. */
 .fleet-ops-result { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-3); background: var(--bg-raised); border-radius: var(--radius-control); color: var(--text-hi); font-size: var(--fs-meta); scroll-margin-block: var(--space-4); }
 .fleet-ops-result:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.fleet-ops-undo button { min-height: var(--rail-item-min); padding: 0 var(--space-3); border: var(--line-width) solid var(--line-subtle); border-radius: 999px; background: var(--bg-panel); color: var(--text-hi); cursor: pointer; }
+.fleet-ops-undo button { min-height: var(--rail-item-min); padding: 0 var(--space-3); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--bg-panel); color: var(--text-hi); cursor: pointer; }
 @media (forced-colors: active) {
   .fleet-ops-menu, .fleet-ops-confirm, .fleet-ops-preview { border-color: Highlight; }
   .fleet-ops button:focus-visible, .fleet-ops-header button:focus-visible { outline: 2px solid Highlight; }
@@ -1755,7 +1752,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 /* == End Unit 3: print == */
 
 /* Cassy Cloud: project-first conversations. */
-.cloud-brand { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-hi); white-space: nowrap; font: var(--weight-medium) var(--fs-lg)/1.2 var(--font-display); }
+.cloud-brand { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-hi); white-space: nowrap; font: var(--weight-medium) var(--fs-lg)/1.2 var(--font-ui); }
 .cloud-brand-mark { display: block; width: var(--space-8); height: var(--space-8); flex: none; }
 .project-badge { display: inline-block; max-width: 100%; width: fit-content; padding: var(--space-1) var(--space-2); background: var(--bg-active); color: var(--color-action); font: var(--weight-semibold) var(--fs-md)/var(--line-ui) var(--font-ui); border-radius: var(--radius-control); overflow-wrap: anywhere; }
 /* The context rail (P10) folds to the 48px context track until it has
@@ -1877,7 +1874,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 .conversation-empty[data-state="loading"] { margin: 0; }
 .conversation-skeleton { display: grid; gap: var(--space-1); padding: 0 var(--space-2); }
 .conversation-skeleton-row { display: grid; grid-template-columns: 42px minmax(0, 1fr); column-gap: 13px; align-items: center; padding: var(--space-3) 14px; }
-.conversation-skeleton-avatar { width: 42px; height: 42px; border-radius: 50%; background: var(--bg-raised); }
+.conversation-skeleton-avatar { width: 42px; height: 42px; border-radius: var(--radius-pill); background: var(--bg-raised); }
 .conversation-skeleton-lines { display: grid; gap: var(--space-2); }
 .conversation-skeleton-lines span { height: 12px; border-radius: var(--radius-pill); background: var(--bg-raised); }
 .conversation-skeleton-lines span:first-child { width: 62%; }
@@ -1902,7 +1899,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 .team-panel { flex: 1; overflow: auto; min-height: 0; padding: var(--space-4); background: var(--bg-panel); color: var(--ink); }
 .team-panel[hidden] { display: none; }
 .team-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-3); }
-.team-head h2 { font-family: var(--font-display); font-size: 24px; font-weight: 400; margin: 0; }
+.team-head h2 { font-family: var(--font-ui); font-size: 24px; font-weight: var(--weight-medium); margin: 0; }
 .team-freshness, .team-evidence-key, .team-elapsed { color: var(--ink-mid); font-size: 12px; }
 .team-head .team-freshness { margin: 0; }
 /* The panel is the release block's one home while Team is open: a compact rule
@@ -2064,7 +2061,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 .thread .thead b { display: block; font: var(--weight-semibold) 16px/1.25 var(--font-ui); overflow-wrap: anywhere; }
 .thread .thead .id span { display: block; margin-top: 1px; font: var(--weight-regular) 13px/1.25 var(--font-mono); color: var(--ink-mid); overflow-wrap: anywhere; }
 .thread .thead .id span:empty { display: none; }
-.thread .conversation-load-earlier { align-self: center; margin: 10px auto 0; padding: 7px 14px; border: var(--line-width) solid var(--line-subtle); border-radius: 999px; background: var(--bg-panel); color: var(--ink-mid); font: var(--weight-medium) 12px/1.2 var(--font-ui); }
+.thread .conversation-load-earlier { align-self: center; margin: 10px auto 0; padding: 7px 14px; border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--bg-panel); color: var(--ink-mid); font: var(--weight-medium) 12px/1.2 var(--font-ui); }
 .thread .conversation-load-earlier[hidden] { display: none; }
 .thread .conversation-load-earlier:focus { outline: 2px solid var(--ink); outline-offset: 3px; }
 /* Loading an older page: the label is the loading signal, so it stays legible
@@ -2195,7 +2192,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 .thread .conversation-delivered { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .thread .conversation-delivered .tick { width: 13px; height: 13px; margin: 0; color: currentColor; }
 .thread .conversation-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 10px; }
-.thread .conversation-edit, .thread .conversation-retry, .thread .conversation-take-control, .thread .conversation-review { min-height: 32px; padding: 0 14px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: transparent; color: var(--ink); font: var(--weight-medium) 13px/1.2 var(--font-ui); cursor: pointer; }
+.thread .conversation-edit, .thread .conversation-retry, .thread .conversation-take-control, .thread .conversation-review { min-height: 32px; padding: 0 14px; border-radius: var(--radius-pill); border: 1.5px solid var(--line-strong); background: transparent; color: var(--ink); font: var(--weight-medium) 13px/1.2 var(--font-ui); cursor: pointer; }
 /* cas-97d58 F15: Cancel sits on the operator's own (navy) bubble, so it
  * takes the bubble's ink for its label and outline (white on --you-bubble-bg
  * is above 9:1), not the thread's --ink that read about 1.8:1 there. */
@@ -2229,7 +2226,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 }
 .thread .coalesce p { margin: 0; white-space: pre-wrap; }
 .thread .coalesce p + p { margin-top: 6px; }
-.thread .coalesce-expand { min-height: 32px; padding: 0 14px; border: var(--line-width) solid var(--line-strong); border-radius: 999px; background: transparent; color: var(--ink); font: var(--weight-medium) 13px/1.2 var(--font-ui); }
+.thread .coalesce-expand { min-height: 32px; padding: 0 14px; border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-pill); background: transparent; color: var(--ink); font: var(--weight-medium) 13px/1.2 var(--font-ui); }
 .thread .coalesce-expand[hidden] { display: none; }
 /* A reply table is a ruled ledger in the bubble, never a boxed sheet: it must
    not read as a code frame. Native semantics retain column associations; only
@@ -2268,7 +2265,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 .thread .phase-line[data-state="unknown"] .dots i { background: var(--state-off); }
 .thread .phase-step { font-family: var(--font-mono); overflow-wrap: anywhere; }
 .thread .dots { display: flex; gap: 4px; }
-.thread .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-mid); }
+.thread .dots i { width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--ink-mid); }
 @media (forced-colors: none) and (prefers-reduced-motion: no-preference) { .thread .dots i { animation: thread-working 1.2s ease-in-out infinite; } }
 .thread .dots i:nth-child(2) { animation-delay: 0.2s; }
 .thread .dots i:nth-child(3) { animation-delay: 0.4s; }
@@ -2320,11 +2317,11 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 .obj.t-a.secret .secret-form { display: flex; flex-wrap: wrap; gap: 9px; flex: 1 1 100%; margin: 0; }
 .obj.t-a.secret .secret-form > .field { flex: 1 1 100%; }
 .obj.t-a.secret .field-mark { color: inherit; }
-.obj.t-a.secret .secret-value { padding: 8px 14px; border: 1px solid var(--tray-chip-line); border-radius: 999px; background: var(--panel); color: var(--ink); font: var(--weight-regular) 15px/1.4 var(--font-mono); }
+.obj.t-a.secret .secret-value { padding: 8px 14px; border: 1px solid var(--tray-chip-line); border-radius: var(--radius-tag); background: var(--panel); color: var(--ink); font: var(--weight-regular) 15px/1.4 var(--font-mono); }
 .obj.t-a.secret .secret-value:focus-visible { outline: 2px solid var(--tray-focus); outline-offset: 1px; }
 .obj.t-a.secret .secret-save { font-weight: var(--weight-semibold); }
 /* cas-2f55: the deletion choice is one more chip-shaped control in the tray. */
-.obj.t-a.secret .secret-auto-delete { min-width: 0; max-width: 100%; min-height: var(--button-height); padding: 0 14px; border: 1px solid var(--tray-chip-line); border-radius: 999px; background: var(--panel); color: var(--ink); font: var(--weight-medium) 13.5px/1.3 var(--font-ui); }
+.obj.t-a.secret .secret-auto-delete { min-width: 0; max-width: 100%; min-height: var(--button-height); padding: 0 14px; border: 1px solid var(--tray-chip-line); border-radius: var(--radius-pill); background: var(--panel); color: var(--ink); font: var(--weight-medium) 13.5px/1.3 var(--font-ui); }
 .obj.t-a.secret .secret-auto-delete:focus-visible { outline: 2px solid var(--tray-focus); outline-offset: 1px; }
 .obj.t-a.secret .secret-status:empty { display: none; }
 .obj.t-a.secret .secret-status { flex: 1 1 100%; font: var(--weight-medium) 12.5px/1.3 var(--font-ui); }
@@ -2365,12 +2362,12 @@ button.chip:disabled { cursor: default; }
  * round icons for a mouse and 44px on touch (below). */
 .pinned-head { display: flex; align-items: center; gap: 2px; align-self: stretch; max-width: min(100%, 560px); }
 .pinned-head .pinned-label { flex: 1; min-width: 0; }
-.pinned-collapse, .pinned-dismiss { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 999px; background: var(--color-transparent); color: var(--ink-mid); cursor: pointer; }
+.pinned-collapse, .pinned-dismiss { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink-mid); cursor: pointer; }
 .pinned-collapse:hover, .pinned-dismiss:hover { background: var(--bg-hover); color: var(--ink); }
 .pinned-collapse:focus-visible, .pinned-dismiss:focus-visible, .pinned-expand:focus-visible, .conversation-unsent:focus-visible, .thread .conversation-dismiss:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .pinned-ask svg.chevron, .pinned-ask svg.close { width: 16px; height: 16px; flex: none; }
 .pinned-bar { display: flex; align-items: center; gap: 4px; align-self: stretch; max-width: min(100%, 560px); }
-.pinned-expand { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 40px; padding: 0 14px 0 18px; border: 0; border-radius: 999px; background: var(--ask-bg); color: var(--ask-fg); font: var(--weight-regular) 14px/1.3 var(--font-ui); text-align: left; cursor: pointer; }
+.pinned-expand { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 40px; padding: 0 14px 0 18px; border: 0; border-radius: var(--radius-pill); background: var(--ask-bg); color: var(--ask-fg); font: var(--weight-regular) 14px/1.3 var(--font-ui); text-align: left; cursor: pointer; }
 .pinned-expand:hover, .pinned-expand:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--ask-bg); color: var(--ask-fg); }
 .pinned-bar-label { flex: none; font-weight: var(--weight-semibold); }
 .pinned-bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2391,7 +2388,7 @@ button.chip:disabled { cursor: default; }
 .pinned-ask[data-swiping], .thread .bub[data-swiping] { user-select: none; -webkit-user-select: none; }
 /* Dismiss on a failed send: a quiet × in the card's top corner; the text keeps clear of it. */
 .thread .turn.you .bub[data-swipe="dismiss"] { position: relative; padding-inline-end: 40px; }
-.thread .conversation-dismiss { position: absolute; top: 2px; right: 2px; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 999px; background: var(--color-transparent); color: var(--ink-mid); cursor: pointer; }
+.thread .conversation-dismiss { position: absolute; top: 2px; right: 2px; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink-mid); cursor: pointer; }
 .thread .conversation-dismiss svg.close { width: 16px; height: 16px; }
 .thread .conversation-dismiss:hover { color: var(--ink); background: var(--bg-hover); }
 /* "1 unsent message · Show": the way back, dashed like the card it restores. */
@@ -2399,7 +2396,7 @@ button.chip:disabled { cursor: default; }
    composer, positioned and opaque, painted over it and cut the ring flat
    (journey F22). The bottom margin leaves the ring its room and the chip
    paints above the composer. */
-.conversation-unsent { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; min-height: 32px; margin: var(--space-2) auto var(--space-1); padding: 0 14px; border: 1.5px dashed var(--crit-bg); border-radius: 999px; background: var(--canvas); color: var(--ink); font: var(--weight-medium) 13px/1.2 var(--font-ui); cursor: pointer; }
+.conversation-unsent { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; min-height: 32px; margin: var(--space-2) auto var(--space-1); padding: 0 14px; border: 1.5px dashed var(--crit-bg); border-radius: var(--radius-pill); background: var(--canvas); color: var(--ink); font: var(--weight-medium) 13px/1.2 var(--font-ui); cursor: pointer; }
 .conversation-unsent[hidden] { display: none; }
 .conversation-unsent svg.warn { width: 14px; height: 14px; flex: none; color: var(--crit-bg); }
 .conversation-unsent-show { color: var(--color-action); font-weight: var(--weight-semibold); }
@@ -2583,7 +2580,7 @@ button.chip:disabled { cursor: default; }
 #conversation-attention, .conversation-context .context-sheet-close { display: none; }
 .conversation-context .workers { display: none; }
 .conversation-welcome { margin: auto; padding: var(--space-8); max-width: 60ch; }
-.conversation-welcome h2 { font: var(--weight-medium) var(--fs-verdict)/1.2 var(--font-display); }
+.conversation-welcome h2 { font: var(--weight-medium) var(--fs-verdict)/1.2 var(--font-ui); }
 .conversation-welcome p { color: var(--text-mid); line-height: 1.6; }
 .conversation-eyebrow { font-size: var(--fs-xs); letter-spacing: var(--tracking-label); color: var(--color-action); }
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
@@ -2752,7 +2749,7 @@ button.chip:disabled { cursor: default; }
 /* Both axes scroll: dialog[open] hides x, and a hidden axis makes the strict
    visual-qa probe read a third paired machine below the fold as clipped. */
 #paired-machines-dialog { padding: var(--space-6); overflow: auto; }
-#paired-machines-dialog h2 { margin-top: var(--space-3); margin-bottom: var(--space-2); font: var(--weight-medium) var(--fs-lg)/1.2 var(--font-display); }
+#paired-machines-dialog h2 { margin-top: var(--space-3); margin-bottom: var(--space-2); font: var(--weight-medium) var(--fs-lg)/1.2 var(--font-ui); }
 .machine-register-hint, .paired-machine p { color: var(--text-mid); font-size: var(--fs-meta); overflow-wrap: anywhere; }
 .paired-machine { border-top: var(--line-width) solid var(--line-subtle); padding: var(--space-4) 0; }
 .paired-machine h3 { margin: 0 0 var(--space-2); font: var(--weight-medium) var(--fs-md)/var(--line-ui) var(--font-ui); overflow-wrap: anywhere; }
@@ -3043,7 +3040,7 @@ label.launch-opt.is-on { background: var(--bg-active); border-color: var(--color
 .conversation-pane-slot .conversation-stage > .conversation-opening { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; height: 100%; min-height: 0; padding: 60px 40px; box-sizing: border-box; text-align: center; color: var(--ink-mid); }
 .conversation-loading { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; margin: 0; max-width: 34ch; color: var(--ink-mid); font: var(--weight-regular) 15px/1.45 var(--font-ui); }
 .conversation-loading > .dots { display: flex; gap: 4px; }
-.conversation-loading > .dots > i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent, var(--ink-mid)); opacity: 0; animation: opening-dots 1.2s ease-in-out 1s infinite; }
+.conversation-loading > .dots > i { width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--accent, var(--ink-mid)); opacity: 0; animation: opening-dots 1.2s ease-in-out 1s infinite; }
 .conversation-loading > .dots > i:nth-child(2) { animation-delay: 1.2s; }
 .conversation-loading > .dots > i:nth-child(3) { animation-delay: 1.4s; }
 @keyframes opening-dots { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
@@ -3193,7 +3190,7 @@ label.launch-opt.is-on { background: var(--bg-active); border-color: var(--color
 #operator-inbox-dialog[open] { width: min(40rem, calc(100vw - var(--space-6))); }
 .operator-inbox-body { display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; overflow: auto; }
 .operator-inbox-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
-.operator-inbox-heading h2 { font: var(--weight-medium) var(--fs-lg)/1.2 var(--font-display); }
+.operator-inbox-heading h2 { font: var(--weight-medium) var(--fs-lg)/1.2 var(--font-ui); }
 .operator-inbox-lead { color: inherit; }
 .operator-inbox-warning, .operator-inbox-status { color: var(--text-mid); border-left: 3px solid currentColor; padding-left: var(--space-2); }
 .operator-inbox-signin, .operator-inbox-approval, .operator-inbox-ready, .operator-inbox-thread-view { display: flex; flex-direction: column; gap: var(--space-3); }
@@ -3243,7 +3240,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .operator-inbox-bubble .markdown-code { max-width: 100%; margin: 10px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--sheet-bg); color: var(--ink); font: var(--weight-regular) 12.5px/1.45 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .operator-inbox-bubble .markdown-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .operator-inbox-command-state { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px 0; font: var(--weight-semibold) 13px/1.3 var(--font-ui); color: var(--ink); }
-.operator-inbox-command-state::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; border: 2px solid currentColor; }
+.operator-inbox-command-state::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: var(--radius-pill); border: 2px solid currentColor; }
 .operator-inbox-command-state:is([data-state="pending_machine"], [data-state="reserved"], [data-state="sealing"], [data-state="submitting"]) { color: var(--warn-text); }
 .operator-inbox-command-state[data-state="accepted"] { color: var(--state-ok); }
 .operator-inbox-command-state[data-state="accepted"]::before { background: currentColor; }
@@ -3838,7 +3835,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 @media (prefers-reduced-motion: reduce) { .account-refresh { transition: none; } .account-refresh[aria-busy="true"] svg { animation: none; } }
 /* cas-8c4f: Reload Cassy's wait. Three soft dots breathe in turn in the action ink; reduced motion keeps them still. */
 .reload-wait { display: inline-flex; gap: 3px; margin-inline-end: var(--space-1); vertical-align: middle; }
-.reload-wait i { width: 5px; height: 5px; border-radius: 50%; background: var(--color-action); opacity: 0.35; animation: reload-wait-breathe 1.2s ease-in-out infinite; }
+.reload-wait i { width: 5px; height: 5px; border-radius: var(--radius-pill); background: var(--color-action); opacity: 0.35; animation: reload-wait-breathe 1.2s ease-in-out infinite; }
 .reload-wait i:nth-child(2) { animation-delay: 0.2s; }
 .reload-wait i:nth-child(3) { animation-delay: 0.4s; }
 @keyframes reload-wait-breathe { 0%, 100% { opacity: 0.35; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-2px); } }
