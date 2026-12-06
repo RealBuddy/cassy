@@ -70,7 +70,7 @@ pub use runtime::{
     HubInstanceLock, HubLockHolder, HubLockOwner, HubProcessRecord, HubRuntimePaths,
     processes_holding_file,
 };
-pub use server::{HubState, router};
+pub use server::{HubState, router, watch_theme};
 pub(crate) use server::artifact_proxy;
 pub(crate) use runtime::process_command;
 pub(crate) use state::ensure_private_dir;

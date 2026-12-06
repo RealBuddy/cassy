@@ -2333,6 +2333,10 @@ fn serve_foreground_logged(
                 paths, record, state, log, publication_stopped,
             )))
         } else { None };
+        // Agents write theme state from their own processes; announce it.
+        let _theme_watch = crate::hub::watch_theme(paths.root(), events.clone())
+            .map_err(|error| tracing::warn!(%error, "theme state watch is off"))
+            .ok();
         let event_catalog = catalog.clone();
         let event_task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(1));
