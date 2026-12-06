@@ -119,7 +119,7 @@ export class QualitySheet {
     dialog.addEventListener("close", () => this.loads.abort());
     dialog.addEventListener("click", event => {
       const button = (event.target as Element).closest<HTMLButtonElement>("button");
-      if (button?.hasAttribute("data-quality-close")) void dismissModal(dialog);
+      if (button?.hasAttribute("data-quality-close")) dismissModal(dialog);
       if (button?.hasAttribute("data-quality-retry")) this.open(dialog.querySelector(".quality-project")!.textContent ?? "");
       const records = button?.dataset.qualityRelease !== undefined ? this.view?.records[Number(button.dataset.qualityRelease)] : undefined;
       const region = dialog.querySelector<HTMLElement>(".quality-records");

@@ -3,9 +3,9 @@
  *
  * A dialog opens with focus on a control (never a container), closes with focus
  * back on whatever opened it, leaves by one cancel path (Escape, its close
- * button, a veto in `beforeDismiss`), and leaves with the exit transition that
- * `styles.css` declares once for every `dialog`. Callers never focus, trap Tab
- * or restore focus themselves.
+ * button, a veto in `beforeDismiss`). Its entry and exit transitions are
+ * declared once for every `dialog` in `styles.css`. Callers never focus, trap
+ * Tab or restore focus themselves.
  */
 
 export interface OpenModalOptions {
@@ -20,8 +20,6 @@ export interface OpenModalOptions {
 }
 
 export interface CloseModalOptions {
-  /** Wait for the exit transition. Hand-offs close at once. Default true. */
-  readonly animate?: boolean;
   /** Return focus to the opener. A hand-off that places focus itself passes false. */
   readonly restoreFocus?: boolean;
 }
@@ -41,9 +39,6 @@ interface ModalState {
 
 const states = new WeakMap<HTMLDialogElement, ModalState>();
 
-/** Longest a close waits for its exit transition; a stuck one must not trap the dialog. */
-const EXIT_CAP_MS = 2000;
-
 const CONTROL = 'button, a[href], input:not([type="hidden"]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 
 function stateOf(dialog: HTMLDialogElement): ModalState {
@@ -62,10 +57,9 @@ function bind(dialog: HTMLDialogElement, state: ModalState): void {
   // veto and the exit transition apply to it as to a close button.
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
-    void dismissModal(dialog);
+    dismissModal(dialog);
   });
   dialog.addEventListener("close", () => {
-    dialog.removeAttribute("data-closing");
     const skip = state.skipRestore;
     state.skipRestore = false;
     if (!skip) restoreOpenerFocus(dialog, state);
@@ -97,12 +91,8 @@ function focusTarget(dialog: HTMLDialogElement, focus: OpenModalOptions["focus"]
   return target && dialog.contains(target) && usable(target) ? target : undefined;
 }
 
-/**
- * Open `dialog` modally with focus on a control. A dialog that is already open
- * stays as it is, and one whose exit is under way is kept open.
- */
+/** Open `dialog` modally with focus on a control. A dialog that is already open stays as it is. */
 export function openModal(dialog: HTMLDialogElement, options: OpenModalOptions = {}): void {
-  dialog.removeAttribute("data-closing");
   if (dialog.open) return;
   const state = stateOf(dialog);
   const prior = options.replaces ? states.get(options.replaces) : undefined;
@@ -123,34 +113,19 @@ export function openModal(dialog: HTMLDialogElement, options: OpenModalOptions =
 }
 
 /** Leave through the dialog's veto, then close. The one call behind every close button and Escape. */
-export function dismissModal(dialog: HTMLDialogElement, options: CloseModalOptions = {}): Promise<void> {
-  if (states.get(dialog)?.beforeDismiss?.() === false) return Promise.resolve();
-  return closeModal(dialog, options);
+export function dismissModal(dialog: HTMLDialogElement): void {
+  if (states.get(dialog)?.beforeDismiss?.() === false) return;
+  closeModal(dialog);
 }
 
 /**
- * Close `dialog`, first letting the exit transition play: `data-closing` takes
- * the open-state rule away, the dialog stays in the top layer while its
- * transitions settle, then it closes. Without animations (a browser without
- * `getAnimations`, a test) it closes at once.
+ * Close `dialog` at once, so the page is usable the moment this returns and
+ * focus goes back to the opener in the `close` event. The exit fade is the
+ * stylesheet's: an engine that keeps a closed dialog in the top layer while it
+ * fades plays it, any other simply closes.
  */
-export async function closeModal(dialog: HTMLDialogElement, options: CloseModalOptions = {}): Promise<void> {
-  if (!dialog.open) {
-    dialog.removeAttribute("data-closing");
-    return;
-  }
-  if (options.animate !== false) {
-    dialog.setAttribute("data-closing", "");
-    const animations = dialog.getAnimations?.({ subtree: true }) ?? [];
-    if (animations.length > 0) {
-      await Promise.race([
-        Promise.allSettled(animations.map((animation) => animation.finished)),
-        new Promise<void>((resolve) => setTimeout(resolve, EXIT_CAP_MS)),
-      ]);
-    }
-    // Opened again while it was leaving: it stays.
-    if (!dialog.hasAttribute("data-closing")) return;
-  }
+export function closeModal(dialog: HTMLDialogElement, options: CloseModalOptions = {}): void {
+  if (!dialog.open) return;
   if (options.restoreFocus === false) stateOf(dialog).skipRestore = true;
   dialog.close();
 }
@@ -160,8 +135,9 @@ function restoreOpenerFocus(dialog: HTMLDialogElement, state: ModalState): void 
   // The browser already returned focus to a control that is still there, or a
   // hand-off placed it elsewhere.
   if (active && active !== document.body && active.isConnected && !dialog.contains(active)) return;
-  const find = (selector: string | undefined): Element | null => (selector ? document.querySelector(selector) : null);
-  const candidates = [state.opener?.element, find(state.opener?.id && `#${CSS.escape(state.opener.id)}`), find(state.fallbackOpener)];
+  const byId = state.opener?.id ? document.getElementById(state.opener.id) : null;
+  const fallback = state.fallbackOpener ? document.querySelector(state.fallbackOpener) : null;
+  const candidates = [state.opener?.element, byId, fallback];
   for (const candidate of candidates) {
     if (!(candidate instanceof HTMLElement) || !candidate.isConnected) continue;
     candidate.focus();

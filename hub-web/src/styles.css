@@ -1204,33 +1204,20 @@ dialog[open] {
 }
 
 /* == cas-eb70: one entry and exit transition for every modal dialog ==
-   Entry is pure CSS (@starting-style). Exit is the data-closing path of
-   modal.ts: closeModal sets the attribute, the open-state rule below stops
-   matching, the dialog fades while it is still open and in the top layer, then
-   it closes. Every exit goes through it, so no rule here needs the discrete
-   display and overlay transitions that only some engines run. A transform is
-   used only when motion is allowed; an edge-pinned sheet sets
-   --dialog-enter-scale: 1 and fades alone. */
+   Entry is a fade from @starting-style. Exit is the same fade, and it runs only
+   where a closed dialog can stay in the top layer while it fades (overlay);
+   modal.ts closes at once either way, so the page is usable and focus is back on
+   the opener immediately, and any other engine simply closes. A fade only: a
+   transform would move the dialog's box while it settles. */
 dialog {
   opacity: 0;
-  transition-property: opacity, transform;
+  transition-property: opacity;
   transition-duration: 160ms;
   transition-timing-function: ease-out;
 }
-@media (prefers-reduced-motion: no-preference) {
-  dialog { transform: scale(var(--dialog-enter-scale, 0.96)); }
-}
-:is(dialog[open]):where(:not([data-closing])) { opacity: 1; }
-@media (prefers-reduced-motion: no-preference) {
-  :is(dialog[open]):where(:not([data-closing])) { transform: none; }
-}
+dialog[open] { opacity: 1; }
 @starting-style {
-  :is(dialog[open]):where(:not([data-closing])) { opacity: 0; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  @starting-style {
-    :is(dialog[open]):where(:not([data-closing])) { transform: scale(var(--dialog-enter-scale, 0.96)); }
-  }
+  dialog[open] { opacity: 0; }
 }
 dialog::backdrop {
   background-color: transparent;
@@ -1238,14 +1225,19 @@ dialog::backdrop {
   transition-duration: 160ms;
   transition-timing-function: ease-out;
 }
-:is(dialog[open]):where(:not([data-closing]))::backdrop { background-color: var(--overlay-backdrop); }
+dialog[open]::backdrop { background-color: var(--overlay-backdrop); }
 @starting-style {
-  :is(dialog[open]):where(:not([data-closing]))::backdrop { background-color: transparent; }
+  dialog[open]::backdrop { background-color: transparent; }
 }
+@supports (overlay: auto) {
+  dialog { transition-property: opacity, display, overlay; transition-behavior: allow-discrete; }
+  dialog::backdrop { transition-property: background-color, display, overlay; transition-behavior: allow-discrete; }
+}
+/* A fading dialog is closed: it takes no pointer. */
+dialog:not([open]), dialog:not([open])::backdrop { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   dialog, dialog::backdrop { transition-duration: 100ms; }
 }
-.raw-output-drawer, .fleet-action-sheet { --dialog-enter-scale: 1; }
 
 /* == Unit 3: command palette == */
 .command-palette {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { bindModal, closeModal, dismissModal, openModal } from "./modal";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { bindModal, closeModal, openModal } from "./modal";
 
 // jsdom has no modal dialog: the stubs open and close it and fire `close` as a browser does.
 beforeAll(() => {
@@ -63,7 +63,7 @@ describe("the shared modal path", () => {
     document.getElementById("other")!.focus();
     openModal(rebuilt, { replaces: dialog });
     allow = true;
-    void closeModal(dialog, { animate: false, restoreFocus: false });
+    closeModal(dialog, { restoreFocus: false });
     escape(rebuilt);
     expect(document.activeElement).toBe(opener);
   });
@@ -72,27 +72,9 @@ describe("the shared modal path", () => {
     const { opener, dialog } = page();
     opener.focus();
     openModal(dialog);
-    void closeModal(dialog, { animate: false, restoreFocus: false });
+    closeModal(dialog, { restoreFocus: false });
     document.getElementById("other")!.focus();
     expect(dialog.open).toBe(false);
-    expect(dialog.hasAttribute("data-closing")).toBe(false);
     expect(document.activeElement).toBe(document.getElementById("other"));
-  });
-
-  it("stays open through its exit transition, then closes", async () => {
-    const { opener, dialog } = page();
-    let finish!: () => void;
-    const finished = new Promise<void>((resolve) => { finish = resolve; });
-    dialog.getAnimations = vi.fn(() => [{ finished }] as unknown as Animation[]);
-    opener.focus();
-    openModal(dialog);
-    const leaving = dismissModal(dialog);
-    expect(dialog.open).toBe(true);
-    expect(dialog.hasAttribute("data-closing")).toBe(true);
-    finish();
-    await leaving;
-    expect(dialog.open).toBe(false);
-    expect(dialog.hasAttribute("data-closing")).toBe(false);
-    expect(document.activeElement).toBe(opener);
   });
 });

@@ -186,7 +186,7 @@ export class InboxView {
     const header = el("header", { class: "operator-inbox-heading" });
     header.append(el("h2", { id: "operator-inbox-title" }, "Operator inbox"));
     const close = el("button", { type: "button", id: "operator-inbox-close", "aria-label": "Close the operator inbox" }, "×");
-    close.onclick = () => { void dismissModal(this.dialog); };
+    close.onclick = () => { dismissModal(this.dialog); };
     header.append(close);
     return header;
   }

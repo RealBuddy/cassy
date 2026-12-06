@@ -105,11 +105,11 @@ export function openImageViewer(opener: HTMLElement, images: readonly GalleryIma
     dialog.remove();
     for (const saved of scroll) if (saved.node.isConnected) { saved.node.scrollTop = saved.top; saved.node.scrollLeft = saved.left; }
   };
-  const replace = () => { void closeModal(dialog, { animate: false }); };
+  const replace = () => { closeModal(dialog); };
   viewers.set(document, replace);
   bindModal(dialog);
   dialog.addEventListener("close", teardown);
-  button("Close image viewer").onclick = () => { void dismissModal(dialog); };
+  button("Close image viewer").onclick = () => { dismissModal(dialog); };
   button("Previous image").onclick = () => move(-1);
   button("Next image").onclick = () => move(1);
   button("Zoom in").onclick = () => setZoom(zoom + 0.5);

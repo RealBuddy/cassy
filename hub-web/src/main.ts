@@ -18,6 +18,7 @@ import { CAUSE_COPY } from "./connection-diagnostics";
 import { withRequestDeadline } from "./request-deadline";
 import { escapeHtml, projectTitle } from "./cloud-brand";
 import { cassyLoaded, cassyLoadedBadge, LatestRelease, RELEASE_CHECK_INTERVAL, supervisorBuildNotice, supervisorBuildWarning } from "./machine-version";
+import { setHtml, trustedHtml } from "./html";
 import { CANT_REACH_RETRYING, machineFooterMarkup, orderPairedMachines, pairedMachinesDialogMarkup, renderPairedMachines, type PairedMachineRow } from "./paired-machines";
 import { pendingSessionLabel, reconcileCatalog, sessionReachable, sessionRunning, sessionStopped, visibleCatalog } from "./worker-visibility";
 import "./styles.css";
@@ -1973,7 +1974,7 @@ function finishCancelledPairing(): void {
   pairingCancellations.supersede();
   // render() replaces the dialog next, so it leaves at once.
   const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
-  if (dialog) void closeModal(dialog, { animate: false });
+  if (dialog) closeModal(dialog);
   render(false);
   toast(pairingStatus || "Pairing cancelled.");
 }
@@ -2150,7 +2151,7 @@ function openConnectionLog(machineId: string): void {
     dialog.setAttribute("aria-labelledby", "connection-log-title");
     dialog.innerHTML = '<section><header><div><p class="connection-log-eyebrow"></p><h2 id="connection-log-title">Connection log</h2></div><form method="dialog"><button type="submit" aria-label="Close connection log">×</button></form></header><p class="connection-log-summary" data-testid="connection-log-summary" aria-live="off"></p><button type="button" class="connection-log-export" disabled>Export safe diagnostics</button><details class="connection-log-technical" data-testid="connection-log-technical"><summary>Technical details</summary><p class="connection-log-evidence" data-testid="connection-log-evidence"></p><pre data-testid="connection-log-output">Running diagnostics…</pre></details></section>';
     const closing = dialog;
-    dialog.querySelector("form")!.addEventListener("submit", (event) => { event.preventDefault(); void dismissModal(closing); });
+    dialog.querySelector("form")!.addEventListener("submit", (event) => { event.preventDefault(); dismissModal(closing); });
     document.body.append(dialog);
   }
   const output = dialog.querySelector("pre")!;
@@ -2787,7 +2788,7 @@ function rawOutputDialog(): HTMLDialogElement {
   dialog.innerHTML = rawOutputDrawerMarkup();
   document.body.append(dialog);
   const opened = dialog;
-  opened.querySelector<HTMLButtonElement>(".raw-output-close")!.onclick = () => { void dismissModal(opened); };
+  opened.querySelector<HTMLButtonElement>(".raw-output-close")!.onclick = () => { dismissModal(opened); };
   // Escape and Close both land here; modal.ts returns focus to the opener.
   opened.addEventListener("close", () => {
     if (selectedMachineId && selectedSession && rawOutputThread === sessionKey(selectedMachineId, selectedSession)) {
@@ -2898,7 +2899,7 @@ function syncRawOutput(): void {
   const dialog = document.querySelector<HTMLDialogElement>("#raw-output");
   if (!dialog?.open) { releaseRawOutputView(); return; }
   const thread = selectedMachineId && selectedSession ? sessionKey(selectedMachineId, selectedSession) : undefined;
-  if (thread !== rawOutputThread) { void closeModal(dialog, { animate: false }); return; }
+  if (thread !== rawOutputThread) { closeModal(dialog); return; }
   const current = selectedPane();
   const connection = current ? connections.get(current.machineId) : undefined;
   const bootstrap = current ? connection?.paneBootstrap(current.session, current.paneId) : undefined;
@@ -6351,10 +6352,10 @@ function bindEvents(): void {
   // Escape let it fade. Both end with focus back on the opener.
   const closePalette = () => {
     commandPaletteOpen = false;
-    void closeModal(palette, { animate: false });
+    closeModal(palette);
   };
   bindModal(palette, { beforeDismiss: () => { commandPaletteOpen = false; } });
-  document.querySelector<HTMLButtonElement>("#command-palette-close")!.onclick = () => { void dismissModal(palette); };
+  document.querySelector<HTMLButtonElement>("#command-palette-close")!.onclick = () => { dismissModal(palette); };
   // Any other close settles the same flag, so a command that closes the
   // palette can never leave render() to reopen it (cas-dfc8). A dialog a
   // shell rebuild replaced is detached and must not reset it.
@@ -6436,7 +6437,7 @@ function bindEvents(): void {
       // the modal would stay up over the session it just opened. The toggle
       // is not refocused — the opened conversation's composer takes focus.
       commandPaletteOpen = false;
-      void closeModal(palette, { animate: false, restoreFocus: false });
+      closeModal(palette, { restoreFocus: false });
       // close() hands focus back to whatever held it before the palette
       // opened. When that was the composer (Ctrl+K mid-draft), render() would
       // defer again, so release it before the session switch renders.
@@ -6553,7 +6554,7 @@ function bindEvents(): void {
   // Read at click time: the label flips to Cancel through a live region while a
   // code is being minted, without rebuilding the dialog.
   if (pairClose) pairClose.onclick = () => {
-    void dismissModal(document.querySelector<HTMLDialogElement>("#pair-dialog")!);
+    dismissModal(document.querySelector<HTMLDialogElement>("#pair-dialog")!);
   };
   const usePageOrigin = document.querySelector<HTMLButtonElement>("#pair-use-page-origin");
   if (usePageOrigin) usePageOrigin.onclick = () => {
@@ -6607,7 +6608,7 @@ function bindEvents(): void {
       // Saved and connected are announced at the installation seam inside
       // pairMachine; the handler only closes the dialog.
       const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
-      if (dialog) void closeModal(dialog, { animate: false, restoreFocus: false });
+      if (dialog) closeModal(dialog, { restoreFocus: false });
       // cas-71af (dfb2 QA F02): the dialog hands focus back to a Pair a
       // machine button the render already replaced, so it fell to <body>.
       // Land it on the conversation a phone opens for the new machine, else
@@ -6832,7 +6833,7 @@ function renderMachineRegister(): void {
   const list = dialog.querySelector<HTMLElement>('#paired-machines-list')!;
   let filters = dialog.querySelector<HTMLElement>("#paired-machine-filters");
   if (!filters) { filters = document.createElement("div"); filters.id = "paired-machine-filters"; filters.className = "conversation-filters"; list.before(filters); }
-  conversationList.renderMachineFilters(filters, rows.map((row) => ({ id: row.id, label: row.label, online: row.connected })), () => { void dismissModal(dialog); });
+  conversationList.renderMachineFilters(filters, rows.map((row) => ({ id: row.id, label: row.label, online: row.connected })), () => { dismissModal(dialog); });
   // cas-0739: a closed register is kept in order (not connected first) and
   // scrolled to its top, so it opens on the machine the footer names; an open
   // one keeps its order so a status tick never moves a row under the operator.
@@ -6867,7 +6868,7 @@ function renderMachineRegister(): void {
   const open = (opener?: Element | null) => {
     commandPaletteOpen = false;
     const palette = document.querySelector<HTMLDialogElement>('#command-palette');
-    if (palette) void closeModal(palette, { animate: false, restoreFocus: false });
+    if (palette) closeModal(palette, { restoreFocus: false });
     openModal(dialog, { opener, fallbackOpener: '#paired-machines-toggle' });
     // Reset when opened, rather than forcing the conversation's fresh
     // layout by writing scroll offsets on an invisible register each render.
@@ -6878,8 +6879,8 @@ function renderMachineRegister(): void {
   // The palette's entry leaves the focus where the palette found it.
   const paletteEntry = document.getElementById('palette-paired-machines');
   if (paletteEntry) paletteEntry.onclick = () => open();
-  document.getElementById('paired-machines-close')!.onclick = () => { void dismissModal(dialog); };
-  document.getElementById('paired-machines-add')!.onclick = () => { void closeModal(dialog, { animate: false, restoreFocus: false }); openPairDialog(); };
+  document.getElementById('paired-machines-close')!.onclick = () => { dismissModal(dialog); };
+  document.getElementById('paired-machines-add')!.onclick = () => { closeModal(dialog, { restoreFocus: false }); openPairDialog(); };
 }
 
 /** Paired machines lives on the page, outside #app, so a shell rebuild never closes or re-opens it. */
@@ -6887,7 +6888,7 @@ function pairedMachinesDialog(): HTMLDialogElement {
   const existing = document.querySelector<HTMLDialogElement>('#paired-machines-dialog');
   if (existing) return existing;
   const template = document.createElement('template');
-  template.innerHTML = pairedMachinesDialogMarkup();
+  setHtml(template, trustedHtml(pairedMachinesDialogMarkup()));
   const dialog = template.content.firstElementChild as HTMLDialogElement;
   document.body.append(dialog);
   return dialog;

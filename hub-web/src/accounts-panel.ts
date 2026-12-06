@@ -130,7 +130,7 @@ export class AccountsSheet {
       if (this.usageChecks.handle(event)) return;
       const button = (event.target as Element).closest<HTMLButtonElement>("button");
       if (!button) return;
-      if (button.hasAttribute("data-accounts-close")) void dismissModal(dialog);
+      if (button.hasAttribute("data-accounts-close")) dismissModal(dialog);
       if (button.hasAttribute("data-accounts-cancel")) { this.clearEditor(); this.focusRow(); }
       const machine = this.host.machines().find(item => item.id === button.dataset.machine);
       if (button.hasAttribute("data-retry") && machine) void this.load(machine);

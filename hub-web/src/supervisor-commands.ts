@@ -264,7 +264,7 @@ export class SlashCommands {
     // cas-c009: content-width actions, Cancel first and the command last.
     const actions = document.createElement("div"); actions.className = "supervisor-command-actions";
     const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "secondary"; cancel.textContent = "Cancel";
-    cancel.onclick = () => { void dismissModal(dialog); };
+    cancel.onclick = () => { dismissModal(dialog); };
     const confirm = document.createElement("button"); confirm.type = "button"; confirm.className = "primary"; confirm.dataset.commandConfirm = command.id;
     confirm.textContent = command.label; confirm.onclick = () => this.options.session.confirm();
     cancel.disabled = confirm.disabled = sending;
@@ -285,7 +285,7 @@ export class SlashCommands {
     const open = this.confirmation;
     if (!open) return;
     this.confirmation = undefined;
-    void closeModal(open.dialog, handoff ? { animate: false, restoreFocus: false } : {});
+    closeModal(open.dialog, handoff ? { restoreFocus: false } : {});
     if (handoff) open.dialog.remove();
   }
 }

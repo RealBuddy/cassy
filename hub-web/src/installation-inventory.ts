@@ -60,7 +60,7 @@ export async function openInstallationInventory(doc: Document, machine: StoredMa
   const list = doc.createElement("div"); list.className = "installation-inventory-list";
   const actions = doc.createElement("div"); actions.className = "dialog-actions";
   const close = doc.createElement("button"); close.type = "button"; close.textContent = "Close";
-  close.onclick = () => { void dismissModal(dialog); }; actions.append(close);
+  close.onclick = () => { dismissModal(dialog); }; actions.append(close);
   // The actions are the sheet's footer, after the scrolling body, so nothing
   // (a wrapped intro's Revoke) can scroll under Close (cas-205e QA F01).
   body.append(title, lead, status, list); dialog.append(body, actions); doc.body.append(dialog);
@@ -104,7 +104,7 @@ export async function openInstallationInventory(doc: Document, machine: StoredMa
             await client.request("POST", `/v1/auth/devices/${encodeURIComponent(device.device_id)}/revoke`);
             access.textContent = "Revoked";
             say(`Revoked ${label}. Its live connections are closing.`);
-            if (device.device_id === machine.deviceId) { await onOwnRevoke(); await closeModal(dialog, { animate: false }); }
+            if (device.device_id === machine.deviceId) { await onOwnRevoke(); closeModal(dialog); }
             else { revoke.textContent = "Revoked"; }
           } catch (error) { revoke.disabled = false; say(error instanceof Error ? `Revoking ${label} failed. ${sentence(error.message)}` : "Revocation failed. Retry when the hub is reachable."); }
         };

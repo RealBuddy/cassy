@@ -420,7 +420,7 @@ export class LaunchSheet {
   }
 
   close(): void {
-    if (this.dialog?.open) void dismissModal(this.dialog);
+    if (this.dialog?.open) dismissModal(this.dialog);
   }
 
   private ensureDialog(): HTMLDialogElement {
@@ -1073,7 +1073,7 @@ export class LaunchSheet {
 
   private land(machineId: string, session: string): void {
     // Landing moves focus to the conversation, not back to the opener.
-    if (this.dialog?.open) void closeModal(this.dialog, { animate: false, restoreFocus: false });
+    if (this.dialog?.open) closeModal(this.dialog, { restoreFocus: false });
     this.host.open(machineId, session);
   }
 

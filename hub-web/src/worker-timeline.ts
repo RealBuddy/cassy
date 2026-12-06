@@ -43,7 +43,7 @@ export function workerTimelineDialog(document: Document, handlers: WorkerTimelin
     const subject = document.createElement("p"); subject.id = "worker-timeline-subject"; subject.dataset.testid = "worker-timeline-subject"; subject.className = "raw-output-subject";
     heading.append(title, subject);
     const close = document.createElement("button"); close.type = "button"; close.className = "raw-output-close"; close.setAttribute("aria-label", "Close timeline"); close.textContent = "×";
-    close.onclick = () => { void dismissModal(dialog!); };
+    close.onclick = () => { dismissModal(dialog!); };
     header.append(heading, close);
     const body = document.createElement("div"); body.className = "worker-timeline-body";
     dialog.append(header, body);
@@ -97,7 +97,7 @@ export function renderWorkerTimeline(dialog: HTMLDialogElement, subject: WorkerT
     const name = document.createElement("span"); name.className = "worker-timeline-name"; name.textContent = `${subject.worker}'s`;
     limit.append("Commander shows the supervisor's terminal only. ", name, " own terminal is on its machine.");
     children.push(limit);
-    fallback.onclick = () => { void closeModal(dialog, { animate: false, restoreFocus: false }); handlers.rawOutput?.(); };
+    fallback.onclick = () => { closeModal(dialog, { restoreFocus: false }); handlers.rawOutput?.(); };
     children.push(fallback);
   }
   body.replaceChildren(...children);
