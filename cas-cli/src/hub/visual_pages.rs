@@ -63,6 +63,12 @@ pub(crate) const SUB_ASSET_MIME_ALLOWLIST: &[&str] =
 
 const SCHEME_SNIFF_BYTES: usize = 16 * 1024;
 
+/// The most of a page held to answer for a scheme; a larger one is served as stored.
+const SCHEME_PAGE_LIMIT: usize = 4 * 1024 * 1024;
+
+/// A longer prelude is not a media query list.
+const MEDIA_PRELUDE_LIMIT: usize = 512;
+
 /// The scheme Commander showed the page under, from the frame URL's `theme`.
 pub(crate) fn page_scheme(theme: &str) -> Option<&'static str> {
     match theme {
@@ -72,44 +78,28 @@ pub(crate) fn page_scheme(theme: &str) -> Option<&'static str> {
     }
 }
 
-/// The shared tokens' print block: a page forced through `data-scheme` prints
-/// the light set, as it does without the attribute. Empty if the tokens have none.
-fn print_light() -> &'static str {
-    let tokens = include_str!("../../../hub-web/public/cassy-tokens.css");
-    let Some(start) = tokens.find("@media print {") else {
-        return "";
-    };
-    let mut depth = 0usize;
-    for (at, ch) in tokens[start..].char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return &tokens[start..=start + at];
-                }
-            }
-            _ => {}
-        }
-    }
-    ""
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
-/// `head`, the start of a page, with `scheme` made its colour scheme (cas-56ad).
+/// `page` with `scheme` made its colour scheme on screen (cas-56ad).
 ///
 /// Safari gives a framed page the device's scheme, not the embedder's, and a
 /// page without script can't be told. A page that declares both schemes
 /// therefore gets, after its doctype so the document keeps its rendering mode,
-/// an `<html>` start tag carrying `data-scheme`, which the shared tokens key
-/// on (the parser merges the page's own `<html>` attributes into it), a
-/// `color-scheme` rule for `light-dark()` and the tokens' print block. The
-/// rule is on screen only: paper stays dark ink on white under either scheme.
+/// a screen-only `color-scheme` rule for `light-dark()`, and each media query
+/// in its own `<style>` elements that tests `prefers-color-scheme` answers for
+/// `scheme` on screen (see [`queries_for_scheme`]). In print every query is what
+/// the page wrote, so paper keeps the page's own palette under either scheme.
 /// A page that declares one scheme or none is left alone: forcing dark on a
 /// page that styles only its background would hand it light text on that
 /// background. `None` means untouched.
-pub(crate) fn with_scheme(head: &[u8], scheme: &str) -> Option<Vec<u8>> {
-    let lower = head.to_ascii_lowercase();
-    let has = |needle: &[u8]| lower.windows(needle.len()).any(|window| window == needle);
+pub(crate) fn with_scheme(page: &[u8], scheme: &str) -> Option<Vec<u8>> {
+    let lower = page.to_ascii_lowercase();
+    let sniff = &lower[..lower.len().min(SCHEME_SNIFF_BYTES)];
+    let has = |needle: &[u8]| find(sniff, needle).is_some();
     if !has(b"color-scheme") || !(has(b"light dark") || has(b"dark light")) {
         return None;
     }
@@ -125,43 +115,227 @@ pub(crate) fn with_scheme(head: &[u8], scheme: &str) -> Option<Vec<u8>> {
         if !lower[at..].starts_with(b"<!--") {
             break;
         }
-        at += lower[at..].windows(3).position(|window| window == b"-->")? + 3;
+        at += find(&lower[at..], b"-->")? + 3;
     }
     if lower[at..].starts_with(b"<!doctype") {
         at += lower[at..].iter().position(|&byte| byte == b'>')? + 1;
     }
-    let rule = format!(
-        "<html data-scheme=\"{scheme}\"><style>@media screen{{html:root{{color-scheme:{scheme}!important}}}}{}</style>",
-        print_light()
-    );
-    let mut out = Vec::with_capacity(head.len() + rule.len());
-    out.extend_from_slice(&head[..at]);
+    let rule =
+        format!("<style>@media screen{{html:root{{color-scheme:{scheme}!important}}}}</style>");
+    let mut out = Vec::with_capacity(page.len() + rule.len());
+    out.extend_from_slice(&page[..at]);
     out.extend_from_slice(rule.as_bytes());
-    out.extend_from_slice(&head[at..]);
+    let (rest, rest_lower) = (&page[at..], &lower[at..]);
+    let mut done = 0;
+    while let Some(open) = find(&rest_lower[done..], b"<style").map(|found| done + found) {
+        let after = open + b"<style".len();
+        let Some(tag) = find(&rest_lower[after..], b">").map(|found| after + found + 1) else {
+            break;
+        };
+        out.extend_from_slice(&rest[done..tag]);
+        done = tag;
+        if rest_lower[after].is_ascii_whitespace() || matches!(rest_lower[after], b'>' | b'/') {
+            let end = find(&rest_lower[tag..], b"</style").map_or(rest.len(), |found| tag + found);
+            out.extend_from_slice(&follow_scheme(&rest[tag..end], scheme));
+            done = end;
+        }
+    }
+    out.extend_from_slice(&rest[done..]);
     Some(out)
 }
 
-/// `response`, a page's full body, with [`with_scheme`] applied to its start.
-/// Only the first [`SCHEME_SNIFF_BYTES`] are held; the rest streams through.
+/// `css` with each `@media` list that tests `prefers-color-scheme` rewritten by
+/// [`queries_for_scheme`].
+fn follow_scheme(css: &[u8], scheme: &str) -> Vec<u8> {
+    let lower = css.to_ascii_lowercase();
+    let mut out = Vec::with_capacity(css.len());
+    let mut done = 0;
+    while let Some(found) = find(&lower[done..], b"@media") {
+        let start = done + found + b"@media".len();
+        out.extend_from_slice(&css[done..start]);
+        done = start;
+        let window = &css[start..css.len().min(start + MEDIA_PRELUDE_LIMIT)];
+        let Some(end) = window.iter().position(|&byte| byte == b'{') else {
+            continue;
+        };
+        let Some(queries) = std::str::from_utf8(&window[..end])
+            .ok()
+            .and_then(|prelude| queries_for_scheme(prelude, scheme))
+        else {
+            continue;
+        };
+        out.push(b' ');
+        out.extend_from_slice(queries.as_bytes());
+        done = start + end;
+    }
+    out.extend_from_slice(&css[done..]);
+    out
+}
+
+/// The tokens of one media query: words and whole parenthesised groups.
+fn query_tokens(query: &str) -> Option<Vec<&str>> {
+    let mut tokens = Vec::new();
+    let mut depth = 0usize;
+    let mut from: Option<usize> = None;
+    for (at, ch) in query.char_indices() {
+        if depth == 0 && ch.is_whitespace() {
+            if let Some(start) = from.take() {
+                tokens.push(&query[start..at]);
+            }
+        } else if ch == '(' {
+            if depth == 0 {
+                if let Some(start) = from.take() {
+                    tokens.push(&query[start..at]);
+                }
+                from = Some(at);
+            }
+            depth += 1;
+        } else if ch == ')' {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                let start = from.take()?;
+                tokens.push(&query[start..=at]);
+            }
+        } else if depth == 0 && from.is_none() {
+            from = Some(at);
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    if let Some(start) = from {
+        tokens.push(&query[start..]);
+    }
+    Some(tokens)
+}
+
+/// A media query as its media type, if it names one, and its `(feature)` groups
+/// joined by `and`. `None` for any other shape.
+fn query_parts<'a>(tokens: &[&'a str]) -> Option<(Option<String>, Vec<&'a str>)> {
+    let mut rest = tokens;
+    let mut kind = None;
+    if let Some((first, after)) = rest.split_first()
+        && !first.starts_with('(')
+    {
+        kind = Some(first.to_ascii_lowercase());
+        rest = match after.split_first() {
+            None => after,
+            Some((word, more)) if word.eq_ignore_ascii_case("and") => more,
+            Some(_) => return None,
+        };
+    }
+    let mut groups = Vec::new();
+    for (at, token) in rest.iter().enumerate() {
+        if at % 2 == 0 {
+            if !token.starts_with('(') {
+                return None;
+            }
+            groups.push(*token);
+        } else if !token.eq_ignore_ascii_case("and") {
+            return None;
+        }
+    }
+    if groups.is_empty() || rest.len() % 2 == 0 {
+        return None;
+    }
+    Some((kind, groups))
+}
+
+/// The scheme a `(prefers-color-scheme: …)` group tests.
+fn tested_scheme(group: &str) -> Option<&'static str> {
+    let squeezed: String = group.chars().filter(|ch| !ch.is_whitespace()).collect();
+    match squeezed.to_ascii_lowercase().as_str() {
+        "(prefers-color-scheme:light)" => Some("light"),
+        "(prefers-color-scheme:dark)" => Some("dark"),
+        _ => None,
+    }
+}
+
+/// The queries of an `@media` list with each one that tests `prefers-color-scheme`
+/// answering for `scheme` on screen and as written in print. `screen and
+/// (prefers-color-scheme: dark)` becomes `screen` under dark and `not all` under
+/// light; a bare `(prefers-color-scheme: dark)` becomes `screen, print and
+/// (prefers-color-scheme: dark)` under dark. `None` means nothing to change: no
+/// query tests it, or one has a shape this doesn't read (`or`, `not`, nesting).
+fn queries_for_scheme(prelude: &str, scheme: &str) -> Option<String> {
+    if !prelude
+        .to_ascii_lowercase()
+        .contains("prefers-color-scheme")
+    {
+        return None;
+    }
+    let mut queries: Vec<String> = Vec::new();
+    for query in prelude.split(',') {
+        let query = query.trim();
+        if query.is_empty() {
+            return None;
+        }
+        if !query.to_ascii_lowercase().contains("prefers-color-scheme") {
+            queries.push(query.to_string());
+            continue;
+        }
+        let (kind, groups) = query_parts(&query_tokens(query)?)?;
+        let tested: Vec<&str> = groups
+            .iter()
+            .filter_map(|group| tested_scheme(group))
+            .collect();
+        let others: Vec<&str> = groups
+            .iter()
+            .copied()
+            .filter(|group| tested_scheme(group).is_none())
+            .collect();
+        if tested.len() != 1
+            || others
+                .iter()
+                .any(|group| group.to_ascii_lowercase().contains("prefers-color-scheme"))
+        {
+            return None;
+        }
+        if !matches!(kind.as_deref(), None | Some("screen" | "print" | "all")) {
+            return None;
+        }
+        if tested[0] == scheme && matches!(kind.as_deref(), None | Some("screen" | "all")) {
+            let screen: Vec<&str> = std::iter::once("screen")
+                .chain(others.iter().copied())
+                .collect();
+            queries.push(screen.join(" and "));
+        }
+        if matches!(kind.as_deref(), None | Some("print" | "all")) {
+            queries.push(format!("print and {}", groups.join(" and ")));
+        }
+    }
+    Some(if queries.is_empty() {
+        "not all".to_string()
+    } else {
+        queries.join(", ")
+    })
+}
+
+/// `response`, a page's full body, with [`with_scheme`] applied to it. A page is
+/// held up to [`SCHEME_PAGE_LIMIT`]; a larger one streams through as stored.
 pub(crate) async fn declare_scheme(response: Response, scheme: &str) -> Response {
     let (mut parts, body) = response.into_parts();
     let mut rest = body.into_data_stream();
-    let mut head = Vec::new();
+    let mut held = Vec::new();
     let mut failed = None;
-    while head.len() < SCHEME_SNIFF_BYTES {
+    let mut ended = false;
+    while held.len() <= SCHEME_PAGE_LIMIT {
         match rest.next().await {
-            Some(Ok(chunk)) => head.extend_from_slice(&chunk),
+            Some(Ok(chunk)) => held.extend_from_slice(&chunk),
             Some(Err(error)) => {
                 failed = Some(error);
                 break;
             }
-            None => break,
+            None => {
+                ended = true;
+                break;
+            }
         }
     }
-    let rewritten = if failed.is_some() {
-        None
+    let rewritten = if ended {
+        with_scheme(&held, scheme)
     } else {
-        with_scheme(&head, scheme)
+        None
     };
     if let Some(rewritten) = &rewritten {
         let length = parts
@@ -170,7 +344,7 @@ pub(crate) async fn declare_scheme(response: Response, scheme: &str) -> Response
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<usize>().ok());
         if let Some(length) = length {
-            let grown = length + rewritten.len() - head.len();
+            let grown = length + rewritten.len() - held.len();
             parts
                 .headers
                 .insert("content-length", HeaderValue::from(grown));
@@ -178,8 +352,8 @@ pub(crate) async fn declare_scheme(response: Response, scheme: &str) -> Response
         // Offsets into this rewritten body mean nothing to the stored page.
         parts.headers.remove("accept-ranges");
     }
-    let first = Bytes::from(rewritten.unwrap_or(head));
-    let tail = if failed.is_some() {
+    let first = Bytes::from(rewritten.unwrap_or(held));
+    let tail = if failed.is_some() || ended {
         stream::empty().boxed()
     } else {
         rest.boxed()
@@ -268,31 +442,50 @@ mod tests {
     }
 
     #[test]
-    fn only_a_page_that_supports_both_schemes_takes_the_one_on_screen() {
-        let before = b"\xEF\xBB\xBF <!-- note -->\n<!DOCTYPE html>";
-        let after = b"\n<meta name=\"color-scheme\" content=\"light dark\"><p>report</p>";
-        let page = [&before[..], &after[..]].concat();
-        let out = with_scheme(&page, "dark").expect("a page that declares both");
-        assert!(out.starts_with(before), "the doctype stays first");
-        assert!(out.ends_with(after));
-        let rule = String::from_utf8(out[before.len()..out.len() - after.len()].to_vec()).unwrap();
-        assert!(rule.starts_with("<html data-scheme=\"dark\">"), "{rule}");
-        assert!(
-            rule.contains("@media screen{html:root{color-scheme:dark!important}}"),
-            "{rule}"
+    fn a_page_that_supports_both_schemes_follows_the_one_on_screen_and_prints_as_written() {
+        let before = "\u{feff} <!-- note -->\n<!DOCTYPE html>";
+        let page = |first: &str, second: &str, third: &str| {
+            format!(
+                "\n<meta name=\"color-scheme\" content=\"light dark\"><STYLE>\
+                 :root{{--ink:#111}}@media{first}{{:root{{--ink:#eee}}}}\
+                 @media{second}{{.card{{color:#eee}}}}@media{third}{{.wide{{color:#eee}}}}\
+                 @media print{{.card{{color:#000}}}}\
+                 @media (prefers-color-scheme: dark) or (hover){{}}</style>\
+                 <pre>@media (prefers-color-scheme: dark){{}}</pre>"
+            )
+        };
+        let stored = page(
+            " screen and (prefers-color-scheme: dark)",
+            "(prefers-color-scheme:dark)",
+            " screen and (prefers-color-scheme: dark) and (min-width: 40rem)",
         );
-        assert!(
-            rule.contains("@media print {") && rule.contains("html:root[data-scheme]"),
-            "{rule}"
-        );
-        let bare = with_scheme(b"<html style=\"color-scheme: dark light\">", "light").unwrap();
-        assert!(
-            bare.starts_with(b"<html data-scheme=\"light\"><style>")
-                && bare.ends_with(b"<html style=\"color-scheme: dark light\">")
-        );
-        let tokens = include_str!("../../../hub-web/public/cassy-tokens.css");
-        for scheme in ["light", "dark"] {
-            assert!(tokens.contains(&format!("html[data-scheme=\"{scheme}\"] {{")));
+        let rule = |scheme: &str| {
+            format!("<style>@media screen{{html:root{{color-scheme:{scheme}!important}}}}</style>")
+        };
+        for (scheme, followed) in [
+            (
+                "dark",
+                page(
+                    " screen",
+                    " screen, print and (prefers-color-scheme:dark)",
+                    " screen and (min-width: 40rem)",
+                ),
+            ),
+            (
+                "light",
+                page(
+                    " not all",
+                    " print and (prefers-color-scheme:dark)",
+                    " not all",
+                ),
+            ),
+        ] {
+            let out = with_scheme(format!("{before}{stored}").as_bytes(), scheme)
+                .expect("a page that declares both");
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                format!("{before}{}{followed}", rule(scheme))
+            );
         }
         assert_eq!(
             with_scheme(
@@ -326,7 +519,7 @@ mod tests {
     #[tokio::test]
     async fn a_served_page_keeps_its_length_and_its_failures() {
         let head = "<!doctype html><meta name=color-scheme content='light dark'>";
-        let tail = "<h1>report</h1>";
+        let tail = "<style>@media screen and (prefers-color-scheme: dark){}</style>";
         let response = page_response(vec![Ok(head), Ok(tail)], head.len() + tail.len());
         let response = declare_scheme(response, "dark").await;
         let length: usize = response.headers()["content-length"]
@@ -339,9 +532,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bytes.len(), length);
-        assert!(bytes.len() > head.len() + tail.len());
         let text = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(text.ends_with(tail), "{text}");
+        assert!(text.ends_with("<style>@media screen{}</style>"), "{text}");
 
         let plain = page_response(vec![Ok("<h1>plain</h1>")], 14);
         let plain = declare_scheme(plain, "dark").await;
@@ -353,6 +545,16 @@ mod tests {
                 .unwrap()[..],
             b"<h1>plain</h1>"
         );
+
+        let big: &'static str = Box::leak("x".repeat(SCHEME_PAGE_LIMIT + 1).into_boxed_str());
+        let huge = page_response(vec![Ok(head), Ok(big)], head.len() + big.len());
+        let huge = declare_scheme(huge, "dark").await;
+        assert!(huge.headers().contains_key("accept-ranges"));
+        let bytes = axum::body::to_bytes(huge.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(bytes.len(), head.len() + big.len());
+        assert!(bytes.starts_with(head.as_bytes()));
 
         let broken = page_response(vec![Ok(head), Err("upstream ended")], 99);
         let broken = declare_scheme(broken, "dark").await;
