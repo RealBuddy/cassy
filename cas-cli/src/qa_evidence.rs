@@ -2152,7 +2152,6 @@ fn check_no_secrets(
     bundle_dir: &Path,
     listed: &[(String, PathBuf)],
 ) -> Result<(), EvidenceRefusal> {
-    // A bundle's trace is scrubbed by the same command that records it.
     let scrub = if listed.iter().any(|(key, _)| key == "trace") {
         format!("; {}", producing_command("trace", bundle_dir))
     } else {

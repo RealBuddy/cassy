@@ -8480,7 +8480,6 @@ mod workspace_contract_tests {
         )
         .unwrap();
         let rendered = serde_json::to_string(&output).unwrap();
-        // The refusal itself carries the counted lane's full invocation.
         for token in ["deny", "cas factory verifier-test", "--task-id", "--dispatch-id", "--head"] {
             assert!(rendered.contains(token), "{token}: {rendered}");
         }

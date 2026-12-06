@@ -825,8 +825,6 @@ fn polish_proof_and_critique_floor_are_enforced() {
     assert!(refusal.problem.contains("craft=0"), "{refusal:?}");
 }
 
-/// A refusal is actionable without the contract reference only when its
-/// remedy carries the command, flag or manifest field that fixes it.
 fn assert_names_remedy(case: &str, refusal: &EvidenceRefusal, tokens: &[&str]) {
     assert!(
         !refusal.command.trim().is_empty(),
@@ -850,8 +848,6 @@ fn refusal_after(
     fx.validate(&fx.notes()).unwrap_err()
 }
 
-/// The contract reference no longer restates these refusals, so each one
-/// must name its own remedy.
 #[test]
 fn refusals_name_the_remedy_the_contract_reference_used_to_explain() {
     let fx = Fixture::new();
@@ -952,7 +948,6 @@ fn refusals_name_the_remedy_the_contract_reference_used_to_explain() {
     );
 }
 
-/// Negative control: the check above fails a refusal that names no remedy.
 #[test]
 #[should_panic(expected = "refusal has no remedy")]
 fn a_refusal_without_a_remedy_fails_the_remedy_check() {
