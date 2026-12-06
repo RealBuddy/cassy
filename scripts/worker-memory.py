@@ -107,8 +107,8 @@ def estimate(command, cwd=None, depth=0):
         if script == 'run-verified-tests.mjs' and args[1:2] == ['vitest']:
             # This entry point enforces maxWorkers=2 itself.
             return 2 * host_memory.GIB
-        # hub-web's token generators are small single-process file transforms.
-        if script in ('generate-tokens.mjs', 'build-cassy-tokens.mjs'):
+        # hub-web's token generators and markup lint are small single-process file transforms.
+        if script in ('generate-tokens.mjs', 'build-cassy-tokens.mjs', 'lint-markup.mjs'):
             return host_memory.GIB
         # `node --test <files>` runs plain Node test files (no flags).
         if args[0] == '--test' and args[1:] and not any(arg.startswith('-') for arg in args[1:]):
