@@ -27,12 +27,15 @@ export interface CloseModalOptions {
 export interface BindModalOptions {
   /** Runs before every dismissal; `false` keeps the dialog open. */
   readonly beforeDismiss?: () => boolean | void;
+  /** Runs once after a dismissal has closed the dialog; a close that is not a dismissal skips it. */
+  readonly afterDismiss?: () => void;
 }
 
 interface ModalState {
   opener?: { readonly element: Element; readonly id: string };
   fallbackOpener?: string;
   beforeDismiss?: () => boolean | void;
+  afterDismiss?: () => void;
   skipRestore: boolean;
   bound: boolean;
 }
@@ -70,6 +73,7 @@ function bind(dialog: HTMLDialogElement, state: ModalState): void {
 export function bindModal(dialog: HTMLDialogElement, options: BindModalOptions = {}): void {
   const state = stateOf(dialog);
   if ("beforeDismiss" in options) state.beforeDismiss = options.beforeDismiss;
+  if ("afterDismiss" in options) state.afterDismiss = options.afterDismiss;
   bind(dialog, state);
 }
 
@@ -114,20 +118,26 @@ export function openModal(dialog: HTMLDialogElement, options: OpenModalOptions =
 
 /** Leave through the dialog's veto, then close. The one call behind every close button and Escape. */
 export function dismissModal(dialog: HTMLDialogElement): void {
-  if (states.get(dialog)?.beforeDismiss?.() === false) return;
+  const state = states.get(dialog);
+  if (state?.beforeDismiss?.() === false) return;
+  const wasOpen = dialog.open;
   closeModal(dialog);
+  if (wasOpen) state?.afterDismiss?.();
 }
 
 /**
- * Close `dialog` at once, so the page is usable the moment this returns and
- * focus goes back to the opener in the `close` event. The exit fade is the
- * stylesheet's: an engine that keeps a closed dialog in the top layer while it
- * fades plays it, any other simply closes.
+ * Close `dialog` at once, so the page is usable the moment this returns, and
+ * put focus back on the opener. The exit fade is the stylesheet's: an engine
+ * that keeps a closed dialog in the top layer while it fades plays it, any
+ * other simply closes.
  */
 export function closeModal(dialog: HTMLDialogElement, options: CloseModalOptions = {}): void {
   if (!dialog.open) return;
-  if (options.restoreFocus === false) stateOf(dialog).skipRestore = true;
+  const state = stateOf(dialog);
+  const restore = options.restoreFocus !== false;
+  if (!restore) state.skipRestore = true;
   dialog.close();
+  if (restore) restoreOpenerFocus(dialog, state);
 }
 
 function restoreOpenerFocus(dialog: HTMLDialogElement, state: ModalState): void {

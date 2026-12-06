@@ -4847,6 +4847,8 @@ function render(captureDraft = true, stoppedSelection = false): void {
   } else {
     for (const key of [...mountedThreads]) releaseThread(key);
   }
+  const paletteWasOpen = priorPalette?.open === true;
+  for (const prior of [priorPalette, priorPairDialog]) if (prior?.open) closeModal(prior, { restoreFocus: false });
   app.innerHTML = `
     ${browserNotice ? `<p class="browser-unsupported" role="alert">${escapeHtml(browserNotice)}</p>` : ""}
     <div id="conversation-shell-anchor" hidden></div>
@@ -4905,7 +4907,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
   if (commandPaletteOpen) {
     const palette = document.querySelector<HTMLDialogElement>("#command-palette");
     // A rebuilt palette keeps its opener; a first open brings the one openCommandPalette recorded.
-    if (palette) openModal(palette, { replaces: priorPalette?.open ? priorPalette : undefined, opener: priorPalette?.open ? undefined : commandPaletteOpener ?? null, fallbackOpener: "#command-palette-toggle", focus: "#command-palette-query" });
+    if (palette) openModal(palette, { replaces: paletteWasOpen ? priorPalette : undefined, opener: paletteWasOpen ? undefined : commandPaletteOpener ?? null, fallbackOpener: "#command-palette-toggle", focus: "#command-palette-query" });
   }
   if (pairDialogWasOpen) {
     const dialog = document.querySelector<HTMLDialogElement>("#pair-dialog");
@@ -5728,7 +5730,7 @@ function fleetOpsContext(status: Record<string, unknown>): FleetOpsViewContext |
         else rerender(`${rowKey}:cancel`);
       },
       confirm: () => { const rowKey = fleetOps.confirm?.rowKey; const run = fleetOps.confirmed(); if (rowKey && run) void runFleetAction(rowKey, run); },
-      cancelConfirm: () => { const rowKey = fleetOps.confirm?.rowKey; fleetOps.cancelConfirm(); rerender(rowKey ? `${rowKey}:trigger` : undefined); },
+      cancelConfirm: () => { const sheet = openFleetSheet(); if (sheet) { dismissModal(sheet); return; } const rowKey = fleetOps.confirm?.rowKey; fleetOps.cancelConfirm(); rerender(rowKey ? `${rowKey}:trigger` : undefined); },
       openPreview: (rowKey, task) => { fleetOps.openPreview(rowKey, task); rerender(`${rowKey}:preview-cancel`); },
       sendMerge: (rowKey, task) => { fleetOps.closeMenus(); void runFleetAction(rowKey, fleetMergeAction(task)); },
       closePanels: () => { if (phoneLayout()) { dismissFleetPanel(); return; } const rowKey = fleetOps.preview?.rowKey ?? fleetOps.assignFor; fleetOps.closeMenus(); fleetHeaderPanel = undefined; rerender(rowKey ? `${rowKey}:ask` : undefined); },
@@ -5795,14 +5797,27 @@ function placeFleetUndo(): void {
     if (rail) parent.append(undo); else parent.prepend(undo);
   }
 }
-function dismissFleetPanel(redraw = true): void {
-  // A phone sheet leaves through the shared modal; its close lands back here with the sheet closed.
-  const sheet = redraw ? document.querySelector<HTMLDialogElement>("dialog.fleet-action-sheet[open]") : null;
-  if (sheet) { dismissModal(sheet); return; }
+function fleetPanelOpener(): string | undefined {
   const row = fleetOps.confirm?.rowKey ?? fleetOps.menuFor ?? fleetOps.assignFor ?? fleetOps.preview?.rowKey;
-  const opener = row ? phoneLayout() || row.startsWith("agent:") ? `${row}:trigger` : `${row}:${fleetOps.assignFor ? "assign" : "ask"}` : fleetHeaderPanel ? `header:${fleetHeaderPanel}` : undefined;
+  return row ? phoneLayout() || row.startsWith("agent:") ? `${row}:trigger` : `${row}:${fleetOps.assignFor ? "assign" : "ask"}` : fleetHeaderPanel ? `header:${fleetHeaderPanel}` : undefined;
+}
+function openFleetSheet(root: ParentNode = document): HTMLDialogElement | null {
+  return root.querySelector<HTMLDialogElement>("dialog.fleet-action-sheet[open]");
+}
+function redrawFleetStatus(): void {
+  renderStatus(selectedMachineId && selectedSession ? statuses.get(sessionKey(selectedMachineId, selectedSession)) : undefined);
+}
+function dismissFleetPanel(redraw = true): void {
+  const sheet = redraw ? openFleetSheet() : null;
+  if (sheet) { dismissModal(sheet); return; }
+  const opener = fleetPanelOpener();
   fleetOps.closeMenus(); fleetOps.cancelConfirm(); fleetHeaderPanel = undefined;
-  if (redraw) { fleetFocusNext = opener; renderStatus(selectedMachineId && selectedSession ? statuses.get(sessionKey(selectedMachineId, selectedSession)) : undefined); }
+  if (redraw) { fleetFocusNext = opener; redrawFleetStatus(); }
+}
+function leaveFleetSheet(): void {
+  fleetOps.closeMenus(); fleetOps.cancelConfirm(); fleetHeaderPanel = undefined;
+  document.querySelector<HTMLElement>("#status-view")?.removeAttribute("data-signature");
+  redrawFleetStatus();
 }
 
 function fleetMergeAction(task: FleetTask): FleetAction {
@@ -5951,6 +5966,8 @@ function renderStatus(status?: Record<string, unknown>): void {
   const priorTriggers = [...container.querySelectorAll<HTMLElement>('[data-fleet-focus$=":trigger"]')].map((node) => node.dataset.fleetFocus ?? "");
   // Region updates run against a container the shell rebuild is no longer
   // clearing for them, so this owns its own emptying.
+  const priorSheet = openFleetSheet(container);
+  if (priorSheet) closeModal(priorSheet, { restoreFocus: false });
   container.replaceChildren();
   contextProgress = false;
   const restoreFocus = (): void => {
@@ -6154,7 +6171,7 @@ function renderStatus(status?: Record<string, unknown>): void {
     container.append(empty);
   }
   syncWorkerTimeline();
-  if (phoneLayout()) presentFleetSheet(container, dismissFleetPanel);
+  if (phoneLayout()) presentFleetSheet(container, { leave: leaveFleetSheet, returnTo: fleetPanelOpener(), replaces: priorSheet });
   for (const popup of container.querySelectorAll<HTMLElement>("[data-fleet-menu-trigger]")) {
     const key = popup.dataset.fleetMenuTrigger!;
     const trigger = container.querySelector<HTMLElement>(`[data-fleet-focus="${CSS.escape(key)}"]`);

@@ -1,7 +1,16 @@
-import { dismissModal, openModal } from "./modal";
+import { bindModal, dismissModal, openModal } from "./modal";
+
+export interface FleetSheetOptions {
+  /** Resets the panel state and redraws once a dismissal has closed the sheet. */
+  readonly leave: () => void;
+  /** `data-fleet-focus` key of the control that opened the sheet; focus returns to it on dismissal. */
+  readonly returnTo?: string;
+  /** The open sheet this one is rebuilt in place of. */
+  readonly replaces?: HTMLDialogElement | null;
+}
 
 /** Phone presentation of the active S5 control. Operation state stays in FleetOpsState. */
-export function presentFleetSheet(container: HTMLElement, dismiss: () => void): void {
+export function presentFleetSheet(container: HTMLElement, options: FleetSheetOptions): void {
   const content = container.querySelector<HTMLElement>(".fleet-ops-confirm, .fleet-ops-preview, .fleet-ops-picker, .fleet-ops-panel, .fleet-ops-menu");
   if (!content) return;
   const document = container.ownerDocument;
@@ -24,13 +33,8 @@ export function presentFleetSheet(container: HTMLElement, dismiss: () => void): 
   // cas-4cf2: a panel may name its own close ("Close write access").
   close.setAttribute("aria-label", content.dataset.closeLabel ?? "Close actions"); close.textContent = "×";
   close.onclick = () => dismissModal(sheet);
-  sheet.onkeydown = (event) => {
-    if (event.key !== "Escape" || !content.matches(".fleet-ops-menu, .fleet-ops-picker")) return;
-    event.preventDefault(); event.stopPropagation(); dismissModal(sheet);
-  };
+  bindModal(sheet, { afterDismiss: options.leave });
   content.before(sheet);
   sheet.append(close, ...(title ? [title] : []), content);
-  openModal(sheet);
-  // Every way out closes the sheet through the shared module; the panel's own state and the redraw follow its close.
-  sheet.addEventListener("close", () => dismiss());
+  openModal(sheet, { replaces: options.replaces, fallbackOpener: options.returnTo && `[data-fleet-focus="${options.returnTo.replace(/["\\]/g, "\\$&")}"]` });
 }

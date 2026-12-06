@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeAll, expect, it, vi } from "vitest";
 import { presentFleetSheet } from "./fleet-sheet";
+import { closeModal } from "./modal";
 
 // jsdom has no modal dialog: the stubs open and close it and fire `close` as a browser does.
 beforeAll(() => {
@@ -8,24 +9,32 @@ beforeAll(() => {
   HTMLDialogElement.prototype.close = function () { if (!this.open) return; this.open = false; this.dispatchEvent(new Event("close")); };
 });
 
-function present(content: string) {
-  document.body.innerHTML = `<div id="rail">${content}</div>`;
-  const dismiss = vi.fn();
-  presentFleetSheet(document.getElementById("rail")!, dismiss);
-  return { dialog: document.querySelector("dialog")!, dismiss };
+function present() {
+  document.body.innerHTML = `<div id="rail"><button type="button" data-fleet-focus="agent:otter:trigger">⋯</button><div class="fleet-ops-menu"><button type="button">Stop</button></div></div>`;
+  const focusAtLeave: Array<Element | null> = [];
+  const leave = vi.fn(() => { focusAtLeave.push(document.activeElement); });
+  presentFleetSheet(document.getElementById("rail")!, { leave, returnTo: "agent:otter:trigger" });
+  return { dialog: document.querySelector("dialog")!, leave, focusAtLeave, trigger: document.querySelector<HTMLElement>("[data-fleet-focus]")! };
 }
 
-it("leaves a phone fleet sheet through the shared close, then hands the panel state back once", () => {
+it("leaves a phone fleet sheet through the shared close: focus is back on its opener, then the panel state resets once", () => {
   const ways: Array<[string, (dialog: HTMLDialogElement) => void]> = [
     ["close button", (dialog) => dialog.querySelector<HTMLButtonElement>(".fleet-sheet-close")!.click()],
-    ["cancel", (dialog) => { dialog.dispatchEvent(new Event("cancel", { cancelable: true })); }],
-    ["Escape in a menu", (dialog) => { dialog.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); }],
+    ["Escape", (dialog) => { dialog.dispatchEvent(new Event("cancel", { cancelable: true })); }],
   ];
-  for (const [way, leave] of ways) {
-    const { dialog, dismiss } = present('<div class="fleet-ops-menu"><button type="button">Stop</button></div>');
+  for (const [way, leaveBy] of ways) {
+    const { dialog, leave, focusAtLeave, trigger } = present();
     expect(dialog.open, way).toBe(true);
-    leave(dialog);
+    leaveBy(dialog);
     expect(dialog.open, way).toBe(false);
-    expect(dismiss, way).toHaveBeenCalledTimes(1);
+    expect(leave, way).toHaveBeenCalledTimes(1);
+    expect(focusAtLeave, way).toEqual([trigger]);
   }
+});
+
+it("rebuilding a sheet in place closes it without resetting the panel state", () => {
+  const { dialog, leave } = present();
+  closeModal(dialog, { restoreFocus: false });
+  expect(dialog.open).toBe(false);
+  expect(leave).not.toHaveBeenCalled();
 });

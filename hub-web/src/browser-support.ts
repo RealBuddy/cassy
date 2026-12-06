@@ -1,3 +1,5 @@
+import { closeModal, openModal } from "./modal";
+
 export interface BrowserVersions {
   readonly chrome: number;
   readonly edge: number;
@@ -50,10 +52,10 @@ function backdropInherits(): boolean {
   dialog.style.setProperty(probeProperty, "present");
   document.body.append(dialog);
   try {
-    dialog.showModal();
+    openModal(dialog);
     return getComputedStyle(dialog, "::backdrop").getPropertyValue(probeProperty).trim() === "present";
   } finally {
-    dialog.close?.();
+    closeModal(dialog, { restoreFocus: false });
     dialog.remove();
   }
 }
