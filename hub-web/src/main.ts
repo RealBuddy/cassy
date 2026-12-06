@@ -4969,6 +4969,7 @@ function renderRegions(context: RegionContext): void {
   renderAttention();
   renderStatus(context.status);
   syncConversationContext();
+  restoreSheetFocus();
   applyLiveRegions(document, context.liveRegions);
   syncTeamView(context.status, context.liveRegions.staleNotice);
   if (context.selected && context.session && context.connectionSnapshot) {
@@ -5489,10 +5490,18 @@ function applyAttentionSheet(): void {
     if (seatedRail(host)) { returnRail(host, document.querySelector(".conversation-shell")); syncConversationContext(); }
   }
   placeFleetUndo();
-  if (!contextSheetOpen()) { sheetFocus = undefined; sheetFocusKey = undefined; return; }
-  // A redraw (a catalog poll, a new turn) rebuilds the shell and moves the
-  // rail's panel, which drops focus to the page. Put it back where it was.
-  if (!host || host.contains(document.activeElement) || modalAbove(host)) return;
+  if (!contextSheetOpen()) { sheetFocus = undefined; sheetFocusKey = undefined; }
+}
+/**
+ * A redraw (a catalog poll, a new turn) rebuilds the shell and the rail seated
+ * in the sheet, which drops focus to the page. Put it back where it was. This
+ * runs once the redraw's regions are all drawn: the rail's sections show and
+ * the Tasks rows exist only then, and a control that is not there yet would
+ * send focus to Close for good (cas-9169).
+ */
+function restoreSheetFocus(): void {
+  const host = sheetHost(document);
+  if (!host?.open || !contextSheetOpen() || host.contains(document.activeElement) || modalAbove(host)) return;
   // The same element if it survived; else the same control in the redrawn
   // panel; only when that control is gone, the sheet's Close.
   const back = (sheetFocus?.isConnected && host.contains(sheetFocus) ? sheetFocus : undefined)

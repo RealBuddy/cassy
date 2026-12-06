@@ -91,5 +91,11 @@ describe("phone context sheet host (cas-9169)", () => {
     // B is gone: nothing matches, and the caller falls back to Close, never a sibling's Dismiss.
     section.innerHTML = notice("NEW") + notice("A");
     expect(findByFocusKey(rail, key, () => true)).toBeUndefined();
+    // A key several controls share (one Actions button among many rows) names none of them.
+    section.innerHTML = '<button class="row-action">A</button><button class="row-action">B</button>';
+    const shared = focusKey(section.querySelector<HTMLElement>("button")!);
+    expect(findByFocusKey(rail, shared, () => true)).toBeUndefined();
+    section.innerHTML = '<button class="row-action">A</button>';
+    expect(findByFocusKey(rail, shared, () => true)).toBe(section.querySelector("button"));
   });
 });

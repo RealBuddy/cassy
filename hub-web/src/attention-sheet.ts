@@ -90,7 +90,12 @@ export function focusKey(node: HTMLElement): string {
   return attentionControlKey(node) ?? `sheet|${node.tagName}.${node.classList[0] ?? ""}`;
 }
 
-/** The control in the (redrawn) sheet with this key, if it is still a stop; otherwise nothing. */
+/**
+ * The control in the (redrawn) sheet with this key, if it is still a stop and
+ * the only one with that key; otherwise nothing. A key several controls share
+ * (one row's Actions among many) does not say which one the operator was on.
+ */
 export function findByFocusKey(sheet: HTMLElement, key: string, visible: (node: HTMLElement) => boolean = rendered): HTMLElement | undefined {
-  return [...sheet.querySelectorAll<HTMLElement>(FOCUSABLE)].find((node) => focusKey(node) === key && visible(node));
+  const same = [...sheet.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((node) => focusKey(node) === key && visible(node));
+  return same.length === 1 ? same[0] : undefined;
 }
