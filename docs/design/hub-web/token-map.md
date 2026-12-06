@@ -213,7 +213,7 @@ a dark well reads the dark roles in either scheme.
 | needs-mark | no product token yet; stage 2's "needs you" dot |
 | ok | `--state-ok` |
 | idle | `--state-idle` |
-| danger | `--state-crit`, `--crit-bg`, `--crit-edge`, `--tint-crit` (6% light, 14% dark) |
+| danger | `--state-crit`, `--crit-bg`, `--tint-crit` (6% light, 14% dark) |
 
 | Group | Kept | Retired |
 | --- | --- | --- |

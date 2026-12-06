@@ -1772,7 +1772,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 /* cas-eaa3: Commander ↔ Explorer, the two Cassy Cloud apps (DESIGN.md "App switcher").
    The list header's lockup is the switch (#app-switcher-toggle, a chevron
    after the wordmark) and opens this popover under itself; the current app is the active wash with a
-   2px action outline, never the Send gradient (it is a place, not an action). */
+   2px action outline (it is a place, not an action). */
 #app-switcher-toggle { anchor-name: --cassy-apps; }
 .cloud-brand-switch { min-height: var(--rail-item-min); margin-inline-start: calc(-1 * var(--space-1)); padding: 0 var(--space-1); border: 0; border-radius: var(--radius-control); background: var(--color-transparent); cursor: pointer; }
 .cloud-brand-switch:hover, .conversation-list-heading:has(.app-switcher:popover-open) .cloud-brand-switch { background: var(--bg-hover); }

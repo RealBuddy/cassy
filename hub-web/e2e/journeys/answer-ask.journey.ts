@@ -170,10 +170,10 @@ test("HUB-J7 answer a question in the thread", async ({ page, journey }) => {
       const probe = document.createElement("span"); probe.style.background = "var(--sup-bg)"; object.append(probe);
       const supervisor = getComputedStyle(probe).backgroundColor; probe.remove();
       const body = getComputedStyle(object.querySelector(".obj-body")!);
-      return { body: body.backgroundColor, edge: body.borderLeftColor, supervisor };
+      return { body: body.backgroundColor, edge: body.borderLeftWidth, supervisor };
     });
     expect(quiet.body, "answered question background").toBe(quiet.supervisor);
-    expect(quiet.edge, "no attention edge").toBe("rgba(0, 0, 0, 0)");
+    expect(quiet.edge, "no attention edge").toBe("0px");
     await expect(answered.getByTestId("sent").getByRole("img", { includeHidden: true })).toBeVisible();
     await expect(page.getByRole("log").getByTestId("blk-hint")).toHaveCount(0);
     // cas-71af (aac8 QA F01): the earlier blocker stops waiting too. It
