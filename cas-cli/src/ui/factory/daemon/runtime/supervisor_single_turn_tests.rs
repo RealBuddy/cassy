@@ -644,7 +644,12 @@ async fn codex_dirty_composer_keeps_relay_and_escalates_without_touching_draft()
                     }
                     tokio::task::yield_now().await;
                 }
-            }).await.expect("a bounded hold shows a pane notice and reaches Commander");
+            }).await.unwrap_or_else(|_| {
+                let notice_visible = daemon.app.supervisor_draft_hold_notice().is_some();
+                let replies = queue.peek_operator_replies(&daemon.session_name, 10).unwrap().len();
+                let report = queue.message_delivery_report(id).unwrap();
+                panic!("wake {id} at {age}m, unread watchdog {unread_watchdog}: pane notice {notice_visible}, Commander replies {replies}, delivery {report:?}");
+            });
             let DaemonMessage::ConversationHistory { replies, .. } =
                 daemon.conversation_history_page("history".into(), "device", None, 10).unwrap()
             else { panic!("expected Commander history"); };

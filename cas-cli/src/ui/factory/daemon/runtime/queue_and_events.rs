@@ -4110,9 +4110,17 @@ pub(super) fn record_undelivered_relay_alerts(
 ) -> Vec<RelayOperatorAlert> {
     let mut alerts = Vec::new();
     for queued in candidates {
-        let pending_detail = queue.message_delivery_report(queued.id).ok().flatten()
-            .and_then(|report| report.pending_detail);
-        let held_by_draft = supervisor_draft && pending_detail.as_deref() == Some(COMPOSER_HOLD_DETAIL);
+        let report = queue.message_delivery_report(queued.id).ok().flatten();
+        let pending_detail = report.as_ref().and_then(|report| report.pending_detail.as_deref());
+        let hold_detail = pending_detail.or_else(|| {
+            let report = report.as_ref()?;
+            if report.stage == cas_store::DeliveryStage::Gated && report.pending_reason.is_none() {
+                report.holding_detail.as_deref()
+            } else {
+                None
+            }
+        });
+        let held_by_draft = supervisor_draft && hold_detail == Some(COMPOSER_HOLD_DETAIL);
         if !held_by_draft
             && queued.processed_at.is_none()
             && (now - queued.created_at).num_seconds() < RELAY_OPERATOR_ESCALATION_AFTER_SECS

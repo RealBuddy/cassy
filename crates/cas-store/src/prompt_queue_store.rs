@@ -7942,7 +7942,10 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                AND ((q.source LIKE 'lifecycle-wake:%' {NOT_NOTICE_DIGEST_Q_SQL}) {worker_rows})
                AND lower(q.target) IN ({alias_slots})
                AND (q.created_at <= ? OR q.highest_stage = 'abandoned'
-                    OR (q.last_pending_detail = ? AND q.created_at <= ?
+                    OR (COALESCE(q.last_pending_detail,
+                            CASE WHEN q.highest_stage = 'gated' AND q.last_pending_reason IS NULL
+                                 THEN q.holding_detail END) = ?
+                        AND q.created_at <= ? AND q.processed_at IS NULL
                         AND q.origin_kind IS NOT 'paired_device' AND q.urgent = 0))
                AND q.created_at >= ?
                AND q.transport_delivered_at IS NULL
