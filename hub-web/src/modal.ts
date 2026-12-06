@@ -46,8 +46,7 @@ interface ModalState {
 
 const states = new WeakMap<HTMLDialogElement, ModalState>();
 
-/** A dialog's row of choices (Cancel, Next, Start; Cancel, Exit). */
-const ACTIONS = ".dialog-actions, .supervisor-command-actions";
+const ACTIONS = ".dialog-actions, .supervisor-command-actions, .fleet-ops-confirm-actions, .write-grant-confirm, .write-grant-actions";
 const ARROW_STEP: Readonly<Record<string, number>> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
 
 const CONTROL = 'button, a[href], input:not([type="hidden"]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';

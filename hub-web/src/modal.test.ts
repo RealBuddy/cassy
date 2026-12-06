@@ -90,8 +90,12 @@ describe("the shared modal path", () => {
     expect(dialog.hasAttribute("aria-hidden") || dialog.hasAttribute("inert")).toBe(false);
   });
 
-  it("moves between the action row's usable buttons with the arrow keys and leaves radios their own", () => {
-    document.body.innerHTML = `<dialog id="modal"><input type="radio" name="pick" id="pick"><footer class="dialog-actions"><button id="cancel">Cancel</button><button id="back" hidden>Back</button><button id="next">Next</button><button id="start" disabled>Start</button></footer></dialog>`;
+  it.each([
+    ["New session's footer", (buttons: string) => `<footer class="dialog-actions">${buttons}</footer>`],
+    ["a worker's Stop confirmation", (buttons: string) => `<div class="fleet-ops-confirm"><p>Stop?</p><div class="fleet-ops-confirm-actions">${buttons}</div></div>`],
+    ["the write-access confirmation", (buttons: string) => `<div class="fleet-ops-confirm write-grant-confirm" role="alertdialog"><p>Grant?</p>${buttons}</div>`],
+  ])("moves between the usable buttons of %s with the arrow keys and leaves radios their own", (_name, row) => {
+    document.body.innerHTML = `<dialog id="modal"><input type="radio" name="pick" id="pick">${row(`<button id="cancel">Cancel</button><button id="back" hidden>Back</button><button id="next">Next</button><button id="start" disabled>Start</button>`)}</dialog>`;
     const dialog = document.getElementById("modal") as HTMLDialogElement;
     const press = (key: string) => { const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }); document.activeElement!.dispatchEvent(event); return event.defaultPrevented; };
     openModal(dialog, { focus: "#cancel" });
