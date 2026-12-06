@@ -630,7 +630,7 @@ async fn codex_dirty_composer_keeps_relay_and_escalates_without_touching_draft()
                 rusqlite::params![created.to_rfc3339(), now.to_rfc3339(), id],
             ).unwrap();
             daemon.queue_jobs.inline_parked.get_mut(&id).unwrap().1 = created;
-            daemon.last_prompt_poison_sweep = None;
+            daemon.last_prompt_poison_sweep = Some(Instant::now() - Duration::from_secs(61));
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     daemon.process_prompt_queue().await.unwrap();
