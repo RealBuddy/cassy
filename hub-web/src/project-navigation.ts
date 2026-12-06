@@ -242,13 +242,14 @@ export class ProjectNavigation {
         current.toggle.setAttribute("aria-expanded", String(!current.body.hidden));
         this.save();
       };
-      // cas-da546: "train 1/5 · 14 workers · 0 blocked". Each fact shows only
+      // cas-da546: "train 1/5 · 14 workers · 0 blocked tasks". Each fact shows only
       // when a status or the catalog reported it; a quiet project says idle.
       const live = members.filter((row) => !row.ended && row.machine_online === true && row.workerCount !== undefined);
       const workerCount = live.reduce((sum, row) => sum + row.workerCount!, 0);
       const lines = [...members].sort((a, b) => Number(b.selected) - Number(a.selected) || compareSupervisorRows(a, b)).flatMap(row => row.statusLine ? [row.statusLine] : []);
       const train = lines.find(line => line.train)?.train;
-      const blocked = lines.length ? Math.max(...lines.map(line => line.blocked)) : undefined;
+      // Supervisors report overlapping copies of one board: count each blocked task once.
+      const blocked = lines.length ? new Set(lines.flatMap(line => line.blocked)).size : undefined;
       const quiet = !members.some(row => needsYou(row) || row.supervisorState === "working") && !train?.in_progress;
       const parts = [train ? `train ${train.merged}/${train.total}` : quiet ? "idle" : "",
         live.length ? workerCount ? `${workerCount} ${workerCount === 1 ? "worker" : "workers"}` : "no workers" : ""].filter(Boolean);
@@ -259,7 +260,7 @@ export class ProjectNavigation {
         text.textContent = parts.join(" · ");
         if (blocked !== undefined) {
           const count = document.createElement("span"); count.className = blocked ? "project-card-blocked" : "";
-          count.textContent = `${blocked} blocked`;
+          count.textContent = `${blocked} blocked ${blocked === 1 ? "task" : "tasks"}`;
           text.append(parts.length ? " · " : "", count);
         }
         card.summary.replaceChildren(...(train ? [splitBar(document, train, `${name} train`)] : []), text);
