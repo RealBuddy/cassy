@@ -24,9 +24,7 @@
         "fetch": {
           "args": true
         },
-        "list": {
-          "args": true
-        },
+        "list": {},
         "prune": {},
         "publish": {
           "args": true
@@ -155,9 +153,7 @@
         "get": {
           "args": true
         },
-        "grant-write": {
-          "args": true
-        },
+        "grant-write": {},
         "import": {
           "args": true
         },
@@ -165,9 +161,7 @@
         "reset": {
           "args": true
         },
-        "revoke-write": {
-          "args": true
-        },
+        "revoke-write": {},
         "search": {
           "args": true
         },
@@ -179,12 +173,8 @@
     "coordination": {
       "subcommands": {
         "accept-claim": {},
-        "claim": {
-          "args": true
-        },
-        "claim-status": {
-          "args": true
-        },
+        "claim": {},
+        "claim-status": {},
         "release-claim": {},
         "renew-claim": {},
         "reply-intent": {},
@@ -197,9 +187,7 @@
     "deliverable": {
       "subcommands": {
         "brand": {},
-        "capture": {
-          "args": true
-        },
+        "capture": {},
         "finalize": {
           "args": true
         },
@@ -242,7 +230,6 @@
           }
         },
         "daemon": {
-          "args": true,
           "hidden": true
         },
         "debug": {
@@ -262,17 +249,12 @@
           }
         },
         "handoff-check": {
-          "args": true,
           "hidden": true
         },
         "hold": {
           "subcommands": {
-            "lift": {
-              "args": true
-            },
-            "set": {
-              "args": true
-            },
+            "lift": {},
+            "set": {},
             "status": {}
           }
         },
@@ -282,25 +264,16 @@
         "kill": {
           "args": true
         },
-        "message": {
-          "args": true
-        },
+        "message": {},
         "parity": {},
         "preflight": {},
-        "probe-comm": {
-          "args": true
-        },
-        "record-test-receipt": {
-          "args": true
-        },
-        "recover-branch": {
-          "args": true
-        },
+        "probe-comm": {},
+        "record-test-receipt": {},
+        "recover-branch": {},
         "reexec": {},
         "scratch-checkout": {},
         "sessions": {},
         "shadow-review": {
-          "args": true,
           "hidden": true
         },
         "status": {},
@@ -314,11 +287,9 @@
           "hidden": true
         },
         "worker-run-begin": {
-          "args": true,
           "hidden": true
         },
         "worker-run-end": {
-          "args": true,
           "hidden": true
         },
         "worker-status": {}
@@ -447,20 +418,15 @@
           "args": true
         },
         "list": {},
-        "next": {
-          "args": true
-        },
+        "next": {},
         "record-override": {
           "args": true,
           "hidden": true
         },
         "record-refusal": {
-          "args": true,
           "hidden": true
         },
-        "report": {
-          "args": true
-        }
+        "report": {}
       }
     },
     "grok": {
@@ -482,7 +448,6 @@
           }
         },
         "daemon": {
-          "args": true,
           "hidden": true
         },
         "debug": {
@@ -502,17 +467,12 @@
           }
         },
         "handoff-check": {
-          "args": true,
           "hidden": true
         },
         "hold": {
           "subcommands": {
-            "lift": {
-              "args": true
-            },
-            "set": {
-              "args": true
-            },
+            "lift": {},
+            "set": {},
             "status": {}
           }
         },
@@ -522,25 +482,16 @@
         "kill": {
           "args": true
         },
-        "message": {
-          "args": true
-        },
+        "message": {},
         "parity": {},
         "preflight": {},
-        "probe-comm": {
-          "args": true
-        },
-        "record-test-receipt": {
-          "args": true
-        },
-        "recover-branch": {
-          "args": true
-        },
+        "probe-comm": {},
+        "record-test-receipt": {},
+        "recover-branch": {},
         "reexec": {},
         "scratch-checkout": {},
         "sessions": {},
         "shadow-review": {
-          "args": true,
           "hidden": true
         },
         "status": {},
@@ -554,11 +505,9 @@
           "hidden": true
         },
         "worker-run-begin": {
-          "args": true,
           "hidden": true
         },
         "worker-run-end": {
-          "args": true,
           "hidden": true
         },
         "worker-status": {}
@@ -641,14 +590,9 @@
             "status": {}
           }
         },
-        "pair": {
-          "args": true
-        },
-        "preview": {
-          "args": true
-        },
+        "pair": {},
+        "preview": {},
         "reap-daemon": {
-          "args": true,
           "hidden": true
         },
         "restart": {},
@@ -721,9 +665,7 @@
     },
     "known-repos": {
       "subcommands": {
-        "bind": {
-          "args": true
-        },
+        "bind": {},
         "forget": {
           "args": true
         },
@@ -744,7 +686,6 @@
           "args": true
         },
         "record-release": {
-          "args": true,
           "hidden": true
         },
         "report": {
@@ -803,7 +744,6 @@
     "qa": {
       "subcommands": {
         "admit-production": {
-          "args": true,
           "hidden": true
         },
         "author-override": {
@@ -811,44 +751,30 @@
         },
         "candidate": {
           "subcommands": {
-            "build": {
-              "args": true
-            },
-            "path": {
-              "args": true
-            }
+            "build": {},
+            "path": {}
           }
         },
         "impact": {
           "args": true
         },
-        "journeys": {
-          "args": true
-        },
+        "journeys": {},
         "ledger": {
           "subcommands": {
             "check": {
               "args": true
             },
-            "init": {
-              "args": true
-            }
+            "init": {}
           }
         },
         "outcome-override": {
           "args": true
         },
-        "polish": {
-          "args": true
-        },
+        "polish": {},
         "post-release": {
           "subcommands": {
-            "start": {
-              "args": true
-            },
-            "status": {
-              "args": true
-            }
+            "start": {},
+            "status": {}
           }
         },
         "rapid-response": {
@@ -869,33 +795,21 @@
     },
     "queue": {
       "subcommands": {
-        "ack": {
-          "args": true
-        },
-        "poll": {
-          "args": true
-        }
+        "ack": {},
+        "poll": {}
       }
     },
     "release": {
       "subcommands": {
         "backfill": {},
-        "installed": {
-          "args": true
-        },
-        "inventory": {
-          "args": true
-        },
+        "installed": {},
+        "inventory": {},
         "precheck": {
           "args": true
         },
         "preview": {},
-        "promoted": {
-          "args": true
-        },
-        "published": {
-          "args": true
-        },
+        "promoted": {},
+        "published": {},
         "report": {
           "args": true
         },
@@ -940,9 +854,7 @@
         "qa-walk": {
           "args": true
         },
-        "recovery-decision": {
-          "args": true
-        }
+        "recovery-decision": {}
       }
     },
     "theme": {
@@ -960,33 +872,19 @@
     "violet": {
       "subcommands": {
         "channels": {},
-        "draft": {
-          "args": true
-        },
-        "post": {
-          "args": true
-        },
-        "react": {
-          "args": true
-        },
+        "draft": {},
+        "post": {},
+        "react": {},
         "reactions": {},
-        "read": {
-          "args": true
-        },
-        "thread": {
-          "args": true
-        }
+        "read": {},
+        "thread": {}
       }
     },
-    "wait": {
-      "args": true
-    },
+    "wait": {},
     "whoami": {},
     "worktree": {
       "subcommands": {
-        "pr-body": {
-          "args": true
-        },
+        "pr-body": {},
         "sweep": {}
       }
     }
