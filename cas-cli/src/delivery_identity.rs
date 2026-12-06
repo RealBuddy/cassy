@@ -66,7 +66,8 @@ impl DeliveryIdentity {
     }
 }
 
-fn merged_tree(repo: &Path, target: &str, source: &str) -> Option<String> {
+/// The tree that merging `source` into `target` produces; `None` when they do not merge cleanly.
+pub fn merged_tree(repo: &Path, target: &str, source: &str) -> Option<String> {
     git(repo, &["merge-tree", "--write-tree", target, source])
 }
 

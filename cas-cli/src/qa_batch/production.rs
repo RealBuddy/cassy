@@ -312,7 +312,7 @@ pub(crate) fn admit_tip(
 }
 
 pub(crate) fn merge_tree_candidate(repo: &Path, base: &str, source: &str) -> Result<ProductionCandidate, String> {
-    let tree = git_text(repo, &["merge-tree", "--write-tree", base, source])
+    let tree = crate::delivery_identity::merged_tree(repo, base, source)
         .and_then(|result| result.lines().next().map(str::to_owned))
         .ok_or_else(|| format!("PRODUCTION_BATCH_QA_CANDIDATE_UNRESOLVED candidate_sha={source}"))?;
     Ok(ProductionCandidate { base_sha: base.into(), source_sha: source.into(), tree })
