@@ -61,7 +61,6 @@ pub(crate) const PAGE_MIME_ALLOWLIST: &[&str] = &["text/html"];
 pub(crate) const SUB_ASSET_MIME_ALLOWLIST: &[&str] =
     &["image/*", "video/*", "audio/*", "font/*", "text/css"];
 
-/// How much of a page's start is read to see whether it supports both schemes.
 const SCHEME_SNIFF_BYTES: usize = 16 * 1024;
 
 /// The scheme Commander showed the page under, from the frame URL's `theme`.
@@ -77,11 +76,13 @@ pub(crate) fn page_scheme(theme: &str) -> Option<&'static str> {
 ///
 /// Safari gives a framed page the device's scheme, not the embedder's, and a
 /// page without script can't be told. A page that declares both schemes
-/// therefore gets one inline rule, after its doctype so the document keeps its
-/// rendering mode, that outranks its own declaration. A page that declares one
-/// scheme or none is left alone: forcing dark on a page that styles only its
-/// background would hand it light text on that background. `None` means
-/// untouched.
+/// therefore gets, after its doctype so the document keeps its rendering mode,
+/// an `<html>` start tag carrying `data-scheme`, which the shared tokens key
+/// on (the parser merges the page's own `<html>` attributes into it), and a
+/// `color-scheme` rule for `light-dark()`, on screen only so a print block that
+/// sets the paper light still wins. A page that declares one scheme or none is
+/// left alone: forcing dark on a page that styles only its background would
+/// hand it light text on that background. `None` means untouched.
 pub(crate) fn with_scheme(head: &[u8], scheme: &str) -> Option<Vec<u8>> {
     let lower = head.to_ascii_lowercase();
     let has = |needle: &[u8]| lower.windows(needle.len()).any(|window| window == needle);
@@ -105,7 +106,9 @@ pub(crate) fn with_scheme(head: &[u8], scheme: &str) -> Option<Vec<u8>> {
     if lower[at..].starts_with(b"<!doctype") {
         at += lower[at..].iter().position(|&byte| byte == b'>')? + 1;
     }
-    let rule = format!("<style>html:root{{color-scheme:{scheme}!important}}</style>");
+    let rule = format!(
+        "<html data-scheme=\"{scheme}\"><style>@media screen{{html:root{{color-scheme:{scheme}!important}}}}</style>"
+    );
     let mut out = Vec::with_capacity(head.len() + rule.len());
     out.extend_from_slice(&head[..at]);
     out.extend_from_slice(rule.as_bytes());
@@ -248,15 +251,20 @@ mod tests {
         assert!(out.starts_with(before), "the doctype stays first");
         assert!(out.ends_with(after));
         let rule = String::from_utf8(out[before.len()..out.len() - after.len()].to_vec()).unwrap();
-        assert!(rule.contains("color-scheme:dark!important"), "{rule}");
-        // Without a doctype the rule opens the page.
+        assert!(rule.starts_with("<html data-scheme=\"dark\">"), "{rule}");
+        assert!(
+            rule.contains("@media screen{html:root{color-scheme:dark!important}}"),
+            "{rule}"
+        );
         let bare = with_scheme(b"<html style=\"color-scheme: dark light\">", "light").unwrap();
         assert!(
-            bare.starts_with(b"<style>")
+            bare.starts_with(b"<html data-scheme=\"light\"><style>")
                 && bare.ends_with(b"<html style=\"color-scheme: dark light\">")
         );
-        // One scheme or none stays as written: forcing the other would put
-        // default ink on the page's own background.
+        let tokens = include_str!("../../../hub-web/public/cassy-tokens.css");
+        for scheme in ["light", "dark"] {
+            assert!(tokens.contains(&format!("html[data-scheme=\"{scheme}\"] {{")));
+        }
         assert_eq!(
             with_scheme(
                 b"<!doctype html><meta name=color-scheme content=dark>",

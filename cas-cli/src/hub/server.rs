@@ -2921,8 +2921,6 @@ async fn visual_page<R: SessionReadModel>(
     .await;
     // A page is navigated to, never read by script: no origin may read it.
     response.headers_mut().remove("access-control-allow-origin");
-    // cas-56ad: a frame names the scheme Commander is showing. Only the whole
-    // page takes it; a ranged read or a sibling asset keeps its stored bytes.
     if let Some(scheme) = query.theme.as_deref().and_then(page_scheme)
         && response.status() == StatusCode::OK
         && is_page

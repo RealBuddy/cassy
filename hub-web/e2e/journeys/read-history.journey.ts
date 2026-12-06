@@ -858,7 +858,6 @@ for (const [name, viewport] of [["phone", { width: 390, height: 844 }]] as const
       const report = log.getByTitle("Gate report.html, a page from the supervisor");
       await report.scrollIntoViewIfNeeded();
       await expect(report).toHaveAttribute("sandbox", "");
-      // cas-56ad: the frame's URL names the scheme on screen; a tab opened from the card (below) gets none.
       await expect(report).toHaveAttribute("src", /^https:\/\/atlas\.test\/v1\/pages\/ticket-\d+-x+\/art-report\?theme=(light|dark)$/);
       const inside = tab.frameLocator('iframe[title="Gate report.html, a page from the supervisor"]');
       await expect(inside.getByRole("heading", { name: "Gate report" })).toBeVisible();
