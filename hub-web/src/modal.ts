@@ -118,6 +118,7 @@ export function openModal(dialog: HTMLDialogElement, options: OpenModalOptions =
   }
   state.fallbackOpener = options.fallbackOpener ?? prior?.fallbackOpener;
   bind(dialog, state);
+  dialog.removeAttribute("aria-hidden"); dialog.toggleAttribute("inert", false);
   dialog.showModal();
   // The browser focuses an `[autofocus]` container or the dialog itself as
   // readily as a control; a control is what the keyboard user needs.
@@ -139,7 +140,8 @@ export function dismissModal(dialog: HTMLDialogElement): void {
  * Close `dialog` at once, so the page is usable the moment this returns, and
  * put focus back on the opener. The exit fade is the stylesheet's: an engine
  * that keeps a closed dialog in the top layer while it fades plays it, any
- * other simply closes.
+ * other simply closes. A fading dialog is still rendered, so it leaves the
+ * accessibility tree and interaction now: the next dialog is the only one.
  */
 export function closeModal(dialog: HTMLDialogElement, options: CloseModalOptions = {}): void {
   if (!dialog.open) return;
@@ -148,6 +150,7 @@ export function closeModal(dialog: HTMLDialogElement, options: CloseModalOptions
   if (!restore) state.skipRestore = true;
   dialog.close();
   if (restore) restoreOpenerFocus(dialog, state);
+  dialog.setAttribute("aria-hidden", "true"); dialog.toggleAttribute("inert", true);
 }
 
 function restoreOpenerFocus(dialog: HTMLDialogElement, state: ModalState): void {
