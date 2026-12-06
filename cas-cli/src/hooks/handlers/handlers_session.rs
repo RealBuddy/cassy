@@ -795,7 +795,7 @@ pub(crate) fn build_large_artifact_staging_banner(config: &Config) -> Option<Str
     }
 
     Some(format!(
-        "Stage large artifacts (>1GB) in {dir} — /tmp is tmpfs on this host."
+        "Stage large artifacts in {dir} — /tmp is tmpfs on this host."
     ))
 }
 
@@ -855,10 +855,7 @@ mod large_artifact_staging_tests {
         };
 
         let banner = build_large_artifact_staging_banner(&config).expect("banner");
-        assert_eq!(
-            banner,
-            "Stage large artifacts (>1GB) in /mnt/datacube/staging — /tmp is tmpfs on this host."
-        );
+        assert!(banner.contains(" /mnt/datacube/staging —"), "{banner}");
     }
 
     /// cas-0f5b: the launch canary the factory checks before confirming a
@@ -898,9 +895,7 @@ mod large_artifact_staging_tests {
         let input = session_input(tmp.path().to_str().unwrap());
         let context = additional_context(handle_session_start(&input, Some(tmp.path())).unwrap());
 
-        assert!(context.contains(
-            "Stage large artifacts (>1GB) in /mnt/datacube/staging — /tmp is tmpfs on this host."
-        ));
+        assert!(context.contains("/mnt/datacube/staging"), "{context}");
     }
 
     #[test]
@@ -969,9 +964,7 @@ mod large_artifact_staging_tests {
         let input = session_input(tmp.path().to_str().unwrap());
         let context = additional_context(handle_session_start(&input, Some(tmp.path())).unwrap());
 
-        assert!(context.contains(
-            "Stage large artifacts (>1GB) in /mnt/datacube/staging — /tmp is tmpfs on this host."
-        ));
+        assert!(context.contains("/mnt/datacube/staging"), "{context}");
     }
 
     #[test]
@@ -1662,9 +1655,8 @@ pub(crate) fn build_worker_worktree_assertion(cwd: &str, context: String) -> Str
             let switch = switch.unwrap_or_else(|refusal| refusal);
             let branch = crate::worktree::GitOperations::visible_git_label(branch);
             warnings.push(format!(
-                "⚠️  WRONG BRANCH: HEAD is on '{branch}' — DO NOT commit here!\n   \
-                Workers may only commit on factory/<name>. Switch first:\n   \
-                {switch}"
+                "⚠️  WRONG BRANCH: HEAD is on '{branch}', not your factory branch. \
+                Switch first:\n   {switch}"
             ));
         }
         // cas-dc08: a factory branch is allowed only when the one ownership

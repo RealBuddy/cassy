@@ -460,7 +460,7 @@ pub fn build_context_with_stores(
     if minimal_start {
         context_parts.push(String::new());
         context_parts.push(format!(
-            "**Context: ~{total_tokens}tk (minimal mode)** | Use `cas context` for full context | Search: `cas search \"<query>\"`"
+            "**Context: ~{total_tokens}tk (minimal mode)** | Full context and search: `mcp__cas__search` (action: context or search)"
         ));
         stats.total_tokens = total_tokens;
         return Ok((

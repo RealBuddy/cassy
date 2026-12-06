@@ -2,7 +2,7 @@
 
 A small frontend-only hotfix merges after its own pre-merge verifier PASS and its unit tests
 and typecheck pass. The slower checks run after the merge and must pass within 30 minutes
-before the task can close. Design: `docs/design/frontend-hotfix-fast-lane.brief.md`.
+before the task can close.
 
 ## Configuration
 

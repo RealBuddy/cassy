@@ -38,12 +38,12 @@ See the [README](README.md) for full build instructions.
 
 Run the headless visual gate before merging an HTML report, Commander surface, or other user-visible
 HTML artifact. It renders light and dark schemes at desktop and phone widths, writes JSON/Markdown
-findings and full-page screenshots to `docs/factory/data/visual-qa/`, and exits non-zero with
+findings and full-page screenshots to the artifact directory (`--artifact-dir`), and exits non-zero with
 `--strict` when a finding remains:
 
 ```bash
 node scripts/visual-qa.mjs \
-  --strict --artifact-dir docs/factory/data/visual-qa \
+  --strict \
   docs/factory/2026-09-06-model-lane-rubric-review.html \
   hub-web/dist/index.html
 ```

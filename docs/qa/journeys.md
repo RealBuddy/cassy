@@ -29,7 +29,7 @@ The protocol-double journeys also watch each animation frame and fails if an ope
 conversation shows the terminal canvas or sits on a bare panel for more than
 250 ms (`frame_defects` in `result.json`).
 
-- **Surface-wide:** `hub-web/src/main.ts`, `hub-web/src/styles.css`, `hub-web/src/types.ts`, `hub-web/src/terminal*`, `hub-web/src/terminal/*`, `hub-web/index.html`, `hub-web/package-lock.json`, `hub-web/vite.config.ts`, `hub-web/dist/*`, `hub-web/e2e/journeys/hub-double.ts`, `hub-web/e2e/journeys/journey.ts`, `hub-web/e2e/journeys/clock.ts`, `hub-web/e2e/journeys/world.ts`, `hub-web/playwright.config.ts`
+- **Surface-wide:** `hub-web/src/main.ts`, `hub-web/src/styles.css`, `hub-web/src/types.ts`, `hub-web/src/terminal*`, `hub-web/index.html`, `hub-web/package-lock.json`, `hub-web/vite.config.ts`, `hub-web/dist/*`, `hub-web/e2e/journeys/hub-double.ts`, `hub-web/e2e/journeys/journey.ts`, `hub-web/e2e/journeys/clock.ts`, `hub-web/e2e/journeys/world.ts`, `hub-web/playwright.config.ts`
 
 ### HUB-J1 · First open and pair a machine with a code
 
@@ -141,7 +141,7 @@ Stopped-session draft regression (cas-45b8): type in two conversations, leave on
 - **Goal:** I can read what was said before, back to the start
 - **Touches:** `hub-web/src/conversation-history.ts`, `hub-web/src/conversation-view.ts`, `hub-web/src/thread-model.ts`, `hub-web/src/markdown-renderer.ts`, `hub-web/src/time.ts`, `hub-web/src/attachment-sheet.ts`, `hub-web/src/artifact-open.ts`
 - **Suite:** `hub-web/e2e/journeys/read-history.journey.ts`
-- **Gaps:** history pages come from the double; real rows are covered by `hub-web/scripts/conversation-history-qa.mjs`; the open-at-tail, Load-earlier place-keeping and end-of-history stages have no journey (it failed on identical trees in the merge queue, cas-0d90c) and rest on `hub-web/src/conversation-view.test.ts`
+- **Gaps:** history pages come from the double; the open-at-tail, Load-earlier place-keeping and end-of-history stages have no journey (it failed on identical trees in the merge queue, cas-0d90c) and rest on `hub-web/src/conversation-view.test.ts`
 
 #### Steps
 

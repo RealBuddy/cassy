@@ -54,8 +54,7 @@ The canonical `cas serve` daemon (the `daemon.sock` election winner) runs this
 pass every 15 minutes, whether or not the project is idle. Each delete is a
 `BEGIN IMMEDIATE` transaction of at most 1,000 rows, with the connection
 released for 20 ms between batches. One pass runs at most 500 batches, and any
-remaining backlog drains on later passes. `cas daemon` maintenance runs the
-same pass.
+remaining backlog drains on later passes.
 
 Lifecycle events are never removed by this window. These include task,
 commit, verification, worker-death and push-block events. Commit provenance

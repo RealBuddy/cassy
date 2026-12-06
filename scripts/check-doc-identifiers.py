@@ -14,7 +14,8 @@ non-test Rust under cas-cli/src and crates/*/src. Five classes of identifier mus
 The Rust tests cli::tests::cli_command_surface_snapshot_matches_the_clap_tree and
 mcp_action_surface_test keep the two JSON snapshots equal to the live surfaces.
 An identifier that is correct for a user's project, not this repo, goes in the
-`allow` list of the config with a reason.
+`allow` list of the config with a reason and, when one file owns it, that `origin`.
+An `allow` entry that matches no claim is itself an offender.
 
 Exit 0 when clean, 1 with offenders (each with a FIX: line), 2 on bad input.
 """
@@ -49,7 +50,16 @@ PATH_CHARS = re.compile(r"[A-Za-z0-9_.@+\-*?\[\]/]+")
 CONFIG_KEY = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+")
 CONFIG_COMMAND = re.compile(r"\bcas config (?:get|set|reset|describe|unset)\s+([a-z][a-z0-9_.]*[a-z0-9_])")
 # `daemon.log` is a file, not the `daemon` section's `log` key.
-NOT_A_KEY_SUFFIX = {"rs", "py", "sh", "ts", "md", "toml", "json", "yml", "yaml", "log", "sock", "pid", "lock", "db"}
+NOT_A_KEY_SUFFIX = {"rs", "py", "sh", "ts", "md", "toml", "json", "yml", "yaml", "log", "sock", "pid", "lock", "db",
+                    "com", "org", "net", "io", "dev"}
+PLACEHOLDER = re.compile(r"YYYY|X\.Y\.Z")
+SURFACES = {
+    "path": "git ls-files",
+    "command": COMMAND_SURFACE,
+    "tool": "scripts/mcp-call-surface.json",
+    "config": CONFIG_SEEDS,
+    "gate": "the `gate[CODE stage]: title` declarations",
+}
 TEST_PATH_PART = re.compile(r"^(tests?|.*_tests?|tests?_.*|fixtures)$")
 
 
@@ -256,7 +266,8 @@ def path_claim(token: str, roots: set[str], ignored: tuple[str, ...]) -> str | N
     """The repo path a token claims, or None when it names no path inside `roots`."""
     path = clean_path(token)
     relative = path.startswith(("./", "../"))
-    if not PATH_CHARS.fullmatch(path) or "..." in path or path.endswith("/..") or path.startswith(ignored):
+    if (not PATH_CHARS.fullmatch(path) or "..." in path or path.endswith("/..") or path.startswith(ignored)
+            or PLACEHOLDER.search(path)):
         return None
     parts = [part for part in path.split("/") if part not in ("", ".", "..")]
     if len(parts) < 2 and not (relative and parts):
@@ -353,7 +364,8 @@ def literal_units(literal: str, line: int):
 
 
 def scan(repo: Repo, config: dict) -> list[tuple[str, int, str, str, str]]:
-    allow = {(entry["class"], entry["identifier"]) for entry in config.get("allow", [])}
+    allow = {(e["class"], e["identifier"], e.get("origin")) for e in config.get("allow", [])}
+    used = set()
     skip = set(matching(repo.files, [entry["glob"] for entry in config.get("exclude", [])]))
     shipped = set(matching(repo.files, config["shipped"]))
     ignored = tuple(config.get("ignore_path_prefixes", []))
@@ -374,8 +386,14 @@ def scan(repo: Repo, config: dict) -> list[tuple[str, int, str, str, str]]:
                      for fragment, number in literal_units(literal, start))
         for number, kind, unit in units:
             for hit in lint_text(unit, path, repo, roots, ignored, kind, number):
-                if (hit[1], hit[2]) not in allow:
+                key = next((k for k in ((hit[1], hit[2], path), (hit[1], hit[2], None)) if k in allow), None)
+                if key:
+                    used.add(key)
+                else:
                     offenders.append((path, *hit))
+    # An allow entry that no longer matches a claim is dead weight: it would hide the next real one.
+    offenders += [(CONFIG, 0, "allow", f"{klass} {identifier}", "no claim matches this entry; delete it")
+                  for klass, identifier, origin in sorted(allow - used, key=str)]
     return offenders
 
 
@@ -388,9 +406,11 @@ def main() -> int:
         print(f"doc-identifiers: cannot lint: {error}")
         return 2
     for origin, line, klass, identifier, shown in offenders:
+        if klass == "allow":
+            print(f"{origin}: allow entry `{identifier}` matches no claim — delete it")
+            continue
         print(f"{origin}:{line}: {klass} `{identifier}` does not resolve — {shown.strip()[:140]}")
-        print(f"FIX: {origin}:{line}: delete the claim or name a real {klass}; "
-              f"surfaces: {COMMAND_SURFACE}, {CONFIG_SEEDS}, gate[...] declarations, git ls-files")
+        print(f"FIX: delete the claim or name a real {klass}; real ones: {SURFACES[klass]}")
     if not offenders:
         print("doc-identifiers: every named path, command, tool call, config key and gate code resolves")
     return 1 if offenders else 0

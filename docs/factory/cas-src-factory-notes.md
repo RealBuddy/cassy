@@ -12,7 +12,7 @@ markers and link brackets are normalized for Markdown lint.
 
 The shipped step 0 now runs `cas factory preflight`. The cas-src manual check was:
 
-Step 0. **Binary freshness check.** Before anything else — confirm the running `cas serve` binary matches HEAD of this repo. A stale binary may impose legacy global verification blocks instead of the current exact-task close gate. See [preflight.md](../cas-supervisor/references/preflight.md) for the full command; the 10-second version:
+Step 0. **Binary freshness check.** Before anything else — confirm the running `cas serve` binary matches HEAD of this repo. A stale binary may impose legacy global verification blocks instead of the current exact-task close gate. See [preflight.md](../../cas-cli/src/builtins/skills/cas-supervisor/references/preflight.md) for the full command; the 10-second version:
 
    ```text
    # cas --version format: cas 2.27.0 (9b52e17-dirty 2026-07-16)

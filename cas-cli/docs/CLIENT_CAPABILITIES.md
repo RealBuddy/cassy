@@ -141,7 +141,7 @@ Clients must send their protocol version in the `Connect` message. The server ma
 
 ## Adding New Capabilities
 
-1. Add the capability flag to `ClientCapabilities` in `crates/cas-factory-protocol/src/messages.rs`
+1. Add the capability flag to `ClientCapabilities` in `crates/cas-factory-protocol/src/messages/model.rs`
 2. Update the server to check the capability before sending capability-specific messages
 3. Update this documentation
 4. Add protocol tests for the new capability

@@ -90,7 +90,8 @@
     ".claude/skills/",
     ".claude/settings",
     ".codex/",
-    ".cas/"
+    ".cas/",
+    "hub-web/node_modules"
   ],
   "allow": []
 }
