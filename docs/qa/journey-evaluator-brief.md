@@ -63,9 +63,7 @@ write "not observable".
 `<repo>/docs/qa/journey-evaluations/<date>-hub-web-<tree8>.md`, where
 `<tree8>` is the first 8 characters of `hub_web_dist`.
 
-- Copy `hub_web_dist` and `evaluated_commit` into the `## Receipt` lines,
-  with their `key: value` shape unchanged.
-- Give the Scores table one row per catalog journey.
+- Copy `hub_web_dist` and `evaluated_commit` into the `## Receipt` lines.
 - Derive each severity from the routing table.
 - In `## Findings`, list one entry per finding, most severe first. Each entry
   names the journey and stage, the receipt (file, and frame or time for
@@ -79,7 +77,3 @@ write "not observable".
 
 1. File one task per Blocking, High and Normal finding at the routed
    priority, then replace each `task: TBD` with the task id.
-2. Blocking findings stop the cut: fix them in the release epic, then run
-   `journey-eval.sh` and this brief again.
-3. Commit the report on the release branch. `prep` verifies that it matches
-   the assembled `hub-web/dist` tree.

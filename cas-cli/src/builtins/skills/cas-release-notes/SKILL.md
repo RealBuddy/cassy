@@ -7,21 +7,6 @@ metadata:
 
 # Release Notes
 
-Before drafting Cassy runtime announcements, check the lint rules:
-
-<!-- release-lint:begin -->
-User-thread words the lint refuses (whole words/phrases, case-insensitive):
-`watermark`, `metadata`, `ingest`, `upsert`, `envelope`,
-`scope stamp`, `canonical id`, `team pull`, `purge-foreign`, `cloud identity`,
-`registration`, `harness`, `agent`, `factory`, `worker`,
-`supervisor`, `daemon`, `epic`, `lane`.
-
-Plural forms are refused too, including `registrations`.
-
-Top-level punch: at most 25 words.
-Visible line: at most 300 characters; a `<url|label>` link counts as its label.
-<!-- release-lint:end -->
-
 Use the project's release rubric as the contract. The procedure is:
 
 1. **Ensure the rubric exists.** Check `docs/release-notes/RUBRIC.md`. If it is
@@ -57,8 +42,7 @@ Use the project's release rubric as the contract. The procedure is:
    ([DESIGN.md first](../design-spec/references/design-md-first.md)). Do not include internal ticket labels or
    implementation process. Lay each message out with the
    [slack-formatting](../slack-formatting/SKILL.md) skill and pass its
-   self-check: name no file unless it is attached to that message, and show
-   every time in CT (or labelled ET), never UTC.
+   self-check.
 5. **Save the draft.** Write the exact postable text to
    `docs/release-notes/<date>-<topic>-slack.md` before posting.
 6. **Post in rubric order** through [violet](../violet/SKILL.md),

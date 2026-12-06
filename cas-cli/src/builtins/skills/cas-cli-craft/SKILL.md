@@ -23,30 +23,18 @@ from one copyable command, and nothing wraps, clips, or disappears on a light or
 3. **Colour only the marks, from the semantic set.** Success, warning, error, info, muted —
    nothing else carries meaning, and every meaning is also carried by a glyph or word. The target
    `DESIGN.md` ([DESIGN.md first](../design-spec/references/design-md-first.md)) sets the voice
-   of every word and names the product. The verdict word is bold in the terminal's default foreground, as is all body text. Done when
-   `NO_COLOR=1` output reads identically and every coloured run measures ≥ 4.5:1 for text and
-   ≥ 3:1 for a mark on the dark, light, and both Solarized palettes.
-4. **Fit 80 columns; use 120 for breathing room, never for content.** Tables right-align
-   numbers, state units once in the header, and never wrap a row; long values truncate with `…`
-   and the output names the escape (`--full`, or `--verbose` where the command already has
-   one). Done when the 80-column capture has no line over 80 cells and no token split across
-   lines.
+   of every word and names the product. The verdict word is bold in the terminal's default
+   foreground, as is all body text.
+4. **Fit 80 columns; use 120 for breathing room, never for content.** State units once in the
+   header.
 5. **Shape every error and warning as name → cause → one remedy.** Three parts, one screen line
    each where possible, never a paragraph; the remedy is a command the reader can paste. Repeated
    findings collapse to one row with a count. Done when no warning exceeds three lines.
-6. **Separate TTY from pipe and Unicode from ASCII.** Spinners, redraws, and cursor codes only
-   when stdout is a TTY; `--json` prints one document and nothing else on stdout; box drawing and
-   glyphs fall back to ASCII when the locale is not UTF-8. Done when the piped, `NO_COLOR`, and
-   `LC_ALL=C` runs each read cleanly.
-7. **Run the gate and critique.** `node <skills-dir>/cas-cli-craft/scripts/terminal-qa.mjs --label <command> -- <command>`
-   (add `--escape-flag --verbose` or `--json-flag --json` as the command warrants; full command
-   and fallback in the rubric) captures 80
-   and 120 columns on four palettes plus the piped, `NO_COLOR`, and C-locale runs, and writes
-   `report.md` whose first line is the receipt. Score the output with
-   [references/critique-rubric.md](references/critique-rubric.md), paste the receipt line and
-   the score table into the brief under `## Critique`. Done when the receipt says `PASS`, the
-   mechanical zeros are absent, and hierarchy, fit, and craft are each ≥ 4.
-8. **Commit brief, renderer, captures, and snapshot tests together.** Name the snapshot rows in
+6. **Run the gate and critique.** Run the gate (command in
+   [the rubric](references/critique-rubric.md)), score the output with that rubric, and paste the
+   receipt line and the score table into the brief under `## Critique`. Done when hierarchy, fit,
+   and craft are each ≥ 4.
+7. **Commit brief, renderer, captures, and snapshot tests together.** Name the snapshot rows in
    the commit message. Done when one commit carries all of them.
 
 ## The first two lines

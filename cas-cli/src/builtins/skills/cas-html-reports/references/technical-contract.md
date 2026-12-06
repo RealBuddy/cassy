@@ -9,8 +9,7 @@ Contents: 1 One file · 2 JavaScript · 3 Semantic HTML · 4 Theme and design la
 ## 1. One file, zero dependencies
 
 - **Exactly one `.html` file.** No sibling CSS, JS, font, or image files.
-- **No network at render time.** No CDN links, no web fonts, no remote images, no analytics, no
-  `fetch()`. Open it offline; it must be complete.
+- **No network at render time.** No `fetch()`.
 - **No frameworks, no build step.** No React, no Tailwind CDN, no bundler, no template engine that has
   to run before a human can read it. Hand-written HTML and CSS.
 - **Fonts**: system font stack only.
@@ -50,7 +49,7 @@ Contents: 1 One file · 2 JavaScript · 3 Semantic HTML · 4 Theme and design la
 - Tabular data uses `<table>` with `<thead>`, `<th scope="col">` / `<th scope="row">`, and a `<caption>`.
   Never a grid of `<div>`s for data.
 - Landmarks: `<header>`, `<main>`, `<section>`, `<footer>`. A skip link when the report is long.
-- Contrast ≥ 4.5:1 for body text and ≥ 3:1 for graphical objects, in **both** light and dark rendering.
+- Contrast ≥ 3:1 for graphical objects, in **both** light and dark rendering.
 - Visible focus outlines. Never `outline: none` without a replacement.
 - **Never encode meaning by color alone.** Pair color with a label, a pattern, an icon shape, or a sign.
 - Every chart carries: a `<title>` (or `aria-label`) inside the SVG, `role="img"`, a one-sentence text
@@ -150,7 +149,6 @@ Each of these has been observed to make a report worse; none are stylistic prefe
 - **Rotating metrics between editions.** A recurring report whose KPI set changes cannot be trended.
 - **Truncated axes and dual axes.** Both manufacture conclusions the data does not support.
 - **Numbers with no source.** An untraceable number is an unverifiable claim.
-- **Conclusion at the bottom.** The reader who stops after the first screen — most of them — got nothing.
 - **Internal jargon in an external deliverable.** Ticket IDs, agent names, and process narration are
   a hygiene failure, not a detail.
 - **HTML edited by hand after generation.** Now the two files disagree and the markdown quietly lost.

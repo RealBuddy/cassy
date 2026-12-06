@@ -11,9 +11,9 @@ Spawn with `isolate=true`: each worker gets its own worktree and branch, and lan
 1. Search for prior art: closed epics (`task action=list task_type=epic status=closed`), memories (`search action=search query="<keywords>" doc_type=entry limit=10`) and code (`doc_type=code` or a grep).
 2. Create the EPIC with `task action=create task_type=epic title="<epic>"`, then break it down with [planning.md](planning.md).
 
-**Severity × reach for review findings.** Every finding names its impact, reach and journey with `severity:money|data_loss|broken|awkward|cosmetic`, `reach:main|secondary|theoretical` and `journey:<id>` labels plus `repro` and `affected` for observed failures; see `docs/qa/triage.md`. Priority derives from those labels, so do not hand-pick P0: a code-read finding is theoretical P4 backlog, a reproduced main-journey failure outranks it, and money or data loss on a declared main journey is the only theoretical exception (P2). Declare main journeys in `docs/qa/journeys.yaml` and set `factory.focus_mode` for inherited operator intent. A nit never reopens a merged task. At release prep, `cas qa polish --epic <id>` lists warnings by file; batch observed improvements or leave them in the backlog.
+**Severity × reach for review findings.** Every finding names its impact, reach and journey with `severity:money|data_loss|broken|awkward|cosmetic`, `reach:main|secondary|theoretical` and `journey:<id>` labels plus `repro` and `affected` for observed failures; see `docs/qa/triage.md`. A code-read finding is theoretical P4 backlog, a reproduced main-journey failure outranks it, and money or data loss on a declared main journey is the only theoretical exception (P2). Declare main journeys in `docs/qa/journeys.yaml` and set `factory.focus_mode` for inherited operator intent. A nit never reopens a merged task. At release prep, `cas qa polish --epic <id>` lists warnings by file; batch observed improvements or leave them in the backlog.
 
-**Verification tiers.** Close records the tier. Tier 0 (docs, non-agent Markdown, `CHANGELOG.md`, or tests and journeys only) gets no independent verifier and walks no journeys. Tier 1 gets its own pre-merge verifier in every QA mode. Tier 2 (guards and hooks, `.github/workflows`, `scripts/release*`, integration and close-gate code) also needs an `Adversarial probe:` ledger row. The release version PR uses the same merge queue proof as deliveries.
+**Verification tiers.** Close records the tier. Tier 0 (docs, non-agent Markdown, the changelog, or tests and journeys only) gets no independent verifier and walks no journeys. Tier 1 gets its own pre-merge verifier in every QA mode. Tier 2 (guards and hooks, `.github/workflows`, `scripts/release*`, integration and close-gate code) also needs an `Adversarial probe:` ledger row. The release version PR uses the same merge queue proof as deliveries.
 
 **Standalone follow-up work.** For one loose task after an epic closes, create the task and spawn onto it rather than a single-child epic; an open, unassigned `task_id` authorizes the spawn:
 
@@ -24,7 +24,7 @@ factory action=spawn_workers count=1 lane=standard isolate=true task_id=<task-id
 
 ### Brief fields: no spawn without them
 
-Pass a stakeholder ask's Slack permalink or GitHub issue/PR URL as `external_ref`. Creation and staffing refuse a source a peer holds and name the owner; open a second task on it with `supervisor_override=true reason="<agreement>"` only once that peer agrees.
+Pass a stakeholder ask's Slack permalink or GitHub issue/PR URL as `external_ref`.
 
 A worker cannot recover a goal or a proof method the brief never named, so fill all five fields (`task action=update`) before you spawn onto or assign a task:
 
@@ -36,11 +36,9 @@ A worker cannot recover a goal or a proof method the brief never named, so fill 
 | Proof expected: the touched tests; never name suites or evals | `proof_targets`, `demo_statement`, or the named command or grep in `acceptance_criteria` |
 | Test plan: extend one existing test; assert behaviour, ids or codes; no message/text assertions; failing-first is optional ([Fewest tests](../../cas-writing-tests/SKILL.md#fewest-tests)) | `acceptance_criteria` or `design` |
 
-A brief names a full or stress run only as a named, justified exception.
-
 For rule-driven work, declare causal code and test anchors with `Rule-driven sites:` (`rule_id`, `path`, `anchor`, `scope`) in the brief or close receipt. Use the verbatim stakeholder scope without adding source comments or including unrelated work.
 
-Tasks with `qa.user_facing_labels` need a `demo_statement` (`As a <user>, I <do X> and see <Y>`). Human-facing output follows [DESIGN.md first](../../design-spec/references/design-md-first.md); name the target project only when it is not the worker's checkout, and review the close's `design:` line against the output.
+Human-facing output follows [DESIGN.md first](../../design-spec/references/design-md-first.md); name the target project only when it is not the worker's checkout, and review the close's `design:` line against the output.
 
 A worker's close reason starts `PASS`, or `ISSUES` with the known defects, then the commit SHA and the check it ran. Ask once for a missing SHA or check; a second miss goes through the [retry policy](worker-recovery.md#retry-policy-by-failure-mode).
 
@@ -106,15 +104,13 @@ A `focus_epic` pin is a display filter, never merge authority.
 
 ### Required merge-review discipline
 
-Before landing a lane, check that the worker's capped `check: PASS <sha>` and targeted `test: PASS <sha> <package> <filter> <count>` receipts name the delivered commit and affected scope; the full build and suite run once, at the Phase 4 final gate. For public surfaces, score distinctiveness, fit and hierarchy 1–5 with cas-codebase-design; the floor is 4/5. A script used on several platforms needs more than Linux proof unless a fixture covers the difference.
+Before landing a lane, check that lane CI on the exact delivered tip covers the affected scope; the full build and suite run once, at the Phase 4 final gate. For public surfaces, score distinctiveness, fit and hierarchy 1–5 with cas-codebase-design; the floor is 4/5. A script used on several platforms needs more than Linux proof unless a fixture covers the difference.
 
 G-61 changed-test stability covers Jest, Vitest and Playwright as well as Rust: the worker runs `cas factory worker-check --cas-root "$CAS_ROOT" -- jest|vitest|playwright <files>`, and the refusal names the exact command. Never waive it as cargo-only.
 
 - **Contract changes first.** If the diff changes a public contract (API shape, persisted field, CLI/MCP response, or behavior callers rely on), search for tests that still pin the old contract, for example `git grep -n '<old contract token>' -- '*test*'`, and update or reject the lane.
 - **Lane CI.** The merge refuses red, pending or unvalidated code CI; a pending refusal arms an exact-SHA retry that merges on green. Rerun infrastructure failures, repair code failures, and ensure code CI actually runs.
   After a fix push, require the provider's checks on the pushed tip. A check configured for reuse may carry forward a trusted PASS only when its declared inputs are identical. Failed, unrun, changed, or uncertain checks need a fresh result.
-
-`force=true` merges a dirty worktree; never use it over a worker's uncommitted work without the operator. `allow_trunk=true` is only for a genuine missing-target fallback to trunk.
 
 **READY TO MERGE / MERGE REQUIRED:**
 
@@ -176,7 +172,7 @@ In `qa.mode=batch` (the default), schedule the batch round after the fix-diff re
 
 Grade paid/account routes on server state and apply the [server read-back ruling](../../cas-qa-craft/references/evidence-ledger.md#server-read-back-and-harness-failures) before choosing product fixes: a matching read-back with no visible product defect is product PASS plus a harness defect task and does not block promotion; missing read-back remains owed evidence. Only a read-back mismatch or visible product defect enters the product-failure batch. Fix those in one batch and re-walk only those rows, once; a row still failing is reverted to the next release unless it loses operator data.
 
-Record `verification action=batch_receipt` with `task_ids`, `staging_sha`, `ledger_artifact_id`, `ledger_path` and `ledger_author` (who walked it and implemented no listed task); every listed delivery must be in that commit. A QA receipt cannot replace a missing code approval.
+Record `verification action=batch_receipt` with `task_ids`, `staging_sha`, `ledger_artifact_id`, `ledger_path` and `ledger_author`. A QA receipt cannot replace a missing code approval.
 
 A lane not merged at freeze ships next release. After freeze, a new finding waits for the next board unless it loses data, hides state or hurts someone today; a fix for something hurting the operator ships alone
 <!-- cas-src:begin -->
@@ -197,20 +193,19 @@ commands the project's CLAUDE.md or AGENTS.md names) are the precheck.
 
 ## Phase 4: Complete
 
-1. Verify every child is closed and merged with `factory action=epic_status id=<epic-id>`, then run the closeout once, in order: freeze scope; one full review; one batch fix; re-review only the fix diff; the [batch QA round](#batch-qa); enqueue (merge directly only without a queue). Fix tasks run only their touched tests; the final gate (step 4) is the one full-suite proof. Restart from a handoff only when your own context nears its limit, not at fixed phases.
-2. **Phase outcome met (plan metric receipt)**: require evidence that the measured phase target was achieved before advancing.
-3. Hold the main merge until the assembled diff passes review and the final gate.
+1. Verify every child is closed and merged with `factory action=epic_status id=<epic-id>`, then run the closeout once, in order: freeze scope; one full review; one batch fix; re-review only the fix diff; the [batch QA round](#batch-qa); enqueue (merge directly only without a queue). Fix tasks run only their touched tests; the final gate (step 3) is the one full-suite proof. Restart from a handoff only when your own context nears its limit, not at fixed phases.
+2. Hold the main merge until the assembled diff passes review and the final gate.
    <!-- cas-src:begin -->
    With a merge queue, enqueueing the reviewed PR is the hold.
    <!-- cas-src:end -->
-4. Run the final assembled-tree gate:
+3. Run the final assembled-tree gate:
    <!-- cas-src:begin -->
    Cassy deliveries target main through the merge queue. Keep lane CI and pre-merge verification. The queue runs the full suite on each landing tree; `scripts/release.sh` prepares the version PR from green main. Workers run touched tests before park; batch QA owns the user-path walk.
    <!-- cas-src:else -->
-   the epic's single full-suite run on the tree that lands; skip it when CI already ran it. Workers run only the tests covering the lines they touched, before park. The full suite runs once on the landing tree: in the merge queue, else CI, else one supervisor run per epic. Read receipts; never rerun a passing check. Without check-runs on the exact default-branch SHA, run the project's full suite (the commands its CLAUDE.md or AGENTS.md names) on that SHA. A matching code tree reuses its durable PASS. On exit 0, note on the epic: `ASSEMBLY_PROOF: head=<epic tip sha> result=PASS command=<cmd> log=<path>`, with the log under `[factory] artifacts_root/<epic-id>/`.
+   the epic's single full-suite run on the tree that lands; skip it when CI already ran it. Workers run only the tests covering the lines they touched, before park. The full suite runs once on the landing tree: in the merge queue, else CI, else one supervisor run per epic. Read receipts; never rerun a passing check. Without check-runs on the exact default-branch SHA, run the project's full suite (the commands its CLAUDE.md or AGENTS.md names) on that SHA. A matching code tree reuses its durable PASS.
    <!-- cas-src:end -->
-5. Put every review, precheck and QA finding that needs worker action into one batch: a bounded epic-child fix-round task per worker, started together, each description carrying the finding, fix, acceptance criteria and proof command.
-6. After a failed queue run, pass the [queue precheck](#queue-precheck) at the fix tip before re-enqueueing the PR. Keep the complete test output and exit status.
-7. Once the gate passes, reclaim each lane's worktree with `factory action=worktree_merge id=<worker> task_id=<task-id> cleanup=true`. Queued landing integrates to base; merge locally only without a queue. If the tracked merge cannot act, ask the operator rather than use an untracked merge path.
-8. Start the [post-release check](reporting-and-routing.md#post-release-check) when a deployed product's merge lands; close the epic and post release notes once it is clean.
-9. Shut down the epic's workers by name once each has pushed and parked: `factory action=shutdown_workers worker_names=<worker>[,<worker>...]`.
+4. Put every review, precheck and QA finding that needs worker action into one batch: a bounded epic-child fix-round task per worker, started together, each description carrying the finding, fix, acceptance criteria and proof command.
+5. After a failed queue run, pass the [queue precheck](#queue-precheck) at the fix tip before re-enqueueing the PR. Keep the complete test output and exit status.
+6. Once the gate passes, reclaim each lane's worktree with `factory action=worktree_merge id=<worker> task_id=<task-id> cleanup=true`. Queued landing integrates to base; merge locally only without a queue. If the tracked merge cannot act, ask the operator rather than use an untracked merge path.
+7. Start the [post-release check](reporting-and-routing.md#post-release-check) when a deployed product's merge lands; close the epic and post release notes once it is clean.
+8. Shut down the epic's workers by name: `factory action=shutdown_workers worker_names=<worker>[,<worker>...]`.

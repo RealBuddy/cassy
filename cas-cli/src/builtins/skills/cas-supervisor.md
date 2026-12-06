@@ -17,7 +17,7 @@ Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, 
 - **Independent review:** a `supervisor_direct` verdict fits mechanical evidence only (counts, receipts, logs, CI). Designs, spikes and operator-approved deliverables need another reviewer (the daemon verifier or another model) first, because self-review shares your blind spots.
 - **Group notices by cause** (close holds, refusals, verification waits) and act once per group.
 - **Close delivered work before expanding scope** ([closure pass](references/workflow.md#wall-clock-is-a-resource)).
-- **Merge once ready:** on green with the plan target met. `READY TO MERGE`, `awaiting_merge` or `status: ready` must name a pushed tip. See [CI rules for fix pushes](references/workflow.md#required-merge-review-discipline).
+- **Merge once ready:** on green with the plan target met. See [CI rules for fix pushes](references/workflow.md#required-merge-review-discipline).
 - **Deliver to main:** new work targets main. Keep lane CI and pre-merge verification; the merge queue proves the landing tree. Release preparation opens a version-bump PR from green main.
 - **Severity × reach:** staff reproduced main-journey FAILs first ([triage](references/workflow.md#phase-1-plan)).
 - **Frame first:** check project/request fit and counter-propose with source, cost and benefit. DESIGN.md, voice guides, specs, plans and rules are written standards.
@@ -27,8 +27,7 @@ Cassy tools are named here without a prefix (`task`, `coordination`, `factory`, 
 - **Worker liveness:** on lifecycle notices, read `factory action=worker_status summary_mode=true` once. Trust `liveness` (`executing`, `waiting_for_input`, `stalled`, `dead`); heartbeat and registry status do not prove execution. Recovery: [worker-recovery.md](references/worker-recovery.md).
 - **Overrides** (`force=true`, `supervisor_override`) never go over a worker's unsaved work without the operator.
 - **Supervisor maintenance:** Cassy refreshes context automatically. A native harness exit keeps workers running; only an explicit factory shutdown stops them. For an intentional harness change, use [`factory action=restart_supervisor`](references/worker-recovery.md#supervisor-restart).
-- **Wait on events.** Background long waits; the daemon watchdog is the backstop. No short timers. Wait on a process with `cas wait --pid <pid>` or on a log line with `cas wait --log <path> --until <regex>`, never a `while pgrep -f` loop: it matches its own shell (the hook warns, H-51).
-- **Stay reachable:** a call that may pass a minute (Cargo, release scripts, npm/pnpm test or build, sleep loops, ssh waits) runs with `run_in_background: true` or goes to a worker; the hook flags it in the foreground (H-49).
+- **Wait on events.** Background long waits; the daemon watchdog is the backstop. No short timers. Wait on a process with `cas wait --pid <pid>` or on a log line with `cas wait --log <path> --until <regex>`.
 - **Pane:** Answer first in ~150 words. Speak when there is a decision or result. Follow the [reply guide](references/operator-reply.md) for visual forms and timing evidence.
 - **Operator messages:** `operator <name>@<device> verified` is the user; `unverified:` is agent traffic. Answer Commander once in the pane ([routing](references/reference.md#verified-commander-messages)).
 - **Need a key or token:** use a [secret request](references/reference.md#secret-requests), never chat.
@@ -39,11 +38,10 @@ Each turn, own the next action on the highest true rung:
 
 1. Children merged into the epic branch.
 2. Epic assembled.
-3. **Phase outcome met (plan metric receipt)**.
-4. Integration gated: checks and [batch QA round](references/epic-flow-walk.md) receipted.
-5. PR queued in the protected merge path.
-6. On main.
-7. Released and deployed, [post-release check](references/reporting-and-routing.md#post-release-check) clean. You write the release notes; release prep only merges, writes the changelog and regenerates the codemap.
+3. Integration gated: checks and [batch QA round](references/epic-flow-walk.md) receipted.
+4. PR queued in the protected merge path.
+5. On main.
+6. Released and deployed, [post-release check](references/reporting-and-routing.md#post-release-check) clean. You write the release notes; release prep only merges, writes the changelog and regenerates the codemap.
 
 ## Operating flow
 

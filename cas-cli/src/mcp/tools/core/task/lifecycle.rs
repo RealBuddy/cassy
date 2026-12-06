@@ -5359,7 +5359,7 @@ mod related_recall_response_tests {
         assert_eq!(git(&["rev-parse", "HEAD"]), before, "assignment preserves the checkout");
     }
 
-    // pin: queued dispatch preserves test authorization, worker-owned close, and
+    // pin: queued dispatch preserves the test policy: worker-owned close and
     // the docs-only acceptance-check exception for no-code tasks.
     #[tokio::test]
     async fn gh1123_create_with_live_assignee_queues_dispatch() {

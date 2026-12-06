@@ -89,10 +89,7 @@ edits with the legacy fields. Identical title/body duplicates still dedupe.
 Alias folding itself belongs to Cloud (tracked in petra-stella-cloud#163), which
 must preserve distinct rows before they reach the client.
 
-Two properties of the knowledge surface are load-bearing and easy to get wrong:
-
-- **Bodies never enter SQLite.** `knowledge_pages_fts` is a *contentless* FTS5 table (`content=''`, `contentless_delete=1`) over title + snippet + body: the inverted index lives in the DB, the prose only ever lives on disk. That is what makes the pages greppable with ordinary tools and keeps the database small.
-- **`locked` is a one-way promise to the user.** `commit_ingest` never sets or clears `locked` and its upsert is guarded by `WHERE knowledge_pages.locked = 0`, so distillation can neither overwrite a locked page nor lock one the user didn't. `set_locked` is the only way the bit moves; the `knowledge action=write` MCP handler goes unlock → write → lock precisely because that guard is real.
+**`locked` is a one-way promise to the user.** `set_locked` is the only way the bit moves; the `knowledge action=write` MCP handler goes unlock → write → lock.
 
 `.claude/CODEMAP.md` and `docs/PRODUCT_OVERVIEW.md` are **views over this surface, not a parallel one**: both are ordinary distillable sources, so the `codemap` and `project-overview` skills query `cas knowledge search` before regenerating and run `cas knowledge build` after writing, which turns each doc into a page plus a source-ledger entry.
 

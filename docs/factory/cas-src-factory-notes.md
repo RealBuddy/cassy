@@ -83,9 +83,7 @@ This combined-tip check addresses the regressions found in
 
 ## For `cas-supervisor/references/epic-flow-walk.md` and `cas-qa-craft` — exact-tip binaries
 
-Workers, independent QA reviewers and flow-walk agents cannot compile `cas`:
-the worker hook refuses Rust builds (cas-4cbb). In cas-src, a `real-build` row
-that drives the binary cites one of these sources:
+In cas-src, a `real-build` row that drives the binary cites one of these sources:
 
 - **Supervisor candidate, before merge.** Build the exact SHA with `cargo build
   --profile release-fast` in a detached checkout under

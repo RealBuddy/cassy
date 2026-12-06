@@ -104,12 +104,6 @@ as the same user. Ask the supervisor rather than running it yourself, and say
 which pid you want gone. A worker clearing its own wedge with a host-wide kill
 is how one worker's recovery becomes another worker's mystery build failure.
 
-**Never select build processes by name to kill them.** `pkill -9 -f rustc` and
-`pgrep -x rustc` match another worker's live compile on a shared host, and you
-will destroy their build without knowing — this has actually happened here. The
-only pid you may signal directly is one you captured yourself from a process you
-started (`$!`), and only after confirming its command line.
-
 Note what the fingerprint does and does not buy you: `gc_cleanup` revalidates a
 `/proc` start-time fingerprint before signalling, so it cannot hit a *recycled*
 pid — but that proves identity, not that the process is unwanted. It is a
@@ -154,11 +148,3 @@ worktree), so name the exact pid you want gone:
 ```text
 mcp__cas__factory action=gc_report
 ```
-
-**Never select test binaries by name.** `pkill -f cas-` or `pkill -f
-"target/debug/deps"` matches another worker's live test run on this shared host
-— every worker runs as the same user, and the deps binaries have identical names
-across worktrees. This is the same rule as for `rustc` above, and it has the
-same consequence: your recovery becomes someone else's mystery failure. The only
-pid you may signal directly is one you captured yourself (`$!`) from a process
-you started, and only after confirming its command line.

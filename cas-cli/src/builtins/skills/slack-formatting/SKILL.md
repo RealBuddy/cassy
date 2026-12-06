@@ -161,7 +161,7 @@ points; use a section or a short plain-text reply when a layout adds nothing.
 
 ## Before you post — self-check
 
-The rules above are the target. The Violet hub refuses a post outright, with `format_unreadable`, when it breaks any of these nine limits. Check both fallback text and every visible block string. Fenced code and URLs retain their exemptions; thread replies are exempt from `first_line` and `long_top_level`. Layout roots have a combined 900-character visible-text ceiling.
+The rules above are the target. The Violet hub refuses a post outright, with `format_unreadable`, when it breaks any of these seven limits. Check both fallback text and every visible block string. Fenced code and URLs retain their exemptions; thread replies are exempt from `first_line` and `long_top_level`. Layout roots have a combined 900-character visible-text ceiling.
 
 | Hub rule | Refused when |
 | --- | --- |
@@ -172,8 +172,6 @@ The rules above are the target. The Violet hub refuses a post outright, with `fo
 | `markdown_syntax` | a line has `**`, starts with a heading (`#` to `######` then a space; `#channel` is fine), or starts with a `-` or `*` bullet |
 | `fake_table` | 3 or more consecutive non-blank lines each have 2 or more gaps of 3+ spaces between words (a blank or non-matching line ends the run) |
 | `bold_sentence` | a body bold span is over 80 characters; a whole-bold first-line title ≤100 characters is allowed in fallback text |
-| `unattached_file` | rule 9: a path, filename or artifact id is named and no file of that name is attached |
-| `utc_time` | rule 10: a time shows UTC, GMT, `HH:MMZ`, or an ISO timestamp ending in `Z` or `+00:00` |
 
 Before you send, also check what the hub cannot: the first line is the verdict, sections lead with a takeaway, figures add up, and emoji are status markers, not decoration.
 

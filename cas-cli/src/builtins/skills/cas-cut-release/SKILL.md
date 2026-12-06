@@ -15,17 +15,12 @@ is a version-bump PR from green `main`, through that same queue.
    to read the version and draft path. The supervisor writes the draft per
    `docs/release-notes/RUBRIC.md` and `docs/RELEASE_SLACK_RUBRIC.md`; workers never
    draft release notes. Keep `changelog.d/` and product overview fragments on main.
-   Refresh `.claude/CODEMAP.md` during release preparation. Use fixture versions
-   `9.99.x` in tests.
+   Refresh `.claude/CODEMAP.md` during release preparation.
 2. Run `scripts/release.sh --notes <draft>` from `main` (`--hotfix` chooses the next
-   patch). The command requires green CI at the exact fetched main SHA before
-   creating `release/v<version>`, and refuses while `cas scorecard --offline --check`
-   reports a BROKEN ledger sensor for the unreleased work. It bumps versions, builds Commander, folds doc
+   patch). It bumps versions, builds Commander, folds doc
    and changelog fragments, commits and pushes the version branch, then opens its
    PR to main and requests auto-merge. It checks singleton queue admission once
    and returns. `--dry-run` prepares locally; `--no-watch` remains an alias.
-   A factory worker cutting the release needs its task labelled `release-cut`;
-   its commit and push guards then admit only the branch this command computed.
 3. A failed enqueue leaves the prepared branch for retry. Rerun there with the
    same arguments. If main moved, the branch keeps the main commit it was cut
    from, which release PR admission validates; it merges main only when they

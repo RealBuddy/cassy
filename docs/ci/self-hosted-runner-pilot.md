@@ -68,7 +68,7 @@ and macOS set the 7m39s whole-run total.
 
 `Richards-LLC/cassy` is public. GitHub warns that persistent self-hosted runners
 should almost never execute public-repository pull request workflows because a
-fork can persistently compromise the machine. This runner therefore has four
+fork can persistently compromise the machine. This runner therefore has three
 layered restrictions:
 
 1. `ci.yml` selects a Linux slot only for a canonical-repository push to

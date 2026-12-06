@@ -56,12 +56,10 @@ Verify afterwards, and roll back if needed:
 `~DEFAULT_BRANCH` is used instead of a literal `refs/heads/main` so the rule follows the
 default branch if it is ever renamed. Substitute `"refs/heads/main"` if you prefer it pinned.
 
-The CI workflow must include the `merge_group` trigger and report `Fast Validation`
-on the synthetic merged-tree SHA. Main PR contexts are deliberately cheap hosted admissions:
+Main PR contexts are deliberately cheap hosted admissions:
 they let auto-merge enter the queue without compiling the PR head and the eventual merged tree
 back-to-back. The full Fast Validation checks run on the canonical merged tree
-before it lands. Darwin release compilation is proven separately before publication. Without the `merge_group` trigger, entries wait until their status-check timeout
-because no required context can report.
+before it lands. Darwin release compilation is proven separately before publication.
 
 ### Validation performed
 
@@ -86,11 +84,6 @@ These CI jobs illustrate the required-set boundary. Their triggers decide eligib
 | `Fast Validation` | Main-base admission on a release PR (`release/v*` from this repo) and a cheap hosted admission on any other `pull_request`; exhaustive rollup on `merge_group`, push to `main`, schedule, dispatch | **Yes — the full-set wrapper reports the folded gate's result** |
 | `Test Compile Guard (compile-only, executes nothing)` | Push to `staging`, schedule, dispatch; never `pull_request`, push to `main` or the full set | **No — must not be required** |
 | `Panic Isolation — …` and `Build Benchmark & Timings …` | Schedule and dispatch only | **No — must not be required** |
-
-**The heavy-tier guards are excluded, and this is the load-bearing exclusion.** Their `if:`
-conditions skip pull requests and merge-group trees. Requiring one would leave every PR waiting
-on a check that can never arrive, so the PR would never become mergeable. Their titles already
-say they compile or run a named subset, not the suite.
 
 **macOS Check is excluded** (cas-04c3; cas-4d76 later deleted the job). PR #1475's queue runs
 41851954166, 41855101135 and 41860322468 never acquired their macos-26 runner:
@@ -131,10 +124,3 @@ the failing required context. Record the PR URL and queue entry; do not retry ma
 `bypass_actors` entry: the admin role (`RepositoryRole` 5, `bypass_mode: always`), so the
 factory's direct pushes land without a PR. Release PRs still need a passing `Fast Validation`.
 
-## 5. Check names are pinned
-
-The context string in the JSON is an exact match for the job `name:` value in
-`.github/workflows/full-validation.yml` (merge queue) or the reusable `.github/workflows/ci.yml` (other events). GitHub matches required checks **by name string**. Renaming a job
-without updating this file silently makes the required check un-reportable, and every affected
-ref becomes unmergeable until it is fixed. GH #138 already renamed these jobs once. See the
-"CI check names are pinned" section in [`../../CONTRIBUTING.md`](../../CONTRIBUTING.md).

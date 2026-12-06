@@ -28,9 +28,7 @@ Visible line: at most 300 characters; a `<url|label>` link counts as its label.
 ## Transport ownership and worker handoff
 
 **Use only the Violet hub/bot.** Read through `violet.violet_read` and post
-through `violet.violet_post`. Never write through Claude.ai Slack, the Claude
-Slack connector, the Codex Slack app, or a personal connector, including during
-a hub outage. The builtin
+through `violet.violet_post`. The builtin
 [violet](../cas-cli/src/builtins/skills/violet/SKILL.md) owns channel
 resolution, authenticated `tools/list`, bounded `violet_read` dedupe, ordered
 thread posting with one-second pacing, `## POSTED` receipts and env-only
@@ -70,10 +68,9 @@ then do the receipt and announcement steps below start.
 
 ### Published assets before announcement
 
-The release object becoming visible is not publication proof: GitHub can expose
-it while one asset is still uploading. Do not upload a local `dist/local-audit/`
-archive or copy a digest from it into an announcement. A local audit says that
-the tagged source compiled; it says nothing about the bytes users download.
+Do not upload a local `dist/local-audit/` archive or copy a digest from it into
+an announcement. A local audit says that the tagged source compiled; it says
+nothing about the bytes users download.
 
 Start every runtime draft from
 [`docs/release-notes/runtime-release-template.md`](release-notes/runtime-release-template.md).
@@ -230,11 +227,6 @@ Slack mrkdwn only:
 - Use `*bold*`, `_italic_`, backtick code, and `•` bullets on their own lines.
 - Put a blank line between bullet groups. Do not use `**`, lines beginning with
   `#`, markdown tables, or `[label](url)` links; use bare URLs or `<url|label>`.
-- A top-level message is exactly two lines. Line 1 is
-  `*Live on production — User — Cassy vX.Y.Z*` (or `Staging` / `Dev`). Line 2
-  is a Was → Now punch within the word limit above.
-- No line may exceed the visible-character limit above: the Violet hub refuses the whole post as `long_line`, and
-  announcement lint refuses it first.
 - A reply has one bullet per shipped change, with no item cap. Each bullet
   starts `• *Short label* —`, contains Was → Now, stays within two lines, and
   is separated from the next bullet by a blank line. A bullet too long for one
@@ -259,11 +251,6 @@ publish one thread in **#cas-internal** (`C0B44GUKDK2`):
 
 1. **One top-level parent** — summarize the cross-harness sweep and lead with why
    the changes matter to Cassy users and maintainers.
-2. **Exactly three logical threaded replies**, in this order (Violet may split
-   each body into several messages under the same parent):
-   1. **Grok**
-   2. **Claude**
-   3. **Codex**
 
 The parent and replies must use impact-first prose. Each harness reply names the
 version or version range reviewed, the notable Cassy touchpoints, the resulting Cassy
@@ -360,9 +347,8 @@ compatibility snapshot. Neither includes factory plumbing or ticket IDs.
 ### Harness-diary update
 
 - [ ] One top-level parent in `C0B44GUKDK2` explains the cross-harness impact
-- [ ] Exactly three logical replies, ordered Grok → Claude → Codex; all split part IDs recorded
 - [ ] Each reply includes version range, Cassy touchpoints, verdict/action, and source gaps
-- [ ] Parent and replies contain zero ticket IDs and zero factory narration
+- [ ] Parent and replies contain zero factory narration
 - [ ] Draft has a `## POSTED` receipt with Eastern 12-hour posting time,
   channel, every returned permalink and all split part IDs
 - [ ] If runtime code also shipped, complete the runtime-release checklist too

@@ -457,10 +457,6 @@ You built locally, so Gatekeeper shouldn't be involved — but if you copied the
 xattr -d com.apple.quarantine $(which cas) 2>/dev/null || true
 ```
 
-### Build fails with `panic = "abort"` is not supported
-
-You're on a custom Cargo profile that overrides `panic`. The MCP panic catcher requires `panic = "unwind"` — don't override it. See `cas-cli/src/lib.rs` for the compile-time guard and CLAUDE.md for the rationale.
-
 ---
 
 ## What this guide does NOT cover
