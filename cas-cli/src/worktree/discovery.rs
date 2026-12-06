@@ -89,6 +89,8 @@ pub fn seed(include_home_scan: bool) -> Result<SeedReport> {
     let mut already: std::collections::HashSet<PathBuf> =
         registered.iter().map(|r| r.path.clone()).collect();
 
+    let scratch = crate::store::known_repos::host_scratch_roots(&registered);
+
     let mut candidates: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
 
     // Source 1: sessions.cwd on host DB.
@@ -118,6 +120,11 @@ pub fn seed(include_home_scan: bool) -> Result<SeedReport> {
                 reason = %skip.reason(),
                 "seed skipped a non-project root",
             );
+            report.skipped_disposable.push((cand, skip.reason()));
+            continue;
+        }
+        if let Some(base) = crate::store::known_repos::scratch_root_of(&scratch, &cand) {
+            let skip = crate::store::known_repos::RegistrySkip::Scratch(base);
             report.skipped_disposable.push((cand, skip.reason()));
             continue;
         }
@@ -353,12 +360,26 @@ mod tests {
             let real = fixtures.path().join("real-repo");
             let fixture = home.join(".cas/artifacts/cas-1bfb/fresh-proxy");
             let sandbox = home.join(".cas/scratch/probe");
-            for root in [&real, &fixture, &sandbox] {
+            let configured = fixtures.path().join("scratch/probe2");
+            for root in [&real, &fixture, &sandbox, &configured] {
                 std::fs::create_dir_all(root.join(".cas")).unwrap();
             }
             std::fs::write(
                 real.join(".cas/config.toml"),
                 "[project]\ncanonical_id = \"real-repo\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                configured.join(".cas/config.toml"),
+                "[project]\ncanonical_id = \"probe2\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                home.join(".cas/config.toml"),
+                format!(
+                    "[staging]\nscratch_root = {:?}\n",
+                    fixtures.path().join("scratch").display().to_string()
+                ),
             )
             .unwrap();
             for (name, root) in [
@@ -372,20 +393,42 @@ mod tests {
                 )
                 .unwrap();
             }
+            let configured_dir = configured.to_string_lossy();
+            let metadata = crate::ui::factory::create_metadata(
+                "scratch-probe",
+                std::process::id(),
+                "supervisor",
+                &[],
+                None,
+                Some(&*configured_dir),
+                None,
+            );
+            std::fs::write(
+                sessions_dir.join("d.json"),
+                serde_json::to_string(&metadata).unwrap(),
+            )
+            .unwrap();
 
             let report = seed(false).unwrap();
 
             assert_eq!(report.new.len(), 1, "only the real repo is a project");
             assert!(report.new[0].ends_with("real-repo"));
             assert_eq!(report.skipped_missing.len(), 0);
-            assert_eq!(report.skipped_disposable.len(), 2);
+            assert_eq!(report.skipped_disposable.len(), 3);
             let named: Vec<String> = report
                 .skipped_disposable
                 .iter()
                 .map(|(path, _)| path.display().to_string())
                 .collect();
             assert!(named.iter().any(|p| p.contains("fresh-proxy")), "{named:?}");
-            assert!(named.iter().any(|p| p.contains("scratch")), "{named:?}");
+            assert!(
+                named.iter().any(|p| p.ends_with(".cas/scratch/probe")),
+                "{named:?}"
+            );
+            assert!(
+                named.iter().any(|p| p.ends_with("scratch/probe2")),
+                "{named:?}"
+            );
             assert_eq!(open_host_known_repo_store().unwrap().count().unwrap(), 1);
         });
     }

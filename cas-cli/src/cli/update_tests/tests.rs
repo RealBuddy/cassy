@@ -1409,6 +1409,39 @@ fn refresh_receipt_names_each_skipped_project_and_why_it_was_not_refreshed() {
 }
 
 #[test]
+fn register_receipt_says_a_scratch_project_was_not_registered_cas_ad27() {
+    use cas_store::KnownRepoStore;
+
+    let guard = crate::test_env_guard::TestEnvGuard::temp_home();
+    let home = guard.home().to_path_buf();
+    let scratch = home.join("scratch");
+    let real = home.join("Workspace/real");
+    let throwaway = scratch.join("p1");
+    make_project(&real);
+    make_project(&throwaway);
+    crate::store::known_repos::ensure_host_schema().expect("bootstrap known-repos schema");
+    std::fs::write(
+        home.join(".cas/config.toml"),
+        format!(
+            "[factory]\nscratch_root = {:?}\n",
+            scratch.display().to_string()
+        ),
+    )
+    .expect("declare the scratch root");
+
+    let registered = register_in_host_registry(&real).expect("register a real project");
+    let receipt = registration_receipt(&real, &registered);
+    assert_eq!(receipt["registered"], real.to_str().unwrap());
+
+    let skipped = register_in_host_registry(&throwaway).expect("a scratch project is not an error");
+    let receipt = registration_receipt(&throwaway, &skipped);
+    assert!(receipt["registered"].is_null(), "{receipt}");
+    assert_eq!(receipt["scratch_root"], scratch.to_str().unwrap());
+    let store = crate::store::known_repos::open_host_known_repo_store().expect("open registry");
+    assert_eq!(store.count().expect("count rows"), 1);
+}
+
+#[test]
 fn register_flag_parses_and_targets_a_project_path() {
     let parsed = crate::cli::try_parse_from_with_wordmark([
         "cas",

@@ -471,15 +471,27 @@ fn canonical_path(path: &Path) -> PathBuf {
 /// logged at `warn!` and swallowed. If callers need a fatal variant, use
 /// [`open_host_known_repo_store`] + [`KnownRepoStore::upsert`] directly.
 pub fn register_repo(repo_path: &Path) {
-    if let Err(e) = register_repo_strict(repo_path) {
-        warn!(
+    match register_repo_strict(repo_path) {
+        Ok(Registration::Registered) => {
+            debug!(path = %repo_path.display(), "registered repo in host known_repos");
+        }
+        Ok(Registration::SkippedScratch { .. }) => {}
+        Err(e) => warn!(
             path = %repo_path.display(),
             error = %e,
             "failed to register repo in host known_repos registry (non-fatal)",
-        );
-    } else {
-        debug!(path = %repo_path.display(), "registered repo in host known_repos");
+        ),
     }
+}
+
+/// What [`register_repo_strict`] did with a project root that passed its checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Registration {
+    Registered,
+    /// The repo is a throwaway checkout under this scratch root; no row was written.
+    SkippedScratch {
+        root: PathBuf,
+    },
 }
 
 /// Fallible variant of [`register_repo`]. Use this when you actually want
@@ -488,16 +500,72 @@ pub fn register_repo(repo_path: &Path) {
 /// [`ensure_host_schema`] first if the caller is the bootstrap site.
 /// Registration requires a real project root. Discovery applies its additional
 /// disposable-root policy when it sweeps the registry.
-pub fn register_repo_strict(repo_path: &Path) -> anyhow::Result<()> {
+///
+/// A repo under a scratch root is a throwaway checkout, so it is not recorded
+/// (`Ok(Registration::SkippedScratch)`, no row). Rows recorded under one before this guard existed are
+/// forgotten here, which is the one-time prune.
+pub fn register_repo_strict(repo_path: &Path) -> anyhow::Result<Registration> {
     anyhow::ensure!(
         is_project_root(repo_path),
         "{} is not a project root (git top level or pinned canonical_id), or is below ~/Archive",
         repo_path.display()
     );
     let store = open_host_known_repo_store()?;
-    let target = registered_path_for_inode(repo_path, &store.list()?);
-    store.upsert(&target)?;
-    Ok(())
+    let rows = store.list()?;
+    let scratch = host_scratch_roots(&rows);
+    let (stale, rows): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|row| scratch_root_of(&scratch, &row.path).is_some());
+    for row in &stale {
+        forget_known_repo_row_exact(&row.path)?;
+    }
+    if let Some(base) = scratch_root_of(&scratch, repo_path) {
+        debug!(
+            path = %repo_path.display(),
+            scratch = %base.display(),
+            "not registering a scratch repo",
+        );
+        return Ok(Registration::SkippedScratch { root: base });
+    }
+    store.upsert(&registered_path_for_inode(repo_path, &rows))?;
+    Ok(Registration::Registered)
+}
+
+pub(crate) fn host_scratch_roots(registered: &[cas_store::KnownRepo]) -> Vec<PathBuf> {
+    let home = dirs::home_dir();
+    let mut roots = vec![crate::temp_hygiene::scratch_root_base()];
+    let stores =
+        std::iter::once(host_cas_dir()).chain(registered.iter().map(|repo| repo.path.join(".cas")));
+    for store in stores {
+        let Some(config) = std::fs::read_to_string(store.join("config.toml"))
+            .ok()
+            .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        else {
+            continue;
+        };
+        for section in ["factory", "staging"] {
+            let root = cas_types::factory_scratch::parse_scratch_root(
+                config
+                    .get(section)
+                    .and_then(|table| table.get("scratch_root"))
+                    .and_then(toml::Value::as_str),
+            );
+            if let Some(root) = root
+                && !home.as_deref().is_some_and(|home| home.starts_with(&root))
+                && !roots.contains(&root)
+            {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
+pub(crate) fn scratch_root_of(roots: &[PathBuf], path: &Path) -> Option<PathBuf> {
+    let candidates = path_spellings(path);
+    roots
+        .iter()
+        .find_map(|root| matching_base(&candidates, root))
 }
 
 /// Retain the first registered spelling of a directory when bind mounts give
@@ -873,6 +941,47 @@ mod tests {
                     .reason()
                     .contains("scratch")
             );
+        });
+    }
+
+    #[test]
+    fn registration_skips_scratch_roots_and_forgets_recorded_rows_cas_ad27() {
+        TestEnvGuard::run_with_temp_home(|_| {
+            ensure_host_schema().unwrap();
+            let fixtures =
+                tempfile::tempdir_in(crate::test_paths::runtime_fixture_parent()).unwrap();
+            let scratch = fixtures.path().join("scratch");
+            let real = fixtures.path().join("real");
+            let throwaway = scratch.join("cas-4602/p1");
+            for (repo, config) in [
+                (
+                    &real,
+                    format!(
+                        "[project]\ncanonical_id = \"real\"\n[factory]\nscratch_root = {:?}\n",
+                        scratch.display().to_string()
+                    ),
+                ),
+                (&throwaway, "[project]\ncanonical_id = \"p1\"\n".to_string()),
+            ] {
+                std::fs::create_dir_all(repo.join(".cas")).unwrap();
+                std::fs::write(repo.join(".cas/config.toml"), config).unwrap();
+            }
+            let recorded = || -> Vec<PathBuf> {
+                let rows = open_host_known_repo_store().unwrap().list().unwrap();
+                rows.into_iter().map(|row| row.path).collect()
+            };
+
+            register_repo_strict(&real).unwrap();
+            register_repo_strict(&throwaway).unwrap();
+            assert_eq!(recorded(), [real.canonicalize().unwrap()]);
+
+            open_host_known_repo_store()
+                .unwrap()
+                .upsert(&throwaway.canonicalize().unwrap())
+                .unwrap();
+            assert_eq!(recorded().len(), 2);
+            register_repo_strict(&real).unwrap();
+            assert_eq!(recorded(), [real.canonicalize().unwrap()]);
         });
     }
 
