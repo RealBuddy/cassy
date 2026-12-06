@@ -247,6 +247,9 @@ pub(crate) struct DirectorRefresh {
     ci_status: Slot<StallExternalEvidence>,
     /// Consecutive delivery reads that came back without fresh data.
     failed_delivery_reads: u32,
+    /// cas-1be6: each worker-assigned blocked task's last reconcile, by id:
+    /// the task's `updated_at` and assignee then, and when it ran.
+    blocked_reconciled: HashMap<String, (BlockedTaskState, Instant)>,
     /// A snapshot was asked for while one, or a delivery read and its
     /// liveness job, was in flight. It runs as soon as they finish; several
     /// such requests coalesce into one (cas-4491f, C2b review L4).
@@ -266,7 +269,46 @@ pub(crate) struct DirectorRefresh {
     pub(crate) late_results_ignored: usize,
 }
 
+/// What a blocked-task reconcile is keyed on: the task's `updated_at` and
+/// assignee in the director snapshot.
+pub(crate) type BlockedTaskState = (Option<chrono::DateTime<chrono::Utc>>, Option<String>);
+
+/// cas-1be6: an unchanged blocked task is reconciled again after this, for
+/// what its row does not show: a dispatch or blocker deadline passing, a
+/// dependency closing, a reminder. Those deadlines are minutes long.
+pub(crate) const BLOCKED_RECONCILE_RECHECK: Duration = Duration::from_secs(30);
+
 impl DirectorRefresh {
+    /// cas-1be6: the blocked tasks whose lifecycle alert must be reconciled
+    /// this tick: new, changed, or last reconciled
+    /// [`BLOCKED_RECONCILE_RECHECK`] ago. Each reconcile reopens several
+    /// stores on the store writer (about 48 ms warm, 450 ms cold, on a copy
+    /// of a 7,500-task store), so running it for every unchanged blocked task
+    /// on every refresh tick held the writer for seconds.
+    pub(crate) fn blocked_reconciles_due(
+        &mut self,
+        blocked: Vec<(String, BlockedTaskState)>,
+        now: Instant,
+    ) -> Vec<String> {
+        let mut seen = HashMap::with_capacity(blocked.len());
+        let mut due = Vec::new();
+        for (id, state) in blocked {
+            let last = self.blocked_reconciled.remove(&id).filter(|(last, at)| {
+                *last == state && now.saturating_duration_since(*at) < BLOCKED_RECONCILE_RECHECK
+            });
+            let at = match last {
+                Some((_, at)) => at,
+                None => {
+                    due.push(id.clone());
+                    now
+                }
+            };
+            seen.insert(id, (state, at));
+        }
+        self.blocked_reconciled = seen;
+        due
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             generation: 0,
@@ -283,6 +325,7 @@ impl DirectorRefresh {
             health_failed: Vec::new(),
             ci_status: Slot::default(),
             failed_delivery_reads: 0,
+            blocked_reconciled: HashMap::new(),
             refresh_requested: false,
             #[cfg(test)]
             timeout_override: None,
