@@ -660,6 +660,23 @@
         "team_id"
       ]
     },
+    "theme": {
+      "actions": [
+        "preview",
+        "read",
+        "revert",
+        "set"
+      ],
+      "fields": [
+        "action",
+        "colourway",
+        "history_id",
+        "intent",
+        "preview_id",
+        "spec",
+        "to"
+      ]
+    },
     "verification": {
       "actions": [
         "add",

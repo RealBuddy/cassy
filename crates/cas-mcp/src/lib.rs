@@ -31,5 +31,6 @@ pub use daemon::{ActivityTracker, EmbeddedDaemonConfig, EmbeddedDaemonStatus, Ma
 pub use types::{
     AgentRequest, ArtifactRequest, CoordinationRequest, ExecuteRequest, FactoryRequest,
     KnowledgeRequest, MemoryRequest, PatternRequest, RuleRequest, SearchContextRequest,
-    SkillRequest, SpecRequest, SystemRequest, TaskRequest, TeamRequest, VerificationRequest,
+    SkillRequest, SpecRequest, SystemRequest, TaskRequest, TeamRequest, ThemeRequest,
+    VerificationRequest,
 };

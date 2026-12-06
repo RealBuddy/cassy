@@ -92,6 +92,7 @@ mod status;
 pub(crate) mod statusline;
 pub mod store_choice;
 mod sync;
+mod theme_cmd;
 mod tools_cmd;
 mod update;
 pub mod update_transaction;
@@ -497,6 +498,10 @@ pub enum Commands {
     /// The project's tool manifest (.cas/tools.toml)
     #[command(subcommand)]
     Tools(tools_cmd::ToolsCommands),
+
+    /// Commander's theme: read it, or revert an agent's change
+    #[command(subcommand)]
+    Theme(theme_cmd::ThemeCommands),
 }
 
 #[derive(Subcommand)]
@@ -598,6 +603,7 @@ fn auth_requirement(command: &Option<Commands>) -> AuthRequirement {
         | Commands::Sync(_)
         | Commands::RetrievalParity(_)
         | Commands::Tools(_)
+        | Commands::Theme(_)
         | Commands::Wait(_) => AuthRequirement::NotRequired,
 
         Commands::Serve(_) => AuthRequirement::NotRequired,
@@ -954,6 +960,7 @@ fn get_command_name(cmd: &Option<Commands>) -> String {
         Commands::RetrievalParity(_) => "retrieval-parity".to_string(),
         Commands::Wait(_) => "wait".to_string(),
         Commands::Tools(_) => "tools".to_string(),
+        Commands::Theme(_) => "theme".to_string(),
     }
 }
 
@@ -1125,6 +1132,7 @@ fn run_command(cli: &Cli, cas_root: Option<&Path>) -> anyhow::Result<()> {
         Commands::RetrievalParity(cmd) => retrieval_parity::execute(cmd, cas_root),
         Commands::Wait(args) => wait::execute(args),
         Commands::Tools(cmd) => tools_cmd::execute(cmd, require_cas_root(cas_root)?),
+        Commands::Theme(cmd) => theme_cmd::execute(cmd, cli.json),
     }
 }
 
