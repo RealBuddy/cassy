@@ -276,8 +276,8 @@ pub(crate) fn admit_scoped(
 }
 
 /// Whether a published strict batch walk saw the rendered surface `source` has on `target`: a
-/// receipt binding `task` to an anchor whose surface at the walked base fingerprints the same,
-/// with a bundle that meets the walk rules at its build.
+/// receipt covering `task` whose walked build fingerprints the same, with a bundle that meets the
+/// walk rules at that build.
 pub(crate) fn covering_walk(
     root: &Path, repo: &Path, task: &Task, source: &str, target: &str, qa: &crate::config::QaConfig,
 ) -> bool {
@@ -286,14 +286,14 @@ pub(crate) fn covering_walk(
     let Some(project) = crate::cloud::resolve_canonical_id(root) else { return false };
     let Ok(receipts) = cas_store::list_qa_batch_receipts(root, &project) else { return false };
     let walks: Vec<_> = receipts.iter()
-        .filter(|receipt| receipt.schema_version == cas_store::QA_BATCH_RECEIPT_SCHEMA)
-        .filter_map(|receipt| Some((receipt, receipt.production_candidate.as_ref()?, receipt.task_heads.get(&task.id)?)))
+        .filter(|receipt| receipt.schema_version == cas_store::QA_BATCH_RECEIPT_SCHEMA && receipt.task_heads.contains_key(&task.id))
+        .filter_map(|receipt| Some((receipt, receipt.production_candidate.as_ref()?)))
         .collect();
     if walks.is_empty() { return false; }
     let Some(current) = surface(source, target) else { return false };
-    walks.into_iter().any(|(receipt, walked, anchor)| {
+    walks.into_iter().any(|(receipt, walked)| {
         let ledger = Path::new(&receipt.ledger_path);
-        surface(anchor, &walked.base_sha).as_deref() == Some(current.as_str())
+        surface(&receipt.staging_sha, &walked.base_sha).as_deref() == Some(current.as_str())
             && ledger.parent().zip(crate::qa_evidence::committer_time(repo, &receipt.staging_sha)).is_some_and(|(dir, not_before)|
                 crate::qa_evidence::batch_visual_evidence(dir, not_before, &receipt.staging_sha, Some(&walked.base_sha)).is_ok())
     })

@@ -3717,55 +3717,70 @@ pub(crate) mod tests {
         assert_eq!(count("premerge_candidate_failed"), 1);
     }
 
-    /// cas-fb3b (cas-4aaf, cas-5e11, cas-c593, cas-b8a0): the verifier raised a supervisor call for
-    /// missing visual evidence while a published strict batch walk had seen the same rendered
-    /// surface. The walk is found by delivery identity; a rendered file that moved on main since
-    /// the walk is a different surface, which it did not see.
+    /// cas-fb3b (cas-4aaf, cas-5e11, cas-c593, cas-b8a0) and cas-1b38: the verifier raised a
+    /// supervisor call for missing visual evidence while a published strict batch walk had seen
+    /// the same rendered surface. The walk is found by the identity of the build it walked, which
+    /// the receipt names: its own anchor plus the base would drop the other lanes of the stack.
+    /// A rendered file that moved on main since the walk, or a delivery reworked since, is a
+    /// different surface, which the walk did not see.
     #[test]
     fn verifier_finds_the_batch_walk_that_saw_its_surface_cas_fb3b() {
-        for (main_restyled, covered) in [(false, true), (true, false)] {
-            let BatchDelivery { _env, dir, root, core, task, .. } = batch_delivery("cas-fb3b-walk");
+        for (name, restyled, reworked, covered) in [
+            ("stacked", false, false, true), ("restyled", true, false, false), ("reworked", false, true, false),
+        ] {
+            let BatchDelivery { _env, dir, root, core, task, .. } = batch_delivery("cas-fb3b");
             let repo = dir.path();
+            std::fs::write(repo.join(".git/info/exclude"), "LEDGER.md\nvisual-qa/\nartifacts/\n").unwrap();
+            run(repo, &["checkout", "-q", "-b", "stack", "main"]);
+            commit_file(repo, "other.html", "<p>other</p>\n", "stack member");
             run(repo, &["checkout", "-q", "factory/w"]);
             let anchor = commit_file(repo, "index.html", "<h1>Ranking</h1>\n", "render");
+            // The walked build holds both lanes, so the delivery's own anchor is not that build.
+            run(repo, &["checkout", "-q", "-b", "staging", "main"]);
+            run(repo, &["merge", "-q", "--no-ff", "-m", "batch stack", "stack"]);
+            run(repo, &["merge", "-q", "--no-ff", "-m", "batch lane", "factory/w"]);
+            let staging = run(repo, &["rev-parse", "HEAD"]);
             run(repo, &["checkout", "-q", "main"]);
-            let walked_base = run(repo, &["rev-parse", "main"]);
-            if main_restyled { commit_file(repo, "style.css", "body { color: red; }\n", "restyle"); }
             let tasks = core.open_task_store().unwrap();
             let mut parked = tasks.get(&task.id).unwrap();
             parked.deliverables.factory_branch_anchor = Some(anchor.clone());
             tasks.update(&parked).unwrap();
+            let mut owner = Task::new("cas-1b38".into(), "Browser walk".into());
+            owner.origin_project = parked.origin_project.clone();
+            owner.execution_note = Some("no-code".into());
+            tasks.add(&owner).unwrap();
+            cas_store::defer_qa_batch_evidence(&root, &parked.id, &anchor).unwrap();
+            let artifacts = cas_store::SqliteArtifactStore::open(&root).unwrap();
+            let sweep = crate::qa_batch::production_tests::write_sweep(repo, &staging);
+            let (ledger, artifact) = crate::qa_batch::production_tests::publish_walk(
+                &artifacts, &root, repo, &owner, &parked.id, &staging, Some(&sweep),
+            );
+            let recorder = cas_types::Agent::new_with_role("candidate-owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
+            let receipt = crate::qa_batch::prepare_receipt(
+                &root, &recorder, "external-reviewer", std::slice::from_ref(&parked.id), &staging,
+                &artifact, &ledger, cas_store::QA_BATCH_RECEIPT_SCHEMA,
+            ).unwrap();
+            cas_store::record_qa_batch_receipt(&root, &receipt).unwrap();
+            // Main moves after the walk: the stack lands, and the surface may change under it.
+            run(repo, &["merge", "-q", "--ff-only", "stack"]);
+            if restyled { commit_file(repo, "style.css", "body { color: red; }\n", "restyle"); }
+            if reworked {
+                run(repo, &["checkout", "-q", "factory/w"]);
+                parked.deliverables.factory_branch_anchor = Some(commit_file(repo, "index.html", "<h1>Reworked</h1>\n", "rework"));
+                run(repo, &["checkout", "-q", "main"]);
+                tasks.update(&parked).unwrap();
+            }
             let candidate = core.build_verification_candidate_sync(&parked, repo, "factory/w", "main",
                 context_digest(&root, &parked).unwrap(), None).unwrap();
             let dispatch = cas_store::create_verification_dispatch_bound(&root, &parked.id, "candidate-owner", "candidate-owner",
                 &cas_types::VerificationProofBoundary::task_at(candidate.proof.clone()),
                 chrono::Utc::now() + chrono::Duration::minutes(10), false).unwrap();
-            let seen = |parked: &Task| {
-                let input = automatic::prompt(&core, parked, &dispatch).unwrap();
-                let context = input.lines()
-                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                    .find(|value| value.get("qa").is_some()).unwrap();
-                assert_eq!(context["qa"]["rendered_surface"], true);
-                context["qa"]["visual_evidence_present"].as_bool().unwrap()
-            };
-            assert!(!seen(&parked), "no walk was published");
-            let walk = tempfile::tempdir().unwrap();
-            let walk = walk.path();
-            crate::qa_batch::production_tests::write_sweep(walk, &anchor);
-            cas_store::record_qa_batch_receipt(&root, &cas_store::QaBatchReceipt {
-                schema_version: cas_store::QA_BATCH_RECEIPT_SCHEMA, id: "qab-fb3b".into(),
-                project_id: crate::cloud::resolve_canonical_id(&root).unwrap(),
-                ledger_artifact_id: "art-fb3b".into(), ledger_path: walk.join("LEDGER.md").display().to_string(),
-                ledger_sha256: "a".repeat(64), ledger_size_bytes: 1, staging_sha: anchor.clone(),
-                production_candidate: Some(cas_store::ProductionCandidate {
-                    source_sha: anchor.clone(), base_sha: walked_base, tree: run(repo, &["rev-parse", &format!("{anchor}^{{tree}}")]),
-                }),
-                production_carry: None, task_heads: [(parked.id.clone(), anchor.clone())].into(),
-                recorder_agent_id: "candidate-owner".into(), recorded_at: chrono::Utc::now().to_rfc3339(),
-                release_tag: None, ledger_author_id: None, ledger_author_role: None,
-                author_overrides: Default::default(), imported: false,
-            }).unwrap();
-            assert_eq!(seen(&parked), covered, "main restyled: {main_restyled}");
+            let input = automatic::prompt(&core, &parked, &dispatch).unwrap();
+            let context = input.lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find(|value| value.get("qa").is_some()).unwrap();
+            assert_eq!(context["qa"]["rendered_surface"], true, "{name}");
+            assert_eq!(context["qa"]["visual_evidence_present"], covered, "{name}");
         }
     }
 
