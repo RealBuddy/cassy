@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TRANSCRIPT_CELL_WIDE, type TranscriptCell, type TranscriptColor, type TranscriptRow } from "./transcript";
 import { TranscriptView, type TranscriptSource } from "./transcript-view";
 
@@ -50,6 +50,8 @@ function source(rows: TranscriptRow[], overrides: Partial<TranscriptSource> = {}
   };
   return state as TranscriptSource & { rowsValue: TranscriptRow[] };
 }
+
+afterEach(() => vi.restoreAllMocks());
 
 let host: TranscriptSource & { rowsValue: TranscriptRow[] };
 let view: TranscriptView;
@@ -210,17 +212,27 @@ describe("transcript reading column", () => {
     expect(view.element.querySelector("unknown-block")).toBeNull();
   });
 
-  it("isolates wide box-drawing rows in a keyboard reachable scroll well", () => {
-    const box = `┌${"─".repeat(100)}┐`;
-    host.rowsValue = [row(box), row("ordinary output")];
+  it("gives a box-drawing diagram of any length one named Tab stop, and keeps its well while it streams", () => {
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(1000);
+    const box = (index: number): TranscriptRow => row(`│${"─".repeat(100)}${index}│`);
+    const diagram = Array.from({ length: 20 }, (_, index) => box(index));
+    host.rowsValue = [row("before"), ...diagram, row("after")];
     view.update();
-    const diagram = view.element.querySelector<HTMLElement>(".transcript-line--diagram")!;
-    expect(diagram.textContent).toBe(box);
-    expect(diagram.tabIndex).toBe(0);
-    expect(diagram.style.paddingLeft).toBe("");
+
+    const stops = view.element.querySelectorAll<HTMLElement>(".transcript-lines [tabindex='0']");
+    expect(stops).toHaveLength(1);
+    expect([stops[0]!.getAttribute("role"), stops[0]!.getAttribute("aria-label")]).toEqual(["region", "Terminal diagram"]);
+    expect(stops[0]!.querySelectorAll(".transcript-line--diagram")).toHaveLength(20);
+    expect(stops[0]!.style.paddingLeft).toBe("");
+
+    host.rowsValue = [row("before"), ...diagram, box(20), row("after")];
+    view.update();
+    expect(view.element.querySelector(".transcript-diagram")).toBe(stops[0]);
+    expect(stops[0]!.querySelectorAll(".transcript-line--diagram")).toHaveLength(21);
+
     host.rowsValue = [row("ordinary replacement")];
     view.update();
-    expect(view.element.querySelector(".transcript-line--diagram")).toBeNull();
-    expect(view.element.querySelector(".transcript-line")!.hasAttribute("tabindex")).toBe(false);
+    expect(view.element.querySelector(".transcript-diagram")).toBeNull();
+    expect(view.element.querySelectorAll(".transcript-lines [tabindex='0']")).toHaveLength(0);
   });
 });

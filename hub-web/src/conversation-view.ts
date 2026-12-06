@@ -20,6 +20,7 @@ import type { ArtifactRef, OperatorReply, OperatorTurnKind, SessionEndOutcome } 
 import type { WorkEvent } from "./work-events";
 import type { PhaseLine } from "./live-phase";
 import { renderWork, workSignature, type WorkRowsContext } from "./work-rows-view";
+import { scrollRegion, type ScrollRegion } from "./scroll-region";
 import {
   cellTone,
   coalesceText,
@@ -550,6 +551,7 @@ export class ConversationView {
   private disposed = false;
   private updateRequest?: object;
   private resize?: ResizeObserver;
+  private readonly threadScroll: ScrollRegion;
   private contentChanges?: MutationObserver;
   private phase?: PhaseLine;
   private phaseClock?: ReturnType<typeof setInterval>;
@@ -563,8 +565,7 @@ export class ConversationView {
     // The keyed reading anchor owns compensation, including spacer changes.
     this.element.style.overflowAnchor = "none";
     if (this.options.accentClass) this.element.classList.add(this.options.accentClass);
-    this.element.tabIndex = 0;
-    this.element.setAttribute("aria-label", `Conversation with ${supervisor}`);
+    this.threadScroll = scrollRegion(this.element, { role: "region", name: `Conversation with ${supervisor}` });
     this.element.addEventListener("conversation-reveal-turn", event => {
       const detail = (event as CustomEvent<{ history?: ConversationHistory; notificationId: number; turn?: HTMLElement }>).detail;
       const id = detail?.notificationId;
@@ -2011,7 +2012,7 @@ export class ConversationView {
     });
   }
 
-  dispose(): void { this.disposed = true; clearInterval(this.phaseClock); this.resize?.disconnect(); this.contentChanges?.disconnect(); this.element.remove(); this.pinned.remove(); this.unsent.remove(); this.jump.remove(); }
+  dispose(): void { this.disposed = true; clearInterval(this.phaseClock); this.threadScroll.dispose(); this.resize?.disconnect(); this.contentChanges?.disconnect(); this.element.remove(); this.pinned.remove(); this.unsent.remove(); this.jump.remove(); }
 }
 
 /** Show the expand pill on a lone folded status only while the three-line clamp is hiding text. */
@@ -2080,7 +2081,7 @@ export function renderBody(document: Document, reply: OperatorReply, context?: T
     const actions = document.createElement("div"); actions.className = "evi-actions";
     const status = document.createElement("span"); status.className = "evi-status"; status.setAttribute("role", "status"); status.setAttribute("aria-atomic", "true");
     let copyStatusTimer: ReturnType<typeof setTimeout> | undefined;
-    const scroll = document.createElement("div"); scroll.className = "evi-scroll"; scroll.tabIndex = 0; scroll.setAttribute("role", "region"); scroll.setAttribute("aria-label", "Scrollable evidence table");
+    const scroll = document.createElement("div"); scroll.className = "evi-scroll"; scrollRegion(scroll, { role: "region", name: "Scrollable evidence table" });
     const native = document.createElement("table"); native.className = "evi-body"; native.setAttribute("aria-label", "Evidence");
     const columns = Math.max(block.table.header?.length ?? 0, ...block.table.rows.map((row) => row.length));
     table.dataset.columns = String(columns);

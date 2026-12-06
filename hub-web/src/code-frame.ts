@@ -1,4 +1,5 @@
 import "./code-frame.css";
+import { scrollRegion } from "./scroll-region";
 
 let nextFrame = 0;
 
@@ -91,9 +92,8 @@ export function createCodeFrame(document: Document, { source, language, filename
   const pre = document.createElement("pre");
   pre.className = "markdown-code";
   pre.dataset.testid = "markdown-code";
-  // The nowrap source is keyboard-scrollable even in browsers without automatic
-  // focusability for overflow containers.
-  pre.tabIndex = 0;
+  scrollRegion(content, { role: "region", name: label.textContent ?? "Code" });
+  scrollRegion(pre, { role: "region", name: `${label.textContent ?? "Code"} source` });
   const code = document.createElement("code");
   code.textContent = source;
   pre.append(code);

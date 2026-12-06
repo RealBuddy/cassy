@@ -8,7 +8,7 @@ test.describe("Conversation question", () => {
     // 1. From a fresh page, navigate to /?fixture=conversation-ask.
     await page.goto("/?fixture=conversation-ask");
 
-    const thread = page.getByLabel("Conversation with patient-pelican-9");
+    const thread = page.getByTestId("conversation-thread");
     const waitingRegion = page.getByRole("region", {
       name: "Waiting on you: question from patient-pelican-9",
     });

@@ -11,6 +11,7 @@ import { reasoningLabel, rowText, taskChip, turnNotice, workFailed, workSummary,
 import { plainTextMarkdown, renderMarkdown } from "./markdown-renderer";
 import { unifiedDiff } from "./rich-diff";
 import { createCodeFrame, setCodeFramePreview } from "./code-frame";
+import { scrollRegion } from "./scroll-region";
 import "./rich-content.css";
 
 export interface WorkRowsContext {
@@ -123,7 +124,8 @@ function changedFiles(document: Document, event: WorkEvent, context: WorkRowsCon
     if (open) {
       const detail = document.createElement("div"); detail.className = "work-detail changed-file-detail";
       detail.id = `changed-file-${domId(event.id)}-${facts.files.indexOf(file)}`; button.setAttribute("aria-controls", detail.id);
-      detail.tabIndex = 0; detail.dataset.focusKey = `detail:${fileKey}`;
+      scrollRegion(detail, { role: "region", name: `Source edit of ${file.path}` });
+      detail.dataset.focusKey = `detail:${fileKey}`;
       if (!context.detail(file.source_event_id)) context.requestDetail(file.source_event_id);
       const state = context.detail(file.source_event_id);
       // Bind retrieval status to this source, independently of cached sibling
@@ -281,7 +283,7 @@ export function workRow(document: Document, event: WorkEvent, context: WorkRowsC
     detail.dataset.testid = "work-detail";
     detail.id = `work-detail-${domId(event.id)}`;
     toggle.setAttribute("aria-controls", detail.id);
-    detail.tabIndex = 0;
+    scrollRegion(detail, { role: "region", name: `Detail of ${published !== undefined ? reasoningLabel(event) : rowText(event)}` });
     detail.dataset.focusKey = `detail:${event.id}`;
     if (event.hasDetail && !context.detail(event.id)) context.requestDetail(event.id);
     const state = event.hasDetail ? context.detail(event.id) : { state: "ready" as const, text: published!, truncated: false };
