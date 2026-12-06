@@ -1,5 +1,6 @@
 import type { ArtifactViewResult } from "./artifact-open";
 import type { ArtifactRef } from "./types";
+import { setHtml, trustedHtml } from "./html";
 
 type Preview = HTMLElement & {
   loadPreview?: () => Promise<void>;
@@ -80,7 +81,7 @@ export function inlineAttachment(sheet: HTMLElement, file: ArtifactRef, fetchVie
     const failed = state === "waiting" || state === "failed";
     previewReason = failed ? viewport.dataset.previewReason ?? "" : "";
     if (!image) viewport.style.display = failed ? "none" : "grid";
-    else if (failed) { viewport.replaceChildren(); viewport.insertAdjacentHTML("afterbegin", BROKEN_IMAGE); }
+    else if (failed) setHtml(viewport, trustedHtml(BROKEN_IMAGE));
     else if (state !== "ready") viewport.replaceChildren(label);
     updateNote();
   };

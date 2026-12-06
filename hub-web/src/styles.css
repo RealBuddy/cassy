@@ -2477,8 +2477,8 @@ button.chip:disabled { cursor: default; }
 .thread .sheet.sheet-image { display: block; padding: 0; background: none; border-radius: var(--radius-control); cursor: zoom-in; }
 .thread .sheet.sheet-image::before, .thread .sheet.sheet-image::after { content: none; }
 .thread .sheet.sheet-image :is(.fname, .fsub) { display: none; }
-.rich-inline-image { display: grid; place-items: center; width: 100%; max-height: min(24rem, 60vh); aspect-ratio: 16 / 9; overflow: hidden; border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-control); background: var(--bg-raised); color: var(--ink-mid); }
-.rich-inline-image > img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.rich-inline-image { position: relative; display: grid; place-items: center; width: 100%; max-height: min(24rem, 60vh); aspect-ratio: 16 / 9; overflow: hidden; border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-control); background: var(--bg-raised); color: var(--ink-mid); }
+.rich-inline-image > img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; }
 .rich-inline-image > p { padding: var(--space-3); font: var(--weight-regular) 13px/1.4 var(--font-ui); text-align: center; }
 .rich-inline-image:is([data-preview-state="failed"], [data-preview-state="waiting"]) { align-content: center; gap: var(--space-2); aspect-ratio: auto; padding: var(--space-4); border-style: dashed; border-color: var(--line-strong); }
 .rich-broken-glyph { width: 28px; height: 28px; }
