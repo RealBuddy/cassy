@@ -10,6 +10,8 @@ const RULES = [
   ['label-in-name', 'const a = `<button aria-label="Send this message again">Send again</button>`;', 'const a = `<button aria-label="Send again: this message">Send again</button>`;'],
   ['label-in-name', 'const b = document.createElement("button"); b.textContent = "Try again"; b.setAttribute("aria-label", "Try image again");', 'const b = document.createElement("button"); b.textContent = "Try again"; b.setAttribute("aria-label", "Try again: image");'],
   ['label-in-name', 'const a = `<button aria-label="‹ Conversations"><span>‹</span> Conversations</button>`;', 'const a = `<button><span aria-hidden="true">‹</span> Conversations</button>`;'],
+  ['label-in-name', 'const close = document.createElement("button"); close.textContent = "Show less"; close.setAttribute("aria-label", `Show ${run.count} messages not confirmed as one notice`); close.setAttribute("aria-expanded", "true");', 'const close = document.createElement("button"); close.textContent = "Show less"; close.setAttribute("aria-expanded", "true");'],
+  ['label-in-name', 'const a = `<button aria-label="Show ${count} messages">Show less</button>`;', 'const a = `<button aria-label="Show less: ${count} messages">Show less</button>`;'],
   ['label-needs-role', 'const a = `<div aria-label="Hub status"></div>`;', 'const a = `<div role="group" aria-label="Hub status"></div>`;'],
   ['title-only', 'const a = `<button title="Switch between Commander and Explorer">Apps</button>`;', 'const a = `<button title="Switch between Commander and Explorer" aria-description="Switch between Commander and Explorer">Apps</button>`;'],
   ['region', 'const a = `<section aria-label="Gateway"><h4>Gateway</h4></section>`;', 'const a = `<section><h4>Gateway</h4></section>`;'],

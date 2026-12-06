@@ -1,19 +1,5 @@
 #!/usr/bin/env node
-// cas-52b5: accessible names and structure, held over the markup Commander builds.
-//
-// Two kinds of source are read as syntax trees, so comments are never violations:
-//   - HTML held in a string or template literal (`${…}` is a hole), parsed as a fragment;
-//   - a control built with createElement and setAttribute, read per block by variable.
-// Seven rules, from docs/audits/2026-12-05-commander-modern-web.md, "Fixes by mechanism" 4:
-//   label-in-name    a control's aria-label contains the text it shows and no decorative glyph (WCAG 2.5.3)
-//   label-needs-role aria-label or aria-labelledby only on an element that can be named
-//   title-only       a sentence-long title is also in the name, a description or the page
-//   region           a section is not named into a region landmark with aria-label
-//   heading          one page h1, no skipped level, a dialog starts at h2, no fake heading
-//   repeated-name    a control built once per item must say which item
-//   state-in-name    a pressed or expanded control carries no state word, and a pressed one keeps one name
-//   table-header     a table has header cells
-//   alt-text         an image is not described by its file name
+// Reports accessible-name and structure violations in the markup Commander builds.
 import ts from 'typescript';
 import { JSDOM } from 'jsdom';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -52,9 +38,7 @@ const UNNAMEABLE_ROLES = new Set(['none', 'presentation', 'generic', 'paragraph'
 const STATE_ATTRIBUTES = ['aria-pressed', 'aria-expanded', 'aria-checked', 'aria-selected'];
 // Arrows, guillemets and crosses drawn as text: a screen reader speaks each one.
 const GLYPH = /[\u00ab\u00bb\u00d7\u2039\u203a\u2190-\u21ff\u2715\u2713]/u;
-// A title this long is an explanation or an instruction, not a tooltip for a name.
 const SENTENCE_WORDS = 4;
-// Data attributes that tie a control to one row of many.
 const ITEM_KEY = /^data-(?:machine|account|task|session|device|worker|release|project|row|item|index|id|key)(?:-|$)/;
 
 const roleOf = (el) => el.getAttribute('role')?.trim().split(/\s+/)[0];
@@ -76,16 +60,13 @@ function textOf(el, hidden) {
 }
 const visibleText = (el) => textOf(el, hiddenFromSight);
 
-/** The spoken name of a control, as far as markup alone can say: its label, else the text it reads (screen-reader-only text included). */
 const nameOf = (el) => el.getAttribute('aria-label') ?? textOf(el, hiddenFromReaders);
 
-/** Every shown word of `shown` must sit in `label`, in the words it was written in. */
 function labelMissing(label, shown) {
-  if (!norm(label) || label.includes(HOLE)) return undefined; // a hole may be the shown word
+  if (!norm(label)) return undefined;
   return shown.split(HOLE).map(norm).filter(Boolean).find(chunk => !contains(label, chunk));
 }
 
-/** Rules over one parsed fragment. `looped` marks markup built once per item. */
 function lintFragment(root, { looped, line, shell }) {
   const found = [];
   const add = (rule, el, message) => found.push({ rule, line, message: `${message} (<${el.localName}${el.id ? `#${el.id}` : ''}>)` });
@@ -110,7 +91,6 @@ function lintFragment(root, { looped, line, shell }) {
     if (STATE_ATTRIBUTES.some(name => el.hasAttribute(name)) && isControl(el) && STATE_WORD.test(norm(nameOf(el)))) {
       add('state-in-name', el, `the name "${nameOf(el).trim()}" repeats a state the control already exposes`);
     }
-    // A control that carries an item's id in a data attribute is one of many, wherever its markup was built.
     const perItem = looped || [...el.attributes].some(attribute => ITEM_KEY.test(attribute.name) && attribute.value.includes(HOLE));
     if (perItem && isControl(el) && !el.hasAttribute('aria-labelledby') && !el.hasAttribute('aria-describedby')) {
       const name = nameOf(el);
@@ -154,7 +134,6 @@ const stringOf = (node) => {
   return undefined;
 };
 
-/** What a block of createElement code says about one element, read from its statements. */
 const enclosingFunction = (node) => {
   let at = node.parent;
   while (at && !ts.isFunctionLike(at)) at = at.parent;
@@ -177,7 +156,6 @@ const FILE_NAME = /(?:^|\.)(?:file|attachment|image|entry)\.name$/;
 
 function lintBuilt(file, sf) {
   const found = [];
-  // A module-level string constant is a literal: `setAttribute("aria-label", NAME)` names the control once.
   const constants = new Map();
   for (const node of sf.statements) {
     if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const)) continue;
@@ -210,7 +188,6 @@ function lintBuilt(file, sf) {
       if (STATE_WORD.test(norm(spoken))) add('state-in-name', `the name "${spoken.trim()}" repeats a state the control already exposes`);
       else if (facts.state.has('aria-pressed') && (facts.labelDynamic || facts.textDynamic)) add('state-in-name', 'the name changes with the pressed state; keep one name, or drop aria-pressed');
     }
-    // One element per item, built in a loop, with a name that is the same for every item.
     if (facts.looped && known && !facts.labelledBy && !facts.describes && !facts.readsMore) {
       const name = facts.label ?? (control ? facts.text : undefined);
       if (name !== undefined && norm(name) && !name.includes(HOLE)) add('repeated-name', `"${name.trim()}" is built once per item and names none of them`);
@@ -250,7 +227,6 @@ function lintBuilt(file, sf) {
             const value = stringOf(expression.right);
             if (property === 'alt' && FILE_NAME.test(expression.right.getText(sf))) factsFor(target.expression.text, node).altFrom = expression.right.getText(sf);
             const facts = scope.get(target.expression.text);
-            // Text given where the control is built is its name; text given later, in a handler, is a state it passes through.
             if (facts && property === 'textContent' && enclosingFunction(node) === facts.fn) {
               if (value !== undefined) facts.text = value;
               else if (ts.isConditionalExpression(expression.right)) facts.textDynamic = true;
@@ -263,7 +239,6 @@ function lintBuilt(file, sf) {
           const call = expression.expression.name.text;
           const name = stringOf(expression.arguments[0]);
           const value = expression.arguments[1];
-          // Screen-reader-only text appended to a control is part of its spoken name.
           const parent = scope.get(expression.expression.expression.text);
           if (parent && (call === 'append' || call === 'appendChild')) {
             for (const argument of expression.arguments) if (ts.isIdentifier(argument) && /\bsr-only\b/.test(scope.get(argument.text)?.className ?? '')) parent.readsMore = true;
@@ -274,7 +249,7 @@ function lintBuilt(file, sf) {
             if (facts) {
               if (name === 'aria-label') {
                 const literal = literalOf(value);
-                if (literal !== undefined) facts.label = literal; else facts.labelDynamic = true;
+                if (literal !== undefined && enclosingFunction(node) === facts.fn) facts.label = literal; else facts.labelDynamic = true;
               }
               if (name === 'aria-labelledby') facts.labelledBy = true;
               if (name === 'aria-description' || name === 'aria-describedby') facts.describes = true;
