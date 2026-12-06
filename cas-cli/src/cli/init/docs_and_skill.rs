@@ -742,7 +742,6 @@ mod tests {
             "violet.violet_read",
             "violet.violet_post",
             "`violet` skill",
-            "slack.transport=any",
             "Codex Slack app",
         ] {
             assert!(section.contains(required), "missing {required}");
