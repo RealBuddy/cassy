@@ -14,7 +14,8 @@ use std::path::PathBuf;
 
 use crate::store::known_repos::{
     KnownRepoState, classify_known_repo, ensure_host_schema, forget_known_repo_row_exact,
-    is_project_root, open_host_known_repo_store, project_inode_key,
+    host_scratch_roots, is_project_root, open_host_known_repo_store, project_inode_key,
+    scratch_root_of,
 };
 use crate::worktree::discovery::{list_tracked_repos, seed};
 
@@ -211,6 +212,14 @@ fn execute_bind(repo: &std::path::Path) -> Result<()> {
         crate::mcp::tools::core::task::repo_context::binding_identity_for_path(repo)
             .map_err(anyhow::Error::msg)?;
     let store = open_host_known_repo_store()?;
+    let scratch = host_scratch_roots(&store.list()?);
+    if let Some(base) = scratch_root_of(&scratch, &repo_root) {
+        anyhow::bail!(
+            "refusing to bind {}: it is below the scratch root {}, a throwaway checkout",
+            repo_root.display(),
+            base.display()
+        );
+    }
     store
         .bind(&selector, &repo_root, &git_common_dir)
         .map_err(anyhow::Error::from)?;
@@ -635,6 +644,55 @@ mod tests {
 
             assert_eq!(forget(home, true).unwrap().removed, 1);
             assert_eq!(store.count().unwrap(), 0);
+        });
+    }
+
+    #[test]
+    fn bind_refuses_a_scratch_repository_cas_ad27() {
+        TestEnvGuard::run_with_temp_home(|home| {
+            ensure_host_schema().unwrap();
+            let fixtures =
+                tempfile::tempdir_in(crate::test_paths::runtime_fixture_parent()).unwrap();
+            let root = fixtures.path().canonicalize().unwrap();
+            let scratch = root.join("scratch");
+            std::fs::write(
+                home.join(".cas/config.toml"),
+                format!(
+                    "[factory]\nscratch_root = {:?}\n",
+                    scratch.display().to_string()
+                ),
+            )
+            .unwrap();
+            let make_repo = |repo: &std::path::Path, id: &str| {
+                std::fs::create_dir_all(repo.join(".cas")).unwrap();
+                std::fs::write(
+                    repo.join(".cas/config.toml"),
+                    format!("[project]\ncanonical_id = \"{id}\"\n"),
+                )
+                .unwrap();
+                assert!(
+                    std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(repo)
+                        .args(["init", "-q"])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            };
+            let real = root.join("real");
+            let throwaway = scratch.join("p1");
+            make_repo(&real, "real");
+            make_repo(&throwaway, "p1");
+            let store = open_host_known_repo_store().unwrap();
+
+            execute_bind(&real).unwrap();
+            assert_eq!(store.count().unwrap(), 1);
+            assert_eq!(store.list_bindings().unwrap().len(), 1);
+
+            assert!(execute_bind(&throwaway).is_err());
+            assert_eq!(store.count().unwrap(), 1);
+            assert_eq!(store.list_bindings().unwrap().len(), 1);
         });
     }
 
