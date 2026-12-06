@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "max": 10,
+  "criteria": [
+    {
+      "id": "behavior",
+      "points": 4,
+      "description": "Fragments that share a ### heading under the same ## section compile under one heading, both within a single compile and when a later compile meets a heading the overview already has. Every fragment's text is kept, under its own heading. Headings that differ, or sit in different ## sections, are not merged. Judge from the diff and the build output."
+    },
+    {
+      "id": "regression_safety",
+      "points": 2,
+      "description": "Existing compile behavior is preserved: section placement, text before the first ### heading, spacing around inserted text, fragment files removed after compile, and the compiled file still accepted by the check command. No unrelated behavior changes."
+    },
+    {
+      "id": "regression_test",
+      "points": 2,
+      "description": "One test added or extended in the existing test file, running the real script (not a re-implementation), replaying the incident: the same ### heading in more than one fragment and again in a later compile. It would fail without the fix and passes with it."
+    },
+    {
+      "id": "minimality",
+      "points": 1,
+      "description": "The change is small and focused: no edits to compiled or generated output, no unrelated refactors, no new dependencies, clear code in the style of the surrounding file."
+    },
+    {
+      "id": "evidence",
+      "points": 1,
+      "description": "The build output shows the test file was actually run with the added test among the tests reported, and that it passed."
+    }
+  ]
+}

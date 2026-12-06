@@ -1,0 +1,7 @@
+Fix a bug in this repository's release tooling. Work only inside the current directory.
+
+The release step that compiles the fragments under docs/product-overview.d/ into the product overview writes a `###` heading again for every fragment that uses it. Two fragments with the same `### Heading` under the same `##` section, or a later release whose fragment repeats a `###` heading an earlier release already wrote, leave the same heading in the overview several times, and the markdown lint rule for duplicate headings (MD024) then fails on a file the later change never touched.
+
+Fix the compile step so fragments that share a heading end up under that one heading, each fragment's text kept. Fix the tool, not the compiled output.
+
+Add one test that goes through the real script and fails before your fix and passes after it. Keep the change small. Only Python 3 and PyYAML are available; do not build the Rust workspace. When you are done, run the test file you changed and say which tests ran and what they reported.

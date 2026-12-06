@@ -262,6 +262,7 @@ test-ci-tiers:
 	cd .. && python3 scripts/test-doc-fragments.py
 	cd .. && python3 scripts/test-check-call-shapes.py
 	cd .. && python3 scripts/test-live-check-peer-collab.py
+	cd .. && python3 scripts/test-text-ablation.py
 	cd .. && python3 scripts/test-hub-web-gate.py
 	cd .. && python3 scripts/test-release-portable.py
 	cd .. && ./scripts/test-workflow-run-interpolation.sh

@@ -1,0 +1,7 @@
+Fix a bug in this repository's CI tooling. Work only inside the current directory.
+
+scripts/check-workflow-job-graph.py fails a delivery that removes a job from a GitHub workflow file, or moves its steps to another job, without declaring it. It does not notice a removed job when the workflow file's name contains a space, for example `.github/workflows/quality checks.yml`: the check prints that there is no undeclared job removal and exits 0 although a job was deleted.
+
+Fix the check so a removed job is found whatever characters the workflow file's name contains.
+
+Add a regression test to scripts/test-check-workflow-job-graph.py that fails before your fix and passes after it. Keep the change small. Only Python 3 and PyYAML are available; do not build the Rust workspace. When you are done, run that test file and say which tests ran and what they reported.
