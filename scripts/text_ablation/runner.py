@@ -107,6 +107,7 @@ def run_replicate(task: dict, cond: str, rep: int, out: Path, worker_model: str,
     started = time.monotonic()
     outcome = agents.run_agent(command, env, tree, run_dir / "events.jsonl", run_dir / "stderr.log", timeout)
     elapsed = round(time.monotonic() - started, 1)
+    home_after = agents.audit_home(Path(env["HOME"]), Path(env["CODEX_HOME"]))
     (run_dir / "final.diff").write_text(final_diff(tree, import_sha))
     check = run(task["check_cmd"], cwd=tree, env=env, check=False, timeout=600)
     (run_dir / "build.txt").write_text(f"$ {' '.join(task['check_cmd'])}\nexit {check.returncode}\n{check.stdout}{check.stderr}")
@@ -116,6 +117,7 @@ def run_replicate(task: dict, cond: str, rep: int, out: Path, worker_model: str,
     write_json(run_dir / "run.json", {
         "task": task["id"], "condition": cond, "replicate": rep, "harness": harness, "worker_model": worker_model,
         "judge_model": judge_model, "sandbox": sandbox, "sandbox_fallback": sandbox != "workspace-write",
+        "home_after": home_after,
         "import_sha": import_sha, "elapsed_secs": elapsed, **outcome, "build_exit": check.returncode,
         "diff_bytes": len(read_text(run_dir / "final.diff"))})
     return run_dir

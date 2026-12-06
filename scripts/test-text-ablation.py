@@ -203,6 +203,11 @@ class LeakAndGateTest(unittest.TestCase):
             (Path(env["HOME"]) / ".claude").mkdir()
             (Path(env["HOME"]) / ".claude/CLAUDE.md").write_text("persona\n")
             self.assertEqual(agents.audit_home(Path(env["HOME"])), [".claude/CLAUDE.md"])
+            (Path(env["CODEX_HOME"]) / "plugins/cache").mkdir(parents=True)
+            self.assertEqual(agents.audit_home(Path(env["CODEX_HOME"])), ["plugins"])
+        for command in (agents.codex_worker_command("t", "m", "read-only", "l", "p"),
+                        agents.codex_judge_command("m", "s", "w", "l")):
+            self.assertIn("features.plugins=false", command)
 
 
 class FreezeTest(unittest.TestCase):

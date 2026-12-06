@@ -13,7 +13,10 @@ from pathlib import Path
 
 from .common import HarnessError, git, run
 
-FORBIDDEN_HOME_NAMES = {"AGENTS.md", "CLAUDE.md", "skills", "hooks.json", "hooks.toml", "memories", "rules", "agents"}
+FORBIDDEN_HOME_NAMES = {"AGENTS.md", "CLAUDE.md", "skills", "hooks.json", "hooks.toml", "memories", "rules", "agents", "plugins"}
+# Without these Codex downloads curated plugins into the fresh home and lists them in the prompt (canary: 15 listed, 0 with these).
+CODEX_ISOLATION_FLAGS = ["-c", "skills.bundled.enabled=false", "-c", "features.plugins=false", "-c", "features.apps=false",
+                         "-c", "features.remote_plugin=false", "-c", "features.plugin_discovery_prefetch=false"]
 CODEX_AUTH = Path.home() / ".codex" / "auth.json"
 CLAUDE_CREDENTIALS = Path.home() / ".claude" / ".credentials.json"
 
@@ -64,13 +67,13 @@ def sandbox_probe() -> str:
 
 def codex_worker_command(tree, model, sandbox, last_path, prompt) -> list[str]:
     return ["codex", "exec", "--ephemeral", "--json", "-s", sandbox, "-C", str(tree), "-m", model,
-            "-c", "skills.bundled.enabled=false", "-o", str(last_path), prompt]
+            *CODEX_ISOLATION_FLAGS, "-o", str(last_path), prompt]
 
 
 def codex_judge_command(model, schema_path, workdir, last_path) -> list[str]:
     """The judge reads its packet from stdin and may not touch anything."""
     return ["codex", "exec", "--ephemeral", "--output-schema", str(schema_path), "-s", "read-only",
-            "--skip-git-repo-check", "-m", model, "-C", str(workdir), "-o", str(last_path), "-"]
+            "--skip-git-repo-check", "-m", model, "-C", str(workdir), *CODEX_ISOLATION_FLAGS, "-o", str(last_path), "-"]
 
 
 def claude_worker_command(model, prompt) -> list[str]:
