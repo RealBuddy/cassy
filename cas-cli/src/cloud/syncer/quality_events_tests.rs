@@ -22,6 +22,7 @@ struct CloudState {
     /// Any POST over this many events answers 413.
     max_batch: Option<usize>,
     reject_turns: bool,
+    rejected_turn_id: Option<String>,
     reject_estimates: bool,
     turn_error: Option<(u16, serde_json::Value)>,
 }
@@ -91,6 +92,17 @@ impl Respond for MockCloud {
                 rejected.push(serde_json::json!({"id": event["id"], "reason":"unknown kind"}));
                 continue;
             }
+            if state
+                .rejected_turn_id
+                .as_deref()
+                .is_some_and(|id| event["id"].as_str() == Some(id))
+            {
+                rejected.push(serde_json::json!({
+                    "id": event["id"],
+                    "reason": "payload must contain only valid turn metrics",
+                }));
+                continue;
+            }
             if state.rows.iter().any(|row| row["id"] == event["id"]) {
                 duplicates += 1;
             } else {
@@ -147,6 +159,24 @@ fn emit(root: &Path, key: &str) {
     event.title = Some("Fix `rm -rf /secret-path` flow".to_string());
     event.local_note = Some("the secret reason".to_string());
     assert!(cas_store::record_quality_event(root, &event).unwrap());
+}
+
+fn emit_turn(root: &Path, key: &str) {
+    let turn = NewQualityEvent::new(
+        key,
+        QualityPayload::Turn {
+            supersedes: None,
+            notice_kind: None,
+            woken_by: cas_store::WakeChannel::Director,
+            actions: vec![],
+            no_op: true,
+            input_tokens: Some(30),
+            output_tokens: Some(5),
+            minutes: Some(0.05),
+            spend: None,
+        },
+    );
+    assert!(cas_store::record_quality_event(root, &turn).unwrap());
 }
 
 /// Machine A's event reaches machine B in one batch, carrying scope A only;
@@ -254,6 +284,64 @@ async fn route_not_live_holds_the_cursor_and_413_splits_the_batch() {
     .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_turn_payload_does_not_hold_later_turns() {
+    let server = MockServer::start().await;
+    let cloud = MockCloud::default();
+    Mock::given(TeamRoute)
+        .respond_with(cloud.clone())
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let endpoint = server.uri();
+    tokio::task::spawn_blocking(move || {
+        let syncer = machine(&root, &endpoint, "acme/this");
+        let batch_size = cas_store::QUALITY_EVENT_BATCH_LIMIT;
+        for index in 0..=batch_size {
+            emit_turn(&root, &format!("turn-{index}"));
+        }
+        let local = cas_store::quality_events_after(&root, 0, batch_size + 1).unwrap();
+        let refused = &local[1];
+        cloud.0.lock().unwrap().rejected_turn_id = Some(refused.id.clone());
+
+        let summary = syncer.sync_quality_events(true).unwrap();
+        assert_eq!(summary.refused, 1);
+        assert_eq!(summary.pushed, batch_size);
+        assert_eq!(
+            syncer
+                .queue()
+                .get_metadata(super::TURN_PUSH_CURSOR_KEY)
+                .unwrap(),
+            Some(local.last().unwrap().seq.to_string())
+        );
+        assert!(
+            syncer
+                .queue()
+                .get_metadata(super::TURN_ABSENT_UNTIL_KEY)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(syncer.sync_quality_events(true).unwrap().refused, 0);
+
+        let expected: Vec<_> = local
+            .iter()
+            .filter(|event| event.seq != refused.seq)
+            .map(|event| event.id.as_str())
+            .collect();
+        let state = cloud.0.lock().unwrap();
+        let stored: Vec<_> = state
+            .rows
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(stored, expected);
+        assert_eq!(state.posts, [batch_size, 1]);
+    })
+    .await
+    .unwrap();
+}
+
 /// A newer kind cannot poison the shared ledger; pending Turns can be replayed
 /// when Cloud supports them, independently of normal rows and pull progress.
 #[tokio::test(flavor = "multi_thread")]
@@ -300,18 +388,7 @@ async fn rejected_turns_do_not_block_other_quality_events_or_pull() {
                 },
             );
             cas_store::record_quality_event(&root, &friction).unwrap();
-            let turn = NewQualityEvent::new(
-                "native turn",
-                QualityPayload::Turn { supersedes: None, notice_kind: None,
-                    woken_by: cas_store::WakeChannel::Director,
-                    actions: vec![],
-                    no_op: true,
-                    input_tokens: Some(30),
-                    output_tokens: Some(5),
-                    minutes: Some(0.05), spend: None,
-                },
-            );
-            cas_store::record_quality_event(&root, &turn).unwrap();
+            emit_turn(&root, "native turn");
             emit(&root, "after turn");
 
             let summary = syncer.sync_quality_events(true).unwrap();
@@ -324,6 +401,7 @@ async fn rejected_turns_do_not_block_other_quality_events_or_pull() {
                 "the ordinary route is available"
             );
             assert_eq!(summary.pushed, 3, "ordinary and Friction rows must push");
+            assert_eq!(summary.refused, 1);
             assert_eq!(cloud.0.lock().unwrap().rows.len(), 4);
             assert!(
                 cloud.0.lock().unwrap().rows.iter().any(|row| row["kind"] == "friction"),
@@ -353,6 +431,7 @@ async fn rejected_turns_do_not_block_other_quality_events_or_pull() {
                 .delete_metadata(super::LAST_ROUND_KEY)
                 .unwrap();
             let later = syncer.sync_quality_events(false).unwrap();
+            assert_eq!(later.refused, 0, "the Turn lane is waiting for support");
             assert_eq!(
                 later.pushed, 1,
                 "later kinds progress while Turn is pending"
@@ -390,18 +469,7 @@ async fn unrelated_turn_batch_errors_surface_after_pull() {
         let endpoint = server.uri();
         tokio::task::spawn_blocking(move || {
             let syncer = machine(&root, &endpoint, "acme/this");
-            let turn = NewQualityEvent::new(
-                "native turn",
-                QualityPayload::Turn { supersedes: None, notice_kind: None,
-                    woken_by: cas_store::WakeChannel::Director,
-                    actions: vec![],
-                    no_op: true,
-                    input_tokens: None,
-                    output_tokens: None,
-                    minutes: None, spend: None,
-                },
-            );
-            cas_store::record_quality_event(&root, &turn).unwrap();
+            emit_turn(&root, "native turn");
             let message = if status == 400 {
                 "invalid project_canonical_id"
             } else {

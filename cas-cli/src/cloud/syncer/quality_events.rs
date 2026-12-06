@@ -48,6 +48,17 @@ impl PushLane {
     fn cooldown(self)->Option<&'static str> { match self { Self::Ordinary=>None,Self::Turn=>Some(TURN_ABSENT_UNTIL_KEY),Self::Extended=>Some(EXTENDED_ABSENT_UNTIL_KEY) } }
     fn accepts(self,kind:&str)->bool { match kind { "turn"=>self==Self::Turn,"friction"|"estimate"|"estimate_outcome"=>self==Self::Extended,_=>self==Self::Ordinary } }
     fn unsupported(self,body:&str)->bool { match self { Self::Ordinary=>false,Self::Turn=>kind_unsupported(body,&["turn"]),Self::Extended=>kind_unsupported(body,&["friction","estimate","estimate_outcome"]) } }
+
+    fn retries_rejection(self, reason: Option<&str>) -> bool {
+        match self {
+            Self::Ordinary => false,
+            Self::Turn => reason.is_none_or(|reason| {
+                matches!(reason.trim(), "" | "unknown kind" | "unsupported kind")
+                    || self.unsupported(reason)
+            }),
+            Self::Extended => true,
+        }
+    }
 }
 const PULL_CURSOR_KEY: &str = "quality_events_pull_cursor";
 const LAST_ROUND_KEY: &str = "quality_events_last_round_at";
@@ -287,31 +298,28 @@ impl CloudSyncer {
                 Http::Ok(answer) => answer,
             };
             let answer: PushAnswer = serde_json::from_value(answer).unwrap_or_default();
-            // Any refused Turn stays behind its own cursor. Ordinary kinds
-            // have already advanced, and pull still gets its own attempt.
-            let rejected_turn = events.iter().find(|event| {
-                lane != PushLane::Ordinary
-                    && lane.accepts(event.payload.kind())
+            let retry_from = events.iter().find(|event| {
+                lane.accepts(event.payload.kind())
                     && answer.rejected.iter().any(|row| {
-                        row.get("id").and_then(serde_json::Value::as_str) == Some(event.id.as_str())
+                        row["id"].as_str() == Some(event.id.as_str())
+                            && lane.retries_rejection(row["reason"].as_str())
                     })
             });
-            // Other legacy row-level refusals preserve their prior behavior.
+            let processed_through = retry_from.map_or(last_seq, |retry| {
+                events
+                    .iter()
+                    .take_while(|event| event.seq < retry.seq)
+                    .last()
+                    .map_or(cursor, |event| event.seq)
+            });
+            self.queue()
+                .set_metadata(cursor_key, &processed_through.to_string())?;
             if !answer.rejected.is_empty() {
                 tracing::warn!(rejected = ?answer.rejected, "cloud refused quality events");
             }
             summary.refused += answer.rejected.len();
             summary.pushed += wire.len().saturating_sub(answer.rejected.len());
-            let accepted_through = rejected_turn.map_or(last_seq, |turn| {
-                events
-                    .iter()
-                    .take_while(|event| event.seq < turn.seq)
-                    .last()
-                    .map_or(cursor, |event| event.seq)
-            });
-            self.queue()
-                .set_metadata(cursor_key, &accepted_through.to_string())?;
-            if rejected_turn.is_some() {
+            if retry_from.is_some() {
                 self.defer_quality_lane(lane)?;
                 return Ok(false);
             }

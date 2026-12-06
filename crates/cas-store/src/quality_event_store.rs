@@ -560,9 +560,6 @@ impl QualityEvent {
         }
     }
 
-    /// Cloud accepts only the turn fields it knows and refuses a turn carrying
-    /// anything else, which would park the whole turn lane. Spend stays local
-    /// until Cloud lists it.
     fn wire_payload(&self) -> QualityPayload {
         let mut payload = self.payload.clone();
         if let QualityPayload::Turn { spend, .. } = &mut payload {
