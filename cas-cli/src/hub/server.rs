@@ -392,6 +392,14 @@ async fn commander_chunk(OriginalUri(uri): OriginalUri) -> Response {
     let Some(name) = uri.path().strip_prefix("/commander/") else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // cas-ffab: the specimen is embedded dist like the chunks, and the candidate
+    // build's web check fetches every dist file from the hub.
+    if name == "theme-specimen.html" {
+        return match commander_capture_asset(name) {
+            Some((bytes, mime)) => commander_asset(bytes, mime),
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
     let Some(mime) = super::chunk_assets::content_type(name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
