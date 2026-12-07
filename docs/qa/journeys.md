@@ -373,6 +373,13 @@ conversation shows the terminal canvas or sits on a bare panel for more than
 12. An agent theme's own CSS moves the backdrop inside the rails — its animation runs, stops under reduced motion and under pace still, and the open needs-you card keeps its amber fill against a rule that repaints it
 13. Ctrl+Alt+0 restores the default with the hub unreachable — the default look is on screen at once, and the machine takes it when it returns
 14. An agent theme and the Appearance sheet run under the hosted policy — the adopted sheet paints and the sheet opens with no policy violation
+15. An agent's scene plays behind the panels — its sandboxed frame sits behind the panels, takes no clicks, hides from assistive tech, runs its own animation, and the conversation list still opens a conversation
+16. The scene follows dark and the narrow screen — the scene is told about dark and about a phone-width window, and drops the light-weight crop when the window widens
+17. Reduced motion stills the scene — the scene runs no animation under reduced motion and resumes when it is lifted
+18. Revert takes the scene away — the chip's Revert brings back the previous colourway and the frame is gone
+19. A scene that stops answering is taken away while the panels stay usable — a scene stuck in an endless loop leaves the conversation list clickable, and after three silent seconds its frame goes and the header says "scene paused"
+20. A scene that overruns its frame budget is taken away — a scene that burns most of each second is taken away after three heartbeats and the header says "scene paused"
+21. A scene that navigates itself away is taken away — a scene that sends its own frame to another address is removed on its second load and the header says "scene paused"
 
 #### Expected experience
 
