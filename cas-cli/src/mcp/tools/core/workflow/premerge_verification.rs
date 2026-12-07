@@ -780,11 +780,16 @@ fn original_candidate_for_dispatch(
     if bound_key != candidate_manifest_key(&candidate)? {
         return Err(MISMATCH.into());
     }
-    // A candidate commit is its own task's review boundary. A no-code walk's
-    // lane sits on the candidate it walks, and its close pins the proof there;
-    // that dispatch is a plain task proof, not a candidate of its own (cas-8d357).
+    // A candidate commit is its own task's review boundary, so another task's
+    // candidate never carries this task's verdict. The exception is a no-code
+    // walk: its lane sits on the candidate it walks and its close pins the proof
+    // there, which makes that dispatch a plain task proof (cas-8d357).
     if candidate.task_id != dispatch.task_id {
-        return Ok(None);
+        let walk = crate::store::open_task_store(root)
+            .ok()
+            .and_then(|tasks| tasks.get(&dispatch.task_id).ok())
+            .is_some_and(|task| crate::qa_pass::is_no_code(&task));
+        return if walk { Ok(None) } else { Err(MISMATCH.into()) };
     }
     if candidate.proof != *proof
         || candidate.repository.to_string_lossy() != proof.repository_root
@@ -3706,8 +3711,9 @@ pub(crate) mod tests {
     /// cas-8d357: a no-code batch QA walk's lane sits on the premerge candidate it
     /// walks, and its close pins the dispatch proof at that lane head. The commit
     /// belongs to the delivery's task: the walk's dispatch is a plain task proof that
-    /// close, verifier launch and reissue all resolve, while the delivery's own
-    /// dispatch and any corrupt manifest stay refused.
+    /// close, verifier launch and reissue all resolve, while a code task on that
+    /// commit, the delivery's own forged dispatch and any corrupt manifest stay
+    /// refused.
     #[test]
     fn walk_pinned_at_another_tasks_candidate_commit_resolves_without_candidate_cas_8d357() {
         let BatchDelivery { _env, dir, root, core, task, .. } = batch_delivery("cas-8d35");
@@ -3720,14 +3726,23 @@ pub(crate) mod tests {
         walk.execution_note = Some("no-code".into());
         walk.status = cas_types::TaskStatus::InProgress;
         core.open_task_store().unwrap().add(&walk).unwrap();
+        let code = Task::new("cas-8d37".into(), "Code delivery".into());
+        core.open_task_store().unwrap().add(&code).unwrap();
         let deadline = chrono::Utc::now() + chrono::Duration::minutes(10);
         let pinned = repository_proof::pin_repository_proof_to_head(&candidate.proof).unwrap();
         let walk_dispatch = cas_store::create_verification_dispatch_bound(
             &root, &walk.id, "candidate-owner", "candidate-owner",
+            &cas_types::VerificationProofBoundary::task_at(pinned.clone()), deadline, false,
+        ).unwrap();
+        let code_dispatch = cas_store::create_verification_dispatch_bound(
+            &root, &code.id, "candidate-owner", "candidate-owner",
             &cas_types::VerificationProofBoundary::task_at(pinned), deadline, false,
         ).unwrap();
 
         assert_eq!(candidate_for_dispatch(&root, &walk_dispatch), Ok(None));
+        // Only a no-code walk may sit on another task's candidate: a code task
+        // pinned there would borrow that candidate's verdict.
+        assert!(candidate_for_dispatch(&root, &code_dispatch).is_err());
         core.verify_premerge_promotion(&walk, &walk_dispatch, "ver-walk").unwrap();
         let review = review_scope::inputs(&core, &walk, None, &walk_dispatch).unwrap();
         assert_eq!(review["mode"], "full");
