@@ -5076,6 +5076,96 @@ async fn cas_1996_secret_answer_refuses_unscoped_devices_and_other_turns() {
     assert!(fixture.queued().iter().all(|row| row.target == "operator"), "nothing was sent");
 }
 
+const COMMANDER_PAIR_URI: &str = "/v1/operator/pairings";
+
+fn read_only_wire() -> serde_json::Value {
+    serde_json::json!(["machine-read", "session-read", "pane-read"])
+}
+
+/// cas-b5c8: a verified operator device (pane:input) creates a read-only
+/// pairing link from Commander in place of `cas hub pair`. The link and its QR
+/// go back to that device alone: nothing reaches the supervisor's queue, and
+/// the audit rows name the origin and scopes but never the link.
+#[tokio::test]
+async fn cas_b5c8_operator_device_mints_a_read_only_pairing_only_it_sees() {
+    let mut scopes = control_scopes();
+    scopes.insert(Scope::PaneInput);
+    let fixture = ops_fixture(scopes);
+
+    let (status, body) = fixture
+        .call(
+            "POST",
+            COMMANDER_PAIR_URI,
+            Some(serde_json::json!({"origin": "https://phone.example/", "scopes": read_only_wire()})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let url = body["url"].as_str().expect("the link").to_owned();
+    assert!(url.starts_with("https://phone.example/#pair="), "{url}");
+    assert_eq!(body["scopes"], read_only_wire(), "{body}");
+    assert_eq!(body["origin"], "https://phone.example");
+    let size = body["qr"]["size"].as_u64().expect("the QR size") as usize;
+    assert_eq!(body["qr"]["modules"].as_str().unwrap().len(), size * size);
+
+    // The link pairs a device, read-only.
+    let token = url.split("#pair=").nth(1).unwrap().split('&').next().unwrap().to_owned();
+    let device = fixture
+        .auth
+        .exchange_pairing(
+            PairingExchange::test_fixture(token.clone(), "machine-test", "https://phone.example", Scope::default_read_only()),
+            chrono::Utc::now(),
+        )
+        .expect("the minted link pairs a device");
+    assert_eq!(device.scopes, Scope::default_read_only());
+
+    assert!(fixture.queued().is_empty(), "the link is never queued to a supervisor");
+    let audit = fixture.audit("operator_pair");
+    let outcomes: Vec<_> = audit.iter().map(|row| row["outcome"].as_str().unwrap()).collect();
+    assert_eq!(outcomes, ["requested", "allowed"]);
+    let rows = serde_json::to_string(&audit).unwrap();
+    assert!(rows.contains("https://phone.example") && rows.contains(&fixture.device_id), "{rows}");
+    assert!(!rows.contains(&token) && !rows.contains("#pair="), "an audit row never carries the link: {rows}");
+}
+
+/// cas-b5c8: the attestation is the device credential. An agent holds none, a
+/// device without pane:input is refused, and a confirmed scope set wider than
+/// read-only or an unusable origin mints nothing.
+#[tokio::test]
+async fn cas_b5c8_pairing_refuses_agents_and_unattested_or_wider_requests() {
+    let valid = serde_json::json!({"origin": "https://phone.example", "scopes": read_only_wire()});
+
+    // An agent has no device credential.
+    let reader = ops_fixture(control_scopes());
+    let bare = Request::builder()
+        .method("POST")
+        .uri(COMMANDER_PAIR_URI)
+        .header("origin", "https://controller.example")
+        .header("content-type", "application/json")
+        .body(Body::from(valid.to_string()))
+        .unwrap();
+    assert_eq!(reader.app.clone().oneshot(bare).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    // A paired device without pane:input is not the operator's.
+    let (status, response) = reader.call("POST", COMMANDER_PAIR_URI, Some(valid.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{response}");
+    assert_eq!(response["required_scope"], "pane:input");
+
+    // The operator's device still cannot mint control scopes or a bad origin.
+    let mut scopes = control_scopes();
+    scopes.insert(Scope::PaneInput);
+    let operator = ops_fixture(scopes);
+    for body in [
+        serde_json::json!({"origin": "https://phone.example", "scopes": ["machine-read", "session-read", "pane-read", "pane-input"]}),
+        serde_json::json!({"origin": "https://phone.example", "scopes": ["machine-read"]}),
+        serde_json::json!({"origin": "https://phone.example/path", "scopes": read_only_wire()}),
+        serde_json::json!({"origin": "javascript:alert(1)", "scopes": read_only_wire()}),
+    ] {
+        let (status, response) = operator.call("POST", COMMANDER_PAIR_URI, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    }
+    assert!(reader.audit("operator_pair").is_empty() && operator.audit("operator_pair").is_empty(), "nothing was attested, so nothing was audited");
+}
+
 /// A retried `op_id` returns the first outcome and sends nothing twice.
 #[tokio::test]
 async fn operations_op_id_is_idempotent() {
