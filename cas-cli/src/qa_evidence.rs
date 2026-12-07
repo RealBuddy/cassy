@@ -1225,9 +1225,19 @@ struct VisualQaScreenshot {
     state: Option<String>,
     #[serde(default)]
     sha256: String,
+    #[serde(default)]
+    scheme: String,
+    #[serde(default)]
+    viewport: Option<VisualQaViewport>,
 }
 
 #[derive(Debug, Deserialize)]
+struct VisualQaViewport {
+    width: u32,
+    height: u32,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 struct VisualQaBuild {
     revision: String,
     sha256: String,
