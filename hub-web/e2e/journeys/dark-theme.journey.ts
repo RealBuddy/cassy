@@ -240,7 +240,8 @@ test("HUB-J10 browse and preview a team theme before applying it", journeyPart, 
           await expect(swatch.locator('[data-role="canvas"]')).toHaveAttribute("data-chip", entry.palette![scheme][0]!);
         }
         await library.evaluate(element => element.scrollIntoView({ block: "nearest" }));
-        await expect(library).toBeInViewport({ ratio: 1 });
+        // Scrolling to an edge can leave a fractional pixel outside the dialog.
+        await expect(library).toBeInViewport({ ratio: 0.998 });
         await page.screenshot({ path: info.outputPath(`team-theme-library-${layout}-${scheme}.png`) });
       });
     }
