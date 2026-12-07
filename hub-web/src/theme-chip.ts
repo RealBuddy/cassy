@@ -1,0 +1,43 @@
+import { authorLabel, choiceName, type AppliedTheme } from "./theme";
+
+const REVERT_GLYPH = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7.5 4 4 7.5 7.5 11"/><path d="M4 7.5h7.5a4.5 4.5 0 0 1 0 9H8"/></svg>';
+
+function span(className: string, text = ""): HTMLSpanElement {
+  const node = document.createElement("span");
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+/**
+ * The list header's look control: a swatch of the look's action colour with its
+ * name over who set it and why, which opens Appearance, and one step back when
+ * there is a previous look. The name button still reads "Theme: …" aloud.
+ */
+export function paintThemeChip(chip: HTMLElement, look: AppliedTheme, on: { open: () => void; revert?: () => void }): void {
+  const name = document.createElement("button");
+  name.type = "button";
+  name.className = "theme-chip-name btn btn-quiet btn-row";
+  name.onclick = on.open;
+  const title = span("theme-chip-title");
+  title.append(span("sr-only", "Theme: "), choiceName(look.choice));
+  const text = span("theme-chip-text");
+  text.append(title, span("theme-chip-by", `${authorLabel(look)} · ${look.intent}`));
+  const swatch = span("theme-chip-swatch");
+  swatch.setAttribute("aria-hidden", "true");
+  name.append(swatch, text);
+  const controls: HTMLElement[] = [name];
+  if (on.revert) {
+    const revert = document.createElement("button");
+    revert.type = "button";
+    revert.className = "theme-chip-revert btn btn-quiet btn-icon";
+    revert.setAttribute("aria-label", "Revert");
+    revert.title = "Revert to the previous look";
+    revert.setAttribute("aria-description", revert.title);
+    revert.innerHTML = REVERT_GLYPH;
+    revert.onclick = on.revert;
+    controls.push(revert);
+  }
+  chip.hidden = false;
+  chip.replaceChildren(...controls);
+}

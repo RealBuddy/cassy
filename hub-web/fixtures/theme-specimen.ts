@@ -1,21 +1,25 @@
 import "../src/styles.css";
 import { COLOURWAYS } from "../src/scheme";
 import { applyTheme, parseSolvedTheme } from "../src/theme-apply";
+import type { SolvedTheme } from "../src/theme";
+import { paintThemeChip } from "../src/theme-chip";
 import { paintThemeBackground, paintThemeCss } from "../src/theme-css";
 import { renderConversationFixture } from "./conversations";
 
-/** The look a capture asks for in the query, on any fixture. Throws when the served theme is refused. */
-export async function applyFixtureLook(root: HTMLElement, params: URLSearchParams): Promise<void> {
+/** The look a capture asks for in the query, on any fixture; resolves to the served theme, if one was asked for. Throws when it is refused. */
+export async function applyFixtureLook(root: HTMLElement, params: URLSearchParams): Promise<SolvedTheme | undefined> {
   const scheme = params.get("scheme");
   if (scheme === "light" || scheme === "dark") root.dataset.scheme = scheme;
   const colourway = params.get("colourway");
   if (COLOURWAYS.some(({ key }) => key === colourway) && colourway !== COLOURWAYS[0].key) root.dataset.colourway = colourway!;
-  if (params.get("theme") !== "served") return;
+  if (params.get("theme") !== "served") return undefined;
   const served = await (await fetch("preview-theme.json", { cache: "no-store" })).json();
-  applyTheme(root, parseSolvedTheme(served));
+  const solved = parseSolvedTheme(served);
+  applyTheme(root, solved);
   const plain = params.get("look") === "plain";
   if (!plain && typeof served.css === "string") paintThemeCss({ css: served.css, still: served.motion?.pace === "still" });
   if (!plain && served.background) paintThemeBackground(new URL("preview-background", window.location.href).href);
+  return solved;
 }
 
 /**
@@ -34,14 +38,20 @@ export async function applyFixtureLook(root: HTMLElement, params: URLSearchParam
 export async function renderThemeSpecimen(app: HTMLElement, search = window.location.search): Promise<void> {
   const params = new URLSearchParams(search);
   const root = document.documentElement;
+  let served: SolvedTheme | undefined;
   try {
-    await applyFixtureLook(root, params);
+    served = await applyFixtureLook(root, params);
   } catch (error) {
     app.textContent = `Theme refused: ${error instanceof Error ? error.message : String(error)}`;
     root.dataset.themeSpecimen = "refused";
     return;
   }
   renderConversationFixture(app, "theme-specimen");
+  // An agent's look is named in the list header, with the way back; `chip=1` shows it on a built-in look.
+  const chip = app.querySelector<HTMLElement>("#theme-chip");
+  if (chip && (served || params.has("chip"))) {
+    paintThemeChip(chip, { id: "specimen", choice: served ? { custom: served } : { colourway: COLOURWAYS[0].key }, author: { name: "agile-hawk-33", role: "supervisor" }, intent: "mood", set_at: "2026-12-06T23:00:00Z" }, { open: () => {}, revert: () => {} });
+  }
   const dialog = app.querySelector<HTMLDialogElement>("#paired-machines-dialog");
   // A short dialog leaves the thread's bubbles and code frame visible above and
   // below it, so one capture shows every role instead of a dialog hiding them.

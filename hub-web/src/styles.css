@@ -820,15 +820,10 @@ main {
    menu and confirmation always start below the ⋯ button and use the row's
    full width instead of reserving the button's width on every line. */
 .status-agent > .status-line { min-height: calc(var(--space-2) + var(--rail-item-min) - var(--space-3) - var(--space-1)); }
-.fleet-ops button:not(.primary), .fleet-ops-header button:not(.primary) { min-height: var(--rail-item-min); padding: 0 var(--space-3); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--bg-panel); color: var(--text-hi); font: var(--weight-medium) var(--fs-meta)/1.2 var(--font-ui); cursor: pointer; }
-.fleet-ops .fleet-ops-trigger { min-width: var(--rail-item-min); padding: 0; font-size: var(--fs-md); }
-.fleet-ops button[aria-disabled="true"], .fleet-ops-header button[aria-disabled="true"] { color: var(--text-mid); border-style: dashed; cursor: not-allowed; }
-.fleet-ops button.danger { color: var(--state-crit); }
-.fleet-ops .primary, .fleet-ops-header .primary { width: auto; min-height: var(--rail-item-min); padding: 0 var(--space-4); border: 0; border-radius: var(--radius-pill); cursor: pointer; }
 .fleet-ops-menu { display: grid; gap: var(--space-1); min-width: 12rem; padding: var(--space-2); background: var(--bg-panel); border-radius: var(--radius-control); box-shadow: var(--shadow-overlay); z-index: 2; }
 .fleet-ops-menu-items { display: grid; gap: var(--space-1); }
 .fleet-ops-epics > .fleet-ops-menu-items { max-block-size: min(20rem, 50dvh); overflow-y: auto; overflow-wrap: anywhere; }
-.fleet-ops-menu-items > button { justify-self: stretch; text-align: left; border-color: transparent; }
+.fleet-ops-menu-items > button { justify-self: stretch; }
 .fleet-ops-separator { width: 100%; height: var(--line-width); margin: var(--space-1) 0; border: 0; background: var(--line-subtle); }
 .fleet-ops-reason, .fleet-ops-instruction { display: block; color: var(--text-mid); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .fleet-ops-confirm, .fleet-ops-preview { display: grid; gap: var(--space-2); padding: var(--space-2); background: var(--bg-raised); border-radius: var(--radius-control); }
@@ -860,7 +855,6 @@ main {
 /* cas-97d58 F12: a destructive action's result, where the Undo would be. */
 .fleet-ops-result { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-3); background: var(--bg-raised); border-radius: var(--radius-control); color: var(--text-hi); font-size: var(--fs-meta); scroll-margin-block: var(--space-4); }
 .fleet-ops-result:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.fleet-ops-undo button { min-height: var(--rail-item-min); padding: 0 var(--space-3); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--bg-panel); color: var(--text-hi); cursor: pointer; }
 @media (forced-colors: active) {
   .fleet-ops-menu, .fleet-ops-confirm, .fleet-ops-preview { border: var(--line-width) solid Highlight; }
   .fleet-ops button:focus-visible, .fleet-ops-header button:focus-visible { outline: 2px solid Highlight; }
@@ -1013,20 +1007,6 @@ main {
   gap: var(--space-2);
 }
 
-#message-mic {
-  display: inline-flex;
-  width: var(--rail-item-min);
-  min-width: var(--rail-item-min);
-  min-height: var(--rail-item-min);
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: var(--line-width) solid var(--line-strong);
-  border-radius: var(--radius-pill);
-  color: var(--text-mid);
-  background: var(--color-transparent);
-}
-
 #message-keyboard { display: none; }
 
 #message-mic .mic-glyph { width: 20px; height: 20px; display: block; }
@@ -1049,14 +1029,6 @@ main {
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: var(--focus-ring-width);
   animation: none;
-}
-
-#message-mic:disabled {
-  opacity: 1;
-  color: var(--text-mid);
-  border-style: dashed;
-  border-color: var(--line-strong);
-  background: var(--color-transparent);
 }
 
 @keyframes composer-mic-pulse {
@@ -1965,7 +1937,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
   .conversation-main.team-open ~ .conversation-context .status-agent .status-line > .status-identifier { display: inline; flex: 1; color: var(--ink-mid); }
   .conversation-main.team-open ~ .conversation-context .status-agent > :is(.status-activity, .status-last-activity) { display: none; }
   .conversation-main.team-open ~ .conversation-context .status-agent .status-timeline { border-color: transparent; background: transparent; color: var(--ink-mid); }
-  .conversation-main.team-open ~ .conversation-context .status-agent > .fleet-ops > .fleet-ops-trigger { top: 50%; right: 0; transform: translateY(-50%); border-color: var(--line-subtle); background: transparent; color: var(--ink-mid); }
+  .conversation-main.team-open ~ .conversation-context .status-agent > .fleet-ops > .fleet-ops-trigger { top: 50%; right: 0; transform: translateY(-50%); --btn-fg: var(--ink-mid); }
 }
 .team-needs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-block: var(--space-1); margin-block-end: var(--space-2); border-block: 1px solid var(--line-subtle); }
 .team-needs h3, .team-needs p { margin: 0; font-size: 13px; }
@@ -2035,12 +2007,7 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
   .conversation-header-actions .conversation-action .action-label { display: none; }
 }
 
-.conversation-topline .conversation-action { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 var(--space-3); border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink); font: var(--weight-medium) var(--fs-meta)/1 var(--font-ui); white-space: nowrap; }
-.conversation-topline .conversation-action:hover:not([aria-disabled="true"]) { background: var(--bg-hover); }
-.conversation-topline .conversation-action:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus); outline-offset: 2px; }
 .conversation-action .action-icon { width: 16px; height: 16px; flex: none; }
-.conversation-topline .conversation-interrupt { border-color: currentColor; color: var(--state-crit); }
-.conversation-topline .conversation-action[aria-disabled="true"] { opacity: 1; border-style: dashed; border-color: var(--line-strong); color: var(--ink-mid); cursor: not-allowed; }
 .conversation-identity { display: flex; flex: 1; align-items: center; gap: var(--space-3); min-width: 0; }
 .conversation-identity .conversation-avatar { flex: none; }
 .conversation-identity .id { min-width: 0; }
@@ -2534,9 +2501,7 @@ button.chip:disabled { cursor: default; }
 .message > .field { display: contents; }
 /* Without the attach clip (cas-17e3) the field takes the first column. */
 .conversation-composer:not(:has(.composer-clip)) { grid-template-columns: minmax(min(16rem, 45%), 1fr) auto; grid-template-areas: "field send" "status status"; }
-.conversation-composer .composer-clip { grid-area: clip; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; min-height: 44px; padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--panel); color: var(--ink-mid); }
-.conversation-composer .composer-clip:disabled { opacity: 1; color: var(--ink-mid); }
-.conversation-composer .composer-clip svg { width: 19px; height: 19px; display: block; opacity: 0.55; }
+.conversation-composer .composer-clip { grid-area: clip; }
 .conversation-composer textarea { grid-area: field; width: 100%; min-width: 0; min-height: 46px; height: auto; field-sizing: content; max-height: 25dvh; padding: 12px 22px; border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-tag); resize: none; background: var(--panel); color: var(--ink); font: var(--weight-regular) 14px/22px var(--font-ui); }
 .conversation-composer textarea::placeholder { color: var(--ink-mid); opacity: 1; }
 /* field-sizing: content sizes the empty field to its placeholder, so a long
@@ -2545,13 +2510,8 @@ button.chip:disabled { cursor: default; }
 .conversation-composer textarea:placeholder-shown { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .conversation-composer textarea:placeholder-shown::placeholder { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .conversation-composer .composer-actions { grid-area: send; display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: 0; }
-.conversation-composer .composer-actions button { width: auto; }
-.conversation-composer #message-mic { width: 44px; min-width: 44px; height: 44px; min-height: 44px; color: var(--ink-mid); border-color: var(--line-strong); background: var(--panel); }
-.conversation-composer #message-mic.listening { color: var(--crit-fg); border-color: var(--crit-bg); background: var(--crit-bg); }
-.conversation-composer #message-mic:disabled { color: var(--ink-mid); border-style: dashed; border-color: var(--line-strong); background: var(--color-transparent); }
 .conversation-composer #message-keyboard { display: none; }
-.conversation-composer #message-send.send { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 0; min-height: 46px; padding: 0 20px 0 16px; border: 0; border-radius: var(--radius-pill); background: var(--accent, var(--you-bg)); color: var(--accent-fg); font: var(--weight-semibold) 14px/1.2 var(--font-ui); white-space: nowrap; }
-.conversation-composer #message-send.send:hover:not([aria-disabled="true"]) { background: var(--accent, var(--you-bg)); color: var(--accent-fg); filter: brightness(1.08); }
+.conversation-composer #message-send.send { flex: 0 1 auto; max-width: 100%; }
 .conversation-composer .send-glyph { width: 19px; height: 19px; display: block; flex: none; }
 /* Forced colours (cas-ac7d) drop the accent tint that marks the open
    conversation and the fill that makes the main actions read as buttons.
@@ -2689,14 +2649,10 @@ button.chip:disabled { cursor: default; }
   .conversation-more-menu:not(:popover-open) { display: none; }
   .conversation-more-menu:popover-open { display: flex; flex-direction: column; gap: var(--space-1); inset: auto var(--space-2) auto auto; top: calc(56px + env(safe-area-inset-top)); max-height: calc(100dvh - 56px - env(safe-area-inset-top)); overflow: auto; width: max-content; max-width: calc(100vw - 2 * var(--space-2)); margin: 0; padding: var(--space-2); border-radius: var(--radius-control); background: var(--bg-panel); color: var(--ink); box-shadow: var(--shadow-overlay); }
   .conversation-more-menu :is(#conversation-commands, #conversation-show-work) .action-label { display: inline; }
-  .conversation-more-menu .conversation-action, .conversation-more-menu #conversation-fleet { justify-content: flex-start; border: 0; border-radius: var(--radius-control); padding-inline: var(--space-2); font: var(--weight-medium) var(--fs-meta)/1.3 var(--font-ui); }
   .conversation-more-menu #conversation-attention:not([hidden]) { border: 0; justify-content: flex-start; font: var(--weight-medium) var(--fs-meta)/1.3 var(--font-ui); }
-  .conversation-topline .conversation-action { min-height: 44px; min-width: 44px; justify-content: center; padding: 0 10px; font-size: var(--fs-xs); }
   /* Direct phone actions keep their accessible names and 44px targets. */
-  #conversation-raw-output { padding: 0 var(--space-2); }
   #conversation-raw-output .action-icon { display: block; }
   /* Interrupt keeps its critical icon beside Raw output. */
-  #conversation-interrupt { padding: 0 var(--space-2); }
   #conversation-interrupt .action-icon { display: block; }
 
   /* cas-5c22: the session's open Attention, one tap from the thread. */
@@ -2723,10 +2679,7 @@ button.chip:disabled { cursor: default; }
   .conversation-composer { column-gap: 2px; padding: 12px 6px 20px; padding-bottom: max(20px, env(safe-area-inset-bottom)); }
   .conversation-composer textarea { padding: 12px 10px; }
   .conversation-composer .composer-actions { gap: 2px; }
-  .conversation-composer .composer-clip,
-  .conversation-composer #message-mic,
-  .conversation-composer #message-send.send { width: 44px; min-width: 44px; padding: 0; justify-content: center; }
-  .conversation-composer #message-send.send { min-height: 44px; }
+  .conversation-composer #message-send.send { width: var(--btn-h); padding: 0; }
   .conversation-composer .send-label { display: none; } /* the button's aria-label carries "Send to <supervisor>" */
   .thread .thead { padding: 14px 16px; }
   .thread .msgs { padding: 16px 16px 8px; gap: 14px; }
@@ -2759,8 +2712,6 @@ button.chip:disabled { cursor: default; }
 
   .conversation-composer { padding-top: var(--space-2); padding-bottom: max(var(--space-2), env(safe-area-inset-bottom)); }
   .conversation-composer textarea { height: var(--space-12); padding-top: 10px; padding-bottom: 10px; }
-  .conversation-composer .composer-clip { width: var(--rail-item-min); height: var(--rail-item-min); }
-  .conversation-composer #message-send.send { min-height: var(--rail-item-min); }
 }
 
 .conversation-row-state:empty { display: none; }
@@ -3132,7 +3083,7 @@ label.launch-opt.is-on { background: var(--bg-active); border-color: var(--color
 dialog.context-sheet[data-section="progress"] .context-sheet-where { display: block; margin: 0 0 var(--space-3); font: var(--weight-regular) var(--fs-meta)/1.4 var(--font-ui); color: var(--ink-mid); overflow-wrap: anywhere; }
 .fleet-action-sheet { color: var(--text-hi); }
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
-  #conversation-fleet { display: flex; align-items: center; justify-content: center; min-width: var(--rail-item-min); min-height: var(--rail-item-min); padding: 0; border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--ink); font-size: var(--fs-lg); }
+  #conversation-fleet { display: inline-flex; }
   dialog.context-sheet[data-section="progress"] .context-section:not([data-section="progress"]) { display: none; }
   dialog.context-sheet[data-section="progress"] .context-section[data-section="progress"] { display: block; }
   .status-task { position: relative; }
@@ -3140,10 +3091,10 @@ dialog.context-sheet[data-section="progress"] .context-sheet-where { display: bl
   .status-task > .fleet-ops > .fleet-ops-trigger { position: absolute; top: var(--space-2); right: var(--space-2); }
   .fleet-action-sheet { position: fixed; inset: auto 0 calc(100dvh - var(--keyboard-viewport-height, 100dvh)); margin: 0; width: 100%; max-width: none; max-height: calc(var(--keyboard-viewport-height, 100dvh) - var(--space-4)); box-sizing: border-box; overflow-y: auto; padding: var(--space-4) var(--space-4) max(var(--space-4), env(safe-area-inset-bottom)); border-radius: var(--radius-container) var(--radius-container) 0 0; background: var(--sheet-bg); box-shadow: var(--shadow-overlay); }
   .fleet-action-sheet--picker { height: var(--keyboard-viewport-height, 100dvh); max-height: var(--keyboard-viewport-height, 100dvh); border-radius: 0; }
-  .fleet-sheet-close { display: flex; align-items: center; justify-content: center; margin: 0 0 var(--space-2) auto; min-width: var(--rail-item-min); min-height: var(--rail-item-min); border: 0; border-radius: var(--radius-pill); background: var(--color-transparent); color: var(--text-hi); font-size: var(--fs-lg); cursor: pointer; }
+  .fleet-action-sheet .fleet-sheet-close.btn { display: flex; margin: 0 0 var(--space-2) auto; }
   .fleet-action-sheet .fleet-ops-menu, .fleet-action-sheet .fleet-ops-confirm, .fleet-action-sheet .fleet-ops-preview { width: 100%; min-width: 0; box-sizing: border-box; box-shadow: none; padding: 0; background: var(--color-transparent); }
   .fleet-action-sheet .fleet-ops-confirm-actions, .fleet-action-sheet .fleet-ops-panel { display: grid; width: 100%; }
-  .fleet-action-sheet .fleet-ops-item, .fleet-action-sheet .fleet-ops-confirm-actions button, .fleet-action-sheet .field-control, .fleet-action-sheet .fleet-ops-add-go { width: 100%; min-height: var(--rail-item-min); box-sizing: border-box; }
+  .fleet-action-sheet .fleet-ops-confirm-actions button, .fleet-action-sheet .field-control, .fleet-action-sheet .btn.fleet-ops-add-go { width: 100%; min-height: var(--rail-item-min); box-sizing: border-box; }
   .fleet-action-sheet .fleet-ops-picker { align-content: start; }
   .fleet-action-sheet input.field-control { font: var(--weight-regular) var(--fs-md)/var(--line-ui) var(--font-ui); padding: var(--space-2) var(--space-3); border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-tag); background: var(--bg-panel); color: var(--text-hi); }
   #conversation-composer-slot:has(#fleet-phone-undo) { flex-shrink: 0; }
@@ -3195,8 +3146,6 @@ dialog.context-sheet[data-section="progress"] .context-sheet-where { display: bl
 }
 @media (forced-colors: active) {
   .raw-output-drawer { border-color: CanvasText; }
-  .conversation-topline .conversation-action { border-color: ButtonText; }
-  .conversation-topline .conversation-action:focus-visible { outline-color: Highlight; }
 }
 .installation-inventory-body { display: grid; min-height: 0; overflow-y: auto; gap: var(--space-4); padding: var(--space-3); }
 /* The Close bar is the sheet's footer, outside the scroller (cas-205e). */
@@ -3409,7 +3358,6 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
   .work-summary, .work-row-toggle, .work-row-line, .work-row > .work-row-toggle, .work-row > .work-row-line { min-height: var(--rail-item-min); }
   .status-timeline { min-height: 44px; min-width: 44px; }
-  #conversation-show-work { padding: 0 var(--space-2); }
   #conversation-show-work .action-label { display: none; }
 }
 @media (forced-colors: active) {
@@ -3445,16 +3393,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .conversation-context .status-task { padding-inline: 0; background: var(--color-transparent); border-top: var(--line-width) solid var(--line-subtle); border-radius: 0; }
 .conversation-context .status-agent .status-line { align-items: center; flex-wrap: wrap; }
 .conversation-context .status-agent .status-line > .status-timeline { display: inline-flex; align-items: center; }
-.conversation-reading, .conversation-context { scrollbar-width: thin; scrollbar-color: var(--ink-mid) var(--color-transparent); }
-/* Safari 18.2 to 26.1 has scrollbar-width without scrollbar-color, and `thin` there switches the
-   ::-webkit-scrollbar thumb off. Only an engine without scrollbar-color gets those rules, on `auto`. */
-@supports not (scrollbar-color: auto) {
-  .conversation-reading, .conversation-context { scrollbar-width: auto; }
-  .conversation-reading::-webkit-scrollbar, .conversation-context::-webkit-scrollbar { width: var(--space-2); height: var(--space-2); }
-  .conversation-reading::-webkit-scrollbar-thumb, .conversation-context::-webkit-scrollbar-thumb { background: var(--ink-mid); border: 2px solid var(--panel); border-radius: var(--radius-pill); }
-}
 @media (forced-colors: active) {
-  .conversation-reading, .conversation-context { scrollbar-color: auto; }
   .release-progress progress { forced-color-adjust: none; background: Canvas; color: Highlight; border: 1px solid CanvasText; }
   .release-progress progress::-webkit-progress-bar { background: Canvas; }
   .release-progress progress::-webkit-progress-value { background: Highlight; }
@@ -3718,8 +3657,6 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 
 /* Native color glyphs, with whole Unicode sequences kept together. */
 .emoji-text { font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Android Emoji", emoji, sans-serif; font-variant-emoji: emoji; font-weight: normal; font-style: normal; letter-spacing: normal; }
-#message-emoji { display: inline-flex; align-items: center; justify-content: center; width: 44px; min-width: 44px; min-height: 44px; padding: 0; border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-pill); color: var(--ink-mid); background: var(--panel); }
-#message-emoji[aria-expanded="true"] { color: var(--color-action); background: var(--accent-soft); }
 .message[data-read-only] #message-emoji { display: none; }
 .emoji-picker { position: fixed; z-index: 100; box-sizing: border-box; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-control); background: var(--bg-panel); color: var(--ink); box-shadow: var(--shadow-overlay); overflow: auto; font: var(--fs-meta)/var(--line-ui) var(--font-ui); }
 .emoji-picker header { display: flex; align-items: center; justify-content: space-between; flex: none; }
@@ -3918,10 +3855,8 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
     :root .conversation-composer { margin: 0 calc(4px + env(safe-area-inset-right)) 6px calc(4px + env(safe-area-inset-left)); padding-inline: 4px; }
   }
 
-  :root .conversation-composer #message-send.send:not([aria-disabled="true"]),
   :root .compose-fab,
   :root :where(button, a).primary:not(:disabled):not([aria-disabled="true"]),
-  :root .conversation-composer #message-send.send:hover:not([aria-disabled="true"]),
   :root button.compose-fab:hover:not(:disabled),
   :root :where(button, a).primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--you-bg); color: var(--you-fg); filter: none; }
 
@@ -4011,11 +3946,120 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 }
 :root .conversation-identity .conversation-host { font-family: var(--font-ui); }
 
-/* An agent's look is named in the list header, with the way back (appearance-panel.brief.md). */
-.theme-chip { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); min-width: 0; }
-.theme-chip[hidden] { display: none; }
-.theme-chip button { min-height: var(--pill-action-height); padding: 0 var(--space-3); border: var(--line-width) solid var(--line-strong); border-radius: var(--radius-pill); background: transparent; color: var(--ink); font: var(--weight-medium) var(--fs-meta)/1 var(--font-ui); }
-.theme-chip .theme-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The crossfade an agent theme may ask for takes the theme's own reveal pace. */
 ::view-transition-group(root) { animation-duration: var(--motion-reveal); }
+
+/* == Buttons (src/button-system.brief.md, DESIGN.md "Buttons") ==
+   One system, ranked by fill. A variant, size or state sets the --btn-* properties and .btn
+   paints them; surface rules place a button and never dress it. */
+:root .btn {
+  --btn-h: 36px;
+  --btn-bg: var(--color-transparent);
+  --btn-fg: var(--ink);
+  --btn-edge: var(--color-transparent);
+  --btn-pad: var(--space-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  width: auto;
+  min-width: 0;
+  min-height: var(--btn-h);
+  padding: 0 var(--btn-pad);
+  border: var(--line-width) solid var(--btn-edge);
+  border-radius: var(--radius-pill);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  font: var(--weight-semibold) var(--fs-meta)/1.2 var(--font-ui);
+  white-space: nowrap;
+  opacity: 1;
+  filter: none;
+  cursor: pointer;
+  transition: background-color var(--motion-chrome) var(--motion-easing), border-color var(--motion-chrome) var(--motion-easing), color var(--motion-chrome) var(--motion-easing);
+}
+:root .btn[hidden] { display: none; }
+:root .btn > svg { flex: none; }
+
+:root .btn-primary { --btn-bg: var(--you-bg); --btn-fg: var(--you-fg); }
+/* One tone step from its ground: a ground that is already raised names the step back. */
+:root .btn-secondary { --btn-bg: var(--btn-tone, var(--bg-raised)); }
+:root :is(.status-row, .fleet-ops-confirm, .fleet-ops-preview, .fleet-ops-undo, .fleet-ops-result) { --btn-tone: var(--bg-panel); }
+:root .btn-quiet { font-weight: var(--weight-medium); }
+:root .btn-destructive { --btn-bg: var(--tint-crit); --btn-fg: var(--state-crit); --btn-edge: var(--state-crit); }
+:root .btn-quiet.btn-destructive { --btn-bg: var(--color-transparent); --btn-edge: var(--color-transparent); }
+
+:root .btn-sm { --btn-h: var(--pill-action-height); }
+:root .btn-lg { --btn-h: var(--rail-item-min); --btn-pad: calc(var(--space-4) + var(--space-1)); font-size: var(--fs-base); }
+/* The composer's controls stand as tall as its field. */
+:root .conversation-composer .btn { --btn-h: 46px; }
+:root .btn-icon { flex: none; width: var(--btn-h); padding: 0; font-size: var(--fs-lg); line-height: 1; }
+:root .btn-icon.btn-sm { font-size: var(--fs-md); }
+:root .btn-icon > svg { display: block; width: 20px; height: 20px; }
+:root .btn-row { width: 100%; justify-content: flex-start; border-radius: var(--radius-control); text-align: left; white-space: normal; }
+
+@media (prefers-contrast: more) {
+  :root .btn-secondary, :root .btn-quiet { --btn-edge: var(--line-strong); }
+}
+
+/* Hover firms the edge instead of brightening; the main action deepens toward its own label. */
+:root .btn:is(.btn-secondary, .btn-quiet):hover:not(:disabled):not([aria-disabled="true"]) { --btn-bg: var(--bg-hover); --btn-edge: var(--line-strong); }
+:root .btn.btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { --btn-bg: color-mix(in srgb, var(--you-bg) 92%, var(--you-fg)); }
+:root .btn.btn-destructive:hover:not(:disabled):not([aria-disabled="true"]) { --btn-bg: var(--crit-bg); --btn-fg: var(--crit-fg); --btn-edge: var(--crit-bg); }
+:root .btn.btn-quiet.btn-destructive:hover:not(:disabled):not([aria-disabled="true"]) { --btn-bg: var(--tint-crit); --btn-fg: var(--state-crit); --btn-edge: var(--color-transparent); }
+/* Held down or holding its panel open takes the selected fill; switched on also takes the action edge. */
+:root .btn:is(.btn-secondary, .btn-quiet):is(:active, [aria-pressed="true"], [aria-expanded="true"]):not(:disabled):not([aria-disabled="true"]) { --btn-bg: var(--bg-active); --btn-edge: var(--line-strong); }
+:root .btn:is(.btn-secondary, .btn-quiet)[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]) { --btn-edge: var(--color-action); }
+:root .btn.btn-primary:active:not(:disabled):not([aria-disabled="true"]) { --btn-bg: color-mix(in srgb, var(--you-bg) 84%, var(--you-fg)); }
+/* The generic button hover would repaint the fill; forced colours keep their own. */
+@media (forced-colors: none) {
+  :root .btn:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--btn-bg); color: var(--btn-fg); filter: none; }
+}
+/* Unavailable is quiet, never faded: a dashed ring around a neutral label. */
+:root .btn:is(:disabled, [aria-disabled="true"]) { --btn-bg: var(--color-transparent); --btn-fg: var(--ink-mid); --btn-edge: var(--line-strong); border-style: dashed; cursor: not-allowed; }
+:root .btn:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus); outline-offset: 2px; }
+@media (forced-colors: active) {
+  :root .btn:focus-visible { outline-color: Highlight; }
+}
+
+/* Touch: every button is a full target; the header's direct actions fold to their icons. */
+@media (max-width: 53rem), (pointer: coarse) {
+  :root .btn, :root .conversation-composer .btn { --btn-h: var(--rail-item-min); --btn-pad: var(--space-4); }
+}
+@media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
+  :root .conversation-topline .btn { min-width: var(--rail-item-min); --btn-pad: var(--space-2); }
+  :root .conversation-more-menu .btn { width: 100%; justify-content: flex-start; padding: 0 var(--space-3); border-radius: var(--radius-control); --btn-tone: var(--color-transparent); }
+}
+
+/* == Scrollbars ==
+   A thin thumb on no track, firmer while the pointer or focus is in the scroller. It is always
+   present, so the scroller stays findable; keyboard and assistive scrolling are the browser's own. */
+:root :is(#conversation-list, .conversation-reading, .conversation-context, .fleet-ops-epics > .fleet-ops-menu-items, .emoji-scroll) { scrollbar-width: thin; scrollbar-color: var(--line-strong) var(--color-transparent); }
+:root :is(#conversation-list, .conversation-reading, .conversation-context, .fleet-ops-epics > .fleet-ops-menu-items, .emoji-scroll):is(:hover, :focus-within) { scrollbar-color: var(--ink-mid) var(--color-transparent); }
+/* Safari 18.2 to 26.1 has scrollbar-width without scrollbar-color, and `thin` there switches the
+   ::-webkit-scrollbar thumb off. Only an engine without scrollbar-color gets these rules, on `auto`. */
+@supports not (scrollbar-color: auto) {
+  :root :is(#conversation-list, .conversation-reading, .conversation-context, .fleet-ops-epics > .fleet-ops-menu-items, .emoji-scroll) { scrollbar-width: auto; }
+  :is(#conversation-list, .conversation-reading, .conversation-context, .fleet-ops-epics > .fleet-ops-menu-items, .emoji-scroll)::-webkit-scrollbar { width: var(--space-2); height: var(--space-2); background: var(--color-transparent); }
+  :is(#conversation-list, .conversation-reading, .conversation-context, .fleet-ops-epics > .fleet-ops-menu-items, .emoji-scroll)::-webkit-scrollbar-thumb { background: var(--line-strong); background-clip: padding-box; border: 2px solid var(--color-transparent); border-radius: var(--radius-pill); }
+  :is(#conversation-list, .conversation-reading, .conversation-context, .fleet-ops-epics > .fleet-ops-menu-items, .emoji-scroll)::-webkit-scrollbar-button { display: none; }
+}
+@media (forced-colors: active) {
+  :root :is(#conversation-list, .conversation-reading, .conversation-context, .fleet-ops-epics > .fleet-ops-menu-items, .emoji-scroll) { scrollbar-color: auto; }
+}
+
+/* == The look control (list header) ==
+   An agent's look as a swatch with its name over who set it and why, and one step back.
+   Both lines wrap; nothing is ellipsised. */
+.theme-chip { display: flex; align-items: center; gap: var(--space-1); margin-top: var(--space-3); padding: var(--space-1); min-width: 0; border-radius: var(--radius-container); background: var(--bg-panel); }
+.theme-chip[hidden] { display: none; }
+:root .theme-chip-name { flex: 1 1 auto; gap: var(--space-3); padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2); border-radius: calc(var(--radius-container) - var(--space-1)); }
+.theme-chip-swatch { flex: none; box-sizing: border-box; width: 28px; height: 28px; border: 5px solid var(--bg-raised); border-radius: var(--radius-pill); background: var(--color-action); }
+.theme-chip-text { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.theme-chip-title { font: var(--weight-semibold) var(--fs-meta)/1.3 var(--font-ui); color: var(--ink); }
+.theme-chip-by { font: var(--weight-regular) var(--fs-xs)/1.3 var(--font-ui); color: var(--ink-mid); }
+@media (forced-colors: active) {
+  .theme-chip { border: var(--line-width) solid CanvasText; }
+  .theme-chip-swatch { forced-color-adjust: none; }
+}
