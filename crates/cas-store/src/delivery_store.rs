@@ -11,6 +11,9 @@ use cas_types::{
     WorkerDeliveryTransaction,
 };
 
+use crate::delivery_reasons::{
+    DeliveryReason, note_delivery_reason_with_conn, reason_for_state, record_delivery_reason_with_conn,
+};
 use crate::error::StoreError;
 use crate::Result;
 
@@ -180,6 +183,11 @@ pub fn record_observed_delivery_merge(
                 Utc::now().to_rfc3339()
             ],
         )?;
+        // cas-94da: the merge is the landing. A retry after an ambiguous
+        // completion finds the same latest row and adds nothing.
+        note_delivery_reason_with_conn(
+            &conn, task_id, &DeliveryReason::Landed, Some(merge_commit_sha), actor_agent_id,
+        );
         Ok(())
     })
 }
@@ -461,6 +469,8 @@ fn transaction_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerDeliv
     })
 }
 
+/// The only writer of delivery events. cas-94da: each new event also writes
+/// its reason row in the same transaction, so no state change goes unnamed.
 fn insert_event(
     conn: &Connection,
     transaction_id: &str,
@@ -468,9 +478,10 @@ fn insert_event(
     actor_agent_id: &str,
     detail: Option<&str>,
     now: DateTime<Utc>,
+    reason: &DeliveryReason,
 ) -> Result<()> {
     let hash = digest(&[transaction_id, &state.to_string()]);
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT OR IGNORE INTO worker_delivery_events
          (id, transaction_id, state, actor_agent_id, detail, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -483,6 +494,21 @@ fn insert_event(
             now.to_rfc3339(),
         ],
     )?;
+    if inserted == 1 {
+        let task_id: String = conn.query_row(
+            "SELECT task_id FROM worker_delivery_transactions WHERE id = ?1",
+            params![transaction_id],
+            |row| row.get(0),
+        )?;
+        record_delivery_reason_with_conn(
+            conn,
+            &task_id,
+            reason,
+            Some(&format!("{transaction_id} {state}")),
+            actor_agent_id,
+            now,
+        )?;
+    }
     Ok(())
 }
 
@@ -585,7 +611,11 @@ fn create_worker_delivery_with_conn(
         transaction_from_row,
     )?;
     if inserted == 1 {
-        insert_event(conn, &transaction_id, state, actor_agent_id, None, now)?;
+        // A park names the park itself, then the first wait it starts.
+        record_delivery_reason_with_conn(
+            conn, &receipt.task_id, &DeliveryReason::Parked, Some(&transaction_id), actor_agent_id, now,
+        )?;
+        insert_event(conn, &transaction_id, state, actor_agent_id, None, now, &reason_for_state(state))?;
     } else if transaction.state != state {
         return Err(StoreError::Parse(format!(
             "worker delivery initial state mismatch: persisted {}, requested {}",
@@ -978,6 +1008,7 @@ pub fn transition_worker_delivery(
         actor_agent_id,
         error_detail,
         now,
+        &reason_for_state(state),
     )?;
     let updated = tx.query_row(
         "SELECT id, receipt_id, task_id, state, supervisor_agent_id, verification_id,
@@ -1100,6 +1131,7 @@ pub fn transition_worker_delivery_verification_with_conn(
             Some("durable verification rejected")
         },
         now,
+        &reason_for_state(target),
     )?;
     conn.query_row(
         "SELECT id, receipt_id, task_id, state, supervisor_agent_id, verification_id,

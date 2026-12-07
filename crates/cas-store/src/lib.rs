@@ -53,6 +53,7 @@ mod commit_link_store;
 pub mod communication_slo;
 mod delegation_receipt_store;
 mod delivery_cycle;
+mod delivery_reasons;
 mod delivery_store;
 mod entity_store;
 mod epic_split_store;
@@ -152,6 +153,12 @@ pub use delegation_receipt_store::{
 pub use delivery_cycle::{
     DELIVERY_CYCLE_SCHEMA, DeliveryCycle, current_delivery_cycle, current_delivery_cycle_with_conn,
     delivery_cycle_id, delivery_cycles, backfill_delivery_cycles,
+};
+pub use delivery_reasons::{
+    DELIVERY_REASON_SCHEMA, DeliveryReason, DeliveryReasonRow, ReasonSpan, delivery_reasons_for_task,
+    delivery_reasons_since, format_delivery_timeline, note_delivery_reason,
+    note_delivery_reason_with_conn, reason_spans, record_delivery_reason_with_conn,
+    unnamed_delivery_transitions,
 };
 pub use delivery_store::{
     DELIVERY_SCHEMA, build_worker_completion_receipt, build_worker_completion_receipt_in_cycle,

@@ -1545,7 +1545,16 @@ pub fn claim_verification_dispatch_bound(
             "verification dispatch cannot be claimed by this owner/verifier".to_string(),
         ));
     }
-    get_verification_dispatch_with_conn(&conn, dispatch_id)
+    let dispatch = get_verification_dispatch_with_conn(&conn, dispatch_id)?;
+    // cas-94da: the review is under way; the minutes before were queue wait.
+    crate::delivery_reasons::note_delivery_reason_with_conn(
+        &conn,
+        &dispatch.task_id,
+        &crate::delivery_reasons::DeliveryReason::VerifierRunning,
+        Some(dispatch_id),
+        verifier_agent_id,
+    );
+    Ok(dispatch)
 }
 
 /// Backward-compatible task-only claim that still resolves to one exact
@@ -2877,6 +2886,15 @@ fn correct_parked_delivery_proof_scope_inner(
                     now.to_rfc3339(),
                 ],
             )?;
+            // cas-94da: this transition names its reason like every other.
+            crate::delivery_reasons::record_delivery_reason_with_conn(
+                &tx,
+                &corrected_task.id,
+                &crate::delivery_reasons::DeliveryReason::Returned(WorkerDeliveryState::Stale.to_string()),
+                Some(&format!("{transaction_id} proof scope corrected")),
+                supervisor_agent_id,
+                now,
+            )?;
         }
     }
 
@@ -3320,6 +3338,17 @@ fn request_changes_for_parked_delivery_impl(
                 reason,
                 now.to_rfc3339(),
             ],
+        )?;
+        // cas-94da: this transition names its reason like every other.
+        crate::delivery_reasons::record_delivery_reason_with_conn(
+            &tx,
+            task_id,
+            &crate::delivery_reasons::DeliveryReason::Returned(
+                WorkerDeliveryState::ChangesRequested.to_string(),
+            ),
+            Some(&format!("{transaction_id} changes requested")),
+            supervisor_agent_id,
+            now,
         )?;
     }
     let prior_notes: String = tx.query_row("SELECT notes FROM tasks WHERE id = ?1", params![task_id], |row| row.get(0))?;
