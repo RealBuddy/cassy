@@ -51,7 +51,6 @@ FAMILIES = "docs/qa/bug-families"
 OVERVIEW = "docs/PRODUCT_OVERVIEW.md"
 OVERVIEW_FRAGMENTS = "docs/product-overview.d"
 GENERATED = (OVERVIEW, ".claude/CODEMAP.md")
-REFRESH = re.compile((Path(__file__).with_name("generated-docs-refresh.re")).read_text().strip(), re.I)
 LIST_FIELDS = ("tasks", "fixed_by", "journeys", "invariants")
 
 
@@ -282,6 +281,8 @@ def lane_guard(root: Path, base: str, branch: str) -> Problems:
     problems = Problems()
     if not branch.startswith("factory/"):
         return problems
+    # Read here, not at import: release prep runs this file from embedded source with no sibling files.
+    refresh = re.compile(Path(__file__).with_name("generated-docs-refresh.re").read_text().strip(), re.I)
 
     def git_lines(*args: str) -> list[str]:
         return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.split()
@@ -289,7 +290,7 @@ def lane_guard(root: Path, base: str, branch: str) -> Problems:
     for sha in git_lines("rev-list", "--first-parent", "--no-merges", f"{base}..HEAD"):
         message = subprocess.run(["git", "log", "-1", "--format=%B", sha], cwd=root, check=True,
                                  capture_output=True, text=True).stdout
-        if REFRESH.search(message):
+        if refresh.search(message):
             continue
         for path in git_lines("diff-tree", "--no-commit-id", "--name-only", "-r", sha):
             if path in GENERATED:
