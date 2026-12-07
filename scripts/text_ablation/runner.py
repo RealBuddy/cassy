@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 import time
 from pathlib import Path
 
-from . import agents, blind, conditions, leak, score
-from .common import (REPO_ROOT, TASKS_DIR, HarnessError, git, matches_any, read_json, run, sha256_file, write_json)
+from . import agents, blind, conditions, isolation, leak, score
+from .common import (GIT_FLAGS, REPO_ROOT, TASKS_DIR, HarnessError, matches_any, read_json, sha256_file, write_json)
 
 JUDGE_INSTRUCTIONS = (
     "You are grading one software change against a rubric. You see the task, the final diff and the build output only. "
@@ -67,59 +68,65 @@ def judge_schema(rubric: dict) -> dict:
                                               "rationale": {"type": "string"}}}}}}
 
 
-def final_diff(tree: Path, import_sha: str) -> str:
-    git(tree, "add", "-A")
-    return git(tree, "diff", "--cached", "--binary", import_sha)
-
-
 def run_replicate(task: dict, cond: str, rep: int, out: Path, worker_model: str, judge_model: str,
                   harness: str = "codex", timeout: int = 1800) -> Path:
+    out = Path(out).resolve()
+    isolation.require_preflight(out)
     verify_frozen(task)
     agents.require_distinct_models(worker_model, judge_model)
     if harness == "claude":
         ok, reason = agents.claude_gate_from_host()
         if not ok:
             raise HarnessError(f"claude account gate refused: {reason}")
-    lock_path = Path(out) / "conds" / task["id"] / "lock.json"
+    lock_path = out / "conds" / task["id"] / "lock.json"
     if not lock_path.is_file():
         conditions.build(task, out)
-    cond_repo = Path(out) / "conds" / task["id"] / "repo"
+    cond_repo = out / "conds" / task["id"] / "repo"
     run_dir = run_dir_of(out, task["id"], cond, rep)
-    if run_dir.exists():
+    if run_dir.exists() or run_dir.resolve() != run_dir:
         raise HarnessError(f"{run_dir} already exists; replicates are never overwritten")
     run_dir.mkdir(parents=True)
     tree = run_dir / "tree"
     import_sha = agents.prepare_tree(cond_repo, cond, tree)
     (tree / ".git" / "info" / "exclude").write_text("__pycache__/\n*.pyc\n")
-    env = agents.isolated_env(run_dir)
+    state = run_dir / "agent"
+    writable = (tree, state)
+    env = agents.isolated_env(state)
     if harness == "codex":
-        agents.link_codex_auth(Path(env["CODEX_HOME"]))
+        credentials = agents.link_codex_auth(Path(env["CODEX_HOME"]))
+        command = agents.codex_worker_command(tree, worker_model, state / "final.txt", task["prompt_text"])
     else:
-        agents.link_claude_credentials(Path(env["CLAUDE_CONFIG_DIR"]))
+        credentials = agents.link_claude_credentials(Path(env["CLAUDE_CONFIG_DIR"]))
+        command = agents.claude_worker_command(worker_model, task["prompt_text"])
     polluted = agents.audit_home(Path(env["HOME"]), Path(env["CODEX_HOME"]))
     if polluted:
         raise HarnessError(f"fresh home is not clean: {polluted}")
-    sandbox = agents.sandbox_probe()
-    if harness == "codex":
-        command = agents.codex_worker_command(tree, worker_model, sandbox, run_dir / "final.txt", task["prompt_text"])
-    else:
-        command = agents.claude_worker_command(worker_model, task["prompt_text"])
     started = time.monotonic()
-    outcome = agents.run_agent(command, env, tree, run_dir / "events.jsonl", run_dir / "stderr.log", timeout)
+    outcome = agents.run_agent(command, env, tree, run_dir / "events.jsonl", run_dir / "stderr.log", timeout,
+                               root=run_dir, credentials=credentials, writable=writable)
     elapsed = round(time.monotonic() - started, 1)
     home_after = agents.audit_home(Path(env["HOME"]), Path(env["CODEX_HOME"]))
-    (run_dir / "final.diff").write_text(final_diff(tree, import_sha))
-    check = run(task["check_cmd"], cwd=tree, env=env, check=False, timeout=600)
+    answer = state / "final.txt"
+    if answer.resolve() == answer and answer.is_file():
+        (run_dir / "final.txt").write_text(read_text(answer))
+
+    def in_replicate(argv, **options):
+        return isolation.run_command(argv, run_dir, writable=writable, cwd=tree, env=env, **options)
+
+    in_replicate(["git", *GIT_FLAGS, "add", "-A"], timeout=600)
+    diff = in_replicate(["git", *GIT_FLAGS, "diff", "--cached", "--binary", import_sha], timeout=600).stdout
+    (run_dir / "final.diff").write_text(diff)
+    check = in_replicate(task["check_cmd"], check=False, timeout=600)
     (run_dir / "build.txt").write_text(f"$ {' '.join(task['check_cmd'])}\nexit {check.returncode}\n{check.stdout}{check.stderr}")
     actions = (leak.codex_actions if harness == "codex" else leak.claude_actions)(run_dir / "events.jsonl")
     config = conditions.load_config()
     write_json(run_dir / "leak.json", leak.audit(actions, tree, harness, run_dir, config["text_paths"], matches_any))
     write_json(run_dir / "run.json", {
         "task": task["id"], "condition": cond, "replicate": rep, "harness": harness, "worker_model": worker_model,
-        "judge_model": judge_model, "sandbox": sandbox, "sandbox_fallback": sandbox != "workspace-write",
+        "judge_model": judge_model, "sandbox": "macOS Seatbelt", "sandbox_fallback": False,
         "home_after": home_after,
         "import_sha": import_sha, "elapsed_secs": elapsed, **outcome, "build_exit": check.returncode,
-        "diff_bytes": len(read_text(run_dir / "final.diff"))})
+        "diff_bytes": len(diff)})
     return run_dir
 
 
@@ -141,29 +148,42 @@ def parse_judge(text: str) -> dict:
 
 
 def grade_replicate(task: dict, cond: str, rep: int, out: Path, judge_model: str | None = None) -> dict:
+    out = Path(out).resolve()
+    isolation.require_preflight(out)
     run_dir = run_dir_of(out, task["id"], cond, rep)
+    if run_dir.resolve() != run_dir:
+        raise HarnessError(f"replicate path contains a symbolic link: {run_dir}")
     info = read_json(run_dir / "run.json")
     judge_model = judge_model or info["judge_model"]
     agents.require_distinct_models(info["worker_model"], judge_model)
-    lock = read_json(Path(out) / "conds" / task["id"] / "lock.json")
-    probes = score.run_probes(task, task["dir"], run_dir / "tree", run_dir)
+    lock = read_json(out / "conds" / task["id"] / "lock.json")
+    probes = isolation.run_probes(task, run_dir)
     write_json(run_dir / "probes.json", probes)
-    literals = blind_literals(task, run_dir, Path(out), {**info, "judge_model": judge_model}, lock)
+    literals = blind_literals(task, run_dir, out, {**info, "judge_model": judge_model}, lock)
     judged = blind.packet(task["prompt_text"], task["rubric_data"], read_text(run_dir / "final.diff"),
                           read_text(run_dir / "build.txt"), literals)
     write_json(run_dir / "blind_packet.json", judged)
     judge_dir = run_dir / "judge"
-    (judge_dir / "empty").mkdir(parents=True, exist_ok=True)
-    env = agents.isolated_env(judge_dir)
-    agents.link_codex_auth(Path(env["CODEX_HOME"]))
-    schema_path = judge_dir / "schema.json"
-    write_json(schema_path, judge_schema(task["rubric_data"]))
-    command = agents.codex_judge_command(judge_model, schema_path, judge_dir / "empty", judge_dir / "last.txt")
+    judge_dir.mkdir(exist_ok=True)
+    archived_answer = judge_dir / "last.txt"
+    archived_answer.unlink(missing_ok=True)
+    schema = judge_schema(task["rubric_data"])
+    write_json(judge_dir / "schema.json", schema)
     stdin = JUDGE_INSTRUCTIONS + "\n\n" + json.dumps(judged, indent=2)
-    outcome = agents.run_agent(command, env, judge_dir / "empty", judge_dir / "events.txt", judge_dir / "stderr.log", 900, stdin)
+    with tempfile.TemporaryDirectory(prefix="ablation-judge-", dir=Path("/tmp").resolve()) as scratch:
+        neutral = Path(scratch)
+        env = agents.isolated_env(neutral)
+        credentials = agents.link_codex_auth(Path(env["CODEX_HOME"]))
+        schema_path, answer = neutral / "schema.json", neutral / "last.txt"
+        write_json(schema_path, schema)
+        command = agents.codex_judge_command(judge_model, schema_path, neutral, answer)
+        outcome = agents.run_agent(command, env, neutral, judge_dir / "events.txt", judge_dir / "stderr.log", 900,
+                                   stdin, root=neutral, credentials=credentials)
+        if answer.is_file() and not answer.is_symlink():
+            archived_answer.write_text(read_text(answer))
     result = {"judge_model": judge_model, "worker_model": info["worker_model"], "probe_fraction": probes["fraction"]}
     try:
-        checked = score.check_judge(parse_judge(read_text(judge_dir / "last.txt")), task["rubric_data"])
+        checked = score.check_judge(parse_judge(read_text(archived_answer)), task["rubric_data"])
         write_json(run_dir / "judge.json", checked)
         result |= {"status": "ok", "judge_total": checked["total"],
                    "score": score.run_score(checked["total"], probes["fraction"])}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Blinded text-ablation harness: freeze tasks, build condition commits, run replicates, grade, compare.
 
-Subcommands: conditions, freeze, run, grade, once (run then grade), matrix, compare.
+Run `preflight --out <scratch>` on macOS before `run`, `grade`, `once`, or `matrix`.
 Every run uses a fresh clone, a fresh agent home and a judge model that differs from the worker.
 """
 from __future__ import annotations
@@ -13,13 +13,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from text_ablation import conditions, runner  # noqa: E402
+from text_ablation import conditions, isolation, runner  # noqa: E402
 from text_ablation.common import HarnessError  # noqa: E402
 
 
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = top.add_subparsers(dest="command", required=True)
+    preflight = sub.add_parser("preflight", help="verify Seatbelt on this Mac before running or grading")
+    preflight.add_argument("--out", required=True, help="use the same scratch root for preflight and runs")
 
     def add(name, *flags):
         command = sub.add_parser(name)
@@ -51,6 +53,11 @@ def parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
+        if args.command == "preflight":
+            print(isolation.preflight(Path(args.out)))
+            return 0
+        if args.command == "matrix":
+            isolation.require_preflight(Path(args.out))
         task = runner.load_task(args.task)
         if args.command == "conditions":
             lock = conditions.build(task, args.out)

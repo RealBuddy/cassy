@@ -4,16 +4,20 @@
 No model is called. Condition repos are built from a tiny synthetic source repository.
 """
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
-from text_ablation import agents, blind, conditions, leak, runner, score  # noqa: E402
+from text_ablation import agents, blind, conditions, isolation, leak, runner, score  # noqa: E402
 from text_ablation.common import HarnessError, TASKS_DIR, glob_to_regex, matches_any, write_json  # noqa: E402
 
 BASE_SHA = "a" * 7 + "1" * 33
@@ -205,9 +209,96 @@ class LeakAndGateTest(unittest.TestCase):
             self.assertEqual(agents.audit_home(Path(env["HOME"])), [".claude/CLAUDE.md"])
             (Path(env["CODEX_HOME"]) / "plugins/cache").mkdir(parents=True)
             self.assertEqual(agents.audit_home(Path(env["CODEX_HOME"])), ["plugins"])
-        for command in (agents.codex_worker_command("t", "m", "read-only", "l", "p"),
+        for command in (agents.codex_worker_command("t", "m", "l", "p"),
                         agents.codex_judge_command("m", "s", "w", "l")):
             self.assertIn("features.plugins=false", command)
+
+
+class IsolationTest(unittest.TestCase):
+    def test_matrix_refuses_missing_failed_or_stale_preflight_before_loading_task(self):
+        main = runpy.run_path(str(SCRIPTS / "text-ablation.py"))["main"]
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            binding = {"boot": "current-boot"}
+            checks = dict.fromkeys(isolation.CHECKS, True)
+            cases = {
+                "missing": None,
+                "failed": {"binding": binding, "checks": {**checks, "host_read_denied": False}},
+                "stale": {"binding": {"boot": "previous-boot"}, "checks": checks},
+            }
+            for case, receipt in cases.items():
+                with self.subTest(case=case):
+                    if receipt is not None:
+                        write_json(out / isolation.RECEIPT, receipt)
+                    with patch.object(isolation, "binding", return_value=binding), \
+                            patch.object(runner, "load_task") as load_task, redirect_stderr(StringIO()):
+                        self.assertEqual(main(["matrix", "--task", "fixture", "--out", scratch,
+                                               "--worker-model", "worker", "--judge-model", "judge"]), 1)
+                        load_task.assert_not_called()
+
+    def test_grade_preserves_probe_copy_behavior_and_launches_a_neutral_seatbelt_judge(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = (Path(scratch) / "condition-B-r17").resolve()
+            task_dir = out / "task"
+            task_dir.mkdir(parents=True)
+            (task_dir / "probe.py").write_text("""
+from pathlib import Path
+import unittest
+
+class CopyTest(unittest.TestCase):
+    def test_copy_follows_links(self):
+        alias = Path('alias.bin')
+        self.assertFalse(alias.is_symlink())
+        self.assertEqual(alias.read_bytes(), Path('payload.bin').read_bytes())
+
+unittest.main()
+""")
+            probe = {"id": "copy", "kind": "regression", "weight": 1,
+                     "overlay": {"probe.py": "probe.py"}, "cmd": ["python3", "probe.py"]}
+            task = {"id": "fixture", "dir": task_dir, "probes": [probe], "base_sha": BASE_SHA, "fix_sha": "b" * 40,
+                    "prompt_text": "Fix the behavior", "rubric_data": {"criteria": [
+                        {"id": "behavior", "points": 10, "description": "The fix works"}]}}
+            run_dir = runner.run_dir_of(out, task["id"], "B", 17)
+            tree = run_dir / "tree"
+            tree.mkdir(parents=True)
+            (tree / "payload.bin").write_bytes(b"\x01")
+            (tree / "alias.bin").symlink_to("payload.bin")
+            (run_dir / "final.diff").write_text("+changed")
+            (run_dir / "build.txt").write_text("exit 0")
+            write_json(run_dir / "run.json", {"worker_model": "worker", "judge_model": "judge", "import_sha": "c" * 40})
+            write_json(out / "conds" / task["id"] / "lock.json", {"conditions": {}})
+            binding = {"boot": "current-boot"}
+            write_json(out / isolation.RECEIPT, {"binding": binding, "checks": dict.fromkeys(isolation.CHECKS, True)})
+            auth = out / "auth.json"
+            auth.write_text("{}")
+            link_auth = agents.link_codex_auth
+            real_run = subprocess.run
+
+            def launch(argv, *, cwd, env, **options):
+                self.assertEqual(argv[:2], [str(isolation.SEATBELT), "-p"])
+                if argv[3] == sys.executable:
+                    self.assertEqual(cwd, run_dir)
+                    scorer = argv if sys.platform == "darwin" else argv[3:]
+                    return real_run(scorer, cwd=cwd, env=env, **options)
+                self.assertEqual(argv[3:5], ["codex", "exec"])
+                self.assertEqual(Path(argv[argv.index("-C") + 1]), cwd)
+                self.assertFalse(cwd.is_relative_to(out))
+                for path in (cwd, Path(env["HOME"]), Path(env["CODEX_HOME"]), Path(env["TMPDIR"])):
+                    self.assertNotIn("B", path.parts)
+                    self.assertNotIn("r17", path.parts)
+                    self.assertTrue(path.is_relative_to(cwd))
+                schema = Path(argv[argv.index("--output-schema") + 1])
+                answer = Path(argv[argv.index("-o") + 1])
+                self.assertTrue(schema.is_relative_to(cwd) and answer.is_relative_to(cwd))
+                write_json(answer, {"scores": [{"id": "behavior", "points": 8, "rationale": "Works"}], "summary": "Pass"})
+                return subprocess.CompletedProcess(argv, 0)
+
+            with patch.object(isolation, "binding", return_value=binding), \
+                    patch.object(agents, "link_codex_auth", side_effect=lambda home: link_auth(home, auth)), \
+                    patch.object(agents.subprocess, "run", side_effect=launch):
+                result = runner.grade_replicate(task, "B", 17, out)
+            self.assertEqual(result["score"], 9.0)
+            self.assertTrue((run_dir / "judge" / "last.txt").is_file())
 
 
 class FreezeTest(unittest.TestCase):
