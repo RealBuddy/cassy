@@ -10,6 +10,7 @@ import { runtime } from "./hub-double-runtime";
 import { journeyStamp } from "./clock";
 import { assertHubWire } from "./hub-wire";
 import type { ThemeDouble } from "./theme-double";
+import { sceneCsp } from "./scene-csp";
 export const LATEST_RELEASE_URL = "https://api.github.com/repos/Richards-LLC/cassy/releases/latest";
 
 export const RELAY = "https://petra-stella-cloud.vercel.app";
@@ -262,6 +263,8 @@ export class HubDouble {
   readonly pageTickets = new Map<string, { session: string; page: string; origin: string }>();
   /** Every `/v1/pages/...` path the browser fetched, in order. */
   readonly pageRequests: string[] = [];
+  /** Theme scene tickets minted (cas-a4b12), with the origin that asked; a scene is served under its own policy. */
+  readonly sceneTickets = new Map<string, { id: string; origin: string }>();
   readonly previewTicketRequests: string[] = [];
   readonly composerUploads: Map<string, ComposerUpload>;
   private readonly mediaTickets = new Map<string, { machine: string; session: string; id: string }>();
@@ -1117,6 +1120,26 @@ export class HubDouble {
     });
   }
 
+  /** The hub's scene route (hub/theme_routes.rs `scene`): the stored scene under the scene policy, framed only by the asking origin; every refusal one plain 404. */
+  private scenePage(route: Route, machineId: string, path: string): Promise<void> {
+    const [, , , ticket, id] = path.split("/");
+    const held = this.sceneTickets.get(ticket ?? "");
+    const html = this.options.theme && machineId === this.options.theme.machine && held && held.id === decodeURIComponent(id ?? "") ? this.options.theme.scene(held.id) : undefined;
+    if (html === undefined || !held) return route.fulfill({ status: 404, headers: { "x-frame-options": "DENY" } });
+    return route.fulfill({
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": sceneCsp(VISUAL_PAGE_CSP, held.origin),
+        "content-disposition": "inline",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "cache-control": "no-store",
+      },
+      body: html,
+    });
+  }
+
   private async hub(route: Route): Promise<void> {
     const url = new URL(route.request().url());
     const machineId = this.machineIdFor(url);
@@ -1131,6 +1154,7 @@ export class HubDouble {
     if (path === "/v1/auth/pairing/protocol") return route.fulfill({ json: { installation_protocol: 1 } });
     if (path === "/v1/health") return route.fulfill({ json: { ok: true, installation_protocol: 1 } });
     if (path.startsWith("/v1/pages/")) return this.visualPage(route, path);
+    if (path.startsWith("/v1/scenes/")) return this.scenePage(route, machineId, path);
     if (path === "/v1/auth/pairing/commit" || path === "/v1/auth/pairing/abort") return this.installationAction(route, machineId, path.endsWith("commit"));
     const active = [...this.installations.values()].find((d) => route.request().headers()["authorization"] === `DPoP ${d.credential}` && d.machine === machineId && !d.revoked_at);
     const secret = route.request().headers()["authorization"]?.replace(/^DPoP /, "");
@@ -1384,6 +1408,14 @@ export class HubDouble {
     const secretRoute = /^\/v1\/sessions\/([^/]+)\/secrets\/(\d+)$/.exec(path);
     if (secretRoute && method === "POST") return this.answerSecret(route, machineId, decodeURIComponent(secretRoute[1]!), Number(secretRoute[2]));
     const theme = this.options.theme;
+    const sceneTicket = /^\/v1\/theme\/scene\/(.+)$/.exec(path);
+    if (theme && machineId === theme.machine && sceneTicket && method === "POST") {
+      const id = decodeURIComponent(sceneTicket[1]!);
+      if (theme.scene(id) === undefined) return route.fulfill({ status: 404, json: {} });
+      const ticket = `scene-${this.sceneTickets.size + 1}-${"x".repeat(32)}`;
+      this.sceneTickets.set(ticket, { id, origin: route.request().headers()["origin"] ?? "" });
+      return route.fulfill({ headers: { "cache-control": "no-store" }, json: { url: `/v1/scenes/${ticket}/${encodeURIComponent(id)}`, expires_at: this.stamp(600_000) } });
+    }
     if (theme && machineId === theme.machine && ["/v1/theme", "/v1/theme/revert", "/v1/theme/library"].includes(path)) {
       const { status, json } = theme.answer(method, path, route.request().postDataJSON());
       return route.fulfill({ status, json });

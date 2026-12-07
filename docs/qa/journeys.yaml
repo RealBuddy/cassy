@@ -3776,9 +3776,6 @@ invariants:
   HUB-J28-GOAL:
     statement: One project card shows one crown on its holder, a countdown once the holder is silent, and Bestow on every other supervisor only for a pairing with factory:manage; one confirmation naming both supervisors moves the crown through a single bestow_crown operation.
     check: Run HUB-J28 in project-crown.journey.ts; read the crown count per card, the countdown state under the faked clock, the absence of Bestow without factory:manage, hit-tested Bestow targets at desktop and 390 px, and the one bestow_crown operation with its status from the double.
-  HUB-J29-GOAL:
-    statement: Only a verified operator device with pane:input can create a pairing link from Commander; the dialog names the origin and the read-only scopes, sends nothing until confirmed, and the link and QR appear only in that device's conversation.
-    check: Run HUB-J29 in operator-pairing.journey.ts at 1280 and 390 px in light and dark; read that Escape, Cancel and a bad address send nothing, that the one request carries exactly the three read scopes, the link and QR in the thread, the expired state, and no entry without pane:input. The Rust tests cas_b5c8_operator_device_mints_a_read_only_pairing_only_it_sees and cas_b5c8_pairing_refuses_agents_and_unattested_or_wider_requests prove the guard and audit, and cas_3c26_hub_pair_refuses_agents_and_requires_operator_confirmation proves the CLI guard is unchanged.
   HUB-J27-NATIVE-IDLE-COMMANDS:
     statement: An empty Claude prompt after native turn completion accepts Exit and Reload Cassy on the first request despite old busy prose or background repaint; local command receipts never start a model turn or appear as raw XML in the thread or preview.
     check: Run the cas-99e7 HUB-J27 part and conversations Vitest case, the supervisor command runtime tests and latest Claude turn observation regression. Verify an active turn queues the command without typing (cas-4e11) while drafts and modals still refuse; retain actual PTY admission and one semantic command frame per request.
@@ -4396,6 +4393,9 @@ invariants:
   HUB-J3-RELEASE-FIREWORK:
     statement: The first stable version from a paired hub and subsequent upgrades each play one themed firework per release in this browser. Reloads and upgrades from a second hub to the same version stay quiet. Reduced motion skips the animation.
     check: Run release-firework.journey.ts and inspect the mid-burst captures in both schemes, at both widths, in the default and Rose themes.
+  HUB-J29-GOAL:
+    statement: Only a verified operator device with pane:input can create a pairing link from Commander; the dialog names the origin and the read-only scopes, sends nothing until confirmed, and the link and QR appear only in that device's conversation.
+    check: Run HUB-J29 in operator-pairing.journey.ts at 1280 and 390 px in light and dark; read that Escape, Cancel and a bad address send nothing, that the one request carries exactly the three read scopes, the link and QR in the thread, the expired state, and no entry without pane:input. The Rust tests cas_b5c8_operator_device_mints_a_read_only_pairing_only_it_sees and cas_b5c8_pairing_refuses_agents_and_unattested_or_wider_requests prove the guard and audit, and cas_3c26_hub_pair_refuses_agents_and_requires_operator_confirmation proves the CLI guard is unchanged.
 # Add bug cases in bug-families/<slug>.yaml; see journey-registry.md.
 journeys:
 - id: FACTORY-SOURCE-REACTIONS
@@ -5230,6 +5230,13 @@ journeys:
   - Ctrl+Alt+0 restores the default with the hub unreachable — the default look is on screen at once, and the machine takes it when it returns
   - An agent theme and the Appearance sheet run under the hosted policy — the adopted sheet paints and the sheet opens with no policy violation
   - Preview and confirm Rose after hours — the swatches show their light or dark colours and descriptions on phone and desktop, and confirming a preview applies the theme on the paired hub
+  - An agent's scene plays behind the panels — its sandboxed frame sits behind the panels, takes no clicks, hides from assistive tech, runs its own animation, and the conversation list still opens a conversation
+  - The scene follows dark and the narrow screen — the scene is told about dark and about a phone-width window, and drops the light-weight crop when the window widens
+  - Reduced motion stills the scene — the scene runs no animation under reduced motion and resumes when it is lifted
+  - Revert takes the scene away — the chip's Revert brings back the previous colourway and the frame is gone
+  - A scene that stops answering is taken away while the panels stay usable — a scene stuck in an endless loop leaves the conversation list clickable, and after three silent seconds its frame goes and the header says "scene paused"
+  - A scene that overruns its frame budget is taken away — a scene that burns most of each second is taken away after three heartbeats and the header says "scene paused"
+  - A scene that navigates itself away is taken away — a scene that sends its own frame to another address is removed on its second load and the header says "scene paused"
   owner_groups:
   - commander_runtime
   - commander_dependencies
@@ -5240,6 +5247,7 @@ journeys:
   - hub-web/src/theme-paint.ts
   - hub-web/src/theme-css.ts
   - hub-web/src/theme-chip.ts
+  - hub-web/src/scene-layer.ts
   - hub-web/src/appearance-panel.ts
   - hub-web/src/appearance-panel.css
   - hub-web/src/appearanceFonts.ts
@@ -6481,6 +6489,27 @@ journeys:
   spec: hub-web/e2e/journeys/project-crown.journey.ts
   catalog_gaps: The hub is a protocol double that moves the crown at once; Rust tests own the crown rule and the bestow_crown operation.
 
+- id: CLI-ACCOUNTING-GRIDS
+  name: Validate and render accounting report entries
+  status: live
+  kind: cli
+  entry: {url: 'cli:accounting-journals.py', trigger: Render a bookkeeping report}
+  steps: [Save chart and source snapshots, Validate identities and exact-cent balance before output, Render debit and credit grids with memo below, Audit all revised grid amounts]
+  owners: [cas-cli/src/builtins/skills/cas-html-reports/SKILL.md, cas-cli/src/builtins/skills/cas-html-reports/references/accounting-entries.md, cas-cli/src/builtins/skills/cas-html-reports/scripts/accounting-journals.py, scripts/test-accounting-journals.py]
+  invariants: [REPORT-JOURNAL-GRID]
+  spec: scripts/test-accounting-journals.py
+  traffic: {share_pct: null, basis: New report-authoring capability; no per-journey usage instrumentation.}
+
+- id: OPS-LIGHT-RUNNERS
+  name: Provision six soundwave light runner lanes
+  status: live
+  kind: cli
+  entry: {url: 'cli:ops/install-light-lanes-5-8.sh', trigger: Operator adds light runner capacity}
+  steps: [Authenticate operator once, Register and start slots 5-8 with repository tokens, Refresh all-slot prune idle guard, Report slots 3-8 online and busy]
+  owners: [ops/install-light-lanes-5-8.sh, 'ops/systemd/cassy-actions-runner*.service', ops/systemd/cassy-actions-cache-prune.service, scripts/install-cassy-actions-runner.sh, scripts/prune-cassy-actions-cache.sh, scripts/test-cassy-actions-runner-registration.sh, scripts/test-prune-cassy-actions-cache.sh, scripts/test-cassy-actions-cache-job-lock.sh]
+  invariants: [CI-LIGHT-RUNNER-CAPACITY]
+  spec: scripts/test-cassy-actions-runner-registration.sh
+  traffic: {share_pct: null, basis: Operator-only provisioning; no invocation telemetry.}
 - id: HUB-J29
   name: Create a read-only pairing link from Commander
   status: live
@@ -6512,24 +6541,3 @@ journeys:
   spec: hub-web/e2e/journeys/operator-pairing.journey.ts
   catalog_gaps: The hub is a protocol double with a stand-in QR; Rust tests own the guard, the audit rows and the QR encoding.
 
-- id: CLI-ACCOUNTING-GRIDS
-  name: Validate and render accounting report entries
-  status: live
-  kind: cli
-  entry: {url: 'cli:accounting-journals.py', trigger: Render a bookkeeping report}
-  steps: [Save chart and source snapshots, Validate identities and exact-cent balance before output, Render debit and credit grids with memo below, Audit all revised grid amounts]
-  owners: [cas-cli/src/builtins/skills/cas-html-reports/SKILL.md, cas-cli/src/builtins/skills/cas-html-reports/references/accounting-entries.md, cas-cli/src/builtins/skills/cas-html-reports/scripts/accounting-journals.py, scripts/test-accounting-journals.py]
-  invariants: [REPORT-JOURNAL-GRID]
-  spec: scripts/test-accounting-journals.py
-  traffic: {share_pct: null, basis: New report-authoring capability; no per-journey usage instrumentation.}
-
-- id: OPS-LIGHT-RUNNERS
-  name: Provision six soundwave light runner lanes
-  status: live
-  kind: cli
-  entry: {url: 'cli:ops/install-light-lanes-5-8.sh', trigger: Operator adds light runner capacity}
-  steps: [Authenticate operator once, Register and start slots 5-8 with repository tokens, Refresh all-slot prune idle guard, Report slots 3-8 online and busy]
-  owners: [ops/install-light-lanes-5-8.sh, 'ops/systemd/cassy-actions-runner*.service', ops/systemd/cassy-actions-cache-prune.service, scripts/install-cassy-actions-runner.sh, scripts/prune-cassy-actions-cache.sh, scripts/test-cassy-actions-runner-registration.sh, scripts/test-prune-cassy-actions-cache.sh, scripts/test-cassy-actions-cache-job-lock.sh]
-  invariants: [CI-LIGHT-RUNNER-CAPACITY]
-  spec: scripts/test-cassy-actions-runner-registration.sh
-  traffic: {share_pct: null, basis: Operator-only provisioning; no invocation telemetry.}

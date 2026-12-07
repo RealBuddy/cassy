@@ -291,6 +291,7 @@ const themes = new ThemeController({
   hubs: () => [...machines.keys()].filter(id => connectionStates.get(id)?.phase === "live"),
   read: id => connections.get(id)!.theme(),
   image: (id, image) => connections.get(id)!.themeImage(image),
+  scene: (id, theme) => connections.get(id)!.themeScene(theme),
   write: (id, body) => connections.get(id)!.writeTheme(body),
   revert: (id, to) => connections.get(id)!.revertTheme(to),
   library: (id, signal) => connections.get(id)!.themeLibrary(signal),
@@ -6340,8 +6341,8 @@ function globalShortcut(event: KeyboardEvent): void {
 function renderThemeChip(): void {
   const chip = document.querySelector<HTMLElement>("#theme-chip");
   if (!chip) return;
-  const { look, canRevert } = themes.snapshot();
-  paintThemeChip(chip, look, { open: openAppearance, ...(canRevert ? { revert: () => { void themes.revertPrevious(); } } : {}) });
+  const { look, canRevert, scenePaused } = themes.snapshot();
+  paintThemeChip(chip, look, { open: openAppearance, ...(canRevert ? { revert: () => { void themes.revertPrevious(); } } : {}) }, scenePaused ? "scene paused" : undefined);
 }
 
 function bindEvents(): void {

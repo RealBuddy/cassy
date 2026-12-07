@@ -17,7 +17,7 @@ function span(className: string, text = ""): HTMLSpanElement {
  * With no applied look it names the default colourway as "default", not as
  * something the operator set.
  */
-export function paintThemeChip(chip: HTMLElement, applied: AppliedTheme | undefined, on: { open: () => void; revert?: () => void }): void {
+export function paintThemeChip(chip: HTMLElement, applied: AppliedTheme | undefined, on: { open: () => void; revert?: () => void }, note?: string): void {
   const unset = !applied || applied === DEFAULT_LOOK;
   const look = applied ?? DEFAULT_LOOK;
   const name = document.createElement("button");
@@ -27,7 +27,8 @@ export function paintThemeChip(chip: HTMLElement, applied: AppliedTheme | undefi
   const title = span("theme-chip-title");
   title.append(span("sr-only", "Theme: "), choiceName(look.choice));
   const text = span("theme-chip-text");
-  text.append(title, span("theme-chip-by", unset ? "default" : `${authorLabel(look)} · ${look.intent}`));
+  const by = unset ? "default" : `${authorLabel(look)} · ${look.intent}`;
+  text.append(title, span("theme-chip-by", note ? `${by} · ${note}` : by));
   const swatch = span("theme-chip-swatch");
   swatch.setAttribute("aria-hidden", "true");
   name.append(swatch, text);
