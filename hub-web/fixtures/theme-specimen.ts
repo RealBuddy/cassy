@@ -4,6 +4,20 @@ import { applyTheme, parseSolvedTheme } from "../src/theme-apply";
 import { paintThemeBackground, paintThemeCss } from "../src/theme-css";
 import { renderConversationFixture } from "./conversations";
 
+/** The look a capture asks for in the query, on any fixture. Throws when the served theme is refused. */
+export async function applyFixtureLook(root: HTMLElement, params: URLSearchParams): Promise<void> {
+  const scheme = params.get("scheme");
+  if (scheme === "light" || scheme === "dark") root.dataset.scheme = scheme;
+  const colourway = params.get("colourway");
+  if (COLOURWAYS.some(({ key }) => key === colourway) && colourway !== COLOURWAYS[0].key) root.dataset.colourway = colourway!;
+  if (params.get("theme") !== "served") return;
+  const served = await (await fetch("preview-theme.json", { cache: "no-store" })).json();
+  applyTheme(root, parseSolvedTheme(served));
+  const plain = params.get("look") === "plain";
+  if (!plain && typeof served.css === "string") paintThemeCss({ css: served.css, still: served.motion?.pace === "still" });
+  if (!plain && served.background) paintThemeBackground(new URL("preview-background", window.location.href).href);
+}
+
 /**
  * The page an agent's preview is photographed from (cas-5c55): the real
  * conversation list, thread, ask, composer and paired-machines dialog, composed
@@ -20,22 +34,12 @@ import { renderConversationFixture } from "./conversations";
 export async function renderThemeSpecimen(app: HTMLElement, search = window.location.search): Promise<void> {
   const params = new URLSearchParams(search);
   const root = document.documentElement;
-  const scheme = params.get("scheme");
-  if (scheme === "light" || scheme === "dark") root.dataset.scheme = scheme;
-  const colourway = params.get("colourway");
-  if (COLOURWAYS.some(({ key }) => key === colourway) && colourway !== COLOURWAYS[0].key) root.dataset.colourway = colourway!;
-  if (params.get("theme") === "served") {
-    try {
-      const served = await (await fetch("preview-theme.json", { cache: "no-store" })).json();
-      applyTheme(root, parseSolvedTheme(served));
-      const plain = params.get("look") === "plain";
-      if (!plain && typeof served.css === "string") paintThemeCss({ css: served.css, still: served.motion?.pace === "still" });
-      if (!plain && served.background) paintThemeBackground(new URL("preview-background", window.location.href).href);
-    } catch (error) {
-      app.textContent = `Theme refused: ${error instanceof Error ? error.message : String(error)}`;
-      root.dataset.themeSpecimen = "refused";
-      return;
-    }
+  try {
+    await applyFixtureLook(root, params);
+  } catch (error) {
+    app.textContent = `Theme refused: ${error instanceof Error ? error.message : String(error)}`;
+    root.dataset.themeSpecimen = "refused";
+    return;
   }
   renderConversationFixture(app, "theme-specimen");
   const dialog = app.querySelector<HTMLDialogElement>("#paired-machines-dialog");
