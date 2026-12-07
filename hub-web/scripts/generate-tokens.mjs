@@ -112,6 +112,13 @@ try {
     "--card-gap": "8px",
     "--pill-status-height": "24px",
     "--pill-action-height": "32px",
+    // The button system's properties (styles.css "Buttons"): the quiet default-size button. `.btn` restates them on itself, so a dark well's inks reach it.
+    "--btn-h": "36px",
+    "--btn-pad": "var(--space-3)",
+    "--btn-bg": "var(--color-transparent)",
+    "--btn-fg": "var(--ink)",
+    "--btn-edge": "var(--color-transparent)",
+    "--btn-tone": "var(--bg-raised)",
     "--avatar-size": "42px",
     "--avatar-mark": "24px",
     "--avatar-lane-size": "32px",

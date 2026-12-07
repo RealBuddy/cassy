@@ -128,6 +128,7 @@ None of these has a house counterpart; they are the console's own measurements a
 | 68 | `--fleet-card-min-width` 260px | **retired** with the fleet grid in Unit 3 (Unit 7 amendment: no interim consumer ever existed; 0 uses) | the session card grid is replaced by the hero figure and the ledger (brief: *Deliberately omitted*) |
 | 72 | `--rail-item-min` 44px | **keep** | phone touch floor (D7) |
 | 72a | `--pill-action-height` 32px | **added** for both schemes (glass sets the same value) | desktop icon pills: account ↻ and ⋯, login Copy |
+| 72b | `--btn-h` 36px, `--btn-pad`, `--btn-bg`, `--btn-fg`, `--btn-edge`, `--btn-tone` | **added** for both schemes | the button system's properties at their quiet default; `.btn` and its variants reset them (hub-web/DESIGN.md "Buttons") |
 | 74 | `--browser-notice-height` 32px | **keep** | unsupported-browser line |
 | 75 | `--attention-payload-max-height` 180px | **keep**; the rule that uses it already declares `overflow: auto` | satisfies `container.text-box-height` (a fixed height with a scroll strategy on the same rule) |
 

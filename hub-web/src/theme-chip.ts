@@ -1,3 +1,4 @@
+import { setHtml, trustedHtml } from "./html";
 import { authorLabel, choiceName, type AppliedTheme } from "./theme";
 
 const REVERT_GLYPH = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7.5 4 4 7.5 7.5 11"/><path d="M4 7.5h7.5a4.5 4.5 0 0 1 0 9H8"/></svg>';
@@ -34,7 +35,7 @@ export function paintThemeChip(chip: HTMLElement, look: AppliedTheme, on: { open
     revert.setAttribute("aria-label", "Revert");
     revert.title = "Revert to the previous look";
     revert.setAttribute("aria-description", revert.title);
-    revert.innerHTML = REVERT_GLYPH;
+    setHtml(revert, trustedHtml(REVERT_GLYPH));
     revert.onclick = on.revert;
     controls.push(revert);
   }
