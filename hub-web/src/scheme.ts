@@ -1,3 +1,4 @@
+import { paintTabIcon } from "./cloud-brand";
 import type { ThemeLook } from "./theme-css";
 import { customActive, paintCustom, restoreCustom, type ThemeProperties } from "./theme-paint";
 
@@ -67,6 +68,7 @@ function renderScheme(): Scheme {
   const root = document.documentElement;
   if (root.dataset.scheme && root.dataset.scheme !== scheme) switchAtomically(root, scheme);
   else root.dataset.scheme = scheme;
+  paintTabIcon(root);
   document.querySelector('meta[name="color-scheme"]')?.setAttribute(
     "content", preference === "system" ? "light dark" : scheme,
   );
