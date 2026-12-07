@@ -71,9 +71,6 @@ impl DeliveryIdentity {
                 {
                     return Some(identity);
                 }
-                // SAFETY: a final review deletion can cancel an earlier addition.
-                // Only its deletion-only ordinary commit may supply a net-zero
-                // range; a sync merge must never charge imported target content.
                 let parent = git(repo, &["rev-parse", "--verify", &format!("{source}^1")])?;
                 let final_change = Self::from_base(repo, &source, &target, parent)?;
                 Some(if final_change.paths.iter().all(|path| matches!(tree_entry(repo, &source, path), Ok(None))) {
@@ -133,7 +130,6 @@ fn run(repo: &Path, args: &[&str]) -> Result<Output, String> {
     Command::new("git").arg("-C").arg(repo).args(args).measurement_output().map_err(|error| error.to_string())
 }
 
-/// `path`'s (mode, object id) at `revision`; `None` when the path is absent there.
 fn tree_entry(repo: &Path, revision: &str, path: &str) -> Result<Option<(u32, String)>, String> {
     let found = run(repo, &["ls-tree", "--full-tree", "-z", revision, "--", path])?;
     if !found.status.success() {
@@ -168,6 +164,24 @@ fn line_counts(text: &str) -> HashMap<&str, usize> {
 /// A positive line-ownership proof cannot retain content while losing a
 /// delivered mode change. Path removal remains the ownership walk's decision.
 pub(crate) fn mode_effect_stands(repo: &Path, parent: &str, delivery: &str, target: &str, path: &str) -> Result<bool, String> {
+    type Key = (PathBuf, String, String, String, String);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<Key, bool>>> = std::sync::OnceLock::new();
+    let immutable = [parent, delivery, target].iter().all(|value|
+        matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let key = (repo.to_path_buf(), parent.into(), delivery.into(), target.into(), path.into());
+    let cache = CACHE.get_or_init(Default::default);
+    if immutable && let Some(stands) = cache.lock().ok().and_then(|cache| cache.get(&key).copied()) {
+        return Ok(stands);
+    }
+    let stands = mode_effect_stands_uncached(repo, parent, delivery, target, path)?;
+    if immutable && let Ok(mut cache) = cache.lock() {
+        if cache.len() >= 4096 { cache.clear(); }
+        cache.insert(key, stands);
+    }
+    Ok(stands)
+}
+
+fn mode_effect_stands_uncached(repo: &Path, parent: &str, delivery: &str, target: &str, path: &str) -> Result<bool, String> {
     let diff = run(repo, &["diff", "--raw", "--no-renames", "-z", parent, delivery, "--", path])?;
     if !diff.status.success() { return Err("Git could not measure delivered modes".into()); }
     if diff.stdout.is_empty() { return Ok(true); }

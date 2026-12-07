@@ -1,4 +1,4 @@
-use crate::delivery_identity::DeliveryIdentity;
+use crate::delivery_identity::{ContentBoundary, DeliveryIdentity};
 use crate::mcp::tools::core::task::audit;
 pub(crate) mod gate_text;
 mod loaded_proof;
@@ -15334,7 +15334,7 @@ fn anchored_delivery_content_gate_unbounded(
         // GH #2168: the fresh lane's first parent is already target content,
         // not this task's delivery. A retained old start/receipt must not
         // charge that imported history to the rebound delivery.
-        delivery_content_presence_on_target_for_paths(repo_path, anchor, &target, None, false, &[task_id], Some(&base))
+        delivery_content_presence_on_target_for_paths(repo_path, anchor, &target, None, false, &[task_id], ContentBoundary::Recorded(base))
     } else if let Some(base) = crate::qa_batch::release_close::delivery_base(repo_path, anchor, parent_branch) {
         delivery_content_presence_from_base_on_target_for_task(repo_path, &base, anchor, anchor, parent_branch, task_id)
     } else if git_commit_parent_count(repo_path, anchor) >= 2
@@ -15362,7 +15362,7 @@ fn anchored_delivery_content_gate_unbounded(
                 && resolve_branch_sha(repo_path, &format!("{anchor}^{{tree}}")) == Some(tree)
             {
                 return delivery_content_presence_on_target_for_paths(
-                    repo_path, anchor, parent_branch, None, false, &[task_id], Some(&base),
+                    repo_path, anchor, parent_branch, None, false, &[task_id], ContentBoundary::Recorded(base),
                 );
             }
             DeliveryContentPresence::Unknown {
@@ -25644,7 +25644,7 @@ pub(crate) fn delivery_content_presence_on_target(
     delivery_commit: &str,
     target_ref: &str,
 ) -> DeliveryContentPresence {
-    delivery_content_presence_on_target_for_paths(repo_path, delivery_commit, target_ref, None, false, &[], None)
+    delivery_content_presence_on_target_for_paths(repo_path, delivery_commit, target_ref, None, false, &[], ContentBoundary::Delivery)
 }
 
 pub(crate) fn delivery_content_presence_on_target_for_task(
@@ -25659,7 +25659,7 @@ pub(crate) fn delivery_content_presence_on_target_for_task(
         );
     }
     delivery_content_presence_on_target_for_paths(
-        repo_path, delivery_commit, target_ref, None, false, &[task_id], None,
+        repo_path, delivery_commit, target_ref, None, false, &[task_id], ContentBoundary::Delivery,
     )
 }
 
@@ -25794,10 +25794,10 @@ pub(crate) fn prewalk_task_deliveries(repo: &std::path::Path, target: &str, deli
         };
         let ranges = match base {
             Some(base) => task_attribution::first_parent_delivery_ranges(repo, &base, anchor, delivery.shipped, delivery.task_id),
-            None => Some(vec![(delivery.shipped.to_string(), None, None)]),
+            None => Some(vec![(delivery.shipped.to_string(), None, ContentBoundary::Delivery)]),
         };
-        for (commit, paths, base) in ranges.into_iter().flatten() {
-            requests.extend(line_requests(repo, &commit, target, paths.as_deref(), base.as_deref()));
+        for (commit, paths, boundary) in ranges.into_iter().flatten() {
+            requests.extend(line_requests(repo, &commit, target, paths.as_deref(), &boundary));
         }
     }
     delivery_evolution::prewalk_line_content_presence(repo, target, &requests);
@@ -25823,7 +25823,7 @@ pub(super) fn prewalk_in_parent_deliveries(
             Some((_, _, measured)) => Some(measured),
         };
         let Some(target) = in_parent_target(repo, commit, parent_branch) else { continue };
-        let requests = line_requests(repo, commit, &target, selected.as_deref(), None);
+        let requests = line_requests(repo, commit, &target, selected.as_deref(), &ContentBoundary::AttributedCommit);
         by_target.entry(target).or_default().extend(requests);
     }
     for (target, requests) in by_target {
@@ -25838,9 +25838,9 @@ fn line_requests(
     commit: &str,
     target: &str,
     paths: Option<&[String]>,
-    base: Option<&str>,
+    boundary: &ContentBoundary,
 ) -> Vec<delivery_evolution::LineRequest> {
-    let Ok(range) = delivery_line_range(repo, commit, target, paths, base) else { return Vec::new() };
+    let Ok(range) = delivery_line_range(repo, commit, target, paths, boundary) else { return Vec::new() };
     range.paths.into_iter().map(|path| delivery_evolution::LineRequest {
         parent: range.base.clone(),
         delivery: range.source.clone(),
@@ -25855,7 +25855,7 @@ fn delivery_content_presence_on_target_for_paths(
     selected_paths: Option<&[String]>,
     resolution_only: bool,
     owners: &[&str],
-    base: Option<&str>,
+    boundary: ContentBoundary,
 ) -> DeliveryContentPresence {
     let presence = delivery_content_presence_on_target_for_paths_raw(
         repo_path,
@@ -25863,7 +25863,7 @@ fn delivery_content_presence_on_target_for_paths(
         target_ref,
         selected_paths,
         resolution_only,
-        base,
+        &boundary,
     );
     let DeliveryContentPresence::Dropped { paths } = presence else {
         return presence;
@@ -25902,19 +25902,22 @@ fn delivery_line_range(
     delivery_commit: &str,
     target_ref: &str,
     selected_paths: Option<&[String]>,
-    base: Option<&str>,
+    boundary: &ContentBoundary,
 ) -> Result<DeliveryIdentity, DeliveryContentPresence> {
-    type Key = (std::path::PathBuf, String, String, Option<Vec<String>>, Option<String>);
+    type Key = (std::path::PathBuf, String, String, Option<Vec<String>>, ContentBoundary);
     static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Key, DeliveryIdentity>>> = std::sync::OnceLock::new();
     let immutable = delivery_git::oid(delivery_commit) && delivery_git::oid(target_ref)
-        && base.is_none_or(delivery_git::oid);
+        && match boundary {
+            ContentBoundary::Recorded(base) => delivery_git::oid(base),
+            _ => true,
+        };
     let key = (repo_path.to_path_buf(), delivery_commit.to_string(), target_ref.to_string(),
-        selected_paths.map(<[String]>::to_vec), base.map(str::to_string));
+        selected_paths.map(<[String]>::to_vec), boundary.clone());
     let cache = CACHE.get_or_init(Default::default);
     if immutable && let Some(range) = cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
         return Ok(range);
     }
-    let range = delivery_line_range_uncached(repo_path, delivery_commit, target_ref, selected_paths, base)?;
+    let range = delivery_line_range_uncached(repo_path, delivery_commit, target_ref, selected_paths, boundary)?;
     if immutable && let Ok(mut cache) = cache.lock() {
         if cache.len() >= 4096 { cache.clear(); }
         cache.insert(key, range.clone());
@@ -25927,23 +25930,19 @@ fn delivery_line_range_uncached(
     delivery_commit: &str,
     target_ref: &str,
     selected_paths: Option<&[String]>,
-    base: Option<&str>,
+    boundary: &ContentBoundary,
 ) -> Result<DeliveryIdentity, DeliveryContentPresence> {
     if !is_safe_git_refname(delivery_commit) || !is_safe_git_refname(target_ref)
-        || base.is_some_and(|base| !is_safe_git_refname(base)) {
+        || matches!(boundary, ContentBoundary::Recorded(base) if !is_safe_git_refname(base)) {
         return Err(DeliveryContentPresence::Unknown {
             reason: "delivery commit or target ref is not safe to pass to Git".to_string(),
         });
     }
-    let boundary = base.map_or(crate::delivery_identity::ContentBoundary::Delivery,
-        |base| crate::delivery_identity::ContentBoundary::Recorded(base.to_string()));
-    let Some(mut identity) = DeliveryIdentity::for_content(repo_path, delivery_commit, target_ref, &boundary) else {
+    let Some(mut identity) = DeliveryIdentity::for_content(repo_path, delivery_commit, target_ref, boundary) else {
         return Err(DeliveryContentPresence::Unknown {
             reason: format!("could not measure delivery `{delivery_commit}` against `{target_ref}`"),
         });
     };
-    // Lifecycle-owned metadata is outside G-56's repository boundary. Task
-    // attribution may further narrow the shared delivery to its owned paths.
     identity.paths.retain(|path| path != ".cas" && !path.starts_with(".cas/")
         && selected_paths.is_none_or(|selected| selected.contains(path)));
     if identity.paths.is_empty() {
@@ -25960,10 +25959,10 @@ fn delivery_content_presence_on_target_for_paths_raw(
     target_ref: &str,
     selected_paths: Option<&[String]>,
     resolution_only: bool,
-    base: Option<&str>,
+    boundary: &ContentBoundary,
 ) -> DeliveryContentPresence {
     let DeliveryIdentity { base: delivery_parent, source: delivery, target, paths, .. } =
-        match delivery_line_range(repo_path, delivery_commit, target_ref, selected_paths, base) {
+        match delivery_line_range(repo_path, delivery_commit, target_ref, selected_paths, boundary) {
             Ok(range) => range,
             Err(unknown) => return unknown,
         };
@@ -25982,6 +25981,10 @@ fn delivery_content_presence_on_target_for_paths_raw(
             delivery_evolution::line_content_presence(repo_path, &delivery_parent, delivery_commit, &target, path)
         };
         match measured {
+            Ok(Some(proof @ (DeliveryContentPresence::Present { .. } | DeliveryContentPresence::Superseded { .. }))) => {
+                crate::delivery_identity::mode_effect_stands(repo_path, &delivery_parent, delivery_commit, &target, path)
+                    .map(|stands| if stands { proof } else { DeliveryContentPresence::Dropped { paths: vec![path.clone()] } })
+            }
             Ok(Some(proof)) => Ok(proof),
             Ok(None) => match crate::delivery_identity::effect_stands(repo_path, &delivery_parent, delivery_commit, &target, path) {
                 Ok(true) => Ok(DeliveryContentPresence::Present { paths: vec![path.clone()] }),
@@ -26082,7 +26085,7 @@ pub(crate) fn delivery_content_presence_in_parent(
     owners: &[&str],
 ) -> DeliveryContentPresence {
     delivery_content_presence_in_parent_for_paths(
-        repo_path, delivery_commit, parent_branch, None, false, owners,
+        repo_path, delivery_commit, parent_branch, None, false, owners, ContentBoundary::Delivery,
     )
 }
 
@@ -26103,7 +26106,9 @@ pub(super) fn delivery_content_presence_in_parent_leaving_artifacts(
     let Some((paths, artifacts, measured)) =
         in_parent_artifact_split(repo_path, delivery_commit, parent_branch, carrier, carries_source)
     else {
-        return delivery_content_presence_in_parent(repo_path, delivery_commit, parent_branch, owners);
+        return delivery_content_presence_in_parent_for_paths(
+            repo_path, delivery_commit, parent_branch, None, false, owners, ContentBoundary::AttributedCommit,
+        );
     };
     let inner = (!measured.is_empty()).then(|| {
         delivery_content_presence_in_parent_for_paths(
@@ -26113,6 +26118,7 @@ pub(super) fn delivery_content_presence_in_parent_leaving_artifacts(
             Some(&measured),
             false,
             owners,
+            ContentBoundary::AttributedCommit,
         )
     });
     match inner {
@@ -26236,6 +26242,7 @@ fn delivery_content_presence_in_parent_for_paths(
     selected_paths: Option<&[String]>,
     resolution_only: bool,
     owners: &[&str],
+    boundary: ContentBoundary,
 ) -> DeliveryContentPresence {
     let Some(target) = in_parent_target(repo_path, delivery_commit, parent_branch) else {
         return DeliveryContentPresence::Unknown {
@@ -26251,7 +26258,7 @@ fn delivery_content_presence_in_parent_for_paths(
         selected_paths,
         resolution_only,
         owners,
-        None,
+        boundary,
     )
 }
 
@@ -35964,8 +35971,7 @@ esac
 
     /// GH #819: the worker syncs the current target into its factory branch
     /// before `worktree_merge`, leaving a merge tip with no first-parent tree
-    /// effect. The shared identity still measures the task's earlier content,
-    /// excluding the imported target changes before and after integration.
+    /// effect.
     #[test]
     fn merge_tip_uses_task_content_commits_for_delivery_proof_cas_f7c8() {
         let dir = init_factory_repo("worker");
@@ -36020,12 +36026,12 @@ esac
         );
 
         let own_paths = vec!["first.rs".to_string(), "second.rs".to_string()];
-        let range = delivery_line_range(p, &merge_tip, "main", None, None).unwrap();
+        let range = delivery_line_range(p, &merge_tip, "main", None, &ContentBoundary::Delivery).unwrap();
         let identity = DeliveryIdentity::measure(p, &merge_tip, "main", None).unwrap();
         assert_eq!(range.base, identity.base);
         assert_eq!(range.paths, own_paths);
         let selected = vec!["second.rs".to_string()];
-        let attributed = delivery_line_range(p, &merge_tip, "main", Some(&selected), Some(&first_tip)).unwrap();
+        let attributed = delivery_line_range(p, &merge_tip, "main", Some(&selected), &ContentBoundary::Recorded(first_tip.clone())).unwrap();
         assert_eq!(attributed.base, first_tip);
         assert_eq!(attributed.paths, selected);
 
@@ -36064,9 +36070,6 @@ esac
         );
     }
 
-    /// A chmod-only delivery has the same blob before and after. G-56 must
-    /// reject a reverted mode even when later edits preserved that blob or
-    /// changed its text; unrelated text edits cannot erase a surviving chmod.
     #[test]
     fn reverted_executable_bit_is_dropped_cas_afbc_improvements() {
         let dir = init_factory_repo("worker");
@@ -37038,7 +37041,7 @@ esac
         std::fs::write(&trace, "").unwrap();
         let first_path = vec![files[0].to_string()];
         assert_eq!(
-            delivery_content_presence_on_target_for_paths(p, &delivery, "merge-heavy", Some(&first_path), false, &[], None),
+            delivery_content_presence_on_target_for_paths(p, &delivery, "merge-heavy", Some(&first_path), false, &[], ContentBoundary::Delivery),
             DeliveryContentPresence::Present { paths: first_path },
         );
         let presence = delivery_content_presence_on_target(p, &delivery, "merge-heavy");

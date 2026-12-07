@@ -1491,11 +1491,11 @@ pub(super) fn first_parent_delivery_content_presence(
         first_parent_delivery_plan(repo, base, anchor, shipped, task_id)?;
     if anchor != shipped {
         return Some(super::delivery_content_presence_on_target_for_paths(
-            repo, shipped, target, ranges[0].1.as_deref(), false, &[task_id], Some(base),
+            repo, shipped, target, ranges[0].1.as_deref(), false, &[task_id], ContentBoundary::Recorded(base.into()),
         ));
     }
     let clean_proof = (!clean.is_empty()).then(|| super::delivery_content_presence_on_target_for_paths(
-        repo, anchor, target, Some(&clean), false, &[task_id], Some(base),
+        repo, anchor, target, Some(&clean), false, &[task_id], ContentBoundary::Recorded(base.into()),
     ));
     let synced_proof = if synced_commits.is_empty() { None } else {
         Some(merge_tip_content_presence_selected(
@@ -1512,7 +1512,7 @@ pub(super) fn first_parent_delivery_content_presence(
 /// foreign paths keep per-commit proof, while own-only paths use the net range.
 struct FirstParentDeliveryPlan {
     identity: TaskCommitIdentity,
-    ranges: Vec<(String, Option<Vec<String>>, Option<String>)>,
+    ranges: Vec<(String, Option<Vec<String>>, ContentBoundary)>,
     clean: Vec<String>,
     synced: Vec<String>,
     synced_commits: Vec<String>,
@@ -1520,7 +1520,7 @@ struct FirstParentDeliveryPlan {
 
 pub(super) fn first_parent_delivery_ranges(
     repo: &Path, base: &str, anchor: &str, shipped: &str, task_id: &str,
-) -> Option<Vec<(String, Option<Vec<String>>, Option<String>)>> {
+) -> Option<Vec<(String, Option<Vec<String>>, ContentBoundary)>> {
     Some(first_parent_delivery_plan(repo, base, anchor, shipped, task_id)?.ranges)
 }
 
@@ -1556,7 +1556,7 @@ fn first_parent_delivery_plan(
         // The squash has the exact source snapshot. Limit its comparison to
         // the task's own first-parent paths, excluding target-sync imports.
         return Some(FirstParentDeliveryPlan { identity, ranges: vec![
-            (shipped.to_string(), Some(paths), Some(base.to_string())),
+            (shipped.to_string(), Some(paths), ContentBoundary::Recorded(base.to_string())),
         ], clean: Vec::new(), synced: Vec::new(), synced_commits: Vec::new() });
     }
     // cas-2430: a path only the task's own commits touched is judged by its
@@ -1582,9 +1582,9 @@ fn first_parent_delivery_plan(
     }).cloned().collect();
     let mut ranges = Vec::new();
     if !clean.is_empty() {
-        ranges.push((anchor.to_string(), Some(clean.clone()), Some(base.to_string())));
+        ranges.push((anchor.to_string(), Some(clean.clone()), ContentBoundary::Recorded(base.to_string())));
     }
-    ranges.extend(synced_commits.iter().map(|commit| (commit.clone(), Some(synced.clone()), None)));
+    ranges.extend(synced_commits.iter().map(|commit| (commit.clone(), Some(synced.clone()), ContentBoundary::AttributedCommit)));
     Some(FirstParentDeliveryPlan { identity, ranges, clean, synced, synced_commits })
 }
 
@@ -1980,6 +1980,7 @@ fn merge_tip_content_presence_selected(
                 Some(std::slice::from_ref(path)),
                 true,
                 &identity.task_id.as_deref().into_iter().collect::<Vec<_>>(),
+                ContentBoundary::AttributedCommit,
             )
         })
     });
@@ -2016,7 +2017,7 @@ fn merge_tip_content_presence_selected(
                 // may expand the release anchor into this same delivery range.
                 return super::delivery_content_presence_on_target_for_paths(
                     repo, commit, target, explicit_paths, false,
-                    &identity.task_id.as_deref().into_iter().collect::<Vec<_>>(), None,
+                    &identity.task_id.as_deref().into_iter().collect::<Vec<_>>(), ContentBoundary::AttributedCommit,
                 );
             }
             super::delivery_content_presence_in_parent_leaving_artifacts(
@@ -2061,6 +2062,7 @@ fn merge_tip_content_presence_selected(
                             super::delivery_content_presence_in_parent_for_paths(
                                 repo, commit, &first, Some(std::slice::from_ref(&path)), false,
                                 &identity.task_id.as_deref().into_iter().collect::<Vec<_>>(),
+                                ContentBoundary::AttributedCommit,
                             ),
                             DeliveryContentPresence::Present { .. }
                                 | DeliveryContentPresence::Superseded { .. }
@@ -2415,6 +2417,7 @@ pub(super) fn ordinary_anchor_content_presence(
                         Some(&selected),
                         true,
                         &identity.task_id.as_deref().into_iter().collect::<Vec<_>>(),
+                        ContentBoundary::AttributedCommit,
                     ),
                     DeliveryContentPresence::Present { .. }
                         | DeliveryContentPresence::Superseded { .. }
