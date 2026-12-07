@@ -17,18 +17,6 @@ decision.
 
 **Valid `memory` actions** (exact list — do not invent others): `remember`, `get`, `list`, `update`, `delete`, `archive`, `unarchive`, `helpful`, `harmful`, `mark_reviewed`, `recent`, `set_tier`, `opinion_reinforce`, `opinion_weaken`, `opinion_contradict`.
 
-## Common Operations
-
-- **Remember**: `memory action=remember title="..." content="..." entry_type=learning`
-- **Find**: `search action=search query="..." doc_type=entry`
-- **Read**: `memory action=get id=<entry-id>`
-- **List**: `memory action=list scope=project limit=20`
-- **Revise**: `memory action=update id=<entry-id> content="..."`
-- **Feedback**: use `helpful`, `harmful`, or `mark_reviewed` with `id`.
-- **Lifecycle**: use `archive` to remove an entry from normal retrieval and
-  `unarchive` to restore it.
-- **Recent**: `memory action=recent limit=10`
-
 ## Request Fields
 
 These are the fields on the unified `MemoryRequest`. `action` is required;
@@ -90,23 +78,11 @@ P0/P1 task that removes the cause.
 
 The `content` field is the authoritative memory body. It may begin with a YAML
 frontmatter block followed by Markdown prose. Frontmatter is embedded in the
-entry content; it is not a separate document or filesystem record.
-
-The overlap scorer reads `name`, `description`, `module`, `track`, and
-`root_cause` from that block. The search index also extracts the filter fields
-documented in `cas-search`: `module`, `track`, `problem_type`, `severity`,
-`root_cause`, and `date`. Keep frontmatter concise and put explanatory detail
-in the body. See [schema.yaml](references/schema.yaml) and
-[body-templates.md](references/body-templates.md).
-
-## Overlap Detection
-
-`remember` checks overlap by default: low overlap creates the entry, moderate
-overlap creates it with bounded `related:<slug>` cross-links, and high overlap
-returns a blocked result — follow its `existing_slug` and `recommended_action`
-instead of creating a duplicate. `mode=autofix` merges into the existing entry.
-Scoring and autofix: [overlap-detection.md](references/overlap-detection.md);
-response examples: [response-shapes.md](references/response-shapes.md).
+entry content; it is not a separate document or filesystem record. Frontmatter
+fields: [schema.yaml](references/schema.yaml) and
+[body-templates.md](references/body-templates.md); overlap scoring and
+response examples: [overlap-detection.md](references/overlap-detection.md) and
+[response-shapes.md](references/response-shapes.md).
 
 ## Choosing Memory vs Other Records
 

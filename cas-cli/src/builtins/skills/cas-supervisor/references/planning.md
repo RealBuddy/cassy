@@ -49,19 +49,6 @@ Use it for every EPIC child (`task_type=task` or `feature`) so a worker can pars
 
 Write decisions, not code: the Goal is one sentence the worker can restate, and Approach is 1–3 sentences of design choice, never pseudocode. Requirements are stable R-IDs from `docs/brainstorms/YYYY-MM-DD-<topic>-requirements.md`. Use `characterization-first` only to protect behaviour that stays, never on behaviour the plan replaces. `additive-only` refuses close on any modified file, and `value-only` permits edits to existing values only; omit the field for broader edits.
 
-| Template field | Maps to |
-|---|---|
-| Unit N name | `title` |
-| Goal | first paragraph of `description` |
-| Requirements | prose bullet in `description` (convention) |
-| Dependencies | `blocked_by` (hard) or `description` prose (soft) |
-| Files | `description` prose block |
-| Approach | `design` field |
-| Execution note | `execution_note` field |
-| Patterns to follow | `description` prose |
-| Test scenarios | `acceptance_criteria` field |
-| Verification | `demo_statement` field |
-
 ## Review Gates
 
 You have rejection authority. Every rejection names the gate that failed, the code or file, and what must change: "SRP violation: `handle_request()` in `router.rs` handles both auth and routing — split it", not "SRP violation".
@@ -70,17 +57,10 @@ You have rejection authority. Every rejection names the gate that failed, the co
 - **DRY, SRP and layer breaches** are sent back, never "clean up later"; work outside the declared boundary is rejected.
 - **Interface and config compliance:** output matches the declared interface; no magic numbers that should be configurable.
 - **Verify, don't trust:** read the diff and delivery evidence; worker self-reports are inputs, not verdicts.
-- **Review cadence:** every worker merge gets the [merge-time diff review](workflow.md#required-merge-review-discipline); nothing is rebuilt at merge, and Phase 4 runs the full final-tree gate once. Do not dispatch a separate review workflow or require worker-supplied review output.
 
 ## EPIC Sizing
 
 5–12 subtasks per EPIC. Fewer usually means tasks are too coarse; more means split into phases, each its own EPIC with a clear handoff. Run 3–4 parallel workers for most EPICs, matched to independent file groups; beyond 4, coordination costs outweigh throughput.
-
-| Pattern | Shape | Cassy fields |
-|---|---|---|
-| Chain | A → B → C | `dep_add id=B to_id=A dep_type=blocks` |
-| Fan-out | A → {B, C, D} → E | B/C/D each `blocked_by=A`; E `blocked_by=B,C,D` |
-| Independent | {A, B, C} | no `blocked_by` |
 
 ## Task Breakdown
 
@@ -90,5 +70,4 @@ For a mechanical, codebase-wide change that cannot land green as a slice, use **
 
 - **Demo statements:** give a `demo_statement` only to user-facing work (`qa.user_facing_labels`), e.g. `demo_statement="User types a query and results filter live"`.
 - **Spikes:** when the output is understanding, use `task_type=spike` with question-based acceptance criteria and a decision as the deliverable. Compare competing approaches in a spike before implementing one.
-- **Gates:** a promotion, rollout, flag flip or sign-off you own is `task_type=gate`: start it, record the outcome with `task action=notes note_type=decision`, then close it without commit evidence.
-- **Model lane:** tag each task's lane at breakdown ([model-selection.md](model-selection.md#workflow)).
+- **Gates:** a promotion, rollout, flag flip or sign-off you own is `task_type=gate`: start it, then close it without commit evidence.

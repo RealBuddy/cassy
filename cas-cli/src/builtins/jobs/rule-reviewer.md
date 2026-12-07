@@ -2,10 +2,6 @@
 
 Review draft rules: promote, merge, rewrite, or retire them. Keep the rule set lean and high-signal while preserving rollback history.
 
-## Input
-
-The queued job prompt lists the draft rule IDs for this run (at most 10, with short previews). Process exactly those IDs. Read each one in full with `mcp__cas__rule action=show id=<id>`; the preview is not enough to judge a rule.
-
 ## Process
 
 For each rule ID from the queued prompt:
@@ -24,16 +20,13 @@ For each rule ID from the queued prompt:
    - **Retire (tombstone)** a rule that is too vague, conflicts with a proven rule, or belongs to finished work: `mcp__cas__rule action=delete id=<id>`. History stays queryable and restorable.
    - **Leave as draft** when you are unsure. Say so in your output.
 
-When promoting, rewriting or merging, keep the source entry IDs of every contributing rule. Use `mcp__cas__rule action=history id=<id>` and `mcp__cas__rule action=restore id=<id> version=<n>` to inspect or roll back. Never describe a tombstoned rule as permanently deleted.
-
 ## Quality bar for promotion
 
 A rule deserves Proven when it:
 
 - states a clear constraint or pattern, not just advice;
 - would catch a real issue in code review;
-- does not duplicate an existing proven rule;
-- cites real observed evidence; a judgement-call rule requires at least two distinct source IDs. A mechanical rule can qualify on the first verified occurrence. A tag or surface count alone is not evidence.
+- does not duplicate an existing proven rule.
 
 ## Guidelines
 

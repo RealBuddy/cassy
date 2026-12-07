@@ -162,14 +162,6 @@ The strictest presentation discipline; this is where the IBCS-derived rules bind
 7. `[R]` **Assumptions and adjustments** — FX rates, one-offs, reclassifications, restatements.
 8. `[R]` **Provenance** — source system, extraction date, close status (preliminary vs final).
 
-Mandatory encodings (invariant across every chart in the report):
-
-- **Actual** = solid fill. **Plan/budget** = outlined (no fill). **Forecast** = hatched fill.
-- **Same scale** across sibling charts. A reader compares two charts by eye; unequal scales lie.
-- Variance bars are signed and centered on zero; favorable and unfavorable are distinguished by
-  direction and pattern, not by color alone.
-- No 3-D, no truncated value axes on bar charts, no dual axes.
-
 ### 8. Product / feature showcase
 
 Show what was built through the reader's experience, then prove that the capability is real. This is

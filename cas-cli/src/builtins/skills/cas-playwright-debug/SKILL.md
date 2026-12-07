@@ -59,7 +59,7 @@ google-chrome --headless --remote-debugging-port=9333 --user-data-dir="$(mktemp 
 # Playwright: --cdp-endpoint=http://127.0.0.1:9333   chrome-devtools: --browser-url=http://127.0.0.1:9333
 ```
 
-Kill only the PID you started. Never attach to a profile that holds the operator's sessions.
+Never attach to a profile that holds the operator's sessions.
 
 ## Measure a flake
 
@@ -68,8 +68,6 @@ npx playwright test tests/x.spec.ts:42 --repeat-each=20 --workers=4 --shuffle 17
 ```
 
 Record failures/executions, seed, workers and the original failure signature. A single pass or failure cannot prove/disprove contention. Inspect shared identities, ports, mutable data and order-dependent setup; fix isolation first. For trace/runtime hangs, compare base/runtime controls and a labelled trace-off diagnostic without claiming it satisfies evidence requirements.
-
-Locks are per Playwright run, not distributed coordination. Outside fullyParallel a lock may span the whole file; a named resource lock or -exclusive- belongs only to intentionally shared resources. See [current-api.md](../cas-playwright-tests/references/current-api.md) for the complete caveat.
 
 Banned fixes: retries, raised timeouts, sleeps/waitForTimeout, networkidle, strictness-silencing .first(), swallowed catches, skipped product failures and weakened assertions. Repeated diagnostics retain failures; they never turn a failed CI run green.
 

@@ -112,9 +112,9 @@ class FastRows(unittest.TestCase):
                        "check-builtin-doc-hygiene.py", "check-design-paths.py", "builtin-doc-hygiene.json",
                        "check-test-env.py", "rust_test_source.py",
                        "journeys-for-diff.py", "check-builtin-skill-limits.py",
-                       "check-migration-registry.py", "check-communication-slos.py", "ci-script-tests-for-diff.py", "check-call-shapes.py",
+                       "check-migration-registry.py", "check-communication-slos.py", "ci-script-tests-for-diff.py", "check-call-shapes.py", "check-removed-terms.py",
                        "mcp-call-surface.json", "fast-rows-pre-push.sh", "worker-run.sh", "release-train-announce.py", "classify-web-inputs.py",
-                       "release-diary-thread.py", "doc-fragments.py", "check-workflow-job-graph.py",
+                       "release-diary-thread.py", "doc-fragments.py", "check-workflow-job-graph.py", "check-doc-identifiers.py",
                        "ci-retry.sh", "ci_download.py"):
             self.write("scripts/" + helper, (ROOT / "scripts" / helper).read_text())
         for source_dir in ("scripts/fixtures/communication-slos", "crates/cas-store/src/communication_slo"):
@@ -123,6 +123,8 @@ class FastRows(unittest.TestCase):
         (self.repo / "scripts/fast-rows-pre-push.sh").chmod(0o755)
         self.write("scripts/ci_tiers/test-policy.py", "raise SystemExit(0)\n")
         self.write("scripts/test-env-baseline.json", '{"version":1,"violations":[],"exceptions":[]}\n')
+        self.write("scripts/doc-identifiers.json", '{"docs": ["AGENTS.md"], "shipped": [], "shipped_roots": [], "rust": []}\n')
+        self.write("scripts/cli-command-surface.json", '{"commands": {}}\n')
         self.write("cas-cli/src/builtins/skills/example/SKILL.md", EXAMPLE_SKILL)
         self.write("cas-cli/src/builtins/skills/violet/SKILL.md", VIOLET_SKILL)
         self.write("cas-cli/src/builtins.rs", BUILTINS_RS)
@@ -195,7 +197,7 @@ class FastRows(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for row in ("failure-log", "version-literals", "changelog-and-versions", "release-script",
                     "release-notes-shell-injection", "test-targets",
-                    "markdown-lint", "test-shape", "test-env", "builtin-doc-hygiene",
+                    "markdown-lint", "test-shape", "test-env", "builtin-doc-hygiene", "doc-identifiers",
                     "journey-catalog", "builtin-skill-limits", "migration-registry",
                     "ci-script-tests-changed", "fixture-paths-src", "builtin-projections-src",
                     "call-shapes", "release-notes-draft", "workflow-job-graph", "gate-audit"):
@@ -347,6 +349,7 @@ class FastRows(unittest.TestCase):
             ("changelog-and-versions", "crates/cas-core/Cargo.toml", '[package]\nversion = "9.99.8"\n'),
             ("builtin-doc-hygiene", "cas-cli/src/builtins/skills/example/SKILL.md", "Repository Richards-LLC/private-project\n"),
             # cas-462b: rows that failed only at the October 2026 release cut.
+            ("doc-identifiers", "AGENTS.md", "Run `scripts/no-such-script.py` first.\n"),
             ("journey-catalog", "docs/qa/journeys.md",
              JOURNEY_CATALOG.replace("Tap the row —", "Tap the renamed row —")),
             # cas-4b33: registry upkeep moved from park to this lane lint.
@@ -757,6 +760,10 @@ esac
                                  '  remind_message="CI finished"\n')
         self.refused_at_park("call-shapes", {"cas-cli/src/builtins/skills/example/SKILL.md": skill},
                              "cas-cli/src/builtins/skills/example/SKILL.md:6: coordination action=remind: missing remind_message")
+
+    def test_a_retired_term_in_an_agent_facing_doc_is_refused_with_its_line_cas_fd6e(self):
+        self.refused_at_park("call-shapes", {"CONTRIBUTING.md": "# Contributing\n\nThe release train cuts it.\n"},
+                             "CONTRIBUTING.md:3:")
 
     def push(self, **env):
         fixture_env = {key: value for key, value in os.environ.items() if key != "ZERO_BASE_REF"}

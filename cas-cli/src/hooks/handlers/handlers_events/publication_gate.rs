@@ -77,8 +77,7 @@ pub(crate) fn denial_with_overrides(tool: &str, input: Option<&Value>, cas_root:
         return Some(format!(
             "PUBLICATION BLOCKED (verification_pending): this Violet post shares a deliverable \
              (kind=file or file_external, a thread reply with files, or deliverable=true) while epic {epic} still has open verification:\n  - {list}\n\n\
-             Do not share a deliverable before its verification passes; a \"final check still running\" \
-             caveat is not enough. Wait for those tasks to close, then post. Only the operator can \
+             Wait for those tasks to close, then post. Only the operator can \
              authorize an earlier share: record their words on the epic with \
              `task action=notes id={epic} note_type=decision notes=\"{OVERRIDE_MARKER} <operator's words>\"`. \
              An override is valid for {OVERRIDE_WINDOW_HOURS} hours, and each post it lets through is logged on the epic.",

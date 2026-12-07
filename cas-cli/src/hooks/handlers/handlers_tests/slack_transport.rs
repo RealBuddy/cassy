@@ -53,6 +53,7 @@ fn slack_policy_denies_claude_send_outside_factory_without_cas_root() {
         assert!(deny.contains("violet.violet_post"));
         assert!(deny.contains("`violet` skill"));
         assert!(deny.contains("violet.violet_read"));
+        assert!(deny.contains("cas config set slack.transport any"));
     }
 }
 

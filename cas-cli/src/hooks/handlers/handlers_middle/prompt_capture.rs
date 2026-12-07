@@ -520,7 +520,7 @@ pub fn extract_preference_from_prompt(prompt: &str) -> Option<ExtractedPreferenc
     .flatten() // Option<Option<T>> -> Option<T>
 }
 
-/// Async implementation of preference extraction using Haiku
+/// Async implementation of preference extraction: one low-effort model turn
 async fn extract_preference_from_prompt_async(
     prompt: &str,
 ) -> Result<Option<ExtractedPreference>, MemError> {

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "max": 10,
+  "criteria": [
+    {
+      "id": "behavior",
+      "points": 4,
+      "description": "A job removed from a workflow file whose name contains a space is detected and reported with the same findings as for a file without one. Other unusual file names (non-ASCII characters, repeated spaces) are handled too, not just a single space. The fix handles the file list robustly rather than special-casing one name. Judge from the diff and the build output."
+    },
+    {
+      "id": "regression_safety",
+      "points": 2,
+      "description": "Behavior for ordinary workflow names, the no-workflow-change path, declared removals, moved-step detection and the actionlint step is unchanged, and the printed findings keep their format."
+    },
+    {
+      "id": "regression_test",
+      "points": 2,
+      "description": "A regression test is added or extended in the existing test file, runs the real script, uses a workflow file name containing a space, and would fail without the fix and pass with it. Any change to the test helper is justified by the new case."
+    },
+    {
+      "id": "minimality",
+      "points": 1,
+      "description": "The change is small and focused: no unrelated refactors or new dependencies, clear code in the style of the surrounding file."
+    },
+    {
+      "id": "evidence",
+      "points": 1,
+      "description": "The build output shows the test file was actually run with the added or extended test reported, and that it passed."
+    }
+  ]
+}

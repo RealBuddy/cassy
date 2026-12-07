@@ -261,11 +261,14 @@ test-ci-tiers:
 	cd .. && python3 scripts/test-fast-release-rows.py
 	cd .. && python3 scripts/test-doc-fragments.py
 	cd .. && python3 scripts/test-check-call-shapes.py
+	cd .. && python3 scripts/test-check-removed-terms.py
 	cd .. && python3 scripts/test-live-check-peer-collab.py
+	cd .. && python3 scripts/test-text-ablation.py
 	cd .. && python3 scripts/test-hub-web-gate.py
 	cd .. && python3 scripts/test-release-portable.py
 	cd .. && ./scripts/test-workflow-run-interpolation.sh
 	cd .. && python3 scripts/test-check-workflow-job-graph.py
+	cd .. && python3 scripts/test-check-doc-identifiers.py
 	cd .. && ./scripts/test-run-verified-tests.sh
 	cd .. && python3 scripts/test-resolve-ci-base.py
 	cd .. && ./scripts/test-classify-fast-admission.sh

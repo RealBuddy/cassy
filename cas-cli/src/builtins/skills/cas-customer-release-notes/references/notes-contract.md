@@ -1,11 +1,5 @@
 # Customer release notes contract
 
-The notes are a `cas-html-reports` client-facing deliverable for the external
-audience. This file fixes **what** the notes say and in which order. **How**
-they look comes from the client's `DESIGN.md` (SKILL step 5): its type,
-colour roles, components, density and voice. A section here is content, not a
-layout. Render it as the client's own components render that kind of content.
-
 ## Sections, in order
 
 The skeleton marks each with `data-section`. Keep the markers and their order.
@@ -27,19 +21,9 @@ otherwise the headline stays text.
   their tone from `DESIGN.md`'s Overview and Do's & Don'ts.
 - Every change is Was → Now. "Improved" and "enhanced" without a Was are not
   a change.
-- Each sentence states what a user can now do or no longer has to do. Never
-  write how the work was organised, who did it, or which tool helped.
+- Each sentence states what a user can now do or no longer has to do.
 - No numbers without a source: a measured speed-up names what was measured.
 
 ## Before/after pairs
 
-- A pair shows the same screen, at the same viewport and framing, before and
-  after the change. Wrap both images in one element with class `captures`, so
-  `finalize` keeps or drops them together. Caption each side `Before` or
-  `After` with its capture date.
-- No *before*, no pair: describe the change in text and show no lone after
-  shot. A mocked or reconstructed *before* misstates history.
 - Mask the client's personal data in every screenshot.
-- Put `data-priority="1"` on the pairs that carry the period's main change;
-  over the customer budget, `finalize` drops the lowest priority first and
-  names what it dropped.

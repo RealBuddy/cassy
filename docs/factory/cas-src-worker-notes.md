@@ -12,9 +12,9 @@ code fences carry a `text` language.
 
 ## For `cas-worker/references/close-gate.md` and `cas-qa-craft` — binary for real-build rows
 
-Do not compile `cas` for a QA or flow-walk row; the hook refuses it. Ask the
-supervisor for the exact-tip candidate, or use a matching release archive or
-installed release. The three sources and their receipts are in
+Do not compile `cas` for a QA or flow-walk row; the hook refuses it. Call
+`factory action=candidate_request task_id=<your-task> revision=<full-sha>`, or
+use a matching release archive or installed release. The three sources and their receipts are in
 [cas-src supervisor notes](cas-src-factory-notes.md#for-cas-supervisorreferencesepic-flow-walkmd-and-cas-qa-craft--exact-tip-binaries).
 
 ## From `cas-worker/references/close-gate.md` — Rust blast radius table
@@ -30,12 +30,9 @@ rows were:
 
 **Historical note (cas-c0e0):** two fields were added to `FactoryConfig` (cas-factory). Per-crate tests passed. `cas-cli` constructors failed E0063 at workspace scope. The regression shipped to main as commit `3dc7488` and was caught only during manual merge.
 
-## From `cas-worker/references/discipline.md` — non-Rust suites and clean-CI wrapper
+## From `cas-worker/references/discipline.md` — clean-CI wrapper
 
-Non-Rust suites (for example hub-web `npm`/`vitest`/`playwright`) still run in
-
-say so in the close note; the supervisor's assembly run then uses the project's
-clean-environment wrapper:
+The supervisor's assembly run uses the project's clean-environment wrapper:
 
 ```bash
 make -C cas-cli test-clean-env
@@ -47,9 +44,6 @@ an `env -u` list. In particular, `CAS_ROOT` and `CAS_CLONE_PATH` can redirect a
 test to the main checkout's `.cas`. There is no `CAS_TASK_ID`.
 
 ## From `cas-worker/references/recovery.md` — stuck builds and test binaries
-
-Workers may run capped package-scoped compile checks and targeted nextest
-with one package, an explicit harness and a mandatory named-test filter. Full-suite triage belongs to the supervisor at epic assembly.
 
 ### A build that looks stuck: killed vs wedged
 
@@ -110,12 +104,6 @@ as the same user. Ask the supervisor rather than running it yourself, and say
 which pid you want gone. A worker clearing its own wedge with a host-wide kill
 is how one worker's recovery becomes another worker's mystery build failure.
 
-**Never select build processes by name to kill them.** `pkill -9 -f rustc` and
-`pgrep -x rustc` match another worker's live compile on a shared host, and you
-will destroy their build without knowing — this has actually happened here. The
-only pid you may signal directly is one you captured yourself from a process you
-started (`$!`), and only after confirming its command line.
-
 Note what the fingerprint does and does not buy you: `gc_cleanup` revalidates a
 `/proc` start-time fingerprint before signalling, so it cannot hit a *recycled*
 pid — but that proves identity, not that the process is unwanted. It is a
@@ -160,11 +148,3 @@ worktree), so name the exact pid you want gone:
 ```text
 mcp__cas__factory action=gc_report
 ```
-
-**Never select test binaries by name.** `pkill -f cas-` or `pkill -f
-"target/debug/deps"` matches another worker's live test run on this shared host
-— every worker runs as the same user, and the deps binaries have identical names
-across worktrees. This is the same rule as for `rustc` above, and it has the
-same consequence: your recovery becomes someone else's mystery failure. The only
-pid you may signal directly is one you captured yourself (`$!`) from a process
-you started, and only after confirming its command line.

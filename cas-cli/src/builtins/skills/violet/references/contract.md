@@ -6,26 +6,6 @@ This is the Cassy-side summary of the hub's `docs/TOOL_CONTRACT.md` (violet_ps,
 `{"ok": false, "error": {"code", "message", "retryable"}}`, with optional
 `retry_after_ms` and a safe `error.upstream` object. There is no `ts` field.
 
-## `violet_reconcile_reply`
-
-For a message with a known `request_id`, use `{request_id}` as the only selector.
-The caller-scoped lookup returns `posted` with the original `receipt`,
-`not_posted`, or `outcome_unknown`; it never posts. Cassy's proxy supplies a
-request UUID for messages only when the live catalog advertises it on
-`violet_post` and the reconciliation schema accepts `request_id` alone. It
-automatically performs this lookup after an uncertain response or transport
-close on a capable hub. Older hubs receive unchanged arguments and outcomes;
-Cassy does not send unsupported request-ID lookups. Reconnect refreshes the
-catalog before the next call. An unavailable or denied lookup
-keeps the outcome unknown and returns the retained ID; never resend blindly.
-The next Violet call reconnects a dropped upstream in the same session.
-
-Pass the original reply intent's `coordination_operation_id` after an
-`outcome_unknown` write. This tool reads Slack to settle the intent; it never
-posts. Already-settled intents return their stored `posted` or `rejected` state
-with reason `intent_not_unresolved`. `retry_after` is in seconds; Violet handles
-retries with a new Cloud `request_id`. Never repost to resolve an uncertain write.
-
 ## `violet_read`
 
 `channel` is the only required input; unknown fields are rejected.
@@ -68,24 +48,6 @@ downloaded_bytes}`, `filters` (including any `file_ids`, `message_id`,
 (200-character context for older roots). A message carries `message_id`,
 `thread_id`, `parent_message_id`, `created_at`, `author`, `text`, `permalink`,
 `file_ids` and `reactions[] {name, count, users}`.
-
-**Partial reads.** `complete: true` covers message retrieval only. A read that
-hits the 50-page budget returns `complete: false` and a `cursor`: resend the
-same channel, filters and limits with that cursor, unchanged, and concatenate
-the slices. A failed thread keeps its root, lists itself in `threads_failed`,
-and lets the others expand; re-read it with `thread_id`.
-
-**Skipped files.** A file over `max_file_bytes` or the aggregate budget keeps
-its metadata, omits `content_base64`, and sets `skipped: true` with
-`skip_reason` `exceeds_max_file_bytes` or `exceeds_max_bytes`. A file Slack
-refuses is skipped too, with `skip_reason` `access_denied`, `file_not_found` or
-`file_unreadable` and Slack's code or status in `upstream`. The hub streams
-skipped files up to 16 MiB (16777216 bytes) to fill `sha256`; above that cap,
-or when the stream fails, `skip_reason` is `hash_unavailable` and `sha256` is
-absent. `skipped_files` counts them. To verify an upload, read its `file_id`
-and compare `size_bytes` and a present `sha256` with the local file; without a
-hash, report integrity as unverified. Request a larger explicit `max_bytes`
-only when the decoded bytes are needed too.
 
 ## `violet_post`
 
@@ -131,47 +93,6 @@ not writing targets: every visible text still passes the readability guard
 need no blank-line padding. Plain-text fallback titles may be wholly bold up
 to 100 characters; body sentences do not get that exemption.
 
-Use the **status**, **release-note thread**, or **decision** JSON templates in
-[slack-formatting](../../slack-formatting/SKILL.md#shape-templates), matching
-violet_ps `apps/violet/DESIGN.md` “Slack posts” at `9d21e07d8`. Project rubrics
-still own audience, content, thread order and reply count. For example:
-
-```json
-{"channel":"cas-scratch","kind":"message","text":"All checks passed; ready for review.","blocks":[{"type":"header","text":"Ready for review"},{"type":"fields","fields":[{"label":"Checks","value":"4 of 4 passed"}]},{"type":"bullets","items":["*Next:* review the preview"]},{"type":"context","text":"Preview · 10:30 AM ET"}]}
-```
-
-The `text` is the one-part notification/screen-reader fallback, never a JSON
-serialization of the blocks. Keep it meaningful on its own. For a text-only
-client or a confirmed older hub that cannot accept blocks, omit `blocks` and
-write the complete verdict and Was → Now detail in Slack mrkdwn; keep the same
-thread and receipt rules. An uncertain write is never retried as plain text:
-resolve its receipt first. The local `cas violet` text flags do not construct
-blocks; use the authenticated `violet.violet_post` proxy for layouts.
-
-### File content
-
-- Text files (md, csv, html, json, txt): `content` is the plain text and
-  `content_encoding` is `"text"`, the default. No base64.
-- Binary files (png, jpg, pdf, zip): `content` is base64 and
-  `content_encoding` is `"base64"`. A script reads and encodes the bytes from
-  a path; they are never pasted through the model.
-- Inline limit: 1048576 decoded bytes per call, aggregated across `files[]`
-  and across every reply of a `thread`. Over it the hub answers
-  `file_too_large`; switch to `file_external`, which carries no bytes through
-  MCP. External uploads allow up to 1 GB per file.
-- Declared `sha256` and `size_bytes` are checked before any Slack write
-  (`file_integrity_mismatch`); a `.png` or `image/png` is structure-checked.
-
-### External upload
-
-1. `step: "begin"` with `filename`, `size_bytes`, `sha256` (and any title,
-   comment or `reply_to`) returns `upload_url`, `file_id` and `expires_at`.
-2. Stream the raw bytes from disk to `upload_url`, for example
-   `curl --data-binary @<path> <upload_url>`. Send no hub credentials there.
-3. `step: "complete"` with the same metadata plus `file_id` returns a `file`
-   receipt. An expired or unknown upload is `file_upload_unavailable`: begin
-   again rather than retrying completion.
-
 ### Ordered thread
 
 `kind: "thread"` posts the root and every reply in one call, paced at one
@@ -208,75 +129,13 @@ file: inspect Slack before replaying. Reaction receipts add
 `reaction {name, action, changed}`; the bot removes only its own reactions, and
 `reaction_not_owned` names the case where the reaction belongs to someone else.
 
-## Posting local files with `cas violet`
+## Command codes
 
-Never put file content in a `violet_post` call. From any repository, give the
-command a path and it reads the bytes from disk:
-
-```text
-cas violet post   --channel <name> [--text "…"] [--reply-to <message_id>] [--file <path>]... [--json]
-cas violet react  --channel <name> --message-id <message_id> --reaction <name> --action add|remove [--json]
-cas violet thread --channel <name> --text "…" --reply "…" [--reply-file <path>]... [--reply "…"]... --idempotency-key <key> [--json]
-cas violet read   --channel <name> --since <RFC3339> | --thread <message_id> | --message <message_id> [--cursor <c>] [--max-messages N] [--json]
-cas violet draft  --project <id> --channel <client channel> --text "…" [--file <path>]... [--json]
-```
-
-- **post**: with no `--file`, a `kind: "message"`. With files (1–10), `--text`
-  becomes `initial_comment`. Each file is sent as `content_encoding: "text"`
-  when its bytes are UTF-8 without binary control characters (and carry no
-  PDF, PNG, JPEG, ZIP or GIF signature), otherwise as base64, with its
-  `size_bytes` and `sha256` declared. Up to 1048576 bytes in total go inline in
-  one call (`file` or `files[]`); anything larger uses `file_external`: begin,
-  each file streamed from disk to its `upload_url` (which is never printed),
-  then complete. For a managed `--reply-to`, the caller's live journal intent
-  supplies the operation ID and claim generation to both steps; one request
-  UUID stays unchanged through completion (`--request-id` reuses it for the
-  same reply). To supply a registered intent explicitly, add
-  `--coordination-operation-id <uuid> --expected-generation <n>`; these fields
-  pass through unchanged and Violet validates the claim. A locally known managed thread without a current caller intent
-  is refused before an upload is begun.
-- **react**: one `kind: "reaction"` call; adds or removes only Violet's own reaction.
-- **thread**: one `kind: "thread"` call. Replies keep the order given; each
-  `--reply-file` attaches to the `--reply` before it. Files across the whole
-  thread go inline up to 1048576 bytes; above that every file is uploaded
-  first and its reply carries the external metadata. A failure keeps
-  `posted[]`, `failed_index` and `resume_safe`; follow the ordered-thread rules
-  above. Each reply's files come back under `posted[i].files`; a thread
-  receipt has no top-level `files`. The run succeeds only when every
-  `--reply-file` is listed there with its own distinct `file_id` and
-  `state: attached`.
-- **read**: `violet_read` with `include_channels: false`. A channel read
-  requires `--since`. Downloaded file bytes are dropped from the output
-  (`content_omitted: true`); sizes and hashes stay.
-- **draft**: a client channel (for example `abundant-mines-external`) is
-  served by the Dispatch app, not Violet, so `violet_post` answers
-  `not_member` there by design. `draft` refuses locally a text over 900
-  characters, any link or @-mention, more than 10 files or 4 MiB in total, and
-  the readability rules above. Then it hashes each file, creates the draft with
-  this machine's Cassy Cloud login (never an argument, never printed), streams
-  each file to its upload URL, reads every file back from the hub, and prints
-  `preview_url` with `expires_at` in Eastern time. Nothing posts until the
-  operator opens the link and presses Approve & post; a change needs a new
-  draft, which expires after about 30 minutes. Upload and preview URLs carry
-  the draft's capability key, so only the preview link is printed. The hub's
-  own refusals pass through unchanged (`unknown_project`, `channel_not_allowed`,
-  `cross_client_channel`, `link_domain_not_allowed`, `mention_not_allowed`,
-  `invalid_request`).
-
-Human output is a verdict line, the message and file receipts (`message_id`,
-`part_ids` when present, permalink, file ids, `sha256_verified`) and a hint.
-Multipart messages show `part_ids` on an additional line; each thread entry in
-`posted[]` follows the same rule. `message_id` remains the last part, and a
-split root's `thread_id` remains the first. `--json` prints the hub's receipt,
-or its error receipt, as one document, preserving additive fields. Every
-`ok: false` exits non-zero, and the hub's own codes (`not_member`, `file_too_large`,
-`file_integrity_mismatch`, …) pass through unchanged. The command's own codes:
+The `cas violet` command raises these codes itself; the hub's own codes pass through unchanged.
 
 | Code | Meaning |
 | --- | --- |
 | `managed_reply_required` | This locally known managed thread has no live caller reply intent, or `--request-id` was given without one; check claim status and register an intent before posting |
-| `journal_error` | Local reply authority could not be read; no upload was begun |
-| `invalid_input` | a flag is missing or out of range, a path is empty or not a file, or more than 10 files per message or 20 replies |
 | `local_request_failed` | a file could not be read, or changed while being posted |
 | `source_audit_failed` | `cas violet reactions` could not read the project's source status; run `cas doctor` |
 | `not_configured` | no `[servers.violet]` registration here; run `cas integrate violet` |
@@ -288,8 +147,6 @@ or its error receipt, as one document, preserving additive fields. Every
 | `publication_blocked` | the post shares a file while its epic's verification is open ([publication](publication.md)) |
 | `violet_upload_failed` | the direct upload was refused; nothing was shared |
 | `violet_post_failed` | the hub refused without a code of its own |
-| `thread_files_unconfirmed` | the thread posted, but its receipt lists fewer attached files on a reply than were sent; read the thread, and rerun only with the same `--idempotency-key` |
-| `uploaded_not_attached` | the thread posted, but the hub uploaded a reply's files without attaching them (`state: uploaded`); read the thread before posting again |
 | `format_unreadable` | the draft names a file it does not attach, or shows a UTC time; refused before sending, in the hub's own `format_unreadable` shape (the hub's other readability rules arrive as the same code from the hub). Each violation prints its `rule`, `line`, `excerpt` and `fix`; apply the fixes ([slack-formatting](../../slack-formatting/SKILL.md)) and post again |
 | `draft_text_too_long` | the draft text is over 900 characters; shorten it or attach a file |
 | `draft_text_has_link` | the draft text holds a link or address; describe it or attach the file |
@@ -299,31 +156,7 @@ or its error receipt, as one document, preserving additive fields. Every
 | `draft_upload_failed` | a file did not land (refused, or the staged copy differs); the draft cannot be approved, so make a new one |
 | `draft_refused` | the hub refused the draft without a code of its own |
 
-An error that lists `uploads_begun` means Slack allocated those uploads: check
-the channel before posting again. `cas doctor` shows readiness on its Violet
-row: hub reachable and bearer accepted, or `invalid_token` for a bad bearer.
-
-### Channel binding inventory
-
-Run `cas violet channels --json` to compare this project's configured channels,
-Violet mappings and Cloud binding verification. Declare desired IDs with
-`cas config set slack.channels '["C0123456789", "G0123456789"]'`.
-The command uses ordinary Cloud read authentication and performs no mapping,
-registration, claim or activation mutation. Violet rows are discovery; repair
-verifies mapping authority server-side through the existing `cas update` path.
-
-Read `ok`, `complete`, `channels[]` and `errors[]` from the single JSON report.
-Each channel retains both project IDs, Cloud workspace/verification/activation,
-configuration status, flags and a remedy. Treat `project_mismatch` as an ownership
-question: inspect both links before explicitly remapping. A verified Cloud row
-can still conflict with Violet. A failed authority read is unknown, not unmapped.
-
-Cloud-only enumeration requires an existing supervisor registration for the same
-account/project. Pass `--registration-id <id>` outside its session; the command
-never creates an agent. Missing/refused registration or the server's unpageable
-100-binding limit marks discovery incomplete while checking known channels.
-Findings/incompleteness exit 1. Follow row remedies, then rerun `cas update`.
-Pre-binding history retains Cloud's archival-only policy without later-slot backfill.
+### Report and binding codes
 
 | Local code | Action |
 | --- | --- |
@@ -334,33 +167,9 @@ Pre-binding history retains Cloud's archival-only policy without later-slot back
 | `invalid_config` | Check `.cas/config.toml` with `cas doctor`; channels require C.../G... IDs. |
 | `bindings_attention` | The report has findings; inspect its flags/errors and use each row's remedy. |
 
-## Posting a published artifact by ID
+## Artifact post codes
 
-To share a file that `artifact action=publish` already committed to Cloud,
-call the Cassy `artifact` tool instead of building a `violet_post`:
-
-```text
-artifact action=post id=<art-…> channel=<name or id> [reply_to=<message_id>] [title=<text>] [initial_comment=<text>]
-```
-
-Cassy resolves the record through Cloud with this installation's Cloud login,
-downloads it, and refuses bytes whose size or SHA-256 differ from the published
-record (records are 1 byte to 25 MiB). It then runs Violet's `file_external`
-begin, direct upload and complete steps through the registered proxy. The caller
-never handles bytes, signed URLs or upload URLs.
-
-For `reply_to`, artifact posting resolves the authenticated caller's live
-journal intent and carries its operation ID, claim generation and one request
-UUID through both upload steps. Missing or stale authority on a locally known
-managed thread is refused before calling Violet. Violet remains responsible
-for authoritative remote claim and exact thread checks before allocation.
-
-The receipt lists `artifact_id`, `channel_id`, `message_id`, `file_id`,
-`permalink`, `size_bytes`, `sha256` and `sha256_verified`, and the permalink is
-saved on the artifact record. `sha256_verified: false` means Violet did not
-hash the Slack copy, either because the file is over 16 MiB or because the hub
-reported no hash. Check it with `violet_read` `file_id` before calling it
-verified.
+The post receipt lists `artifact_id`, `channel_id`, `message_id`, `file_id`, `permalink`, `size_bytes`, `sha256` and `sha256_verified`.
 
 | Code | Meaning |
 | --- | --- |
@@ -378,9 +187,3 @@ verified.
 | `violet_invalid_receipt` | Violet's receipt is unreadable or names another file |
 | `slack_integrity_mismatch` | Violet reports a Slack copy whose size or SHA-256 differs |
 | `violet_post_failed` | Violet refused without a code of its own |
-
-Violet's own codes, such as `file_integrity_mismatch`, pass through unchanged.
-An error that carries a `file_id` means Slack allocated an upload: check the
-channel before posting again. The publication gate treats `artifact
-action=post` as a `kind: "file"` share, so it is refused while the artifact's
-epic still has open verification.

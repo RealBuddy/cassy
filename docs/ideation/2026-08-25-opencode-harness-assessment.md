@@ -36,8 +36,6 @@ a live Cassy factory-conformance result. The source snapshot reviewed was
 OpenCode `1.18.23` at commit
 [`a7444bf9`](https://github.com/anomalyco/opencode/tree/a7444bf944c219b9eaba2f794847b3001237795f).
 
-This refines the earlier portability direction in
-`docs/ideation/2026-04-28-cas-harness-portability-ideation.md`. Since that note,
 Cassy has gained three real backend adapters and typed conformance receipts;
 OpenCode should extend those seams rather than first introducing a capability
 manifest or a new harness protocol.
@@ -343,7 +341,6 @@ reads of the exact OpenCode `dev` commit above and the live Models.dev catalog.
 
 | Area | Queries / paths reviewed | Primary sources retained |
 |---|---|---|
-| Prior Cassy direction | `docs/ideation/2026-04-28-cas-harness-portability-ideation.md` | local ideation note |
 | Cassy launch seams | `crates/cas-pty/src/pty.rs`; `crates/cas-mux/src/{backend,harness,spec,pane,mux}`; `cas-cli/src/harness_policy.rs`; factory spawn/preflight/liveness paths | repository source at task branch |
 | Launch + permissions | `OpenCode official docs CLI non-interactive permission bypass cwd env`; exact `tui.ts`/`run.ts` | [CLI](https://opencode.ai/docs/cli/), [permissions](https://opencode.ai/docs/permissions/), pinned upstream source |
 | Instructions + agents | `OpenCode rules instructions system prompt AGENTS.md agent prompt variant` | [rules](https://opencode.ai/docs/rules/), [agents](https://opencode.ai/docs/agents/), [config](https://opencode.ai/docs/config/) |

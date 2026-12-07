@@ -1,9 +1,5 @@
 # Filing Cassy-system bugs
 
-Report a Cassy-system bug you observe once, when you observe it, rather than leave it in chat: an unrecorded bug resurfaces, and a duplicate splits its evidence. Never file per refusal, apology or workaround.
-
-"Cassy-system" means a defect in Cassy itself: the verifier, hooks, factory/director orchestration, MCP dispatch, the task-verifier agent, worker/supervisor prompts, or builtin skills, whichever downstream project surfaced it.
-
 ## Canonical routing
 
 File a public-safe GitHub issue in the repository of the component that owns the defect. The project repository is configured locally; the three Cassy component repositories have compiled defaults that a fork can override:

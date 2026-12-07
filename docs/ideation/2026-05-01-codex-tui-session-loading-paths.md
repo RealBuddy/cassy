@@ -3,7 +3,7 @@ date: 2026-05-01
 topic: codex-tui-session-loading-paths
 focus: paths forward to load Codex CLI sessions in Cassy the way Claude Code sessions load today
 scope: Codex + Claude Code as the only two supported harnesses (no OpenCode, no Cursor)
-related: 2026-04-28-cas-harness-portability-ideation.md (different second-harness scope — OpenCode), 2026-05-01-codex-cli-empirical-reference.md, 2026-05-01-codex-session-format-spec.md
+related: 2026-05-01-codex-cli-empirical-reference.md, 2026-05-01-codex-session-format-spec.md
 ---
 
 # Loading Codex Sessions in Cassy — Paths Forward
@@ -31,6 +31,7 @@ Important framing correction: **Cassy does not have a dedicated session-list TUI
 5. **Render path**: `cas-cli/src/ui/markdown/renderer.rs` is a generic Markdown renderer (not Claude-specific). Tool-call rendering flattens `ContentBlock::ToolUse { id, name, input }` into Markdown.
 
 6. **Partial harness abstraction (already exists, partially stale)**: `crates/cas-mux/src/harness.rs` has:
+
    ```rust
    pub enum SupervisorCli { Claude, Codex }
    pub struct HarnessCapabilities {
@@ -40,6 +41,7 @@ Important framing correction: **Cassy does not have a dedicated session-list TUI
        pub tool_prefix: &'static str,
    }
    ```
+
    Per `harness.rs:26-31`, `Codex` is declared `supports_hooks: false, supports_subagents: false, supports_textbox_submit: false` — **all three are wrong** for current Codex (see companion empirical reference doc, sections 4-5).
 
 7. **Hardcoded "claude" surfaces in session pipeline:**
@@ -67,6 +69,7 @@ User's stated goal is closest to (a) with (b) as an obvious follow-on. (c) is th
 ### Path A — Minimal read-only adapter behind a feature flag
 
 **Shape:**
+
 - New crate `cas-session-codex` containing the ~150 LOC of serde structs from companion spec doc, plus `enumerate(codex_home) -> Vec<SessionSummary>` + `read(path) -> Result<SessionStream>` + tail-watcher.
 - New `trait SessionStore` in `cas-core` with two implementations: `ClaudeSessionStore` (extracted from existing `factory_ops.rs:1059-1187` + `hooks/transcript.rs`) and `CodexSessionStore`.
 - Common abstract event type (`HarnessEvent`-shaped, similar to idea #4 in 2026-04-28 ideation but scoped only to session-content events, not hook events).
@@ -74,6 +77,7 @@ User's stated goal is closest to (a) with (b) as an obvious follow-on. (c) is th
 - **Don't touch** the `cas-mux/harness.rs` capability matrix or hook handlers. Don't touch `agent_id.rs` prefix. Don't refactor `harness_policy.rs`.
 
 **Pros:**
+
 - Smallest scope. ~1-2 weeks.
 - Proves the abstraction shape with two real backends before committing to a manifest design.
 - Surfaces the user-visible feature (Codex sessions in TUI) on its own milestone.
@@ -81,6 +85,7 @@ User's stated goal is closest to (a) with (b) as an obvious follow-on. (c) is th
 - Compatible with all five 2026-04-28 ideation paths — none of them are foreclosed.
 
 **Cons:**
+
 - Doesn't address the broader portability story; Cassy still has hardcoded Claude surfaces below the TUI layer.
 - Two stores end up implementing similar logic before the eventual abstraction emerges from the design — risks getting locked in to wrong shape.
 - Doesn't update the stale `cas-mux/harness.rs` capability matrix; readers downstream of that matrix will still see `Codex { supports_hooks: false }` and skip Codex hook integration.
@@ -91,6 +96,7 @@ User's stated goal is closest to (a) with (b) as an obvious follow-on. (c) is th
 ### Path B — Sequenced via foundation work first; session loading is Phase 4
 
 **Shape:**
+
 - Defer all session-loading work until the foundation work lands. The 2026-04-28 ideation laid out a sequence (conformance suite → manifest → hook taxonomy → projections → permission engine) — borrow that sequencing pattern with Codex as the second harness target instead of OpenCode:
   1. Conformance suite + fake-harness binary (proves the Codex variant in `cas-mux` is real, not vaporware).
   2. Versioned capability manifest (the contract; replaces the stringly-typed `HarnessCapabilities` struct).
@@ -100,12 +106,14 @@ User's stated goal is closest to (a) with (b) as an obvious follow-on. (c) is th
 Since the harness set is closed at two (Claude + Codex), the manifest doesn't need to support arbitrary third parties — simplifies the v1 schema design relative to the 2026-04-28 framing.
 
 **Pros:**
+
 - Coherent end-state. No partial abstractions to refactor later.
 - Forces the capability matrix and hook handlers to be honest before session loading depends on them.
 - Conformance suite catches stale `cas-mux/harness.rs:26-31` claims automatically.
 - Single canonical project doc emission story covers `AGENTS.md` natively.
 
 **Cons:**
+
 - Long calendar time before user-visible Codex session loading lands. The user just stated the preferred end-state; gating it behind 3-4 weeks of foundation work is a hard sell.
 - Conformance suite could surface "Codex variant is vaporware" — pivot risk per idea #3's stated downside.
 - Risks "ideal abstraction never ships" — over-engineering before the second backend is fully understood.
@@ -115,18 +123,21 @@ Since the harness set is closed at two (Claude + Codex), the manifest doesn't ne
 ### Path C — Hybrid: ship Path A + concurrent capability-matrix audit
 
 **Shape:**
+
 - Path A as primary deliverable (read-only Codex session adapter behind a flag).
 - In parallel, a focused PR that **only** updates `cas-mux/harness.rs:26-31` to reflect 2026 Codex reality (`supports_hooks: true, supports_subagents: true, supports_textbox_submit: true` — verify last with empirical test). Add explicit version-pinning comment citing Codex 0.128.0.
 - Add a `cargo test` that exercises the matrix against fixture session files for both Claude and Codex — early seed for the conformance suite (idea #3 in 2026-04-28).
 - Document the session abstraction shape (the new `trait SessionStore`) in a follow-up RFC marked as "v0, expected to evolve when manifest (idea #2) lands."
 
 **Pros:**
+
 - Ships user-visible feature on near-term timeline (~2 weeks).
 - Closes the immediate stale-claim bug in `cas-mux/harness.rs` without taking on the full manifest refactor.
 - Provides concrete fixtures + tests that feed directly into an eventual conformance suite.
 - Documents the "this is v0" expectation explicitly so future refactor is uncontroversial.
 
 **Cons:**
+
 - Capability-matrix update is small but non-zero risk — could surface latent code paths that branched on `Codex { supports_hooks: false }` and silently skipped Codex hook integration. Audit needed before flipping.
 
 **Risk class:** Medium. Recommend.
@@ -181,7 +192,6 @@ For Path C, the change-surface (commit-by-commit ordering):
 
 - What Codex actually exposes (extensibility surfaces, MCP, hooks, plugins): [2026-05-01-codex-cli-empirical-reference.md](./2026-05-01-codex-cli-empirical-reference.md)
 - Parser-ready spec for Codex rollout JSONL: [2026-05-01-codex-session-format-spec.md](./2026-05-01-codex-session-format-spec.md)
-- Prior portability framing (different scope — OpenCode as second harness, now superseded): [2026-04-28-cas-harness-portability-ideation.md](./2026-04-28-cas-harness-portability-ideation.md)
 
 ## Session log
 

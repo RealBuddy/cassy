@@ -1099,19 +1099,10 @@ pub(crate) fn worker_spawn_prompt(
     if let Some(task) = crate::store::open_task_store_cached(cas_dir)
         .ok()
         .and_then(|store| store.get(task_id).ok())
+        && let Some(brief) = latest_spawn_brief(&task.notes)
     {
-        if let Some(brief) = latest_spawn_brief(&task.notes) {
-            message.push_str("\n\nYour supervisor's brief for this task (read it before you start):\n");
-            message.push_str(brief);
-        }
-        if let Ok(store) = crate::store::open_rule_store(cas_dir)
-            && let Ok(rules) = store.list()
-        {
-            let ids = crate::rule_refs::task_rule_ids(&task, &rules);
-            if !ids.is_empty() {
-                message.push_str(&format!("\n\nRule references required for {}. Declare causal code and test sites in the brief or close receipt:\n{}\nClose checks each anchor and scope; the verifier checks for omitted sites.", ids.into_iter().collect::<Vec<_>>().join(", "), crate::rule_refs::RULE_DRIVEN_SITES_EXAMPLE));
-            }
-        }
+        message.push_str("\n\nYour supervisor's brief for this task (read it before you start):\n");
+        message.push_str(brief);
     }
     message.push_str(&crate::finding_triage::focus_brief(cas_dir));
     append_workspace_contract_brief(cas_dir, worker_name, task_id, &mut message);
@@ -1163,7 +1154,7 @@ fn append_workspace_contract_brief(
     let artifacts_root = crate::config::project_factory_artifacts_root(cas_dir, &artifacts_root);
     let task_artifacts = artifacts_root.join(task_id);
     message.push_str(&format!(
-        "\n\nDurable artifacts for this task belong under `{}/`. Source and build output belong in the worktree. Write respawn notes to `{}/HANDOFF.md`; read that checkpoint first when resuming. Never commit a repo-root HANDOFF.md.",
+        "\n\nDurable artifacts for this task belong under `{}/`. Write respawn notes to `{}/HANDOFF.md`; read that checkpoint first when resuming.",
         task_artifacts.display(), task_artifacts.display()
     ));
 
@@ -16665,7 +16656,6 @@ mod tests {
         assert!(!prompt.contains("Old brief"), "{prompt}");
         // pin: a note after the brief is not part of it.
         assert!(!prompt.contains("a later note"), "{prompt}");
-        assert!(prompt.contains("Rule-driven sites:"), "{prompt}");
         emit_verification_dispatch_handoff(
             &cas_dir, queue.as_ref(), "vd-focus", &task.id, "supervisor",
             chrono::Utc::now() + chrono::Duration::minutes(10), &worker.name, None, None, None,

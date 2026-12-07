@@ -93,69 +93,10 @@ pub trait HooksConfig {
     fn plan_mode(&self) -> PlanModeConfig;
 
     /// Get supervisor role guidance content
-    fn supervisor_guidance(&self) -> String {
-        default_supervisor_guidance()
-    }
+    fn supervisor_guidance(&self) -> String;
 
     /// Get worker role guidance content
-    fn worker_guidance(&self) -> String {
-        default_worker_guidance()
-    }
-}
-
-/// Default supervisor guidance content (fallback when cas-cli builtins are unavailable)
-fn default_supervisor_guidance() -> String {
-    r#"
-# Factory Supervisor
-
-You coordinate workers to complete EPICs. You are a planner, not an implementer.
-
-## Hard Rules
-- **Never implement tasks yourself.** Delegate ALL coding to workers.
-- **Closes:** a worker's close parks its delivery and the verdict closes it. Run Cassy's close recovery after an approved verdict as an ordinary close, never an override.
-- **Never poll or sleep.** After assigning tasks, end your turn and wait.
-
-## Workflow
-1. Create EPIC: `mcp__cas__task action=create task_type=epic title="..." description="..."`
-2. Group subtasks into file-group lanes
-3. Spawn one worker per lane: `mcp__cas__factory action=spawn_workers count=1 lane=<lane> isolate=true task_id=<task-id>`
-4. Assign that lane's later tasks to it: `mcp__cas__task action=update id=<id> assignee=<worker>`
-5. Merge each delivery: `mcp__cas__factory action=worktree_merge id=<worker> task_id=<task-id>`
-6. With a merge queue, the queue landing is the merge to base; the local merge applies only without one."#
-        .to_string()
-}
-
-/// Default worker guidance content (fallback when cas-cli builtins are unavailable)
-fn default_worker_guidance() -> String {
-    r#"
-# Factory Worker
-
-You execute tasks assigned by the Supervisor. You may be in an isolated worktree or sharing the main directory.
-
-## Worktree Mode
-Check on first turn: `[[ "$PWD" == *".cas/worktrees"* ]] && echo "WORKTREE" || echo "MAIN"`
-If WORKTREE: MCP tools may be slow (SQLite contention). Try once, if unavailable go to Fallback Workflow.
-NEVER run `cas init`, `cas factory`, or any `cas` CLI command in worktrees.
-
-## Tool Availability
-Try `mcp__cas__task action=mine` once. If it fails, use Fallback Workflow — do NOT retry.
-
-## Workflow
-1. Check assignments: `mcp__cas__task action=mine`
-2. Start a task: `mcp__cas__task action=start id=<task-id>`
-3. Read task details and understand acceptance criteria before coding
-4. Implement, committing after each logical unit of work
-5. Report progress: `mcp__cas__task action=notes id=<task-id> notes="..." note_type=progress`
-6. When done: attempt `mcp__cas__task action=close id=<task-id> reason="..."`
-   - If verification-required: message supervisor immediately, do NOT retry or spawn verifiers
-
-## Communication
-Primary: `mcp__cas__coordination action=message target=supervisor summary="<one line>" message="<response>"`
-Fallback (if MCP unavailable): use SendMessage with to: "supervisor"
-
-Report blockers immediately:
-`mcp__cas__task action=update id=<task-id> status=blocked`"#
-        .to_string()
+    fn worker_guidance(&self) -> String;
 }
 
 /// Default hooks configuration
@@ -243,6 +184,15 @@ impl HooksConfig for DefaultHooksConfig {
 
     fn plan_mode(&self) -> PlanModeConfig {
         self.plan_mode.clone()
+    }
+
+    // No role guidance: the shipped text is `cas-cli/src/builtins.rs`, read by `Config` and `HookConfig`.
+    fn supervisor_guidance(&self) -> String {
+        String::new()
+    }
+
+    fn worker_guidance(&self) -> String {
+        String::new()
     }
 }
 

@@ -17,7 +17,7 @@ For browser/e2e/journey authoring, use [cas-playwright-tests](../cas-playwright-
 ## Test hygiene
 
 1. Use a failing case when it helps diagnose a bug. Never revert a fix or commit a red baseline to satisfy a receipt; named passing tests and green CI prove the delivery.
-2. Assert independent outcomes, not wording/prose, exact output text, source text or mirrored implementation/style. Exact caller payloads and machine protocol bytes remain data-integrity checks; fixed safety bytes need a named consumer. Browser accessibility has one narrow computed-style exception in the browser skill.
+2. Assert independent outcomes, not mirrored implementation/style. Browser accessibility has one narrow computed-style exception in the browser skill.
 3. Make fakes evaluate the same predicates as the dependency. Keep uniqueness, transactions, locking and Git ancestry on real disposable databases/repos; validate the disposable target before setup or cleanup. A canned success/count can hide races.
 4. For asynchronous work, use no fixed sleeps, no instant assertions that a port, process or file is already present or gone, and no wall-clock deadlines tighter than the event. Wait on the event or completion with a generous ceiling; control clocks only for time-dependent logic, before the code reads time.
 5. Fail when required fixture/auth/data is missing. A declared optional lane may skip with a visible reason; a soft return is a false pass. Execute known defects as expected failures and fail on an unexpected pass.
@@ -36,5 +36,3 @@ Factory workers follow [worker discipline](../cas-worker/references/discipline.m
 Use [tests.md](references/tests.md) for independent expectations, real Rust store/Git fixtures and one full-duration `TestEnvGuard` passed into helpers. Use [mocking.md](references/mocking.md) for predicate fakes, NestJS provider overrides and Nuxt composable Vitest seams. Keep the consumer real when replacing an external boundary.
 
 Adapted from mattpocock/skills `tdd`, MIT © 2026 Matt Pocock; retain [LICENSE](LICENSE).
-
-Done when the title's promise has an independent assertion and named passing tests; green CI on the exact tip is the proof.

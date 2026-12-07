@@ -1458,4 +1458,72 @@ mod tests {
         assert_eq!(after.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>(), "preview must not create a project .cas file");
         assert!(after.get(std::path::Path::new("cloud.json")) == before.get(std::path::Path::new("cloud.json")), "preview must not cache machine credentials into project cloud.json");
     }
+
+    /// `scripts/cli-command-surface.json`, which `scripts/check-doc-identifiers.py` reads, is the live clap tree.
+    #[test]
+    fn cli_command_surface_snapshot_matches_the_clap_tree() {
+        use serde_json::{Map, Value};
+        use std::collections::{BTreeMap, BTreeSet};
+
+        fn tree(command: &clap::Command) -> Map<String, Value> {
+            let mut nodes = Map::new();
+            for sub in command.get_subcommands().filter(|sub| sub.get_name() != "help") {
+                let mut node = Map::new();
+                if sub.get_positionals().next().is_some() || sub.is_allow_external_subcommands_set() {
+                    node.insert("args".into(), true.into());
+                }
+                let aliases: Vec<&str> = sub.get_all_aliases().collect();
+                if !aliases.is_empty() {
+                    node.insert("aliases".into(), aliases.into());
+                }
+                if sub.is_hide_set() {
+                    node.insert("hidden".into(), true.into());
+                }
+                let children = tree(sub);
+                if !children.is_empty() {
+                    node.insert("subcommands".into(), children.into());
+                }
+                nodes.insert(sub.get_name().to_owned(), node.into());
+            }
+            nodes
+        }
+
+        fn flatten(prefix: &str, nodes: &Map<String, Value>, out: &mut BTreeMap<String, String>) {
+            for (name, node) in nodes {
+                let mut shape = node.as_object().cloned().unwrap_or_default();
+                let children = shape.remove("subcommands");
+                out.insert(format!("{prefix}{name}"), Value::Object(shape).to_string());
+                if let Some(Value::Object(children)) = children {
+                    flatten(&format!("{prefix}{name} "), &children, out);
+                }
+            }
+        }
+
+        let live = serde_json::json!({ "commands": tree(&Cli::command()) });
+        let committed: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../scripts/cli-command-surface.json"
+        )))
+        .unwrap();
+        if committed != live {
+            let (mut want, mut have) = (BTreeMap::new(), BTreeMap::new());
+            flatten("", live["commands"].as_object().unwrap(), &mut want);
+            flatten("", committed["commands"].as_object().unwrap(), &mut have);
+            let differing: Vec<String> = want
+                .keys()
+                .chain(have.keys())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter(|path| want.get(*path) != have.get(*path))
+                .map(|path| format!("  {path}: live {:?}, committed {:?}", want.get(path), have.get(path)))
+                .collect();
+            let fresh = std::env::temp_dir().join("cli-command-surface.json");
+            std::fs::write(&fresh, serde_json::to_string_pretty(&live).unwrap() + "\n").unwrap();
+            panic!(
+                "scripts/cli-command-surface.json is stale: the clap tree changed. Differences:\n{}\nRegenerated: cp {} scripts/cli-command-surface.json",
+                differing.join("\n"),
+                fresh.display()
+            );
+        }
+    }
 }

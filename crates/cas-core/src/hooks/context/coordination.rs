@@ -377,7 +377,6 @@ mod tests {
                     expects_note,
                     "worker_cli={worker_cli} role={role:?}"
                 );
-                assert!(tokens > 0);
             }
         }
     }

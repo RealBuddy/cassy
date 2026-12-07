@@ -2,7 +2,6 @@
 
 Routing (pane reply versus `target=operator`): [verified Commander messages](reference.md#verified-commander-messages). The same Markdown reaches the pane and Commander, which draws diagrams, colored code, tables and callouts. The operator reads a picture faster than a paragraph, so show content visually:
 
-- Answer first: the first line is the answer in one sentence.
 - Give each kind of content its form from the table below; bullets (at most 5, one line each) only when no form fits.
 - Bold the decision word or the thing waiting on the operator.
 - Keep prose within the `cas-supervisor` pane budget unless asked for detail. Diagrams, code blocks and tables do not count; use at most one of each, and keep a diagram to about 10 nodes for a 390 px phone.
@@ -16,12 +15,6 @@ Routing (pane reply versus `target=operator`): [verified Commander messages](ref
 | A command, config or code | Code block | a fence with a language tag; `bash`, `ts`, `js`, `json`, `python` and `rust` are colored, `diff` opens a change view | a code block |
 | A comparison of options, workers, gates or before/after | Table | a pipe table with a header and dash rule row; start and end every row with a pipe | the table |
 | A screenshot or other picture of a delivery | Image | `![alt](artifact:<id>)` for a published artifact, or `![alt](<path>)` for a PNG, JPEG, WebP or GIF under `[factory] artifacts_root/<project-key>/` (absolute, or relative to that directory), at most 10 MiB; the operator taps it to enlarge | the Markdown as text |
-
-## Timing and CI evidence
-
-- Use a timestamp from an incoming message or the state header for that exact time if Cassy showed it this turn. Read the clock with `system action=estimate query=clock` or `date` for a fresh time. Use the operator's time zone in the reply.
-- For an ETA, read `system action=estimate` this turn with `pipeline:<stage>:<sha>` for GitHub Actions (`lane_ci`, `train_tip_suite`, `merge_queue`, `release_publish`) or `walk:<task-id>` for a QA walk. Use the observed start, measured median and computed finish together. State which evidence is missing when the finish is unavailable. When the median finish has passed, report that the run has exceeded the historical median and that the finish is unknown.
-- For a CI duration, runner-cost or duplicate-run claim, read `system action=estimate query=run:<id>` and cite the observed run ID or link beside the claim. Cite every run involved in a comparison. Use the job timestamps for measured elapsed time. Use billing records for a dollar claim.
 
 ## Examples
 
@@ -39,7 +32,9 @@ flowchart TD
 ```
 
 ```bash
+
 # newest runs on main first
+
 gh run list --branch "main" --limit 3
 ```
 
@@ -48,14 +43,10 @@ gh run list --branch "main" --limit 3
 
 | Gate | Runs | Blocks main |
 |---|---|---|
-| Worker check | capped check and named tests | no |
+| Lane CI | checks on the exact tip | no |
 | CI on the merged tree | full suite and browser checks | yes |
 ````
 
 ## Showing a UI delivery
 
 Show a visual delivery as images in the reply, not as paths. Use the task's QA screenshots (`<artifacts_root>/<project-key>/<task-id>/…`), one image per size or scheme the operator must judge, each with alt text naming what it shows. Pair before and after when the delivery changes an existing screen. Commander loads each image from this machine, with the operator's session permission. A path outside the project's artifacts directory, a non-image file or a remote URL stays text, so copy evidence into the artifacts directory first. wl-copy cannot carry images.
-
-<!-- cas-src:begin -->
-When screenshots cannot answer the question, for example when the operator wants to click through a Commander change against live sessions, offer a preview of the candidate build. Build the task's branch (`npm run build` in hub-web), then put `cas hub preview --dist hub-web/dist --task <task-id>` in the operator's clipboard; it runs on this machine and asks the operator to confirm. The operator pairs the preview origin once from the printed link. The preview reads live data but is read-only: the hub refuses every send, launch, stop or setting change from it. It ends after `--minutes` (default 120) and its pairing is revoked. While it runs, Commander shows "Preview this delivery" on that task's awaiting-merge row.
-<!-- cas-src:end -->

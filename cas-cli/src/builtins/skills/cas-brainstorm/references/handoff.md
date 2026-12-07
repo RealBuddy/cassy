@@ -5,15 +5,7 @@ metadata:
 
 # Handoff
 
-This content is loaded when Phase 4 begins — after the requirements document is written (or skipped, for lightweight brainstorms).
-
----
-
-## 4.1 Present Next-Step Options
-
-Present next steps using `AskUserQuestion`. Otherwise, present numbered options in chat and end the turn waiting for the user.
-
-### Blocked-handoff pattern (CRITICAL)
+## Blocked-handoff pattern (CRITICAL)
 
 If the requirements document has any items under `Resolve Before Planning`:
 
@@ -54,10 +46,11 @@ If the direct-to-work gate is not satisfied, **omit that option entirely** — d
 
 1. Make sure the requirements doc (if any) is committed/saved.
 2. Create a Cassy task referencing the requirements doc, with explicit acceptance criteria copied from the Success Criteria section:
-   ```
+
+   ```text
    task action=create title="<topic>" description="<scope summary>" acceptance_criteria="<from doc>" risk=<none|platform|concurrency|blast-radius>
    ```
-   `risk` is required; `blast-radius` also needs `proof_targets=<test targets>`.
+
 3. Begin execution. Do not print the closing summary yet.
 
 ### "Ask more questions"
@@ -98,10 +91,4 @@ Planning is blocked by:
 - [Blocking question 2]
 
 Resume by re-invoking cas-brainstorm when ready to resolve these before planning.
-```
-
-Also store a Cassy memory pointing at the doc and the blockers, so future sessions can find them:
-
-```
-memory action=remember title="Brainstorm paused: <topic>" content="Doc: <path>. Blocked by: <list>." tags=brainstorm,blocked,<topic>
 ```

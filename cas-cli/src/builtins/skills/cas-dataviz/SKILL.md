@@ -28,15 +28,11 @@ metadata:
 
 Write one sentence that says what the reader should learn and make it the chart title. "Failures by class" names an axis; "Merge commits were the largest class today, twice the next largest" makes a claim the figure must prove. If no useful sentence emerges, use a table or keep investigating.
 
-Put the evidence *on the figure*: annotate the decisive point, bar, interval, or threshold with a brief callout and a connector when necessary. A reader never infers the conclusion from a paragraph beside an unmarked plot. Use small multiples when the comparison is among several similarly shaped series; share scales and alignment, and annotate the panel where the finding lives. Never use two y-axes: split, facet, or index both series to a common baseline.
-
 ## Give dense documents visual rhythm
 
 When quantitative or enumerable prose becomes a wall of text, convert the part readers must compare into a figure, a stat strip, a table, or a timeline. A long report leads with its hero figure, paces sections with figures and tables, attaches caveats as marginal notes beside the evidence they qualify, and reserves a pull-quote for the one sentence that must survive. **Acceptance test:** a reader gets the argument from the figures and claim-titles alone in 30 seconds.
 
 ## Cassy output contexts
-
-For durable Cassy reports, use static inline SVG and CSS inside one self-contained HTML file: no charting library, CDN, build step, or external asset. Hover is an optional enhancement (CSS-only tooltips are fine); static legibility leads because a figure must survive GitHub embeds, PDF, and print. Use real `<table>` markup for the evidence twin, explicit provenance beneath the figure, and `@media print` rules that retain title, annotation, legend, and table without clipping.
 
 GitHub issues and PRs need a compact static SVG or table with the same claim-title and provenance. Terminal-adjacent Markdown should use a small aligned table or Unicode sparkline; do not simulate a dense dashboard in text.
 
@@ -44,7 +40,6 @@ GitHub issues and PRs need a compact static SVG or table with the same claim-tit
 
 - No dual axis, decorative rainbow, color-only meaning, tooltip-only value, or number on every point.
 - No extra colors to solve too many series: aggregate, facet, small-multiple, or table instead.
-- No gradients, glows, drop shadows, or animated counters; a figure earns attention with its claim, not its finish.
 - Texture only for print, forced-colors, or an explicit accessibility option, never as decoration.
 - Large standalone numbers use proportional figures; aligned table columns and axis ticks use tabular figures.
 
