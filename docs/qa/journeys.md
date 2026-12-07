@@ -930,3 +930,30 @@ The opt-in `hub-web/playwright.rich-content-hub.config.ts` repeats this named jo
 - A pairing without `factory:manage` is never offered Bestow.
 - A search or filter that hides the holder's row leaves the card naming the holder; Team names the holder too.
 - A refused or failed bestow says so beside the row and leaves the crown where it was.
+
+### HUB-J29 · Create a read-only pairing link from Commander
+
+- **Entry:** `/commander/` at 1280 and 390, light and dark, an open conversation on a machine whose pairing holds `pane:input`
+- **Goal:** make a read-only pairing link for another device without a terminal: ask from Commands, confirm a dialog that names where the link opens and exactly what it grants, and read the link and its QR in the conversation
+- **Touches:** `hub-web/src/operator-pairing.ts`, `hub-web/src/operator-pairing-view.ts`, `hub-web/src/thread-model.ts`, `hub-web/src/conversation-view.ts`, `hub-web/src/main.ts`, `hub-web/src/connection.ts`, `hub-web/src/styles.css`, `cas-cli/src/hub/server.rs`
+- **Suite:** `hub-web/e2e/journeys/operator-pairing.journey.ts`
+- **Gaps:** the hub double answers `POST /v1/operator/pairings` like the hub, with a stand-in QR of the real shape. That only a verified operator device (DPoP, non-preview, `pane:input`) can mint, that nothing wider than read-only is minted, that every request leaves audit rows, and the QR encoding are proven by the Rust hub tests (cas-b5c8); that `cas hub pair` still refuses an agent's context is `cas_3c26_hub_pair_refuses_agents_and_requires_operator_confirmation`.
+
+#### Steps
+
+1. Open Commands on a conversation — "Create a pairing link" ("A read-only link for another device") is listed for a pairing with `pane:input` on a hub that mints them
+2. The confirm names the origin and the scopes — a dialog "Create a pairing link" with the address the other device opens Commander at (this page's origin by default), "Lets it See its sessions and raw output", the exact scopes `machine:read, session:read, pane:read`, "Works for 10 minutes, once"; Cancel and Create link
+3. Escape sends nothing — the dialog closes and no request was made
+4. A bad address says so and sends nothing — the field is marked invalid, focused and named; nothing is sent
+5. Create link shows the link and its QR in the thread — the dialog closes and a "Read-only pairing link" card ends the conversation with the link, its QR and Copy link focused; the request carried exactly the three read scopes
+6. An expired link says so and offers a new one — after ten minutes the card says "Expired", the link and QR are gone, "Create a new link" reopens the dialog (Cancel sends nothing) and Dismiss removes the card
+
+#### Expected experience
+
+- Nothing is requested until the dialog's Create link; Cancel and Escape never send.
+- The link and QR are shown only on this device, in memory: they are not stored, not journaled and not sent through the conversation.
+- A pairing without `pane:input`, or a hub that does not advertise `operator_pairing`, is never offered the action.
+
+#### Edge paths
+
+- The hub refusing (a pairing without `pane:input`, an address it rejects) is shown in words in the dialog, which stays open to try again.
