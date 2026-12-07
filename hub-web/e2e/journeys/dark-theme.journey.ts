@@ -441,9 +441,10 @@ test("HUB-J10 a scene that hangs, overruns or wanders off is taken away and the 
   if (await phoneLayout(page)) return;
   const theme = new ThemeDouble("atlas");
   theme.agentSets(sceneTheme("Stuck scene", "<!doctype html><script>while (true) {}</script>"), SUPERVISOR);
+  await journey.hub({ machines: [ATLAS], paired: ["atlas"], theme });
+  // After the hub double, whose own routes would otherwise answer first.
   const elsewhere: string[] = [];
   await page.route("https://elsewhere.test/**", (route) => { elsewhere.push(route.request().url()); return route.fulfill({ contentType: "text/html", body: "<p>elsewhere</p>" }); });
-  await journey.hub({ machines: [ATLAS], paired: ["atlas"], theme });
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
   const paused = page.getByTestId("theme-chip");
 
