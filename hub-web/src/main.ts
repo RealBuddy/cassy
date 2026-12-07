@@ -48,7 +48,8 @@ import { focusConversationAction, applyActionAvailability, arrangeConversationSh
 import { clockLabel } from "./thread-model";
 import { syncContextRail, waitingOnOperator } from "./context-rail";
 import { applyScheme, colourwayPreference, COLOURWAYS, markAppearanceCommands, schemePreference, setScheme, type Colourway, type SchemePreference } from "./scheme";
-import { ThemeController, themeVerdict } from "./theme";
+import { ThemeController } from "./theme";
+import { paintThemeChip } from "./theme-chip";
 import { applyAttentionEnrichment, attentionUrl, coalesceAttention, createAttentionItem, dismissableInfoItems, groupAttention, machineEventAttention, machineEventRaisesAttention, mergeAttentionItem, type AttentionAction, type AttentionContent, type AttentionEnrichment } from "./attention";
 import { renderAttentionPanel } from "./attention-view";
 import { AuthenticationError, HubConnectionSupervisor, HubRequestError, type ConnectionState, type HubMachineInfo } from "./connection";
@@ -6297,23 +6298,8 @@ function renderThemeChip(): void {
   const chip = document.querySelector<HTMLElement>("#theme-chip");
   if (!chip) return;
   const { look, canRevert } = themes.snapshot();
-  chip.hidden = !look || look.author.name === "operator";
-  if (chip.hidden) { chip.replaceChildren(); return; }
-  const name = document.createElement("button");
-  name.type = "button";
-  name.className = "theme-chip-name";
-  name.textContent = `Theme: ${themeVerdict(look)}`;
-  name.onclick = openAppearance;
-  const buttons = [name];
-  if (canRevert) {
-    const revert = document.createElement("button");
-    revert.type = "button";
-    revert.className = "theme-chip-revert";
-    revert.textContent = "Revert";
-    revert.onclick = () => { void themes.revertPrevious(); };
-    buttons.push(revert);
-  }
-  chip.replaceChildren(...buttons);
+  if (!look || look.author.name === "operator") { chip.hidden = true; chip.replaceChildren(); return; }
+  paintThemeChip(chip, look, { open: openAppearance, ...(canRevert ? { revert: () => { void themes.revertPrevious(); } } : {}) });
 }
 
 function bindEvents(): void {

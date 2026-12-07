@@ -9,7 +9,7 @@ import { createPairingDraft } from "../src/pairing-draft";
 import { DEFAULT_PAIRING_SCOPES } from "../src/pairing-relay";
 import type { Scope } from "../src/types";
 import type { AppliedTheme, SolvedTheme } from "../src/theme";
-import { renderThemeSpecimen } from "./theme-specimen";
+import { applyFixtureLook, renderThemeSpecimen } from "./theme-specimen";
 import { LaunchSheet, type LaunchHost, type LaunchProfiles, type LaunchResult } from "../src/launch-session";
 
 export const FIXTURE_NAMES = [
@@ -301,7 +301,8 @@ function plantBrokenContrast(): void {
 
 if (fixtureName === "theme-specimen") void renderThemeSpecimen(app);
 else if (fixtureName === "attention-notice-details") renderAttentionNoticeFixture(app);
-else if (fixtureName.startsWith("fleet-ops-")) renderFleetOpsFixture(app, fixtureName);
+// The rail takes a capture's scheme, colourway or served theme, as the specimen does.
+else if (fixtureName.startsWith("fleet-ops-")) void applyFixtureLook(document.documentElement, new URLSearchParams(window.location.search)).finally(() => renderFleetOpsFixture(app, fixtureName));
 else if (fixtureName.startsWith("pairing") || fixtureName.startsWith("launch") || fixtureName.startsWith("accounts") || fixtureName.startsWith("appearance")) renderDialogFixture();
 else renderConversationFixture(app, fixtureName);
 if (fixtureName === "conversations-list" && new URLSearchParams(window.location.search).has("broken")) plantBrokenContrast();

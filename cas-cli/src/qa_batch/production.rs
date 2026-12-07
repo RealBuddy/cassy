@@ -1,5 +1,6 @@
 use super::{ancestor, commit};
-use crate::config::Config;
+use crate::config::{Config, QaConfig};
+use crate::delivery_identity::{changed_paths, merged_tree};
 use crate::git_evidence::git_text;
 use crate::mcp::tools::core::task::lifecycle::close_ops::{resolve_task_commit_receipt_window, task_attribution, task_commit_identity};
 use crate::mcp::tools::core::task::repo_context;
@@ -57,32 +58,52 @@ fn recording_candidate(
     let prepared = git_text(repo, &["show", "-s", "--format=%s", head])
         .is_some_and(|subject| subject.starts_with(crate::mcp::tools::core::workflow::premerge_verification::CANDIDATE_COMMIT_PREFIX));
     let (walked, source) = match parents.as_slice() {
-        [first, second] if prepared && *first == base => (*first, *second),
-        _ if ancestor(repo, &base, head) == Some(true) => (base.as_str(), head),
         // Production moved after this candidate was prepared: its first parent is the base it walked.
-        [first, second] if prepared && ancestor(repo, first, &base) == Some(true) => (*first, *second),
+        [first, second] if prepared && (*first == base || ancestor(repo, first, &base) == Some(true)) => (*first, *second),
+        _ if !prepared && ancestor(repo, &base, head) == Some(true) => (base.as_str(), head),
         _ => return Err(unresolved()),
     };
+    let tree = git_text(repo, &["rev-parse", &format!("{head}^{{tree}}")]).ok_or_else(unresolved)?;
     let carry = if walked == base { None } else {
-        let (changed_paths, drifted) = rendered_drift(root, repo, source, walked, &base).map_err(|_| unresolved())?;
+        let qa = Config::load(root).map_err(|_| unresolved())?.qa();
+        let rebuilt = crate::mcp::tools::core::workflow::premerge_verification::prepared_merge_tree(repo, &base, source);
+        let (previous, current) = match rebuilt {
+            Some(current) => (tree.clone(), current),
+            // Without a new prepared tree, check the base's contribution. Merge admission
+            // still compares the receipt with the actual regenerated tree before publication.
+            None => (merged_tree(repo, walked, source).ok_or_else(unresolved)?,
+                merged_tree(repo, &base, source).ok_or_else(unresolved)?),
+        };
+        let drifted = rendered_drift(repo, &qa, &previous, &current).ok_or_else(unresolved)?;
         if !drifted.is_empty() {
             return Err(format!("{} walked_base_sha={walked} drifted_paths={}", unresolved(), drifted.join(",")));
         }
-        Some(ProductionCarry { base_sha: base.clone(), changed_paths })
+        let moved = changed_paths(repo, walked, &base).ok_or_else(unresolved)?.len();
+        Some(ProductionCarry { base_sha: base.clone(), changed_paths: moved })
     };
-    let tree = git_text(repo, &["rev-parse", &format!("{head}^{{tree}}")]).ok_or_else(unresolved)?;
     Ok(Some((ProductionCandidate { base_sha: walked.into(), source_sha: source.into(), tree }, journeys, carry)))
 }
 
-/// What the walk of candidate `head` must publish, as refusal fields. `Walk::validate` enforces
-/// exactly these, so the gate that asks for a walk and the checks that judge it state one rule.
-fn requirements(head: &str, journeys: Option<&[String]>) -> String {
+const COMMANDER_DIST: &str = "hub-web/dist";
+
+/// Git hashes the entire published bundle, including lazy chunks and static assets.
+fn asset_hash(repo: &Path, tree: &str) -> Option<String> {
+    git_text(repo, &["ls-tree", "-d", "--object-only", tree, "--", COMMANDER_DIST])
+}
+
+/// The required walk's build, asset identity, and evidence fields.
+fn requirements(head: &str, assets: Option<&str>, journeys: Option<&[String]>) -> String {
     let journeys = match journeys {
         None => "unresolved".to_owned(),
         Some([]) => "none".to_owned(),
         Some(journeys) => journeys.iter().map(String::as_str).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(","),
     };
-    format!("walk_build={head} walk_bundle={BATCH_VISUAL_REPORT} walk_sweep={} walk_journeys={journeys}",
+    let assets = match assets {
+        Some("") => "none",
+        Some(hash) => hash,
+        None => "unresolved",
+    };
+    format!("walk_build={head} walk_asset_hash={assets} walk_bundle={BATCH_VISUAL_REPORT} walk_sweep={} walk_journeys={journeys}",
         BATCH_SWEEP_FLAGS.replace(' ', ","))
 }
 
@@ -94,6 +115,12 @@ pub(crate) struct Walk {
     candidate: Option<(ProductionCandidate, PathBuf)>,
     carry: Option<ProductionCarry>,
     journeys: Vec<String>,
+}
+
+pub(super) struct ValidatedWalk {
+    pub candidate: ProductionCandidate,
+    pub asset_hash: String,
+    pub carry: Option<ProductionCarry>,
 }
 
 impl Walk {
@@ -108,18 +135,19 @@ impl Walk {
         Ok(())
     }
 
-    /// The candidate the ledger walked and the base it was carried to, once it meets the walk
-    /// rules; neither when it covers no production candidate.
+    /// The candidate, assets and carry a strict production ledger attests.
     pub(super) fn validate(
         self, head: &str, body: &str, ledger: &Path, report: &Report,
-    ) -> Result<(Option<ProductionCandidate>, Option<ProductionCarry>), String> {
-        let Some((candidate, repo)) = self.candidate else { return Ok((None, None)) };
-        let required = requirements(head, Some(self.journeys.as_slice()));
+    ) -> Result<Option<ValidatedWalk>, String> {
+        let Some((candidate, repo)) = self.candidate else { return Ok(None) };
+        let assets = asset_hash(&repo, &candidate.tree);
+        let required = requirements(head, assets.as_deref(), Some(self.journeys.as_slice()));
         let mut builds = body.lines().filter_map(|line| line.strip_prefix("build: ")).map(str::trim);
         if builds.next() != Some(head) || builds.next().is_some() {
             return Err(format!("PRODUCTION_BATCH_QA_BUILD_MISMATCH candidate_sha={head} {required}"));
         }
         let refused = |problem: String| format!("PRODUCTION_BATCH_QA_BROWSER_PASS_REQUIRED candidate_sha={head} {required} — {problem}");
+        let asset_hash = assets.ok_or_else(|| refused("cannot read the candidate asset tree".into()))?;
         let dir = ledger.parent().ok_or("ledger has no directory")?.canonicalize().map_err(|error| refused(error.to_string()))?;
         let not_before = crate::qa_evidence::committer_time(&repo, head).ok_or_else(|| refused("cannot read the candidate commit time".into()))?;
         let (_, captures) = crate::qa_evidence::batch_visual_evidence(&dir, not_before, head, Some(&candidate.base_sha)).map_err(refused)?;
@@ -133,7 +161,7 @@ impl Walk {
         if passed.is_empty() || self.journeys.iter().any(|journey| !passed.contains(&journey.as_str())) {
             return Err(refused("each affected rendered journey needs a PASS row citing a capture from this candidate's browser run".into()));
         }
-        Ok((Some(candidate), self.carry))
+        Ok(Some(ValidatedWalk { candidate, asset_hash, carry: self.carry }))
     }
 }
 
@@ -219,14 +247,30 @@ pub(crate) fn admit(
     admit_scoped(root, repo, candidate, candidate_sha, waiver_task, &scope)
 }
 
-/// How many paths differ between the base a receipt walked and `current`, and the rendered ones
-/// the merge of `source` changes between them: a walk of the same source stands only while none is
-/// rendered. `rendered_surface_paths` is the same classification that decides a delivery owes a
-/// browser walk.
-fn rendered_drift(root: &Path, repo: &Path, source: &str, walked: &str, current: &str) -> Result<(usize, Vec<String>), String> {
-    let qa = Config::load(root).map_err(|error| error.to_string())?.qa();
-    crate::delivery_identity::target_drift(repo, &qa, source, walked, current)
-        .ok_or_else(|| format!("cannot compare {walked} with {current} under {source}"))
+/// Compare the assembled trees saved in the receipt and the current candidate.
+fn rendered_drift(repo: &Path, qa: &QaConfig, walked: &str, current: &str) -> Option<Vec<String>> {
+    let paths = changed_paths(repo, walked, current)?;
+    let mut rendered = crate::qa_pass::rendered_surface_paths(qa, &paths);
+    if asset_hash(repo, walked)? != asset_hash(repo, current)? {
+        rendered.push(COMMANDER_DIST.into());
+    }
+    Some(rendered)
+}
+
+fn receipt_drift(repo: &Path, qa: &QaConfig, receipt: &cas_store::QaBatchReceipt, base: &str, tree: &str) -> Option<Vec<String>> {
+    let walked = receipt.production_candidate.as_ref()?;
+    let walked_assets = receipt.production_asset_hash.clone().or_else(|| asset_hash(repo, &walked.tree))?;
+    if walked_assets != asset_hash(repo, tree)? {
+        return Some(vec![COMMANDER_DIST.into()]);
+    }
+    let paths = changed_paths(repo, &walked.tree, tree).or_else(|| {
+        // An imported receipt can outlive its candidate tree. The saved asset hash
+        // still binds the bundle, and both bases can be checked for other rendered drift.
+        let previous = merged_tree(repo, &walked.base_sha, &walked.source_sha)?;
+        let current = merged_tree(repo, base, &walked.source_sha)?;
+        changed_paths(repo, &previous, &current)
+    })?;
+    Some(crate::qa_pass::rendered_surface_paths(qa, &paths))
 }
 
 // gate-audit[has_production_waiver]: selector Revalidates the G-94 waiver already issued and logged for this exact source, base and tree; does not issue a new waiver.
@@ -243,27 +287,29 @@ pub(crate) fn admit_scoped(
         return Ok(());
     }
     let project = crate::cloud::resolve_canonical_id(root).ok_or("project identity unavailable")?;
+    let qa = Config::load(root).map_err(|error| error.to_string())?.qa();
     let mut drift = None;
     for receipt in cas_store::list_qa_batch_receipts(root, &project).map_err(|error| error.to_string())? {
         let Some(walked) = receipt.production_candidate.as_ref().filter(|_| {
             receipt.schema_version == cas_store::QA_BATCH_RECEIPT_SCHEMA
                 && scope.iter().all(|(task, anchor)| receipt.task_heads.get(task) == Some(anchor))
         }) else { continue };
-        if walked == candidate && candidate_sha.is_none_or(|sha| receipt.staging_sha == sha) {
+        if walked.source_sha != candidate.source_sha {
+            continue;
+        }
+        if walked.tree == candidate.tree {
             return Ok(());
         }
-        // Main moved after the walk: the same source stays walked while no rendered path changed.
-        if walked.source_sha == candidate.source_sha && walked.base_sha != candidate.base_sha {
-            let paths = match rendered_drift(root, repo, &walked.source_sha, &walked.base_sha, &candidate.base_sha) {
-                Ok((_, paths)) if paths.is_empty() => return Ok(()),
-                Ok((_, paths)) => format!("drifted_paths={}", paths.join(",")),
-                Err(_) => "drift_unresolved=true".into(),
-            };
-            drift.get_or_insert(format!(" walked_base_sha={} {paths}", walked.base_sha));
-        }
+        let paths = match receipt_drift(repo, &qa, &receipt, &candidate.base_sha, &candidate.tree) {
+            Some(paths) if paths.is_empty() => return Ok(()),
+            Some(paths) => format!("drifted_paths={}", paths.join(",")),
+            None => "drift_unresolved=true".into(),
+        };
+        drift.get_or_insert(format!(" walked_base_sha={} {paths}", walked.base_sha));
     }
     let named = candidate_sha.unwrap_or(&candidate.source_sha);
-    let required = requirements(named, scope_journeys(root, repo, scope, named).ok().as_deref());
+    let assets = asset_hash(repo, &candidate.tree);
+    let required = requirements(named, assets.as_deref(), scope_journeys(root, repo, scope, named).ok().as_deref());
     Err(format!("PRODUCTION_BATCH_QA_REQUIRED candidate_sha={named} source_sha={} base_sha={} tree={}{} {required} — \
         staff the browser walk of this candidate as its own no-code QA task. Its ledger carries `build: {named}`; \
         the report of a sweep run with the walk_sweep flags against this build sits beside the ledger at walk_bundle; \
@@ -278,7 +324,7 @@ pub(crate) fn admit_scoped(
 /// receipt covering `task` whose walked build fingerprints the same, with a bundle that meets the
 /// walk rules at that build.
 pub(crate) fn covering_walk(
-    root: &Path, repo: &Path, task: &Task, source: &str, target: &str, qa: &crate::config::QaConfig,
+    root: &Path, repo: &Path, task: &Task, candidate: &str, target: &str, qa: &QaConfig,
 ) -> bool {
     use crate::delivery_identity::DeliveryIdentity;
     let surface = |source: &str, target: &str| DeliveryIdentity::measure(repo, source, target, None)?.surface_fingerprint(qa);
@@ -289,10 +335,12 @@ pub(crate) fn covering_walk(
         .filter_map(|receipt| Some((receipt, receipt.production_candidate.as_ref()?)))
         .collect();
     if walks.is_empty() { return false; }
-    let Some(current) = surface(source, target) else { return false };
+    let Some(current) = surface(candidate, target) else { return false };
+    let Some(assets) = asset_hash(repo, candidate) else { return false };
     walks.into_iter().any(|(receipt, walked)| {
         let ledger = Path::new(&receipt.ledger_path);
-        surface(&receipt.staging_sha, &walked.base_sha).as_deref() == Some(current.as_str())
+        asset_hash(repo, &walked.tree).as_deref() == Some(assets.as_str())
+            && surface(&receipt.staging_sha, &walked.base_sha).as_deref() == Some(current.as_str())
             && ledger.parent().zip(crate::qa_evidence::committer_time(repo, &receipt.staging_sha)).is_some_and(|(dir, not_before)|
                 crate::qa_evidence::batch_visual_evidence(dir, not_before, &receipt.staging_sha, Some(&walked.base_sha)).is_ok())
     })
@@ -322,7 +370,8 @@ fn walked_deliveries(root: &Path, walk: &Task, head: &str) -> Result<Option<(Pat
 /// must publish, in the fields of the merge refusal that asked for it.
 pub(crate) fn walk_requirements(root: &Path, walk: &Task, head: &str) -> Option<String> {
     let (repo, scope) = walked_deliveries(root, walk, head).ok()??;
-    Some(requirements(head, scope_journeys(root, &repo, &scope, head).ok().as_deref()))
+    let assets = asset_hash(&repo, head);
+    Some(requirements(head, assets.as_deref(), scope_journeys(root, &repo, &scope, head).ok().as_deref()))
 }
 
 pub(crate) fn admit_tip(
@@ -336,7 +385,7 @@ pub(crate) fn admit_tip(
 }
 
 pub(crate) fn merge_tree_candidate(repo: &Path, base: &str, source: &str) -> Result<ProductionCandidate, String> {
-    let tree = crate::delivery_identity::merged_tree(repo, base, source)
+    let tree = merged_tree(repo, base, source)
         .and_then(|result| result.lines().next().map(str::to_owned))
         .ok_or_else(|| format!("PRODUCTION_BATCH_QA_CANDIDATE_UNRESOLVED candidate_sha={source}"))?;
     Ok(ProductionCandidate { base_sha: base.into(), source_sha: source.into(), tree })
@@ -391,7 +440,7 @@ pub(super) fn integrated_candidate(root: &Path, repo: &Path, target: &str, recei
     }
     let range = format!("{}..{}", candidate.base_sha, target);
     let history = git_text(repo, &["log", "--first-parent", "--reverse", "--format=%H %T %P", &range])?;
-    exact_landing(candidate, &history).or_else(|| drifted_landing(root, repo, candidate, &history))
+    exact_landing(candidate, &history).or_else(|| drifted_landing(root, repo, receipt, &history))
 }
 
 fn exact_landing(candidate: &ProductionCandidate, history: &str) -> Option<String> {
@@ -417,10 +466,31 @@ fn exact_landing(candidate: &ProductionCandidate, history: &str) -> Option<Strin
     None
 }
 
-/// The walked source landed as a clean merge onto a base that moved without drifting a rendered path.
-fn drifted_landing(root: &Path, repo: &Path, candidate: &ProductionCandidate, history: &str) -> Option<String> {
-    history.lines().find_map(|line| clean_landing(repo, line, &candidate.source_sha, |base|
-        rendered_drift(root, repo, &candidate.source_sha, &candidate.base_sha, base).is_ok_and(|(_, paths)| paths.is_empty())))
+/// Find the clean merge of the walked source and compare its final generated assets to the walk.
+fn drifted_landing(root: &Path, repo: &Path, receipt: &cas_store::QaBatchReceipt, history: &str) -> Option<String> {
+    let candidate = receipt.production_candidate.as_ref()?;
+    let qa = Config::load(root).ok()?.qa();
+    let mut commits = history.lines().peekable();
+    while let Some(line) = commits.next() {
+        let Some(mut landed) = clean_landing(repo, line, &candidate.source_sha, |_| true) else { continue };
+        while let Some(next) = commits.peek() {
+            let mut fields = next.split_ascii_whitespace();
+            let next = fields.next()?;
+            fields.next()?; // tree
+            if fields.next() != Some(landed.as_str()) || fields.next().is_some()
+                || !changed_paths(repo, &landed, next)?.iter().all(|path| crate::qa_pass::is_generated_artifact(path))
+            {
+                break;
+            }
+            landed = next.to_owned();
+            commits.next();
+        }
+        let base = line.split_ascii_whitespace().nth(2)?;
+        if receipt_drift(repo, &qa, receipt, base, &landed).is_some_and(|paths| paths.is_empty()) {
+            return Some(landed);
+        }
+    }
+    None
 }
 
 /// `line` (`%H %T %P`) merged `source` as its second parent onto a base `accepts`, and its tree is

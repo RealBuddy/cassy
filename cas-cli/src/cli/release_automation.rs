@@ -887,6 +887,7 @@ pub(super) mod tests {
                     ledger_author_id: None,
                     ledger_author_role: None,
                     production_candidate: None,
+                    production_asset_hash: None,
                     production_carry: None,
                     author_overrides: Default::default(),
                     imported: false,
@@ -1110,7 +1111,7 @@ pub(super) mod tests {
                 recorder_agent_id: "supervisor".into(), recorded_at: "2026-11-11T00:00:00Z".into(),
                 release_tag: None, ledger_author_id: Some("reviewer".into()), ledger_author_role: Some("sub_agent".into()),
                 author_overrides: BTreeMap::new(), imported: true,
-                production_candidate: None, production_carry: None,
+                production_candidate: None, production_asset_hash: None, production_carry: None,
             }).unwrap();
         };
         record_proof("qrel-stale", source_base.clone(), cas_store::RELEASE_VERDICT_SCHEMA);

@@ -98,6 +98,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
         if (phone) {
           const commands = page.locator("#conversation-commands");
           await expect(commands).toBeFocused();
+          // Commands is an icon button in the desktop header and a labelled row here: every row shares one type size.
+          expect(new Set(await page.locator("#conversation-more-menu button:visible").evaluateAll((rows) => rows.map((row) => getComputedStyle(row).fontSize))).size).toBe(1);
           await page.keyboard.press("End");
           await expect(page.locator("#conversation-fleet")).toBeFocused();
           await page.keyboard.press("Home");

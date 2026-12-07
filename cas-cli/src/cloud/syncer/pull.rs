@@ -527,6 +527,74 @@ struct DependencyHealReport {
 const DEPENDENCY_RECONCILE_INTERVAL_SECS: i64 = 6 * 60 * 60;
 
 impl CloudSyncer {
+    pub(crate) fn pull_task_park(
+        &self,
+        store: &dyn TaskStore,
+        task_id: &str,
+    ) -> Result<Option<TaskStatus>, CasError> {
+        let root = self.queue.cas_dir();
+        crate::store::detect::guard_implicit_worktree_write(root, "refresh parked task")?;
+        let project = self.personal_push_project_id()?;
+        let team = self.cloud_config.active_team_id();
+        self.cloud_config.validate_team_only().map_err(CasError::Other)?;
+        let token = self.cloud_config.token.as_deref().filter(|token| !token.is_empty())
+            .ok_or_else(|| CasError::Other("Cloud login is unavailable".into()))?;
+        let mut url = url::Url::parse(&self.cloud_config.endpoint)
+            .map_err(|_| CasError::Other("invalid Cloud endpoint".into()))?;
+        {
+            let mut path = url.path_segments_mut()
+                .map_err(|_| CasError::Other("invalid Cloud endpoint".into()))?;
+            path.clear().push("api");
+            if let Some(team) = team.as_deref() {
+                path.push("teams").push(team);
+            }
+            path.push("sync").push("task").push(task_id);
+        }
+        url.query_pairs_mut().append_pair("project_id", &project);
+        let agent = ureq::AgentBuilder::new().redirects(0).build();
+        let mut row: serde_json::Value = match agent.get(url.as_str())
+            .set("Authorization", &format!("Bearer {token}"))
+            .timeout(self.config.timeout)
+            .call()
+        {
+            Ok(response) => response.into_json()
+                .map_err(|_| CasError::Other("invalid Cloud task response".into()))?,
+            Err(ureq::Error::Status(404, _)) => return Ok(None),
+            Err(ureq::Error::Status(status, _)) => {
+                return Err(CasError::Other(format!("Cloud task endpoint returned HTTP {status}")));
+            }
+            Err(_) => return Err(CasError::Other("Cloud task request failed".into())),
+        };
+        if task_wire_id(&row) != Some(task_id)
+            || !task_wire_origin_project(&row).is_some_and(|origin| project_ids_match(origin, &project))
+            || !entity_matches_project(&row, &project, "task")
+        {
+            return Err(CasError::Other("Cloud returned a different task or project".into()));
+        }
+        let rendered = render_task_proposal_provenance(&mut row);
+        let mut task: Task = deserialize_pulled_entity(row, "task").map_err(CasError::Other)?;
+        if task.status != TaskStatus::AwaitingMerge {
+            return Ok(Some(task.status));
+        }
+        let provenance = take_rendered_provenance(&mut task.notes, rendered);
+        let proofs = crate::artifacts::proof::take_published_proof_notes(&mut task.notes, task_id);
+        let qa = crate::qa_pass::sync::take(&mut task.notes, task_id);
+        let strategy = team.map(|_| self.config.team_conflict_resolution);
+        let outcome = self.upsert_task_with_owner_preference(
+            store, task.clone(), true, strategy, &uuid::Uuid::new_v4().to_string(), "merge_task_pull",
+        )?;
+        without_apply_clock(store, task_id, || {
+            restore_task_proofs(Some(root), store, &task, true, &proofs, &qa)?;
+            if matches!(outcome, UpsertResult::Created | UpsertResult::Updated)
+                && let Some(provenance) = provenance.as_deref()
+            {
+                store.append_trusted_note(task_id, provenance)?;
+            }
+            Ok(())
+        })?;
+        Ok(Some(task.status))
+    }
+
     /// Apply the endpoint's dependency envelope, then reconcile the complete
     /// local edge set against it. An omitted field is handled by the caller as
     /// an older endpoint response and intentionally skips healing.

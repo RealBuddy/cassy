@@ -161,9 +161,9 @@ function confirmation(document: Document, context: FleetOpsViewContext, rowKey: 
   const question = document.createElement("p");
   question.className = "fleet-ops-question";
   question.textContent = action.question ?? action.label;
-  const cancel = button(document, "Cancel", "fleet-ops-cancel", `${rowKey}:cancel`, (event) => { if (event.detail > 1) return; context.on.cancelConfirm(); });
+  const cancel = button(document, "Cancel", "fleet-ops-cancel btn btn-secondary btn-sm", `${rowKey}:cancel`, (event) => { if (event.detail > 1) return; context.on.cancelConfirm(); });
   // A double-click's second press lands here; only a deliberate press confirms.
-  const confirm = button(document, action.label.replace(/…$/, ""), "fleet-ops-confirm-action danger", `${rowKey}:confirm`, (event) => { if (event.detail > 1) return; context.on.confirm(); });
+  const confirm = button(document, action.label.replace(/…$/, ""), "fleet-ops-confirm-action danger btn btn-destructive btn-sm", `${rowKey}:confirm`, (event) => { if (event.detail > 1) return; context.on.confirm(); });
   const actions = document.createElement("div");
   actions.className = "fleet-ops-confirm-actions";
   actions.append(cancel, confirm);
@@ -188,7 +188,7 @@ function menu(document: Document, context: FleetOpsViewContext, rowKey: string, 
     if (action.destructive && !separated && index > 0) {
       const rule = document.createElement("hr"); rule.className = "fleet-ops-separator"; list.append(rule); separated = true;
     }
-    const item = button(document, action.label, `fleet-ops-item${action.destructive ? " danger" : ""}`, `${rowKey}:item:${action.id}`, () => context.on.choose(rowKey, action));
+    const item = button(document, action.label, `fleet-ops-item btn btn-quiet btn-row${action.destructive ? " danger btn-destructive" : ""}`, `${rowKey}:item:${action.id}`, () => context.on.choose(rowKey, action));
     if (!gate.allowed) {
       const shared = reasons.get(gate.scope) ?? { gate, names: [], id: `fleet-reason-${safeId(rowKey)}-${safeId(gate.scope)}` };
       shared.names.push(action.label.replace(/…$/, ""));
@@ -249,7 +249,7 @@ export function agentControls(document: Document, context: FleetOpsViewContext, 
   const wrap = document.createElement("div");
   wrap.className = "fleet-ops";
   const open = context.state.menuFor === rowKey;
-  const trigger = button(document, "⋯", "fleet-ops-trigger", `${rowKey}:trigger`);
+  const trigger = button(document, "⋯", "fleet-ops-trigger btn btn-quiet btn-icon btn-lg", `${rowKey}:trigger`);
   menuButton(trigger, open, (enter, forceOpen) => context.on.toggleMenu(rowKey, enter, forceOpen), context.phone ? "dialog" : "menu");
   trigger.setAttribute("aria-label", `Actions for ${agent.name}`);
   wrap.append(trigger);
@@ -272,7 +272,7 @@ export function taskControls(document: Document, context: FleetOpsViewContext, t
   wrap.className = "fleet-ops";
   if (context.phone && (awaitingMerge(task) || readyTask(task))) {
     const open = context.state.menuFor === rowKey;
-    const trigger = button(document, "⋯", "fleet-ops-trigger", `${rowKey}:trigger`);
+    const trigger = button(document, "⋯", "fleet-ops-trigger btn btn-quiet btn-icon btn-lg", `${rowKey}:trigger`);
     menuButton(trigger, open, (enter, forceOpen) => context.on.toggleMenu(rowKey, enter, forceOpen), "dialog");
     trigger.setAttribute("aria-label", `Actions for ${task.id}`);
     wrap.append(trigger);
@@ -280,7 +280,7 @@ export function taskControls(document: Document, context: FleetOpsViewContext, t
       const list = document.createElement("div"); list.className = "fleet-ops-panel fleet-ops-task-action";
       list.setAttribute("role", "group"); list.setAttribute("aria-label", `Actions for ${task.id}`);
       const parked = awaitingMerge(task);
-      const item = button(document, parked ? "Ask supervisor to merge" : "Assign…", "fleet-ops-item", `${rowKey}:item:task`, () => parked ? context.on.openPreview(rowKey, task) : context.on.toggleAssign(rowKey));
+      const item = button(document, parked ? "Ask supervisor to merge" : "Assign…", "fleet-ops-item btn btn-quiet btn-row", `${rowKey}:item:task`, () => parked ? context.on.openPreview(rowKey, task) : context.on.toggleAssign(rowKey));
       const gate = fleetControlGate(context.scopes, parked ? "ask-merge" : "assign-task", context.origin);
       const reasonId = `fleet-reason-${safeId(rowKey)}-task`;
       gateDisabled(item, gate, reasonId); list.append(item);
@@ -298,7 +298,7 @@ export function taskControls(document: Document, context: FleetOpsViewContext, t
       line.textContent = `Asked ${context.relative(asked)}`;
       wrap.append(line);
     }
-    const ask = button(document, asked !== undefined ? "Ask again" : "Ask supervisor to merge", "fleet-ops-ask", `${rowKey}:ask`, () => context.on.openPreview(rowKey, task));
+    const ask = button(document, asked !== undefined ? "Ask again" : "Ask supervisor to merge", "fleet-ops-ask btn btn-secondary btn-sm", `${rowKey}:ask`, () => context.on.openPreview(rowKey, task));
     const reasonId = `fleet-reason-${safeId(rowKey)}-ask`;
     gateDisabled(ask, gate, reasonId);
     if (!context.phone) wrap.append(ask);
@@ -314,8 +314,8 @@ export function taskControls(document: Document, context: FleetOpsViewContext, t
       const quote = document.createElement("blockquote"); quote.className = "fleet-ops-preview-text"; quote.textContent = mergeRequestMessage(task);
       const actions = document.createElement("div"); actions.className = "fleet-ops-confirm-actions";
       actions.append(
-        button(document, "Cancel", "fleet-ops-cancel", `${rowKey}:preview-cancel`, () => context.on.closePanels()),
-        button(document, "Send", "fleet-ops-send primary", `${rowKey}:send`, (event) => { if (event.detail > 1) return; context.on.sendMerge(rowKey, task); }),
+        button(document, "Cancel", "fleet-ops-cancel btn btn-secondary btn-sm", `${rowKey}:preview-cancel`, () => context.on.closePanels()),
+        button(document, "Send", "fleet-ops-send primary btn btn-primary btn-sm", `${rowKey}:send`, (event) => { if (event.detail > 1) return; context.on.sendMerge(rowKey, task); }),
       );
       preview.append(lead, quote, actions);
       wrap.append(preview);
@@ -323,7 +323,7 @@ export function taskControls(document: Document, context: FleetOpsViewContext, t
   } else if (readyTask(task)) {
     const gate = fleetControlGate(context.scopes, "assign-task", context.origin);
     const open = context.state.assignFor === rowKey;
-    const assign = button(document, "Assign…", "fleet-ops-assign", `${rowKey}:assign`);
+    const assign = button(document, "Assign…", "fleet-ops-assign btn btn-secondary btn-sm", `${rowKey}:assign`);
     menuButton(assign, open, (enter, forceOpen) => context.on.toggleAssign(rowKey, enter, forceOpen));
     assign.setAttribute("aria-label", `Assign ${task.id}`);
     const reasonId = `fleet-reason-${safeId(rowKey)}-assign`;
@@ -374,17 +374,17 @@ export function headerControls(document: Document, context: FleetOpsViewContext,
   const wrap = document.createElement("div");
   wrap.className = "fleet-ops-header";
   wrap.dataset.testid = "fleet-ops-header";
-  const add = button(document, "Add worker…", "fleet-ops-add", "header:add", () => context.on.toggleHeader("add"));
+  const add = button(document, "Add worker…", "fleet-ops-add btn btn-secondary btn-sm", "header:add", () => context.on.toggleHeader("add"));
   add.setAttribute("aria-expanded", String(panel === "add"));
   const addGate = fleetControlGate(context.scopes, "add-workers", context.origin);
   gateDisabled(add, addGate, headerReasonId(addGate));
-  const focus = button(document, "Focus epic…", "fleet-ops-focus", "header:focus");
+  const focus = button(document, "Focus epic…", "fleet-ops-focus btn btn-secondary btn-sm", "header:focus");
   menuButton(focus, panel === "focus", (enter, forceOpen) => context.on.toggleHeader("focus", enter, forceOpen), context.phone ? "dialog" : "menu");
   const focusGate = fleetControlGate(context.scopes, "focus-epic", context.origin);
   gateDisabled(focus, focusGate, headerReasonId(focusGate));
   // cas-ab04 (GH #1169): grant or revoke a task's write access outside its
   // worktree; the hub records it from this paired device.
-  const grant = button(document, "Write access…", "fleet-ops-grant", "header:grant", () => context.on.toggleHeader("grant"));
+  const grant = button(document, "Write access…", "fleet-ops-grant btn btn-secondary btn-sm", "header:grant", () => context.on.toggleHeader("grant"));
   grant.setAttribute("aria-expanded", String(panel === "grant"));
   const grantGate = fleetControlGate(context.scopes, "write-access", context.origin);
   gateDisabled(grant, grantGate, headerReasonId(grantGate));
@@ -424,7 +424,7 @@ export function headerControls(document: Document, context: FleetOpsViewContext,
       kind: "select", label: "Start on", name: "start",
       options: [["", "No task yet"], ...context.tasks.filter(readyTask).map(task => [task.id, `${task.id}${task.title ? ` · ${task.title}` : ""}`] as const)],
     });
-    const go = button(document, "Add", "fleet-ops-add-go primary", "header:add-go");
+    const go = button(document, "Add", "fleet-ops-add-go primary btn btn-primary btn-sm", "header:add-go");
     go.type = "submit";
     bindForm(form, () => context.on.choose("header", spawnAction(Number(new FormData(form).get("count")), start.control.value || undefined)));
     const actions = document.createElement("div"); actions.className = "write-grant-actions"; actions.append(go);
@@ -455,7 +455,7 @@ export function undoBar(document: Document, context: FleetOpsViewContext): HTMLE
   bar.className = "fleet-ops-undo";
   bar.dataset.testid = "fleet-ops-undo";
   const text = document.createElement("span"); text.textContent = offer.label;
-  const undo = button(document, "Undo", "fleet-ops-undo-action", "undo", () => context.on.undo());
+  const undo = button(document, "Undo", "fleet-ops-undo-action btn btn-secondary btn-sm", "undo", () => context.on.undo());
   // Shell focus restoration uses the control's id after replacing its nodes.
   undo.id = "fleet-undo-action";
   bar.append(text, undo);
@@ -484,7 +484,7 @@ export function resultBar(document: Document, context: FleetOpsViewContext): HTM
 }
 
 function appendNoticeDismiss(document: Document, context: FleetOpsViewContext, bar: HTMLElement, notice: FleetAction | RowNote | UndoOffer, label = "Dismiss fleet notice"): void {
-  const close = button(document, "×", "fleet-notice-dismiss", "phone-notice-dismiss", () => {
+  const close = button(document, "×", "fleet-notice-dismiss btn btn-quiet btn-icon btn-sm", "phone-notice-dismiss", () => {
     context.state.dismissPhoneNotice(notice);
     context.on.dismissNotice?.();
   });

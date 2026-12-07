@@ -93,7 +93,8 @@ pub(crate) fn prompt(core: &CasCore, task: &Task, dispatch: &VerificationDispatc
     let (visual_evidence_present, visual_waiver) = match scope {
         Some((true, candidate, paths)) => {
             let (repo, head) = (&candidate.repository, &candidate.source_sha);
-            let present = crate::qa_batch::production::covering_walk(&core.cas_root, repo, task, head, &candidate.target_sha, &qa);
+            let present = crate::qa_batch::production::covering_walk(&core.cas_root, repo, task,
+                &candidate.proof.head_commit, &candidate.target_sha, &qa);
             let waiver = (!present)
                 .then(|| crate::qa_pass::tip_visual_waiver(&core.cas_root, repo, task, &qa, &paths, head))
                 .flatten()

@@ -3827,9 +3827,6 @@ invariants:
     statement: Each machine names its reported runtime and a newer stable release when known; a hub older than its installed binary is named with the restart that loads it, never as an available update, and a reconnect after a hub restart re-reads its version. The Web footer names the client release and build independently.
     check: 'Run the named machine versions part of find-conversation.journey.ts against committed dist, including its cas-d786 stale-hub stage, the cas-d786 machine-version and reconnect cases in project-navigation.test.ts and connection-lifecycle.test.ts, and hub::tests::h5_machine_identity_advertises_transport_and_untrusted_cloud_suggestions. Verify old, current, stale and unknown runtimes, cards and chips, phone and desktop light/dark, a cached hourly release check and retained last-known release after a failed check.'
     bug: {task: cas-d786}
-  HUB-J3-RELEASE-FIREWORK:
-    statement: The first stable version from a paired hub and subsequent upgrades each play one themed firework per release in this browser. Reloads and upgrades from a second hub to the same version stay quiet. Reduced motion skips the animation.
-    check: Run release-firework.journey.ts and inspect the mid-burst captures in both schemes, at both widths, in the default and Rose themes.
   HUB-J3-SUPERVISOR-VERSIONS:
     statement: Each online supervisor card and header agree on its loaded Cassy build. Only a deferred MCP upgrade requires a restart; older launch and compatible relay builds are informational.
     check: 'Run the supervisor_build_verdict_flags_only_deferred_mcp_after_reexec regression and the existing HUB-J3 machine-versions journey. Compare the card, header and coordination whoami after a compatible update and after a deferred MCP upgrade; restart the deferred supervisor and confirm the installed version and Eastern load time.'
@@ -4371,6 +4368,9 @@ invariants:
     statement: Reload Cassy sends nothing when the live MCP already runs the installed build; otherwise it queues until the native turn ends and shows the waiting animation. Claude reconnects natively; Codex restarts its supervisor only after confirmation, with workers kept. Success needs a replacement live MCP whose version equals cas --version; a mismatch is a failure with a next step. Brief store contention never becomes a failure. The open conversation header and factory status bar show the loaded build and Eastern load time until the next reload.
     check: Run reload_cassy_requires_a_replacement_live_registry_pid_and_version; run the HUB-J27 Claude reload and Codex confirm cases in supervisor-commands.journey.ts at desktop and phone, asserting the waiting animation while queued or submitted, one confirmed Codex frame, the mismatch receipt and the header badge after the observed catalog.
     bug: {task: cas-8c4f}
+  HUB-J3-RELEASE-FIREWORK:
+    statement: The first stable version from a paired hub and subsequent upgrades each play one themed firework per release in this browser. Reloads and upgrades from a second hub to the same version stay quiet. Reduced motion skips the animation.
+    check: Run release-firework.journey.ts and inspect the mid-burst captures in both schemes, at both widths, in the default and Rose themes.
 # Add bug cases in bug-families/<slug>.yaml; see journey-registry.md.
 journeys:
 - id: FACTORY-SOURCE-REACTIONS
@@ -5212,6 +5212,7 @@ journeys:
   - hub-web/src/theme.ts
   - hub-web/src/theme-paint.ts
   - hub-web/src/theme-css.ts
+  - hub-web/src/theme-chip.ts
   - hub-web/src/appearance-panel.ts
   - hub-web/src/appearance-panel.css
   - hub-web/src/appearanceFonts.ts

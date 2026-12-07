@@ -1,0 +1,3 @@
+title: Production QA walks survive unrelated main commits and require fresh evidence when Commander assets change
+tasks: [cas-b981]
+journeys: [FACTORY-MERGE, FACTORY-QA-RECEIPT]

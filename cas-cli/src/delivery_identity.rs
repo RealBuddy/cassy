@@ -7,7 +7,6 @@
 //! superseded content does not shrink what the delivery changed. Its surface
 //! fingerprint hashes the rendered files of the tree its merge produces, so
 //! evidence bound to the pair survives a target move that leaves both alone.
-//! [`target_drift`] judges the same pair across two positions of the target, and
 //! [`effect_stands`] judges a delivery's change to one path against a later target.
 use crate::git_evidence::measurement::CommandExt as _;
 use crate::mcp::tools::core::task::lifecycle::close_ops::freshest_target_ref;
@@ -77,20 +76,10 @@ pub fn merged_tree(repo: &Path, target: &str, source: &str) -> Option<String> {
     git(repo, &["merge-tree", "--write-tree", target, source])
 }
 
-fn names(repo: &Path, before: &str, after: &str) -> Option<Vec<String>> {
-    let diff = git(repo, &["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", before, after, "--"])?;
-    Some(diff.lines().map(str::to_owned).collect())
-}
-
-/// The target moved from `walked` to `current` under one `source`: how many paths the two
-/// positions differ in, and the rendered ones among the paths its merge changes. A walk of the
-/// same source stands only while none is rendered. `None` when either merge is not clean.
-pub fn target_drift(
-    repo: &Path, qa: &crate::config::QaConfig, source: &str, walked: &str, current: &str,
-) -> Option<(usize, Vec<String>)> {
-    let moved = names(repo, walked, current)?.len();
-    let merged = names(repo, &merged_tree(repo, walked, source)?, &merged_tree(repo, current, source)?)?;
-    Some((moved, crate::qa_pass::rendered_surface_paths(qa, &merged)))
+/// Changed paths between two trees or commits, including deletions.
+pub(crate) fn changed_paths(repo: &Path, before: &str, after: &str) -> Option<Vec<String>> {
+    let diff = git(repo, &["diff", "--name-only", "--no-renames", "-z", before, after, "--"])?;
+    Some(diff.split_terminator('\0').map(str::to_owned).collect())
 }
 
 fn run(repo: &Path, args: &[&str]) -> Result<Output, String> {
