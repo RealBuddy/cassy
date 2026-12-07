@@ -58,7 +58,7 @@ describe("appSwitcherMarkup", () => {
     expect(button.getAttribute("aria-label")).toBeTruthy();
     // Label in name: the visible wordmark is part of the accessible name.
     expect(button.textContent).toBeTruthy();
-    expect(button.querySelector("img.cloud-brand-mark")!.getAttribute("alt")).toBe("");
+    expect(button.querySelector("svg.cloud-brand-mark")!.getAttribute("aria-hidden")).toBe("true");
   });
 
   it("names Explorer as unavailable when no cloud origin is configured", () => {

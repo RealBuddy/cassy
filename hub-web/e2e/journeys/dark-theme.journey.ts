@@ -205,6 +205,8 @@ test("HUB-J10 printing from dark keeps dark ink on the white page (cas-66a2)", j
 const html = (page: Page) => page.locator("html");
 const FOREST_CANVAS = "rgb(238, 242, 234)";
 const canvas = (page: Page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+const logoTileStart = (page: Page) => page.getByTestId("conversation-list-heading")
+  .locator(".cloud-brand-mark defs > linearGradient:first-child > stop:first-child");
 // A window hears ThemeChanged only once its event stream is open.
 const eventsOpen = (page: Page) => expect.poll(() => page.evaluate(() => (window as unknown as { __journeyEventStreamOpens: Record<string, number> }).__journeyEventStreamOpens["atlas.test"] ?? 0)).toBeGreaterThan(0);
 const openCommands = (page: Page) => page.getByRole("button", { name: "Appearance & commands" }).click();
@@ -248,6 +250,7 @@ test("HUB-J10 a theme set in one window repaints the other and reverts (cas-6a6f
         await expect(html(tab)).toHaveAttribute("data-theme", "custom");
         await expect(html(tab)).not.toHaveAttribute("data-colourway");
         await expect.poll(() => canvas(tab)).toBe(FOREST_CANVAS);
+        await expect(logoTileStart(tab)).toHaveCSS("stop-color", "rgb(47, 107, 74)");
         await expect(tab.getByTestId("theme-chip")).toContainText(SUPERVISOR.name);
       }
     });

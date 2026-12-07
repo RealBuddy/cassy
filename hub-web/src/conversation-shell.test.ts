@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { URL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { cloudBrand } from "./cloud-brand";
-import { KEYBOARD_VIEWPORT_PROPERTY, conversationHeaderMarkup, applyKeyboardViewport, bindKeyboardViewport, keyboardViewportHeight, type VisualViewportLike } from "./conversation-shell";
+import { KEYBOARD_VIEWPORT_PROPERTY, conversationHeaderMarkup, conversationShellMarkup, applyKeyboardViewport, bindKeyboardViewport, keyboardViewportHeight, type VisualViewportLike } from "./conversation-shell";
+import { pairDialogMarkup } from "./pair-dialog-markup";
+import { createPairingDraft } from "./pairing-draft";
+import { pairedMachinesDialogMarkup } from "./paired-machines";
 
 class FakeVisualViewport implements VisualViewportLike {
   height: number; offsetTop = 0;
@@ -98,21 +99,48 @@ describe("cold-load list states (journey F14)", () => {
 });
 
 describe("cloudBrand", () => {
-  // Contract: the sidebar brand mark is the favicon file itself (cas-8951).
-  // Consumer: conversation list, thread header, pairing and paired-machines dialogs render cloudBrand().
-  it("renders the brand mark from the favicon asset without shared gradient ids", () => {
-    const favicon = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../public/favicon.svg"), "utf8");
+  it("paints every Commander lockup with theme tokens and keeps the favicon paths", () => {
+    const favicon = readFileSync(new URL("../public/favicon.svg", import.meta.url), "utf8");
+    const original = new DOMParser().parseFromString(favicon, "image/svg+xml");
+    const paths = (root: ParentNode) => [...root.querySelectorAll("path")].map(path => path.getAttribute("d"));
+    const originalPaths = paths(original);
+    expect(originalPaths).toHaveLength(3);
+
     const host = document.createElement("div");
-    host.innerHTML = cloudBrand() + cloudBrand();
-    const marks = [...host.querySelectorAll<HTMLImageElement>(".cloud-brand > img.cloud-brand-mark")];
-    expect(marks).toHaveLength(2);
-    for (const mark of marks) {
-      expect(mark.alt).toBe("");
-      expect(decodeURIComponent(mark.getAttribute("src")!.replace("data:image/svg+xml,", ""))).toBe(favicon.trim());
+    const origin = "https://hub.example";
+    host.innerHTML = conversationShellMarkup({ selected: true, paired: true, loaded: true, explorerHref: null })
+      + pairedMachinesDialogMarkup()
+      + pairDialogMarkup({
+        cleanupFailed: false, cleanupContext: { cause: "cancel", storeOpen: false, rollbackPending: false },
+        pendingPairing: null, draft: createPairingDraft(origin), status: "", createInFlight: false,
+        exchangeInFlight: false, relayOrigin: undefined, pageOrigin: origin,
+      });
+    const ids = new Set<string>();
+    const token = String.raw`var\(--[\w-]+\)`;
+    const tokenPaint = new RegExp(`^(?:${token}|color-mix\\(in srgb, ${token} \\d+%, ${token}\\))$`);
+    const surfaces = [".conversation-list-heading", ".conversation-heading", "#paired-machines-dialog", "#pair-dialog"];
+    for (const surface of surfaces) {
+      const marks = host.querySelectorAll(`${surface} svg.cloud-brand-mark`);
+      expect(marks).toHaveLength(1);
+      const mark = marks[0]!;
+      expect(paths(mark)).toEqual(originalPaths);
+      expect(mark.querySelector("style, [style]")).toBeNull();
+      expect(mark.querySelectorAll("[fill]")).toHaveLength(original.querySelectorAll("[fill]").length);
+      expect(mark.querySelectorAll("stop[stop-color]")).toHaveLength(original.querySelectorAll("stop").length);
+      for (const node of mark.querySelectorAll("[fill], [stop-color]")) {
+        for (const attribute of ["fill", "stop-color"]) {
+          const paint = node.getAttribute(attribute);
+          if (paint === null) continue;
+          const gradient = attribute === "fill" && /^url\(#([\w-]+)\)$/.exec(paint);
+          if (gradient) expect(mark.querySelector(`defs [id="${gradient[1]}"]`)).not.toBeNull();
+          else expect(paint).toMatch(tokenPaint);
+        }
+      }
+      for (const gradient of mark.querySelectorAll("defs [id]")) {
+        expect(ids.has(gradient.id)).toBe(false);
+        ids.add(gradient.id);
+      }
     }
-    // Inline SVG copies would share id="cassy-tile"; a hidden copy then breaks every visible fill.
-    expect(host.querySelector("svg, [id]")).toBeNull();
-    expect(host.textContent).toBeTruthy();
   });
 });
 

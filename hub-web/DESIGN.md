@@ -353,9 +353,9 @@ A Markdown table in a reply (`renderBody`, `conversation-view.ts`) is a ruled le
 
 ### Brand
 
-`hub-web/public/favicon.svg` is the one brand asset: three interlocking ribbons (white, pale blue #E6ECFF → #A9C2FF, pale teal #B8F5EA → #6FE0D0) on a 512px violet tile (radius 114), the same in both schemes and every colourway. `hub-web/src/cloud-brand.ts` renders it as a 32px `<img>` beside the "Cassy Cloud" wordmark (`--font-ui`, 500, 21px, `--space-2` gap); the context rail repeats a 14px wordmark with a 24px mark. `hub-web/scripts/render-brand-icons.mjs` paints the favicons, the 180px apple-touch icon and the 192/512 install and maskable icons from it. The manifest names the app **Cassy** (`theme_color` is the default colourway's dark canvas). The list screen is the only place the phone shows the lockup; the phone conversation header stays one row (about 56px).
+`hub-web/public/favicon.svg` defines the brand geometry: three interlocking ribbons on a 512px tile with radius 114. Commander shows it beside the 21px, 500-weight "Cassy Cloud" wordmark with a `--space-2` gap. The in-page tile runs from action to link, with ribbons in the on-action colour and shades mixed from the same palette. The SVG tab icon uses the active palette too. The raster and installed icons use the original asset. The manifest names the app **Cassy**. On a phone, the lockup appears on the list screen and in the pairing dialogs.
 
-- ❌ Never recolour the mark with `--color-action` or `currentColor`, draw it as flat ink, put the tile on another violet fill, or render it below 16px. Maskable icons keep every ribbon inside the centred 80% circle.
+- Keep all three ribbon paths and the tile radius. Render the mark at 16px or larger. Maskable icons keep every ribbon inside the centred 80% circle.
 
 ### App switcher
 
