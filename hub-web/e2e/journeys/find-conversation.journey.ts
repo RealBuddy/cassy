@@ -53,7 +53,7 @@ test("HUB-J3 machine versions distinguish installed runtimes, cached updates and
   const versions = { atlas: "3.9.0", studio: "3.88.0" };
   const installedVersions: Record<string, string> = {};
   const supervisors: Machine[] = [
-    { ...ATLAS, sessions: ATLAS.sessions.map(session => ({ ...session, harness: "claude", mcp_version: "3.80.0", installed_version: "3.88.0" })) },
+    { ...ATLAS, sessions: ATLAS.sessions.map(session => ({ ...session, harness: "claude", account_email: "operator@example.test", mcp_version: "3.80.0", installed_version: "3.88.0" })) },
     { ...STUDIO, sessions: STUDIO.sessions.map(session => ({ ...session, harness: "codex", mcp_version: "3.88.0", installed_version: "3.88.0" })) },
   ];
   const hub = await journey.hub({ machines: supervisors, paired: ["atlas", "studio"], versions, installedVersions, scopes: { atlas: [...SCOPES, "factory-manage"] } });
@@ -77,6 +77,9 @@ test("HUB-J3 machine versions distinguish installed runtimes, cached updates and
     await expect(atlasSupervisor).toHaveAttribute("data-build-version", "3.80.0");
     // In step with its machine: no word on the row (cas-da546).
     await expect(studioSupervisor).toHaveCount(0);
+    // The account email is the row's second line in parentheses; a row without one has none.
+    await expect(conversationRow(page, `cas-src on Atlas, ${PELICAN},`).getByTestId("conversation-account")).toHaveText("(operator@example.test)");
+    await expect(conversationRow(page, `gabber-studio on Studio Mac, ${OTTER},`).getByTestId("conversation-account")).toHaveCount(0);
   });
   const captureVersions = async (name: string) => {
     if (!process.env.VERSION_QA) return;

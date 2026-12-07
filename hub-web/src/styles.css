@@ -1886,6 +1886,8 @@ dialog form:not(.fleet-ops-panel, .operator-inbox-composer) > *,
 .conversation-when { justify-self: end; font-size: var(--fs-xs); color: var(--ink-soft); white-space: nowrap; }
 .conversation-when.hot { color: var(--warn-text); font-weight: var(--weight-semibold); }
 .conversation-preview { grid-column: 2; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; max-height: calc(2 * 1.4em); overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-meta); line-height: 1.4; color: var(--ink-soft); overflow-wrap: anywhere; }
+/* The account email: the row's quiet second line under the name, one line, ellipsised. */
+.conversation-account { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-mid); font: var(--weight-regular) var(--fs-xs)/1.35 var(--font-ui); }
 .conversation-preview.bold { color: var(--ink); font-weight: var(--weight-medium); }
 /* cas-97d58 F19: the operator's own parked reply, quieter than an unread turn. */
 .conversation-preview.draft { color: var(--ink-mid); font-style: italic; }
@@ -3526,6 +3528,8 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 .project-card .conversation-supervisor-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-soft); font: var(--weight-regular) var(--fs-xs)/1.35 var(--font-mono); }
 .project-card .conversation-when { font-family: var(--font-mono); }
 .project-card .conversation-marks { grid-column: 4; grid-row: 1; display: inline-flex; align-items: center; gap: var(--space-1); }
+.project-card .conversation-account { grid-column: 2 / -1; }
+.project-card .conversation-row:has(> .conversation-account) > .conversation-avatar { grid-row: span 2; }
 .project-card .conversation-preview { grid-column: 2 / -1; -webkit-line-clamp: 1; line-clamp: 1; max-height: 1.4em; font-size: var(--fs-xs); }
 /* Project crown: the holder's one mark, the only accent on its row. The countdown is evidence until under two minutes. */
 .project-crown { position: relative; top: -3px; flex: none; width: 14px; height: 14px; color: var(--color-verdict); }
