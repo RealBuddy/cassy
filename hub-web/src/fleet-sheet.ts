@@ -35,7 +35,7 @@ export function presentFleetSheet(container: HTMLElement, options: FleetSheetOpt
     sheet.setAttribute("aria-labelledby", title.id);
   } else sheet.setAttribute("aria-label", content.getAttribute("aria-label") ?? "Fleet actions");
   const close = document.createElement("button");
-  close.type = "button"; close.className = "fleet-sheet-close";
+  close.type = "button"; close.className = "fleet-sheet-close btn btn-quiet btn-icon btn-lg";
   // cas-4cf2: a panel may name its own close ("Close write access").
   close.setAttribute("aria-label", content.dataset.closeLabel ?? "Close actions"); close.textContent = "×";
   close.onclick = () => dismissModal(sheet);
