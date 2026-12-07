@@ -1,6 +1,6 @@
 ---
 name: cas-memory-audit
-description: Use when asked to audit memories, find outdated memories or clean up memory: dry-run verdicts with evidence, then one reversible archive pass. Not for saving one memory (cas-memory-management) or auditing docs (cas-text-audit).
+description: Use when asked to audit memories, find outdated memories or clean up memory, with dry-run verdicts and evidence, then one reversible archive pass; not for saving one memory (cas-memory-management) or auditing docs (cas-text-audit).
 metadata:
   managed_by: cas
 ---
