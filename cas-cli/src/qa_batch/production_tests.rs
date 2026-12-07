@@ -479,6 +479,64 @@ fn walk_validate_holds_a_sweep_missing_a_matrix_frame_or_from_another_served_can
     }
 }
 
+/// The paired WebSocket journey's own frames count, with the same build,
+/// freshness, native verdict and image checks as the strict browser sweep.
+#[test]
+fn walk_validate_accepts_native_journey_captures_and_refuses_unbound_evidence() {
+    let (directory, head) = committed(&[("hub-web/dist/app.js", "candidate bundle")]);
+    let repo = directory.path();
+    let ledger_dir = repo.join("ledger");
+    let base_capture = write_sweep(&ledger_dir, &head);
+    let sweep: serde_json::Value = serde_json::from_slice(&std::fs::read(ledger_dir.join(crate::qa_evidence::BATCH_VISUAL_REPORT)).unwrap()).unwrap();
+    let sha = sweep["screenshots"][1]["sha256"].as_str().unwrap();
+    std::fs::create_dir_all(ledger_dir.join("journeys/journey-a")).unwrap();
+    let cited = "journeys/journey-a/J02.png";
+    std::fs::write(ledger_dir.join(cited), CAPTURE).unwrap();
+    let captures = serde_json::json!([{
+        "journey": "journey-a", "status": "PASS", "path": cited, "sha256": sha,
+        "url": "http://127.0.0.1:52392/commander/", "state": "step-2",
+        "scheme": "light", "viewport": {"width": 1280, "height": 800},
+        "generatedAt": chrono::Utc::now().to_rfc3339(), "source_sha": head,
+        "dist_sha256": "d".repeat(64), "observedAssets": sweep["build"]["assets"],
+    }]);
+    let receipt = serde_json::json!({
+        "schema": 1, "producer": "journey-eval", "head_sha": head,
+        "created_at": chrono::Utc::now().to_rfc3339(), "suite_exit": 0, "errors": [],
+        "selection_ids": ["journey-a"],
+        "results": [{"id": "journey-a", "status": "PASS", "passed": 1, "failed": 0, "skipped": 0}],
+        "build": {"source_sha": head, "dist_sha256": "d".repeat(64)}, "captures": captures,
+    });
+    let validate = |receipt: &serde_json::Value, id: &str| {
+        std::fs::write(ledger_dir.join(crate::qa_evidence::BATCH_JOURNEY_REPORT), receipt.to_string()).unwrap();
+        let (body, report) = walk_ledger(&head, &[("M01", "/ranking/ [expanded]", base_capture.as_str()), (id, "/commander/ [step-2]", cited)]);
+        production::Walk {
+            candidate: Some((cas_store::ProductionCandidate { base_sha: head.clone(), source_sha: head.clone(), tree: head.clone() }, repo.to_path_buf())),
+            carry: None, journeys: BTreeMap::from([("journey-a".into(), 2)]), template_journeys: Default::default(),
+        }.validate(&repo.join(".cas"), &head, &body, &ledger_dir.join("LEDGER.md"), &report).map(drop)
+    };
+    validate(&receipt, "journey-a").unwrap();
+    let corruptions: &[(&str, fn(&mut serde_json::Value))] = &[
+        ("candidate", |run| run["build"]["source_sha"] = "0".repeat(40).into()),
+        ("candidate build", |run| run["captures"][0]["observedAssets"]["main"] = "0".repeat(64).into()),
+        ("candidate build", |run| run["captures"][0]["dist_sha256"] = "0".repeat(64).into()),
+        ("stale journey run", |run| run["created_at"] = "2000-01-01T00:00:00Z".into()),
+        ("stale journey capture", |run| run["captures"][0]["generatedAt"] = "2000-01-01T00:00:00Z".into()),
+        ("hash mismatch", |run| run["captures"][0]["sha256"] = "0".repeat(64).into()),
+        ("did not all pass", |run| run["results"][0]["status"] = "FAIL".into()),
+        ("passing native journey", |run| run["captures"][0]["status"] = "FAIL".into()),
+        ("passing native journey", |run| run["captures"][0]["journey"] = "other-journey".into()),
+    ];
+    for (expected, corrupt) in corruptions {
+        let mut run = receipt.clone();
+        corrupt(&mut run);
+        let error = validate(&run, "journey-a").unwrap_err();
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+    assert!(validate(&receipt, "other-journey").is_err(), "a frame cannot attest another journey");
+    std::fs::write(ledger_dir.join(cited), b"replaced after the run").unwrap();
+    assert!(validate(&receipt, "journey-a").unwrap_err().contains("hash mismatch"));
+}
+
 /// A repository whose HEAD commits `files`, and that commit.
 fn committed(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
     let directory = tempfile::tempdir().unwrap();

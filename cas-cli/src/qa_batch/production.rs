@@ -172,7 +172,9 @@ impl Walk {
     /// The candidate, assets and carry a strict production ledger attests: a base sweep of the
     /// walk matrix with a PASS row citing one of its frames, and for each affected journey its own
     /// sweep (`walk/<journey>/`) of the matrix at states `step-1..step-<steps>` with a PASS row for
-    /// the journey citing one of its frames. Every sweep came from one served candidate.
+    /// the journey citing one of its frames. A passing native journey may supply its own frame
+    /// instead, bound to the same candidate and observed entry assets. Every route sweep came
+    /// from one served candidate.
     pub(super) fn validate(
         self, root: &Path, head: &str, body: &str, ledger: &Path, report: &Report,
     ) -> Result<Option<ValidatedWalk>, String> {
@@ -196,11 +198,13 @@ impl Walk {
             }
         };
         let base = swept(&dir, &[None], self.journeys.keys().all(|id| self.template_journeys.contains(id)))?;
-        if passing_rows(&dir, report, &base.captures).is_empty() {
+        if passing_rows(&dir, report, &base.captures, None).is_empty() {
             return Err(refused("at least one PASS row must cite a capture of the changed state from this candidate's browser run".into()));
         }
         for (journey, steps) in &self.journeys {
             if self.template_journeys.contains(journey) { continue; }
+            // Native assertions exercise the paired protocol states the route sweeper cannot enter.
+            if passing_rows(&dir, report, &base.captures, Some(journey)).contains(&journey.as_str()) { continue; }
             if !journey.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
                 return Err(refused(format!("journey {journey} cannot name a sweep directory")));
             }
@@ -211,7 +215,7 @@ impl Walk {
             if sweep.served != base.served {
                 return Err(format!("PRODUCTION_BATCH_QA_BUILD_MISMATCH candidate_sha={head} {required} — walk/{journey} ran on {}, the base sweep on {}", sweep.served, base.served));
             }
-            if !passing_rows(&dir, report, &sweep.captures).contains(&journey.as_str()) {
+            if !passing_rows(&dir, report, &sweep.captures, None).contains(&journey.as_str()) {
                 return Err(refused(format!("journey {journey} needs a PASS row, id {journey}, citing a capture from its own sweep")));
             }
         }
@@ -220,12 +224,12 @@ impl Walk {
 }
 
 /// The ids of the PASS rows citing a readable frame of `captures`.
-fn passing_rows<'a>(dir: &Path, report: &'a Report, captures: &[BatchVisualCapture]) -> Vec<&'a str> {
+fn passing_rows<'a>(dir: &Path, report: &'a Report, captures: &[BatchVisualCapture], journey: Option<&str>) -> Vec<&'a str> {
     report.rows.iter()
         .filter(|row| {
             row.verdict == Verdict::Pass
                 && evidence_cell_path(dir, &row.evidence_path).is_some_and(|path| captures.iter().any(|shot| {
-                    shot.path == path && shot.cell == row.cell && crate::qa_ledger::capture_matches(&path, &shot.sha256)
+                    shot.journey.as_deref() == journey && shot.path == path && shot.cell == row.cell && shot.journey.as_ref().is_none_or(|id| id == &row.id) && crate::qa_ledger::capture_matches(&path, &shot.sha256)
                 }))
         })
         .map(|row| row.id.as_str())
