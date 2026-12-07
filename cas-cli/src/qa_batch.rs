@@ -1,6 +1,7 @@
 //! Validation shared by batch recording and close. No process or polling work.
 pub(crate) mod release_close;
 pub(crate) mod production;
+pub(crate) mod frame_review;
 #[cfg(test)]
 pub(crate) mod production_tests;
 use crate::mcp::tools::core::task::lifecycle::close_ops::{
@@ -1062,7 +1063,7 @@ pub(crate) fn prepare_receipt(
             .unwrap_or_default(),
         None => (None, None, None),
     };
-    Ok(QaBatchReceipt {
+    let receipt = QaBatchReceipt {
         schema_version: schema,
         id: format!("qab-{}", uuid::Uuid::new_v4().simple()),
         project_id: project,
@@ -1082,7 +1083,11 @@ pub(crate) fn prepare_receipt(
         ledger_author_role: Some(author_role),
         author_overrides: overrides,
         imported: false,
-    })
+    };
+    if let Some(report) = &batch_report {
+        frame_review::record(root, &receipt, &body, report);
+    }
+    Ok(receipt)
 }
 
 /// Prepare a receipt whose explicit verdict kind is a published tag. The tag
