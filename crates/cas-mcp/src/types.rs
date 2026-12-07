@@ -38,29 +38,30 @@ where
 /// Unified memory operations request
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct MemoryRequest {
-    #[schemars(schema_with = "crate::actions::memory_action_schema")]
+    #[schemars(
+        schema_with = "crate::actions::memory_action_schema",
+        description = "Opinion evidence: content"
+    )]
     pub action: String,
 
     // Entry ID (for get, update, delete, archive, unarchive, helpful, harmful, set_tier, opinion_*)
     #[serde(default)]
     pub id: Option<String>,
 
-    /// Content (for remember, update, opinion_*)
-    #[schemars(description = "Opinion evidence.")]
     #[serde(default)]
     pub content: Option<String>,
 
     /// Entry type (for remember): learning, preference, context, observation, handoff
     #[schemars(
         schema_with = "crate::actions::memory_entry_type_schema",
-        description = "learning default. handoff replaces role handoff and loads at startup."
+        description = "learning default. handoff replaces role handoff, loads at startup."
     )]
     #[serde(default)]
     pub entry_type: Option<String>,
 
     /// Tags (comma-separated). For `list`, entries must contain every
     /// requested tag (case-insensitive AND).
-    #[schemars(description = "CSV. list AND, case-insensitive")]
+    #[schemars(description = "CSV. list AND, ignore case.")]
     #[serde(default)]
     pub tags: Option<String>,
 
