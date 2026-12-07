@@ -1,0 +1,3 @@
+title: Merge refreshes a peer park when the merge machine still sees an active task
+tasks: [cas-2c30]
+journeys: [FACTORY-MERGE]

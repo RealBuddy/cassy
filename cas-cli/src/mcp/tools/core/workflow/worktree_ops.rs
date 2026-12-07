@@ -2085,6 +2085,26 @@ fn recorded_pushed_source(task: &cas_types::Task) -> Option<(&str, &str)> {
         .then_some((branch, anchor))
 }
 
+fn missing_merge_worktree(
+    id: &str,
+    path: &Path,
+    task: Option<&cas_types::Task>,
+    refresh_task: &mut Option<String>,
+) -> McpError {
+    *refresh_task = task.filter(|task| {
+        task.delivery_mode == cas_types::DeliveryMode::PushBranch
+            && matches!(task.status, cas_types::TaskStatus::Open | cas_types::TaskStatus::InProgress | cas_types::TaskStatus::Blocked)
+    }).map(|task| task.id.clone());
+    McpError {
+        code: ErrorCode::INVALID_PARAMS,
+        message: Cow::from(crate::gates::tag("G-102", format!(
+            "Worktree not found: {id} (checked System A worktree store and the System B path {})",
+            path.display(),
+        ))),
+        data: None,
+    }
+}
+
 fn parked_recovery_allowed(
     task: &cas_types::Task,
     agents: &dyn cas_store::AgentStore,
@@ -4551,12 +4571,86 @@ impl CasCore {
         gate_released: bool,
     ) -> Result<CallToolResult, McpError> {
         let mut accepted_override_codes = Vec::new();
-        let mut result = crate::async_runtime::heap_future(|| self.worktree_merge_attempt(
+        let mut refresh_task = None;
+        let result = crate::async_runtime::heap_future(|| self.worktree_merge_attempt(
             id, force, task_id, allow_trunk, cleanup, expected_delivery,
-            override_reason, gate_released, &mut accepted_override_codes,
-        )).await?;
+            override_reason, gate_released, &mut accepted_override_codes, &mut refresh_task,
+        )).await;
+        let mut result = match (result, refresh_task) {
+            (Ok(result), _) => result,
+            (Err(refusal), Some(task_id)) if self.peer_merge_task(&task_id) => {
+                let pulled = self.pull_peer_merge_task(&task_id);
+                let local_status = self.open_task_store().ok()
+                    .and_then(|tasks| tasks.get(&task_id).ok())
+                    .map(|task| task.status);
+                let rechecked = if local_status == Some(cas_types::TaskStatus::AwaitingMerge) {
+                    accepted_override_codes.clear();
+                    let mut unused_refresh = None;
+                    crate::async_runtime::heap_future(|| self.worktree_merge_attempt(
+                        id, force, Some(&task_id), allow_trunk, cleanup, expected_delivery,
+                        override_reason, gate_released, &mut accepted_override_codes, &mut unused_refresh,
+                    )).await
+                } else {
+                    Err(refusal)
+                };
+                rechecked.map_err(|mut refusal| {
+                    if crate::gates::codes_in(&refusal.message).contains(&"G-102") {
+                        let detail = match &pulled {
+                            Ok(Some(status)) => format!("Cloud reports {status}"),
+                            Ok(None) => "Cloud has no task in this project scope".into(),
+                            Err(error) => format!("Cloud task pull failed ({error})"),
+                        };
+                        let local = local_status.map_or_else(|| "unavailable".into(), |status| status.to_string());
+                        refusal.message.to_mut().push_str(&format!(". {detail}. Local task state is {local}."));
+                        refusal.data = Some(serde_json::json!({
+                            "cloud_task_status": pulled.ok().flatten(),
+                            "local_task_status": local_status,
+                        }));
+                    }
+                    refusal
+                })?
+            }
+            (Err(refusal), _) => return Err(refusal),
+        };
         crate::gates::append_override_tags(&mut result, &accepted_override_codes);
         Ok(result)
+    }
+
+    fn peer_merge_task(&self, task_id: &str) -> bool {
+        let Some(task) = self.open_task_store().ok().and_then(|tasks| tasks.get(task_id).ok()) else {
+            return false;
+        };
+        let agents = self.open_agent_store().ok();
+        let machine = task.assignee.as_deref().and_then(|assignee| {
+            crate::mcp::tools::core::task::resolve_agent_identity(agents.as_deref()?, assignee)
+        }).and_then(|agent| agent.machine_id);
+        let origin = machine.as_deref().filter(|machine| !machine.is_empty()).or_else(|| {
+            task.notes.rsplit("\n\n").find_map(|block| {
+                use crate::mcp::tools::core::task::audit;
+                let (_, event) = crate::cloud::syncer::pull::lifecycle_audit_note(block)?;
+                let event = event.strip_prefix(audit::PARKED)?;
+                if !event.contains(audit::PARKED_STATE) { return None; }
+                let (_, park) = event.split_once("[CAS_PARK origin_machine=")?;
+                park.split_once(' ').map(|(machine, _)| machine)
+            })
+        });
+        origin.is_some_and(|machine| {
+            !machine.trim().is_empty() && machine != cas_types::Agent::get_or_generate_machine_id()
+        })
+    }
+
+    fn pull_peer_merge_task(&self, task_id: &str) -> Result<Option<cas_types::TaskStatus>, crate::error::CasError> {
+        use crate::cloud::{CloudConfig, CloudSyncer, CloudSyncerConfig, SyncQueue};
+
+        let root = &self.cas_root;
+        let config = CloudConfig::load_from_cas_dir(root)?;
+        let queue = std::sync::Arc::new(SyncQueue::open(root)?);
+        let syncer = CloudSyncer::new(queue, config, CloudSyncerConfig {
+            timeout: Duration::from_secs(2),
+            ..Default::default()
+        });
+        let tasks = crate::store::open_task_store_local(root)?;
+        syncer.pull_task_park(tasks.as_ref(), task_id)
     }
 
     // gate-audit[force]: bypass G-138 Accepts dirty source handling while preserving shared-target safety.
@@ -4575,6 +4669,7 @@ impl CasCore {
         override_reason: Option<&str>,
         gate_released: bool,
         accepted_override_codes: &mut Vec<&'static str>,
+        refresh_task: &mut Option<String>,
     ) -> Result<CallToolResult, McpError> {
         use crate::config::Config;
         use crate::store::open_worktree_store;
@@ -4875,15 +4970,7 @@ impl CasCore {
                     let path = manager.worktree_path_for_worker(&assignee);
                     let source_worktree_live = is_git_worktree(&path);
                     if !source_worktree_live && remote_source.is_none() {
-                        return Err(McpError {
-                            code: ErrorCode::INVALID_PARAMS,
-                            message: Cow::from(crate::gates::tag("G-102", format!(
-                                "Worktree not found: {id} (checked System A worktree store and \
-                             the System B path {})",
-                                path.display()
-                            ))),
-                            data: None,
-                        });
+                        return Err(missing_merge_worktree(id, &path, scoped_task.as_deref(), refresh_task));
                     }
                     let task_store = self.open_task_store()?;
                     // cas-bd5f: agent store needed to bind explicit task_id to the
@@ -5048,15 +5135,7 @@ impl CasCore {
         // no-receipt failure while transactional delivery continues into the
         // immutable receipt/ancestry reconciliation below.
         if !source_worktree_live && remote_source.is_none() {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(crate::gates::tag("G-102", format!(
-                    "Worktree not found: {id} (checked System A worktree store and \
-                     the System B path {})",
-                    worktree.path.display()
-                ))),
-                data: None,
-            });
+            return Err(missing_merge_worktree(id, &worktree.path, scoped_task.as_deref(), refresh_task));
         }
 
         if scoped_task.is_some() {
@@ -8521,6 +8600,8 @@ mod cas_6b42_peer_delivery_tests {
     use cas_types::{Agent, AgentRole, Task, TaskStatus, TaskType, WorkTarget};
     use std::path::Path;
     use std::process::Command;
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn git(path: &Path, args: &[&str]) -> String {
         let output = Command::new("git")
@@ -8538,7 +8619,11 @@ mod cas_6b42_peer_delivery_tests {
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
 
-    async fn merge_shut_down_peer_delivery(retain_assignee: bool, move_origin_tip: bool) {
+    async fn merge_shut_down_peer_delivery(
+        retain_assignee: bool,
+        move_origin_tip: bool,
+        cloud_status: Option<TaskStatus>,
+    ) {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         for key in ["CAS_ROOT", "CAS_CLONE_PATH", "CAS_AGENT_ROLE", "CAS_AGENT_NAME", "CAS_FACTORY_SESSION", "CAS_SESSION_ID"] {
             env.remove(key);
@@ -8572,15 +8657,20 @@ mod cas_6b42_peer_delivery_tests {
         }
         git(&repo, &["checkout", "-q", "main"]);
         git(&repo, &["branch", "-D", branch]);
+        if cloud_status.is_some() {
+            git(&repo, &["update-ref", "-d", &format!("refs/remotes/origin/{branch}")]);
+        }
 
         let root = crate::store::init_cas_dir(&repo).unwrap();
         env.set("CAS_ROOT", &root);
         std::fs::write(root.join("config.toml"),
             "[project]\ncanonical_id='parked-peer-merge'\n[verification]\nenabled=false\n[qa]\nindependent_pass=false\n",
         ).unwrap();
+        let server = MockServer::start().await;
         crate::cloud::CloudConfig {
-            endpoint: "http://127.0.0.1:1".into(),
+            endpoint: server.uri(),
             token: Some("fixture-token".into()),
+            team_id: Some("peer-team".into()),
             ..Default::default()
         }.save_to_cas_dir(&root).unwrap();
         let core = CasCore::with_daemon(root.clone(), None, None);
@@ -8600,8 +8690,34 @@ mod cas_6b42_peer_delivery_tests {
         task.deliverables.work_target = Some(WorkTarget {
             repo_selector: "project:parked-peer-merge".into(), target_branch: "main".into(),
         });
-        task.deliverables.record_park(Some(branch), Some(&anchor), None);
-        crate::store::open_task_store_local(&root).unwrap().add(&task).unwrap();
+        let task_route = format!("/api/teams/peer-team/sync/task/{}", task.id);
+        if let Some(status) = cloud_status {
+            task.status = TaskStatus::InProgress;
+            task.updated_at -= chrono::Duration::minutes(1);
+            task.deliverables.factory_branch_start = Some(cas_types::FactoryBranchStart {
+                work_target: task.deliverables.work_target.clone().unwrap(),
+                assignee: "peer-worker".into(),
+                branch: branch.into(),
+                base_sha: base.clone(),
+            });
+            let mut remote = task.clone();
+            remote.status = status;
+            if status == TaskStatus::AwaitingMerge {
+                remote.updated_at = chrono::Utc::now();
+                remote.deliverables.record_park(Some(branch), Some(&anchor), None);
+                remote.notes = crate::mcp::tools::core::task::audit::parked_note(remote.updated_at, "MERGE REQUIRED");
+            }
+            Mock::given(method("GET"))
+                .and(path(task_route.clone()))
+                .and(query_param("project_id", "parked-peer-merge"))
+                .and(header("Authorization", "Bearer fixture-token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&remote))
+                .mount(&server).await;
+        } else {
+            task.deliverables.record_park(Some(branch), Some(&anchor), None);
+        }
+        let tasks = crate::store::open_task_store_local(&root).unwrap();
+        tasks.add(&task).unwrap();
         let worktrees = crate::store::open_worktree_store(&root).unwrap();
         assert!(worktrees.get_by_branch(branch).unwrap().is_none());
 
@@ -8613,6 +8729,17 @@ mod cas_6b42_peer_delivery_tests {
             assert_eq!(git(&repo, &["rev-parse", "main"]), base);
             assert_eq!(git(&origin, &["rev-parse", "main"]), base);
             assert_eq!(git(&repo, &["branch", "--list", branch]), "");
+        } else if cloud_status == Some(TaskStatus::InProgress) {
+            let refusal = result.expect_err("an active peer task has no park to merge");
+            assert_eq!(refusal.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert!(crate::gates::codes_in(&refusal.message).contains(&"G-102"));
+            assert_eq!(refusal.data.unwrap(), serde_json::json!({
+                "cloud_task_status": TaskStatus::InProgress,
+                "local_task_status": TaskStatus::InProgress,
+            }));
+            assert_eq!(tasks.get(&task.id).unwrap().status, TaskStatus::InProgress);
+            assert_eq!(git(&repo, &["rev-parse", "main"]), base);
+            assert_eq!(git(&origin, &["rev-parse", "main"]), base);
         } else {
             let receipt = result.unwrap();
             assert_ne!(receipt.is_error, Some(true), "{receipt:?}");
@@ -8621,16 +8748,26 @@ mod cas_6b42_peer_delivery_tests {
             assert_eq!(crate::cloud::crown::snapshot(&root).unwrap().holder.agent_id, supervisor.id);
         }
         assert!(worktrees.get_by_branch(branch).unwrap().is_none());
+        let requests = server.received_requests().await.unwrap();
+        let scoped_pulls = requests.iter().filter(|request| request.url.path() == task_route).count();
+        assert_eq!(scoped_pulls, usize::from(cloud_status.is_some()));
     }
 
     #[tokio::test]
     async fn merges_unassigned_parked_peer_delivery_without_a_worktree_cas_8083() {
-        merge_shut_down_peer_delivery(false, false).await;
+        merge_shut_down_peer_delivery(false, false, None).await;
+    }
+
+    #[tokio::test]
+    async fn refreshes_a_missing_peer_park_once_before_g102_cas_2c30() {
+        for status in [TaskStatus::InProgress, TaskStatus::AwaitingMerge] {
+            merge_shut_down_peer_delivery(true, false, Some(status)).await;
+        }
     }
 
     #[tokio::test]
     async fn refuses_a_moved_origin_tip_for_a_parked_peer_delivery_cas_8083() {
-        merge_shut_down_peer_delivery(true, true).await;
+        merge_shut_down_peer_delivery(true, true, None).await;
     }
 
     #[tokio::test]
