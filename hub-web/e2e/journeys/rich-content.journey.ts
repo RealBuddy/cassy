@@ -265,6 +265,50 @@ for (const [index, variant] of variants.entries()) {
         } finally { abortTicket(); hub.release(PELICAN); releaseImage(); }
       });
 
+      await journey.stage("Preview an SVG attachment inline and open it in the image viewer", async () => {
+        const name = "Release chart.svg";
+        const mime = "image/svg+xml";
+        await page.route(content("art-svg-chart"), route => route.fulfill({
+          contentType: mime,
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><path fill="steelblue" d="M80 300v-80h120v80zm160 0V160h120v140zm160 0V60h120v240z"/></svg>',
+        }));
+        hub.supervisorSays(PELICAN, "The release chart is attached.", { attachments: [file("art-svg-chart", name, mime)] });
+        const link = attachmentLink(log, name);
+        await link.focus();
+        await link.scrollIntoViewIfNeeded();
+        const image = link.getByRole("img", { name, exact: true });
+        await expect(image).toHaveJSProperty("naturalWidth", 640);
+        await expect(image).toBeInViewport();
+        await page.screenshot({ path: testInfo.outputPath("svg-inline.png") });
+        await link.click();
+        const viewer = page.getByRole("dialog", { name: "Image viewer" });
+        await expect(viewer.getByRole("img", { name, exact: true })).toBeVisible();
+        await page.screenshot({ path: testInfo.outputPath("svg-viewer.png") });
+        await viewer.getByRole("button", { name: "Close image viewer" }).click();
+        await expect(viewer).toBeHidden();
+      });
+
+      await journey.stage("Display an SVG with scripts as an inert image", async () => {
+        const name = "Scripted chart.svg";
+        const mime = "image/svg+xml";
+        const canary = "svg-preview-canary";
+        let executed = false;
+        page.on("console", message => { if (message.text() === canary) executed = true; });
+        await page.route(content("art-scripted-chart"), route => route.fulfill({
+          contentType: mime,
+          body: `<svg xmlns="http://www.w3.org/2000/svg" id="${canary}" width="640" height="360" onload="console.log('${canary}')"><script>console.log('${canary}')</script><circle cx="320" cy="180" r="100" fill="steelblue"/></svg>`,
+        }));
+        hub.supervisorSays(PELICAN, "A second chart is attached.", { attachments: [file("art-scripted-chart", name, mime)] });
+        const link = attachmentLink(log, name);
+        await link.focus();
+        await link.scrollIntoViewIfNeeded();
+        const preview = link.getByTestId("rich-media");
+        await expect(preview.locator("img")).toHaveJSProperty("naturalWidth", 640);
+        await expect(preview.locator("svg, script, [onload], object, embed, iframe")).toHaveCount(0);
+        await expect(page.locator(`#${canary}`)).toHaveCount(0);
+        expect(executed).toBe(false);
+      });
+
       await journey.stage("Read the real PDF first page inline", async () => {
         await page.route(content("art-inline-pdf"), (route) => route.fulfill({ contentType: "application/pdf", body: readFileSync(new URL("../media/evidence.pdf", import.meta.url)) }));
         hub.supervisorSays(PELICAN, "The report is attached.", { attachments: [file("art-inline-pdf", "Evidence report.pdf", "application/pdf")] });
