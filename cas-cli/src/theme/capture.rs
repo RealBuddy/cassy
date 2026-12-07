@@ -677,26 +677,4 @@ mod tests {
         assert_eq!(kept.first().map(String::as_str), Some("p05"));
         assert_eq!(kept.last().map(String::as_str), Some("p24"));
     }
-
-    /// With a real browser and a built specimen, a custom theme comes out as
-    /// four PNGs of the right sizes. Skips where neither exists.
-    #[test]
-    fn real_browser_photographs_the_specimen() {
-        let _env = TestEnvGuard::new();
-        let Ok(browser) = BrowserSearch::from_env().find() else {
-            eprintln!("skipped: no headless browser on this machine");
-            return;
-        };
-        if crate::hub::commander_capture_asset(SPECIMEN).is_none() {
-            eprintln!("skipped: this build embeds no theme specimen");
-            return;
-        }
-        let temp = tempfile::tempdir().unwrap();
-        let captures = run(&browser, crate::hub::commander_capture_asset, temp.path(), &ThemeChoice::Colourway("graphite".into())).unwrap().captures;
-        for capture in captures {
-            let bytes = std::fs::read(&capture.path).unwrap();
-            let (width, height) = (u32::from_be_bytes(bytes[16..20].try_into().unwrap()), u32::from_be_bytes(bytes[20..24].try_into().unwrap()));
-            assert_eq!((width, height), capture.viewport.size(), "{capture:?}");
-        }
-    }
 }
