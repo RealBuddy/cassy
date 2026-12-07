@@ -8623,6 +8623,7 @@ mod cas_6b42_peer_delivery_tests {
         retain_assignee: bool,
         move_origin_tip: bool,
         cloud_status: Option<TaskStatus>,
+        declared_target: bool,
     ) {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         for key in ["CAS_ROOT", "CAS_CLONE_PATH", "CAS_AGENT_ROLE", "CAS_AGENT_NAME", "CAS_FACTORY_SESSION", "CAS_SESSION_ID"] {
@@ -8687,7 +8688,7 @@ mod cas_6b42_peer_delivery_tests {
         task.status = TaskStatus::AwaitingMerge;
         task.assignee = retain_assignee.then_some(peer.name);
         task.origin_project = Some("parked-peer-merge".into());
-        task.deliverables.work_target = Some(WorkTarget {
+        task.deliverables.work_target = declared_target.then(|| WorkTarget {
             repo_selector: "project:parked-peer-merge".into(), target_branch: "main".into(),
         });
         let task_route = format!("/api/teams/peer-team/sync/task/{}", task.id);
@@ -8721,7 +8722,7 @@ mod cas_6b42_peer_delivery_tests {
         let worktrees = crate::store::open_worktree_store(&root).unwrap();
         assert!(worktrees.get_by_branch(branch).unwrap().is_none());
 
-        let result = core.worktree_merge(branch, false, Some(&task.id), false, None, false, None).await;
+        let result = core.worktree_merge(branch, false, Some(&task.id), !declared_target, None, false, None).await;
         if move_origin_tip {
             let refusal = result.expect_err("origin no longer points at the parked commit");
             assert_eq!(refusal.code, rmcp::model::ErrorCode::INVALID_PARAMS);
@@ -8755,19 +8756,27 @@ mod cas_6b42_peer_delivery_tests {
 
     #[tokio::test]
     async fn merges_unassigned_parked_peer_delivery_without_a_worktree_cas_8083() {
-        merge_shut_down_peer_delivery(false, false, None).await;
+        merge_shut_down_peer_delivery(false, false, None, true).await;
+    }
+
+    /// cas-b2c5a, replaying cas-afbc-improvements: prowl parked a task that
+    /// never declared a target; soundwave refused its pushed branch as a
+    /// missing worktree (G-102) instead of merging it to trunk.
+    #[tokio::test]
+    async fn merges_a_parked_peer_delivery_with_no_declared_target_cas_b2c5a() {
+        merge_shut_down_peer_delivery(true, false, None, false).await;
     }
 
     #[tokio::test]
     async fn refreshes_a_missing_peer_park_once_before_g102_cas_2c30() {
         for status in [TaskStatus::InProgress, TaskStatus::AwaitingMerge] {
-            merge_shut_down_peer_delivery(true, false, Some(status)).await;
+            merge_shut_down_peer_delivery(true, false, Some(status), true).await;
         }
     }
 
     #[tokio::test]
     async fn refuses_a_moved_origin_tip_for_a_parked_peer_delivery_cas_8083() {
-        merge_shut_down_peer_delivery(true, true, None).await;
+        merge_shut_down_peer_delivery(true, true, None, true).await;
     }
 
     #[tokio::test]
