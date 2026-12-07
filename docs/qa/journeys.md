@@ -35,7 +35,7 @@ conversation shows the terminal canvas or sits on a bare panel for more than
 - **Goal:** my machine's supervisor appears and I can open its conversation
 - **Touches:** `hub-web/src/pair*.ts`, `hub-web/src/pending-pairing.ts`, `hub-web/src/storage.ts`, `hub-web/src/first-connection.ts`, `hub-web/src/conversation-shell.ts`, `hub-web/src/paired-machines.ts`, `hub-web/src/connection.ts`, `hub-web/src/dpop.ts`
 - **Suite:** `hub-web/e2e/journeys/pair-code.journey.ts`
-- **Gaps:** the relay and the machine-side `cas hub authorize` are doubled; real pairing is proven by `docs/design/hub-web/pairing-verification.md`
+- **Gaps:** the relay and the machine-side `cas hub authorize` are doubled
 
 #### Steps
 

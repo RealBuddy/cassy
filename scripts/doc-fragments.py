@@ -7,9 +7,9 @@ Deliveries never edit the shared generated docs (cas-4b33). They add:
 - `docs/qa/bug-families/<slug>.yaml`: one journey bug family; the file stem is
   its key in the registry's `bug_families` map.
 - `docs/product-overview.d/<task>.md`: `## <Section>` headings that already
-  exist in `docs/PRODUCT_OVERVIEW.md`, each followed by the text to append to
-  that section. A `### <Subheading>` the section already has takes the text
-  under it instead of repeating the heading.
+  exist in `docs/PRODUCT_OVERVIEW.md`, each followed by the delivery's note for
+  that section. The note expires at release: `compile` deletes it and never
+  appends it, so the overview stays a hand-kept product map.
 
 `needs-upkeep --base <ref>` prints `yes` when the diff from <ref> touches a
 registry input or a registry `surfaces` path (or the registry declares no
@@ -20,9 +20,9 @@ validator, and `no` otherwise.
 registry parses, journey ids are unique, bug families are well formed with
 unique keys across the inline map and the fragment files, their journey and
 invariant references resolve, and every overview fragment names existing
-sections. `compile` runs `check`, folds every fragment into its shared file,
-deletes the fragments and verifies the result; `scripts/release.sh` runs it
-once while preparing a release.
+sections. `compile` runs `check`, folds every bug family into the registry,
+deletes both kinds of fragment and verifies the result; `scripts/release.sh`
+runs it once while preparing a release.
 
 `lane-guard --base <ref>` fails (C-42) when a commit on a `factory/` lane since
 <ref> edits `docs/PRODUCT_OVERVIEW.md` or `.claude/CODEMAP.md`: those files are
@@ -232,42 +232,8 @@ def compile_families(root: Path) -> int:
     return len(files)
 
 
-def split_subsections(body: list[str]) -> list[tuple[str | None, list[str]]]:
-    """[(### heading or None, text)]: text before the first ### heading has none."""
-    chunks: list[tuple[str | None, list[str]]] = [(None, [])]
-    for line in body:
-        if line.startswith("### "):
-            chunks.append((line[4:].strip(), []))
-        else:
-            chunks[-1][1].append(line)
-    return [(sub, trim(text)) for sub, text in chunks if sub or trim(text)]
-
-
 def compile_overview(root: Path) -> int:
     files = overview_files(root)
-    if not files:
-        return 0
-    path = root / OVERVIEW
-    lines = path.read_text().split("\n")
-    for fragment in files:
-        for heading, body in parse_overview_fragment(fragment.read_text()) or []:
-            for sub, text in split_subsections(body):
-                start = next(i for i, line in enumerate(lines) if line.startswith("## ") and line[3:].strip() == heading)
-                end = next((i for i in range(start + 1, len(lines))
-                            if lines[i].startswith(("# ", "## ", "<!-- cas:"))), len(lines))
-                # A ### heading the section already has takes the text under it, so it is never repeated.
-                known = next((i for i in range(start + 1, end)
-                              if sub and lines[i].startswith("### ") and lines[i][4:].strip() == sub), None)
-                if known is not None:
-                    start, end = known, next((i for i in range(known + 1, end) if lines[i].startswith("### ")), end)
-                elif sub:
-                    text = [f"### {sub}", *([""] + text if text else [])]
-                if not text:
-                    continue
-                while end > start + 1 and not lines[end - 1].strip():
-                    end -= 1
-                lines[end:end] = ["", *text] + ([""] if end < len(lines) and lines[end].strip() else [])
-    path.write_text("\n".join(lines))
     for fragment in files:
         fragment.unlink()
     return len(files)
@@ -370,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     families = compile_families(root)
     overview = compile_overview(root)
-    print(f"doc-fragments: compiled {families} bug family and {overview} overview fragment(s)")
+    print(f"doc-fragments: compiled {families} bug family, expired {overview} overview fragment(s)")
     return 0
 
 

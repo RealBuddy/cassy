@@ -92,7 +92,7 @@ class DocFragments(unittest.TestCase):
             self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
         self.assertEqual(self.run_script("check").returncode, 0)
 
-    def test_release_compile_folds_fragments_into_shared_docs(self):
+    def test_release_compile_folds_families_and_expires_overview_fragments(self):
         self.deliver("cas-aaaa", "first-case", "Alpha")
         self.deliver("cas-bbbb", "second-case", "Beta")
         for branch in ("cas-aaaa", "cas-bbbb"):
@@ -108,11 +108,7 @@ class DocFragments(unittest.TestCase):
         self.assertEqual(registry["bug_families"], expected)
         self.assertEqual({k: v for k, v in registry.items() if k != "bug_families"},
                          {k: v for k, v in yaml.safe_load(REGISTRY).items() if k != "bug_families"})
-        overview = (self.repo / "docs/PRODUCT_OVERVIEW.md").read_text()
-        concepts = overview.split("## Core Concepts")[1].split("## Primary Journeys")[0]
-        self.assertIn("**Alpha**", concepts)
-        self.assertIn("**Beta**", concepts)
-        self.assertTrue(overview.endswith(OVERVIEW.split("## Primary Journeys")[1]))
+        self.assertEqual((self.repo / "docs/PRODUCT_OVERVIEW.md").read_text(), OVERVIEW)
         self.assertFalse(list((self.repo / "docs/qa").glob("bug-families/*.yaml")))
         self.assertFalse(list(self.repo.glob("docs/product-overview.d/*.md")))
         # The compiled tree is itself clean input for the next release.
@@ -150,23 +146,6 @@ class DocFragments(unittest.TestCase):
         self.assertEqual(git(self.repo, "merge", "--no-ff", "-qm", "merge main", "main").returncode, 0)
         merged = guard("factory/merged")
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
-
-    def test_same_heading_fragments_compile_under_one_heading(self):
-        def fragment(task: str, text: str) -> None:
-            self.write(f"docs/product-overview.d/{task}.md", f"## Core Concepts\n\n### Build routing\n\n{text}\n")
-
-        fragment("cas-aaaa", "Alpha text.")
-        fragment("cas-bbbb", "Beta text.")
-        self.assertEqual(self.run_script("compile").returncode, 0)
-        # A later release meets the heading the earlier one already wrote.
-        fragment("cas-cccc", "Gamma text.")
-        self.assertEqual(self.run_script("compile").returncode, 0)
-
-        overview = (self.repo / "docs/PRODUCT_OVERVIEW.md").read_text()
-        self.assertEqual(overview.count("### Build routing"), 1)
-        routing = overview.split("### Build routing")[1].split("## Primary Journeys")[0]
-        for text in ("Alpha text.", "Beta text.", "Gamma text."):
-            self.assertIn(text, routing)
 
 
 if __name__ == "__main__":

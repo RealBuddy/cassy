@@ -123,4 +123,3 @@ the failing required context. Record the PR URL and queue entry; do not retry ma
 **Repository admins do not bypass rulesets automatically.** Bypass requires an explicit
 `bypass_actors` entry: the admin role (`RepositoryRole` 5, `bypass_mode: always`), so the
 factory's direct pushes land without a PR. Release PRs still need a passing `Fast Validation`.
-
