@@ -177,7 +177,7 @@ export interface ThemeSnapshot {
 
 /** The operator's last choice on this device, held until every reachable machine has it. */
 interface Pending { colourway: Colourway; viaRevert: boolean; at: number; /** Machines that took it, and their `set_at` right after. */ done: Map<string, string | null> }
-const DEFAULT_LOOK: AppliedTheme = { id: DEFAULT_COLOURWAY, choice: { colourway: DEFAULT_COLOURWAY }, author: { name: "operator", role: "operator" }, intent: "manual", set_at: new Date(0).toISOString() };
+export const DEFAULT_LOOK: AppliedTheme = { id: DEFAULT_COLOURWAY, choice: { colourway: DEFAULT_COLOURWAY }, author: { name: "operator", role: "operator" }, intent: "manual", set_at: new Date(0).toISOString() };
 
 export class ThemeController {
   private readonly states = new Map<string, ThemeState>();

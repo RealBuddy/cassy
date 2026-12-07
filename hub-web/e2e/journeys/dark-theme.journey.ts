@@ -297,6 +297,11 @@ test("HUB-J10 a theme set in one window repaints the other and reverts (cas-6a6f
       await commandPalette(page).locator('[data-palette-colourway="moss"]').click();
       for (const tab of [page, other]) await expect(html(tab)).toHaveAttribute("data-colourway", "moss");
       expect(theme.current?.author.name).toBe("operator");
+      // cas-ada6: the operator's own look keeps the header chip, named "you".
+      for (const tab of [page, other]) {
+        await expect(tab.getByTestId("theme-chip")).toBeVisible();
+        await expect(tab.getByTestId("theme-chip")).toContainText("you");
+      }
     });
 
     await journey.stage("An agent's theme repaints both and names its author", async () => {
@@ -315,7 +320,9 @@ test("HUB-J10 a theme set in one window repaints the other and reverts (cas-6a6f
       for (const tab of [page, other]) {
         await expect(html(tab)).toHaveAttribute("data-colourway", "moss");
         await expect(html(tab)).not.toHaveAttribute("data-theme");
-        await expect(tab.getByTestId("theme-chip")).toBeHidden();
+        await expect(tab.getByTestId("theme-chip")).toBeVisible();
+        await expect(tab.getByTestId("theme-chip")).toContainText("you");
+        await expect(tab.getByTestId("theme-chip")).not.toContainText(SUPERVISOR.name);
       }
     });
   } finally {
