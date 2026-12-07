@@ -1019,6 +1019,15 @@ export class HubConnectionSupervisor {
   }
 
   /**
+   * Ask this machine for a read-only pairing link (cas-b5c8). Needs pane:input:
+   * the hub mints it only for a verified operator device, audits it, and
+   * returns the link and its QR to this device alone.
+   */
+  async operatorPairing(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    return this.request("POST", "/v1/operator/pairings", body);
+  }
+
+  /**
    * Answer an agent's secret request (cas-1996). Needs message:send, like any message (cas-bd5d). The
    * hub writes the value to a private file on its machine and replies to the
    * supervisor with the path; the value never travels as a message.
