@@ -104,12 +104,6 @@
     },
     {
       "class": "path",
-      "identifier": "docs/qa/bug-families/",
-      "origin": "docs/qa/journey-registry.md",
-      "reason": "the user's project layout that qa_registry.rs reads"
-    },
-    {
-      "class": "path",
       "identifier": "docs/qa/bug-families/workspace-claim.yaml",
       "origin": "docs/qa/journey-registry.md",
       "reason": "example family file in the user's project"
