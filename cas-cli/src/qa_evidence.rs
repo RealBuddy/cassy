@@ -1225,6 +1225,11 @@ struct VisualQaScreenshot {
     state: Option<String>,
     #[serde(default)]
     sha256: String,
+    #[serde(default)]
+    scheme: Option<String>,
+    /// The runner's `{name, width, height}`; read leniently, since only the matrix check needs it.
+    #[serde(default)]
+    viewport: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1264,19 +1269,62 @@ pub(crate) struct BatchVisualCapture {
     pub path: PathBuf,
     pub cell: String,
     pub sha256: String,
+    /// The journey state the frame shows; `None` for a page at rest.
+    pub state: Option<String>,
+    pub scheme: String,
+    pub viewport: Option<(u64, u64)>,
+}
+
+/// A batch walk's sweep: the reports that passed, its frames, and where it ran.
+pub(crate) struct BatchSweep {
+    pub reports: Vec<PathBuf>,
+    pub captures: Vec<BatchVisualCapture>,
+    /// The origins the runner opened and the build it read from them. Two sweeps of one
+    /// served candidate carry equal values.
+    pub served: String,
 }
 
 /// Where a batch walk's sweep report sits, relative to its ledger.
 pub(crate) const BATCH_VISUAL_REPORT: &str = "visual-qa/visual-qa.json";
 /// The sweep flags that record what `check_visual_build` requires of that report.
 pub(crate) const BATCH_SWEEP_FLAGS: &str = "--strict --require-build";
+/// The agreed batch matrix: the runner is invoked with these viewports and schemes, and
+/// `missing_frame` requires a frame at each.
+pub(crate) const BATCH_SWEEP_VIEWPORTS: [(u64, u64); 3] = [(320, 568), (390, 844), (1440, 900)];
+pub(crate) const BATCH_SWEEP_SCHEMES: [&str; 2] = ["light", "dark"];
+
+/// The matrix as the walk fields state it, `320x568,390x844,1440x900/light,dark`.
+pub(crate) fn batch_matrix() -> String {
+    let viewports: Vec<String> = BATCH_SWEEP_VIEWPORTS.iter().map(|(width, height)| format!("{width}x{height}")).collect();
+    format!("{}/{}", viewports.join(","), BATCH_SWEEP_SCHEMES.join(","))
+}
+
+/// The journey state a walk names for step `step` of a registry journey.
+pub(crate) fn walk_state(step: usize) -> String {
+    format!("step-{step}")
+}
+
+/// The first frame of the matrix that `captures` lack or hold unreadable, for each of `states`.
+pub(crate) fn missing_frame(captures: &[BatchVisualCapture], states: &[Option<String>]) -> Option<String> {
+    states.iter().find_map(|state| {
+        BATCH_SWEEP_VIEWPORTS.iter().find_map(|&(width, height)| BATCH_SWEEP_SCHEMES.iter().find_map(|scheme| {
+            let seen = captures.iter().any(|shot| {
+                shot.state == *state
+                    && shot.scheme == *scheme
+                    && shot.viewport == Some((width, height))
+                    && crate::qa_ledger::capture_matches(&shot.path, &shot.sha256)
+            });
+            (!seen).then(|| format!("{}{width}x{height} {scheme}", state.as_ref().map_or_else(String::new, |name| format!("[{name}] "))))
+        }))
+    })
+}
 
 pub(crate) fn batch_visual_evidence(
     dir: &Path,
     not_before: i64,
     head: &str,
     base: Option<&str>,
-) -> Result<(Vec<PathBuf>, Vec<BatchVisualCapture>), String> {
+) -> Result<BatchSweep, String> {
     let dir = dir.canonicalize().map_err(|error| error.to_string())?;
     let report = resolve_bundle_file(&dir, "visual_qa_json", BATCH_VISUAL_REPORT)
         .map_err(|refusal| refusal.problem)?;
@@ -1299,6 +1347,8 @@ pub(crate) fn batch_visual_evidence(
         reports.push(baseline);
     }
     let sweep_dir = report.parent().ok_or("visual report has no parent directory")?;
+    let origins: std::collections::BTreeSet<String> = targets.iter().filter_map(|target| url_origin(target)).collect();
+    let served = format!("{origins:?} {:?}", run.build);
     let captures = run.screenshots.into_iter().filter_map(|shot| {
         let page = url::Url::parse(&shot.url).ok()?;
         let origin = url_origin(&shot.url)?;
@@ -1310,13 +1360,21 @@ pub(crate) fn batch_visual_evidence(
             cell.push('#');
             cell.push_str(fragment);
         }
-        if let Some(state) = shot.state {
+        if let Some(state) = &shot.state {
             cell = format!("{cell} [{state}]");
         }
         let path = resolve_bundle_file(sweep_dir, "visual screenshot", &shot.path).ok()?;
-        Some(BatchVisualCapture { path, cell, sha256: shot.sha256 })
+        let size = |key: &str| shot.viewport.get(key).and_then(serde_json::Value::as_u64);
+        Some(BatchVisualCapture {
+            path,
+            cell,
+            sha256: shot.sha256,
+            state: shot.state,
+            scheme: shot.scheme.unwrap_or_default(),
+            viewport: size("width").zip(size("height")),
+        })
     }).collect();
-    Ok((reports, captures))
+    Ok(BatchSweep { reports, captures, served })
 }
 
 #[derive(Debug, Deserialize)]
