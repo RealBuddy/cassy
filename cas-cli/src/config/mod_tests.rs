@@ -1097,6 +1097,7 @@ fn every_settable_factory_key_round_trips_through_get_and_list_cas_1a05() {
         ("factory.build_guard.max_memory_pressure_percent", "5.5", "5.5"),
         ("factory.build_guard.min_available_memory_gib", "4", "4"),
         ("factory.worker_memory_high_gib", "6", "6"),
+        ("factory.tool_output_tokens", "2500", "2500"),
         ("factory.render_max_fps", "12", "12"),
         ("factory.render_unfocused_fps", "3", "3"),
         ("factory.spawn_min_free_gib", "30", "30"),

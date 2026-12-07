@@ -1098,6 +1098,14 @@ pub struct FactoryConfig {
     #[serde(default)]
     pub worker_memory_high_gib: u32,
 
+    /// Most tokens one shell/exec tool call may return into an agent's
+    /// context, applied to every Claude and Codex pane the factory launches
+    /// (supervisor and workers). Claude gets `BASH_MAX_OUTPUT_LENGTH` at four
+    /// characters per token; Codex gets `tool_output_token_limit`. Read when
+    /// the factory daemon starts. 0 leaves each harness at its own default.
+    #[serde(default = "default_tool_output_tokens")]
+    pub tool_output_tokens: u32,
+
     /// Most frames per second the factory TUI draws for output from the
     /// focused pane (GH #1210). Input echo and layout changes are not capped.
     /// Read when the daemon starts.
@@ -1469,6 +1477,10 @@ fn default_render_max_fps() -> u32 {
     15
 }
 
+fn default_tool_output_tokens() -> u32 {
+    4000
+}
+
 fn default_render_unfocused_fps() -> u32 {
     5
 }
@@ -1508,6 +1520,7 @@ impl Default for FactoryConfig {
             build_guard: BuildGuardConfig::default(),
             autostaff: AutostaffConfig::default(),
             worker_memory_high_gib: 0,
+            tool_output_tokens: default_tool_output_tokens(),
             render_max_fps: default_render_max_fps(),
             render_unfocused_fps: default_render_unfocused_fps(),
             spawn_min_free_gib: default_spawn_min_free_gib(),
