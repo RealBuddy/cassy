@@ -2469,6 +2469,20 @@ button.chip:disabled { cursor: default; }
 .thread .visual-status { margin: 0; padding: 18px 20px; font: var(--weight-regular) 13px/1.4 var(--font-ui); color: var(--ink-mid); }
 /* Journey F6: why the file did not open, on the card that was pressed. */
 .thread .fnote { display: block; margin-top: 4px; font: var(--weight-medium) 12.5px/1.35 var(--font-ui); color: var(--state-warn); overflow-wrap: anywhere; text-wrap: pretty; }
+/* GH #1729: an image attachment is the picture itself, not a file card. The
+   sheet stays its link (name, type and size are its spoken label) and wraps a
+   box reserved at a fixed 16:9, like a reply's inline image, so the thread
+   never moves when the bytes arrive; a click opens it full size. A failed image
+   keeps a compact placeholder in the same place that says why. */
+.thread .sheet.sheet-image { display: block; padding: 0; background: none; border-radius: var(--radius-control); cursor: zoom-in; }
+.thread .sheet.sheet-image::before, .thread .sheet.sheet-image::after { content: none; }
+.thread .sheet.sheet-image :is(.fname, .fsub) { display: none; }
+.rich-inline-image { position: relative; display: grid; place-items: center; width: 100%; max-height: min(24rem, 60vh); aspect-ratio: 16 / 9; overflow: hidden; border: var(--line-width) solid var(--line-subtle); border-radius: var(--radius-control); background: var(--bg-raised); color: var(--ink-mid); }
+.rich-inline-image > img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; }
+.rich-inline-image > p { padding: var(--space-3); font: var(--weight-regular) 13px/1.4 var(--font-ui); text-align: center; }
+.rich-inline-image:is([data-preview-state="failed"], [data-preview-state="waiting"]) { align-content: center; gap: var(--space-2); aspect-ratio: auto; padding: var(--space-4); border-style: dashed; border-color: var(--line-strong); }
+.rich-broken-glyph { width: 28px; height: 28px; }
+.rich-inline-image .preview-note { max-width: 32ch; text-align: center; text-wrap: pretty; overflow-wrap: anywhere; }
 /* An attachment-only turn is its sheet alone; the bubble would be a blank pebble. */
 .thread .bub.bub-empty { display: none; }
 /* cas-e829: an answer to another session's turn names it; the bubble's own ink, no tint, so it holds contrast. */

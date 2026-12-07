@@ -35,6 +35,8 @@ test("HUB-J4 inspect images in a turn without leaving the conversation", journey
   hub.supervisorSays(PELICAN, "Compare these screenshots.", { attachments: images });
   hub.supervisorSays(PELICAN, "This image belongs to another turn.", { attachments: [{ ...images[0], artifact_id: "gallery-other", name: "Other turn.png" }] });
   const first = page.getByRole("log").getByRole("link", { name: /^First screenshot.png/ });
+  // Each image is a full-width box that loads when scrolled to; the newest turn keeps the log at its end.
+  await first.scrollIntoViewIfNeeded();
   await expect(first.getByRole("img", { name: "First screenshot.png", exact: true })).toBeVisible();
   const captures = testInfo.outputPath("image-viewer"); mkdirSync(captures, { recursive: true });
   await journey.stage("Read the image cards in the conversation", async () => {
@@ -60,7 +62,11 @@ test("HUB-J4 inspect images in a turn without leaving the conversation", journey
     await page.unroute(chunk);
     // Reload restores the selected turn; its first image is the readiness boundary.
     await page.reload();
-    await expect(first.getByRole("img", { name: "First screenshot.png", exact: true })).toBeVisible();
+    // The restored log re-renders as it settles, so a scroll that lands on a replaced node is retried.
+    await expect(async () => {
+      await first.scrollIntoViewIfNeeded({ timeout: 2000 });
+      await expect(first.getByRole("img", { name: "First screenshot.png", exact: true })).toBeVisible({ timeout: 2000 });
+    }).toPass();
   });
   const dialog = page.getByRole("dialog", { name: "Image viewer" });
   const canvas = dialog.getByRole("region", { name: "Image inspection", exact: true });

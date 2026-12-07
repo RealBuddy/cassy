@@ -259,29 +259,49 @@ describe("a note about the connection follows it (journey F28)", () => {
   });
 });
 
-it("groups a served image thumbnail and a failed preview with their own file cards", async () => {
-  for (const sender of [false, true]) {
-    const file = { ...brief, artifact_id: `thumbnail-${sender}`, name: "Screenshot.png", mime: "image/png" };
-    const sheet = renderAttachmentSheet(document, file, sender ? "you" : "supervisor");
-    const root = inlineAttachment(sheet, file, async () => ({ ok: true, view: { artifact_id: file.artifact_id, url: "https://files.example/screenshot.png" } }));
-    document.body.append(root);
+it("shows an image attachment as the picture itself, and a failed one says why in its own box (GH #1729)", async () => {
+  const image = { ...brief, artifact_id: "inline-image", name: "Screenshot.png", mime: "image/png" };
+  const sheet = renderAttachmentSheet(document, image, "supervisor");
+  const root = inlineAttachment(sheet, image, async () => ({ ok: true, view: { artifact_id: image.artifact_id, url: "https://files.example/screenshot.png" } }));
+  document.body.append(root);
+  try {
+    await vi.waitFor(() => expect(sheet.querySelector(".rich-media img")?.getAttribute("src")).toBe("https://files.example/screenshot.png"));
+    // The picture is the link's own content: one link, no card plate, no thumbnail box.
+    expect(root.querySelectorAll("a")).toHaveLength(1);
+    expect(sheet.classList.contains("sheet-image")).toBe(true);
+    expect(sheet.querySelector(".plate")).toBeNull();
+    expect(sheet.querySelector<HTMLElement>(".rich-media")?.style.height).toBe("");
+    expect(sheet.getAttribute("aria-label")).toContain(image.name);
+  } finally { root.remove(); }
+  // Each refusal names its own reason, inside the box the picture would have filled.
+  const reasons = new Set<string>();
+  for (const code of ["artifact_not_in_cloud", "not_found"]) {
+    const missing = { ...image, artifact_id: `missing-${code}` };
+    const failedSheet = renderAttachmentSheet(document, missing);
+    const failed = inlineAttachment(failedSheet, missing, async () => ({ ok: false, status: 404, code }));
+    document.body.append(failed);
     try {
-      await vi.waitFor(() => expect(root.querySelector("img")).not.toBeNull());
-      expect(sheet.querySelector(".plate img")?.getAttribute("src")).toBe("https://files.example/screenshot.png");
-      expect(root.querySelectorAll("a")).toHaveLength(1);
-      expect(sheet.querySelector<HTMLElement>(".rich-media")?.style.height).toBe("48px");
-      expect(sheet.textContent).toContain(file.name);
-      const unavailable = { ...file, artifact_id: `missing-${sender}`, name: "Unavailable.png" };
-      const failedSheet = renderAttachmentSheet(document, unavailable);
-      const failed = inlineAttachment(failedSheet, unavailable, async () => ({ ok: false, status: 404 }));
-      document.body.append(failed);
-      try {
-        await vi.waitFor(() => expect(failedSheet.querySelector(".preview-note")?.textContent).toBeTruthy());
-        expect(failed.querySelector<HTMLElement>(".rich-media")?.style.display).toBe("none");
-        expect(failed.querySelector("a.sheet")).toBe(failedSheet);
-      } finally { failed.remove(); }
-    } finally { root.remove(); }
+      await vi.waitFor(() => expect(failed.querySelector(".rich-media")?.getAttribute("data-preview-state")).toBe("failed"));
+      const box = failed.querySelector<HTMLElement>(".rich-media")!;
+      const note = box.querySelector(".preview-note");
+      expect(note?.textContent).toBeTruthy();
+      expect(note?.textContent).toBe(box.dataset.previewReason);
+      expect(box.style.display).not.toBe("none");
+      expect(failedSheet.getAttribute("aria-label")).toContain(note!.textContent!);
+      reasons.add(note!.textContent!);
+    } finally { failed.remove(); }
   }
+  expect(reasons.size).toBe(2);
+  // A file that is not an image keeps its card, with the note under it and the box hidden.
+  const report = { ...brief, artifact_id: "missing-report" };
+  const reportSheet = renderAttachmentSheet(document, report);
+  const failedReport = inlineAttachment(reportSheet, report, async () => ({ ok: false, status: 404 }));
+  document.body.append(failedReport);
+  try {
+    await vi.waitFor(() => expect(reportSheet.querySelector(".ftext .preview-note")?.textContent).toBeTruthy());
+    expect(failedReport.querySelector<HTMLElement>(".rich-media")?.style.display).toBe("none");
+    expect(reportSheet.querySelector(".plate")).not.toBeNull();
+  } finally { failedReport.remove(); }
 });
 
 it("inspects only the turn's images with zoom, pan, gallery, failure and restored keyboard focus", async () => {
@@ -361,7 +381,8 @@ it("loads supported inline media into reserved space and keeps the original Open
     const root = inlineAttachment(sheet, file, resolve); document.body.append(root);
     const viewport = root.querySelector<HTMLElement>(".rich-media");
     expect(viewport).not.toBeNull();
-    expect(viewport!.style.aspectRatio || viewport!.style.height).toBeTruthy();
+    // An image's box is reserved by the thread's own stylesheet; the others carry theirs inline.
+    expect(viewport!.style.aspectRatio || viewport!.style.height || viewport!.classList.contains("rich-inline-image")).toBeTruthy();
     await vi.waitFor(() => expect(root.querySelector(tag!)).not.toBeNull());
     expect(root.querySelector(tag!)?.getAttribute("src")).toBe("https://files.example/evidence");
     expect(root.querySelector("a.sheet")).toBe(sheet);
@@ -418,12 +439,13 @@ it("retries a disconnected preview when its machine reconnects, preserving cache
   document.body.append(root);
   try {
     await vi.waitFor(() => expect(root.querySelector(".rich-media")?.getAttribute("data-preview-state")).toBe("waiting"));
-    root.querySelector(".rich-media p")!.textContent = "Translated fallback";
+    root.querySelector(".rich-media .preview-note")!.textContent = "Translated fallback";
     root.remove(); document.body.append(root);
     retryAttachmentPreviews(document, "studio");
     await Promise.resolve(); expect(resolve).toHaveBeenCalledTimes(1);
     live = true; retryAttachmentPreviews(document, "atlas");
     await vi.waitFor(() => expect(root.querySelector("img")?.getAttribute("src")).toBe("https://files.example/reconnected"));
+    expect(root.querySelector(".preview-note")).toBeNull();
     const image = root.querySelector("img");
     retryAttachmentPreviews(document, "atlas");
     root.remove(); document.body.append(root);
