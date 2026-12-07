@@ -1355,8 +1355,13 @@
     "skills/cas-jev/scripts/triage.py": [
       "7c0a60d7b8fbfbd32841fbd7af72d91668c617be36d53d0c68756e15372857e5"
     ],
+    "skills/cas-memory-audit/SKILL.md": [
+      "4380bfc4d1777b84085f76926e4a0998e964c5ef41655a2057600de8bf8428a1",
+      "fde5f45ec0fa18c7b5e59576c0a77455c2239469ace569ba4ebd56b44d4583a2"
+    ],
     "skills/cas-memory-management/SKILL.md": [
       "02f9bf23cde748724a4741e2cb8bb087ea01fe5eaaaa16b09e058249fe174914",
+      "032d6ecb1b4737875b5d441200d442ad87f4c2ddf394b3b33d27648b851eaf19",
       "04fc5aa2947e21376f2b757fff3b03ceb59be6c5171227d7be9081ccbb14236f",
       "0b28e9cb7cd72a40e66915820877ba81aea950365b33bd35ff4166693652459d",
       "0da0567f3c3ceb62353d14714117cd886743c6856e5067ffcd67e9fb19113015",
