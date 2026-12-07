@@ -4136,7 +4136,10 @@ impl CasCore {
         let git = crate::worktree::GitOperations::new(repo.to_path_buf());
         let Some(mut tip) = git.resolve_commit(&format!("refs/heads/{branch}")) else {
             return Err(if !worker_known {
-                not_parked_here("not parked here yet; retry after sync".into())
+                not_parked_here(format!(
+                    "not parked here yet; run `cas cloud sync`, then retry. If the task is still {:?} after the sync, `cas cloud conflicts` lists the peer row this store refused",
+                    task.status,
+                ))
             } else {
                 refuse("the approved local branch is missing".into())
             });
