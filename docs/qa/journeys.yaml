@@ -3778,7 +3778,7 @@ invariants:
     check: Run HUB-J28 in project-crown.journey.ts; read the crown count per card, the countdown state under the faked clock, the absence of Bestow without factory:manage, hit-tested Bestow targets at desktop and 390 px, and the one bestow_crown operation with its status from the double.
   HUB-J29-GOAL:
     statement: Only a verified operator device with pane:input can create a pairing link from Commander; the dialog names the origin and the read-only scopes, sends nothing until confirmed, and the link and QR appear only in that device's conversation.
-    check: Run HUB-J29 in operator-pairing.journey.ts at 1280 and 390 px in light and dark; read that Cancel and a bad address send nothing, that the one request carries exactly the three read scopes, the link and QR in the thread, the expired state, and no entry without pane:input. The Rust tests cas_b5c8_operator_device_mints_a_read_only_pairing_only_it_sees and cas_b5c8_pairing_refuses_agents_and_unattested_or_wider_requests prove the guard and audit, and cas_3c26_hub_pair_refuses_agents_and_requires_operator_confirmation proves the CLI guard is unchanged.
+    check: Run HUB-J29 in operator-pairing.journey.ts at 1280 and 390 px in light and dark; read that Escape, Cancel and a bad address send nothing, that the one request carries exactly the three read scopes, the link and QR in the thread, the expired state, and no entry without pane:input. The Rust tests cas_b5c8_operator_device_mints_a_read_only_pairing_only_it_sees and cas_b5c8_pairing_refuses_agents_and_unattested_or_wider_requests prove the guard and audit, and cas_3c26_hub_pair_refuses_agents_and_requires_operator_confirmation proves the CLI guard is unchanged.
   HUB-J27-NATIVE-IDLE-COMMANDS:
     statement: An empty Claude prompt after native turn completion accepts Exit and Reload Cassy on the first request despite old busy prose or background repaint; local command receipts never start a model turn or appear as raw XML in the thread or preview.
     check: Run the cas-99e7 HUB-J27 part and conversations Vitest case, the supervisor command runtime tests and latest Claude turn observation regression. Verify an active turn queues the command without typing (cas-4e11) while drafts and modals still refuse; retain actual PTY admission and one semantic command frame per request.
@@ -6490,7 +6490,8 @@ journeys:
     trigger: Open a conversation on a machine whose pairing holds pane:input, then Commands, at desktop or 390 px, light or dark.
   steps:
   - Open Commands on a conversation
-  - The confirm names the origin and the scopes, and Cancel sends nothing
+  - The confirm names the origin and the scopes
+  - Escape sends nothing
   - A bad address says so and sends nothing
   - Create link shows the link and its QR in the thread
   - An expired link says so and offers a new one

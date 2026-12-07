@@ -142,16 +142,16 @@ export function renderPairingCard(node: HTMLElement, card: PairingCard, on: Pair
   const actions = doc.createElement("div"); actions.className = "pairing-card-actions";
   if (!card.expired) {
     const link = doc.createElement("code"); link.className = "pairing-link"; link.dataset.testid = "pairing-link"; link.textContent = card.url;
-    const copy = doc.createElement("button"); copy.type = "button"; copy.textContent = "Copy link";
+    const copy = doc.createElement("button"); copy.type = "button"; copy.className = "btn btn-primary"; copy.textContent = "Copy link";
     copy.onclick = () => { void on.copy(card.url).then((copied) => announceTo(status, copied ? "Link copied." : "Copy failed. Select the link and copy it.", { repeat: true })); };
     section.append(link, qrNode(doc, card));
     actions.append(copy);
   } else {
-    const again = doc.createElement("button"); again.type = "button"; again.className = "primary"; again.textContent = "Create a new link";
+    const again = doc.createElement("button"); again.type = "button"; again.className = "primary btn btn-primary"; again.textContent = "Create a new link";
     again.onclick = () => on.again();
     actions.append(again);
   }
-  const dismiss = doc.createElement("button"); dismiss.type = "button"; dismiss.textContent = "Dismiss";
+  const dismiss = doc.createElement("button"); dismiss.type = "button"; dismiss.className = "btn btn-secondary"; dismiss.textContent = "Dismiss";
   dismiss.onclick = () => on.dismiss();
   actions.append(dismiss);
   section.append(actions, status);

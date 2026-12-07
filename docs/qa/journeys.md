@@ -942,10 +942,11 @@ The opt-in `hub-web/playwright.rich-content-hub.config.ts` repeats this named jo
 #### Steps
 
 1. Open Commands on a conversation — "Create a pairing link" ("A read-only link for another device") is listed for a pairing with `pane:input` on a hub that mints them
-2. The confirm names the origin and the scopes, and Cancel sends nothing — a dialog "Create a pairing link" with the address the other device opens Commander at (this page's origin by default), "Lets it See its sessions and raw output", the exact scopes `machine:read, session:read, pane:read`, "Works for 10 minutes, once"; Cancel and Escape send nothing
-3. A bad address says so and sends nothing — the field is marked invalid, focused and named; nothing is sent
-4. Create link shows the link and its QR in the thread — the dialog closes and a "Read-only pairing link" card ends the conversation with the link, its QR and Copy link focused; the request carried exactly the three read scopes
-5. An expired link says so and offers a new one — after ten minutes the card says "Expired", the link and QR are gone, "Create a new link" reopens the dialog and Dismiss removes the card
+2. The confirm names the origin and the scopes — a dialog "Create a pairing link" with the address the other device opens Commander at (this page's origin by default), "Lets it See its sessions and raw output", the exact scopes `machine:read, session:read, pane:read`, "Works for 10 minutes, once"; Cancel and Create link
+3. Escape sends nothing — the dialog closes and no request was made
+4. A bad address says so and sends nothing — the field is marked invalid, focused and named; nothing is sent
+5. Create link shows the link and its QR in the thread — the dialog closes and a "Read-only pairing link" card ends the conversation with the link, its QR and Copy link focused; the request carried exactly the three read scopes
+6. An expired link says so and offers a new one — after ten minutes the card says "Expired", the link and QR are gone, "Create a new link" reopens the dialog (Cancel sends nothing) and Dismiss removes the card
 
 #### Expected experience
 

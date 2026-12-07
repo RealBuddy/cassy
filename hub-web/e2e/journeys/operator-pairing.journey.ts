@@ -34,13 +34,15 @@ for (const [width, colorScheme, part] of [[1280, "light", false], [390, "dark", 
         await expect(pairingEntry(page)).toBeVisible();
         await expect(pairingEntry(page)).toContainText("A read-only link for another device");
       });
-      await journey.stage("The confirm names the origin and the scopes, and Cancel sends nothing", async () => {
+      await journey.stage("The confirm names the origin and the scopes", async () => {
         await pairingEntry(page).click();
         await expect(dialog(page)).toBeVisible();
         await expect(dialog(page).getByRole("textbox", { name: /Open the link on/ })).toHaveValue(/^http/);
         await expect(dialog(page)).toContainText("machine:read, session:read, pane:read");
         await expect(dialog(page)).toContainText("Atlas · Linux");
         await expect(dialog(page).getByRole("button")).toHaveText(["Cancel", "Create link"]);
+      });
+      await journey.stage("Escape sends nothing", async () => {
         await page.keyboard.press("Escape");
         await expect(dialog(page)).toHaveCount(0);
         expect(hub.operatorPairings).toHaveLength(0);
@@ -77,7 +79,8 @@ for (const [width, colorScheme, part] of [[1280, "light", false], [390, "dark", 
         await expect(card(page).getByRole("img")).toHaveCount(0);
         await card(page).getByRole("button", { name: "Create a new link" }).click();
         await expect(dialog(page)).toBeVisible();
-        await page.keyboard.press("Escape");
+        await dialog(page).getByRole("button", { name: "Cancel" }).click();
+        expect(hub.operatorPairings).toHaveLength(1);
         await card(page).getByRole("button", { name: "Dismiss" }).click();
         await expect(card(page)).toHaveCount(0);
       });
