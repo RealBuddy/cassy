@@ -1084,7 +1084,7 @@ export class HubDouble {
 
   /** The hub's scene route (hub/theme_routes.rs `scene`): the stored scene under the scene policy, framed only by the asking origin; every refusal one plain 404. */
   private scenePage(route: Route, machineId: string, path: string): Promise<void> {
-    const [, , ticket, id] = path.split("/");
+    const [, , , ticket, id] = path.split("/");
     const held = this.sceneTickets.get(ticket ?? "");
     const html = this.options.theme && machineId === this.options.theme.machine && held && held.id === decodeURIComponent(id ?? "") ? this.options.theme.scene(held.id) : undefined;
     if (html === undefined || !held) return route.fulfill({ status: 404, headers: { "x-frame-options": "DENY" } });
