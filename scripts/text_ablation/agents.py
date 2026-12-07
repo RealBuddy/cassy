@@ -6,18 +6,19 @@ gated on the account rules in the cli-routing skill; it has never been executed 
 from __future__ import annotations
 
 import json
+import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
+from . import isolation
 from .common import HarnessError, git, run
 
 FORBIDDEN_HOME_NAMES = {"AGENTS.md", "CLAUDE.md", "skills", "hooks.json", "hooks.toml", "memories", "rules", "agents", "plugins"}
 # Without these Codex downloads curated plugins into the fresh home and lists them in the prompt (canary: 15 listed, 0 with these).
 CODEX_ISOLATION_FLAGS = ["-c", "skills.bundled.enabled=false", "-c", "features.plugins=false", "-c", "features.apps=false",
                          "-c", "features.remote_plugin=false", "-c", "features.plugin_discovery_prefetch=false"]
-CODEX_AUTH = Path.home() / ".codex" / "auth.json"
+CODEX_AUTH = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
 CLAUDE_CREDENTIALS = Path.home() / ".claude" / ".credentials.json"
 
 
@@ -26,25 +27,29 @@ def isolated_env(run_dir: Path) -> dict:
     home, codex_home, tmp = run_dir / "home", run_dir / "codex_home", run_dir / "tmp"
     for path in (home, codex_home, tmp):
         path.mkdir(parents=True, exist_ok=True)
-    return {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "CODEX_HOME": str(codex_home),
+    return {"PATH": isolation.TOOL_PATH, "HOME": str(home), "CODEX_HOME": str(codex_home),
             "CLAUDE_CONFIG_DIR": str(home / ".claude"), "TERM": "dumb", "LANG": "C.UTF-8", "TMPDIR": str(tmp),
             "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
 
 
-def link_codex_auth(codex_home: Path, auth: Path = CODEX_AUTH) -> None:
+def link_codex_auth(codex_home: Path, auth: Path = CODEX_AUTH) -> tuple[Path, ...]:
     """The only thing a fresh Codex home holds: a link to the login."""
     if not auth.is_file():
         raise HarnessError(f"no Codex login at {auth}")
     link = codex_home / "auth.json"
     if not link.exists() and not link.is_symlink():
-        link.symlink_to(auth)
+        link.symlink_to(auth.resolve())
+    return (auth,)
 
 
-def link_claude_credentials(config_dir: Path, credentials: Path = CLAUDE_CREDENTIALS) -> None:
+def link_claude_credentials(config_dir: Path, credentials: Path = CLAUDE_CREDENTIALS) -> tuple[Path, ...]:
     config_dir.mkdir(parents=True, exist_ok=True)
     (config_dir.parent / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))
-    if credentials.is_file() and not (config_dir / ".credentials.json").exists():
-        (config_dir / ".credentials.json").symlink_to(credentials)
+    if credentials.is_file():
+        if not (config_dir / ".credentials.json").exists():
+            (config_dir / ".credentials.json").symlink_to(credentials.resolve())
+        return (credentials,)
+    return ()
 
 
 def audit_home(*homes: Path) -> list[str]:
@@ -57,16 +62,9 @@ def audit_home(*homes: Path) -> list[str]:
     return found
 
 
-def sandbox_probe() -> str:
-    """Codex's workspace-write sandbox needs bwrap user namespaces; fall back openly when they are blocked."""
-    if shutil.which("bwrap"):
-        if subprocess.run(["bwrap", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0:
-            return "workspace-write"
-    return "danger-full-access"
-
-
-def codex_worker_command(tree, model, sandbox, last_path, prompt) -> list[str]:
-    return ["codex", "exec", "--ephemeral", "--json", "-s", sandbox, "-C", str(tree), "-m", model,
+def codex_worker_command(tree, model, last_path, prompt) -> list[str]:
+    # The outer Seatbelt profile is inherited by Codex and its tools.
+    return ["codex", "exec", "--ephemeral", "--json", "-s", "danger-full-access", "-C", str(tree), "-m", model,
             *CODEX_ISOLATION_FLAGS, "-o", str(last_path), prompt]
 
 
@@ -122,8 +120,9 @@ def prepare_tree(cond_repo: Path, cond: str, tree: Path) -> str:
     return git(tree, "rev-parse", "HEAD").strip()
 
 
-def run_agent(cmd, env, cwd, events_path, stderr_path, timeout, stdin_text=None) -> dict:
+def run_agent(cmd, env, cwd, events_path, stderr_path, timeout, stdin_text=None, *, root, credentials, writable=None) -> dict:
     """Run one headless agent; stdin is closed unless a packet is supplied (Codex waits on an open stdin)."""
+    cmd = isolation.command(cmd, root, credentials=credentials, writable=writable)
     with open(events_path, "w") as out, open(stderr_path, "w") as err:
         try:
             result = subprocess.run([str(part) for part in cmd], cwd=cwd, env=env, stdout=out, stderr=err, timeout=timeout,
