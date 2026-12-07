@@ -318,7 +318,7 @@ impl CasService {
     // ========================================================================
 
     #[tool(
-        description = "Personal memory: learnings, preferences, context, observations and session handoffs, plus opinions with a confidence score."
+        description = "Memory and opinions. RFC3339 validity dates."
     )]
     pub async fn memory(
         &self,
@@ -388,7 +388,7 @@ impl CasService {
     // ========================================================================
 
     #[tool(
-        description = "Task lifecycle, dependencies and delivery. Workers start/close and honor verification guidance. notes: id reads, notes appends. create project= proposes to Cloud. Supervisor recovery/cancel/rebind requires reason. get=show."
+        description = "Task lifecycle and dependencies. Workers follow close guidance."
     )]
     pub async fn task(
         &self,
@@ -644,7 +644,7 @@ impl CasService {
     // ========================================================================
 
     #[tool(
-        description = "Factory-mode identity, messaging and reminders. Actions: register, unregister, whoami, heartbeat, session_start, session_end, inbox_poll (alias inbox), message, interrupt (message urgent=true), message_ack, message_status, remind, remind_list, remind_cancel, my_context, peers (repo supervisors), peer_transcript (own-account transcript). Fleet, worktree, server, database, loop/queue and Slack-thread authority use factory. Per-action rules are on parameters."
+        description = "Agent identity, messages, reminders. Fleet and Slack use factory."
     )]
     pub async fn coordination(
         &self,
@@ -712,7 +712,7 @@ impl CasService {
     // ========================================================================
 
     #[tool(
-        description = "Search Cassy context (memories, tasks, rules, skills), code symbols, indexed git history and retrieval metrics. For exact text in files, run `grep` or `rg` through the Bash tool."
+        description = "Cassy context, code, history and retrieval. Use rg for exact text."
     )]
     pub async fn search(
         &self,

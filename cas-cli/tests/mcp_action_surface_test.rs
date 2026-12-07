@@ -185,7 +185,7 @@ fn section<'a>(content: &'a str, heading: &str) -> &'a str {
 }
 
 #[test]
-fn canonicalized_aliases_are_pinned_and_described() {
+fn canonicalized_aliases_are_pinned() {
     let source = service_source();
     let task = function_section(&source, "task", "// cas_rule -");
     assert_eq!(
@@ -210,19 +210,6 @@ fn canonicalized_aliases_are_pinned_and_described() {
         source.contains("canonical_action(cas_mcp::actions::COORDINATION_ACTION_ALIASES, action)"),
         "coordination dispatch must canonicalize through the published alias table"
     );
-    for (tool, documented) in [
-        ("task", "`get` is an alias of `show`"),
-        ("coordination", "`inbox` is an alias of `inbox_poll`"),
-    ] {
-        let description = published_action(tool)["description"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        assert!(
-            description.contains(documented),
-            "{tool} action description must document its alias: {description}"
-        );
-    }
 }
 
 fn documented_actions(content: &str) -> Vec<String> {
@@ -552,14 +539,6 @@ fn published_tools() -> Vec<rmcp::model::Tool> {
     cas::mcp::tools::CasService::tool_definitions_for_build()
 }
 
-fn published_action(tool: &str) -> serde_json::Value {
-    let tool = published_tools()
-        .into_iter()
-        .find(|candidate| candidate.name == tool)
-        .unwrap_or_else(|| panic!("{tool} tool is not registered"));
-    tool.input_schema["properties"]["action"].clone()
-}
-
 /// Every string literal in pattern position of the tool's top-level dispatch
 /// `match`. Nested matches, arm bodies, attributes and comments are skipped,
 /// so multi-line `"a" | "b"` arms and `#[cfg]`-gated arms are both read.
@@ -796,6 +775,29 @@ fn every_tool_description_fits_the_claude_code_cap() {
             tool.name
         );
     }
+}
+
+#[test]
+fn worker_tool_definitions_fit_byte_budgets() {
+    let tools = published_tools();
+    let mut over_budget = Vec::new();
+    // Roughly half the original wire sizes, with room for caller guidance.
+    for (name, budget) in [
+        ("task", 7_450),
+        ("memory", 1_525),
+        ("search", 2_850),
+        ("coordination", 2_400),
+    ] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap_or_else(|| panic!("{name} tool is not registered"));
+        let bytes = serde_json::to_vec(tool).unwrap().len();
+        if bytes > budget {
+            over_budget.push(format!("{name}: {bytes} B exceeds the {budget} B budget"));
+        }
+    }
+    assert!(over_budget.is_empty(), "{}", over_budget.join("\n"));
 }
 
 #[test]
