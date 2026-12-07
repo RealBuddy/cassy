@@ -3926,6 +3926,7 @@
       "da39f807a8b38e5beb42c81412403e14fb7ca17f687b41fd6e9be1ecacc78187"
     ],
     "skills/cas-test-audit/SKILL.md": [
+      "0a0e34d9746ef38d5580001bedbb6b021eb6b2aa481ed53939fe0060dc90fea6",
       "0dce056bb5ccedc1f50e210d065040187ec0d49b013351f860ecbb86531b1ea2",
       "188a91c71505a0c563968aadd1ec09c95eb38262cc93c1ee7b9d8c6ab50404eb",
       "2ea9e4aac7ebd5c8cb85ca23b9a9b57bc6049d720ec2c622a5bbb31118eb9210",
@@ -3965,6 +3966,10 @@
     "skills/cas-test-audit/scripts/history.py": [
       "3edd616513b48276fac094683a5d872bb385b8205275fec878cb594cf0733f26",
       "d7628fa5e4e7798bb7cb96bb6ee978fbfe046d88eadf714427d938837ec516b9"
+    ],
+    "skills/cas-text-audit/SKILL.md": [
+      "02a582ae68a50919790d967b4083756fdc689ec38fff761b716088cfe5a90de9",
+      "65a07340ada4fc460facf5e03d5fa13cef5f60cf22a9effce636a820104f4c4a"
     ],
     "skills/cas-to-questionnaire/SKILL.md": [
       "1232c0f5c1629f9e8f362dc1fbec6b62f3e7bdc66e6f47c37e2a6340edb39449",
@@ -4986,6 +4991,7 @@
       "0aa6ad1f5233b17698a56c05975ab4817d6561c8c46f4dd1f092949aea143ea6",
       "10bc5ac53108fb782e285f7b2d62bbbf818b1dc89d7f9e8868979960363ddd42",
       "1b37b6f238fc2f25ede8635a6930c19e2a098698f7d7a7ab929f38395293dfab",
+      "1b71f0fca55b6b5a830b72758eaa3fe95748e8144cda9fb1878c2c55c0c7a33d",
       "1b7405b3ebc4886b5694759e01d51d83b7ff1f18b30e08eb553a9fa7df4261c9",
       "40e68a317be5b47f2390bc3a909cbaf228a158b39f84aeeddafbbbf65e863401",
       "413820a7642bac171ef808b4bbdeb3f2bf296545edc92a58fdadf9cd85e2fec5",
