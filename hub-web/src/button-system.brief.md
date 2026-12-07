@@ -10,7 +10,7 @@ A ranked strip. Each action cluster (header, composer, rail header) reads left t
 
 ## Emotional register
 
-Solid and settled. No hairline outlines at rest: a secondary is a `--bg-raised` tone step with a semibold label, the same weight Send uses. Hover adds the `--line-strong` edge instead of brightening, so nothing flashes under the pointer. Scrollbars are a thin `--line-subtle` thumb on no track that firms to `--line-strong` only while the pointer or focus is in the scroller.
+Solid and settled. No hairline outlines at rest: a secondary is a `--bg-raised` tone step with a semibold label, the same weight Send uses. Hover adds the `--line-strong` edge instead of brightening, so nothing flashes under the pointer. Scrollbars are a thin `--line-strong` thumb on no track that firms to `--ink-mid` only while the pointer or focus is in the scroller; `--line-subtle` is under 3:1 against the ground, so it is not used for the thumb.
 
 ## Distinctive move
 
@@ -30,6 +30,18 @@ No outlined secondary: the outline was what made eight controls read as debug ch
 | Icon | `.btn-icon` | a disc of the size; pairs with secondary or quiet | Commands, attach, mic, emoji, ⋯, Revert |
 | Destructive | `.btn-destructive` | `--tint-crit` wash, `--state-crit` label and edge; hover fills `--crit-bg` | Interrupt, Stop / Restart / Revoke confirmations |
 
-Sizes: `.btn-sm` 32px, default 36px, `.btn-lg` 44px; every `.btn` is at least 44px in the phone query. States are shared: hover `--bg-hover` with a `--line-strong` edge, pressed or expanded `--bg-active` with a `--color-action` edge, focus `--focus-ring-width` in `--color-focus` at a 2px offset, unavailable a dashed `--line-strong` ring in `--ink-mid`.
+Sizes: `.btn-sm` 32px, default 36px, `.btn-lg` 44px (46px in the composer, level with its field); every size is 44px under `(max-width: 53rem), (pointer: coarse)`. States are shared: hover `--bg-hover` with a `--line-strong` edge (primary mixes its fill 8% toward its label instead), pressed or expanded `--bg-active` with a `--line-strong` edge, `aria-pressed="true"` alone takes the `--color-action` edge, focus `--focus-ring-width` in `--color-focus` at a 2px offset, unavailable a dashed `--line-strong` ring in `--ink-mid`.
 
 ## Critique
+
+Strict visual QA passes on the committed tree: 79 fixtures, 4 specimen colourways and 1 solved theme, each in 2 schemes at 3 viewports. Before and after captures cover the default colourway and the rose theme, light and dark, at 1280 and 390 (task artifacts). Three repairs came out of the first captures: default padding dropped from 16px to `--space-3`, because the header identity truncated at 1280; an open ⋯ trigger lost its `--color-action` edge, because on rose it read as an error ring; and the thumb moved up from `--line-subtle`, which fell under 3:1.
+
+| Dimension | Score | Evidence |
+| --- | --- | --- |
+| Distinctiveness | 4 | Rank is carried by fill: the header reads tonal, destructive, tonal, tonal and the composer ends on the one filled pill. The look control shows the look's own colour as a disc. |
+| Fit | 5 | Strata tokens only; `.btn` paints five custom properties and a surface rule only places a button. The rose theme and the four colourways are solved with no per-theme rule. |
+| Hierarchy | 5 | One `.btn-primary` per cluster. Interrupt is the only header control with a coloured edge and label, in every scheme. |
+| Accessibility | 5 | Every size is 44px on touch; one focus ring on every variant; unavailable is a dashed ring, never a fade; the thumb is always present and keyboard scrolling is untouched. |
+| Restraint | 4 | No outline at rest, no press motion, no scripted scrollbar. Dialogs, cards, the list header icons and the amber count pill keep their own dress until they move to `.btn`. |
+
+PASS.

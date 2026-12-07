@@ -30,7 +30,7 @@ export function paintThemeChip(chip: HTMLElement, look: AppliedTheme, on: { open
   if (on.revert) {
     const revert = document.createElement("button");
     revert.type = "button";
-    revert.className = "theme-chip-revert btn btn-quiet btn-icon";
+    revert.className = "btn btn-quiet btn-icon";
     revert.setAttribute("aria-label", "Revert");
     revert.title = "Revert to the previous look";
     revert.setAttribute("aria-description", revert.title);
