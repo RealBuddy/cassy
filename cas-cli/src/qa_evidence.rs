@@ -2136,7 +2136,7 @@ fn secret_patterns() -> &'static [(&'static str, regex::Regex)] {
             ("a bearer token", r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"),
             (
                 "an API token",
-                r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|sk_(?:live|test)_[A-Za-z0-9]{10,}|xox[abpr]-[A-Za-z0-9-]{10,})",
+                r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|sk[_-](?:live|test)[_-][A-Za-z0-9]{10,}|xox[abpr]-[A-Za-z0-9-]{10,})",
             ),
             (
                 "a cookie or authorization header value",
