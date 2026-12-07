@@ -4340,9 +4340,10 @@ impl CasCore {
         if (selected.parked_recovery || id != recorded_anchor) && source_worktree_live {
             return Ok(None);
         }
-        let known_only_from_origin = !source_worktree_live
-            && manager.git().resolve_commit(&format!("refs/heads/{branch}")).is_none();
-        if task.deliverables.work_target.is_none() && !known_only_from_origin {
+        let pushed_without_checkout = task.delivery_mode == cas_types::DeliveryMode::PushBranch
+            && !source_worktree_live
+            && !recorded_anchor.is_empty();
+        if task.deliverables.work_target.is_none() && !pushed_without_checkout {
             return Ok(None);
         }
         let refuse = |detail: String| McpError {
@@ -8723,6 +8724,13 @@ mod cas_6b42_peer_delivery_tests {
         let worktrees = crate::store::open_worktree_store(&root).unwrap();
         assert!(worktrees.get_by_branch(branch).unwrap().is_none());
 
+        if !declared_target {
+            let refusal = core.worktree_merge(branch, false, Some(&task.id), false, None, false, None)
+                .await.expect_err("a task with no target needs allow_trunk");
+            assert!(crate::gates::codes_in(&refusal.message).contains(&"G-140"), "{}", refusal.message);
+            assert_eq!(git(&repo, &["rev-parse", branch]), anchor);
+            assert_eq!(git(&origin, &["rev-parse", "main"]), base);
+        }
         let result = core.worktree_merge(branch, false, Some(&task.id), !declared_target, None, false, None).await;
         if move_origin_tip {
             let refusal = result.expect_err("origin no longer points at the parked commit");
@@ -8760,9 +8768,6 @@ mod cas_6b42_peer_delivery_tests {
         merge_shut_down_peer_delivery(false, false, None, true).await;
     }
 
-    /// cas-b2c5a, replaying cas-afbc-improvements: prowl parked a task that
-    /// never declared a target; soundwave refused its pushed branch as a
-    /// missing worktree (G-102) instead of merging it to trunk.
     #[tokio::test]
     async fn merges_a_parked_peer_delivery_with_no_declared_target_cas_b2c5a() {
         merge_shut_down_peer_delivery(true, false, None, false).await;
