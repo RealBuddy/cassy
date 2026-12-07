@@ -2712,7 +2712,6 @@ pub fn execute(args: &DoctorArgs, cli: &Cli, cas_root: Option<&Path>) -> anyhow:
         }
     }
 
-    // cas-7c32: memories that already hold a secret-shaped value.
     checks.push(memory_secrets::check(&cas_root));
 
     recorder.mark("store open", &checks);

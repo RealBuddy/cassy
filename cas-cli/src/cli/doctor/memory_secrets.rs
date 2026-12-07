@@ -1,32 +1,37 @@
-//! `cas doctor` row for memories that already hold a secret-shaped value
-//! (cas-7c32). Report only: ids and where the value sits, never the value.
-//! New writes are refused by the memory tools; this finds the old ones.
-
 use super::{Check, CheckStatus};
-use cas_types::Entry;
+use crate::memory_secrets::Found;
 use std::path::Path;
 
 const NAME: &str = "memory secrets";
 
-/// Ids listed before counting the rest.
-const LISTED: usize = 20;
-
 pub(super) fn check(cas_root: &Path) -> Check {
-    let entries = crate::store::open_store_local(cas_root)
-        .map_err(|error| error.to_string())
-        .and_then(|store| {
-            let mut entries = store.list().map_err(|error| error.to_string())?;
-            entries.extend(store.list_archived().map_err(|error| error.to_string())?);
-            Ok(entries)
-        });
-    match entries {
-        Ok(entries) => check_for(&entries),
+    match scan(cas_root) {
+        Ok(found) => check_for(&found),
         Err(error) => Check::new(NAME, CheckStatus::Warning, format!("cannot scan memories: {error}")),
     }
 }
 
-fn check_for(entries: &[Entry]) -> Check {
-    let found = crate::memory_secrets::scan(entries);
+// Read the table itself: the store's listings stop at the newest 10000 rows
+// and would leave an older secret unreported.
+fn scan(cas_root: &Path) -> rusqlite::Result<Vec<(String, Found)>> {
+    let conn = rusqlite::Connection::open_with_flags(
+        cas_root.join("cas.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut rows = conn.prepare("SELECT id, title, content FROM entries ORDER BY id")?;
+    let mut found = Vec::new();
+    for row in rows.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?))
+    })? {
+        let (id, title, content) = row?;
+        if let Some(hit) = crate::memory_secrets::find(title.as_deref(), Some(content.as_str())) {
+            found.push((id, hit));
+        }
+    }
+    Ok(found)
+}
+
+fn check_for(found: &[(String, Found)]) -> Check {
     if found.is_empty() {
         return Check::new(NAME, CheckStatus::Ok, "no memory holds a secret-shaped value");
     }
@@ -36,10 +41,7 @@ fn check_for(entries: &[Entry]) -> Check {
         if found.len() == 1 { "y" } else { "ies" },
         if found.len() == 1 { "s" } else { "" },
     )];
-    lines.extend(found.iter().take(LISTED).map(|(id, hit)| format!("  {id}: {} holds {}", hit.field, hit.kind)));
-    if found.len() > LISTED {
-        lines.push(format!("  +{} more", found.len() - LISTED));
-    }
+    lines.extend(found.iter().map(|(id, hit)| format!("  {id}: {} holds {}", hit.field, hit.kind)));
     lines.push(format!(
         "Way back: rewrite each one redacted (`memory action=update id=<id> content=...`), keep the value in the secret store (Commander kind=secret, saved under {}), and rotate the credential: it has already been stored and may have synced. Doctor changes nothing.",
         crate::config::DEFAULT_SECRETS_DESTINATION,
@@ -51,31 +53,39 @@ fn check_for(entries: &[Entry]) -> Check {
 mod tests {
     use super::*;
 
-    /// Built at run time so this file holds no secret-shaped literal.
     fn token() -> String {
         format!("sk-live-{}", "a1B2c3D4e5".repeat(4))
     }
 
-    fn entry(id: &str, title: Option<&str>, content: &str) -> Entry {
-        Entry { id: id.into(), title: title.map(str::to_string), content: content.into(), ..Default::default() }
-    }
-
     #[test]
-    fn doctor_lists_ids_of_memories_holding_a_secret_without_printing_it_cas_7c32() {
-        let value = token();
-        let leaked_title = format!("key {value}");
-        let entries = [
-            entry("clean-1", None, "Authorization: REDACTED"),
-            entry("leak-1", None, &format!("key: {value}")),
-            entry("leak-2", Some(leaked_title.as_str()), "ordinary"),
-        ];
-        let report = check_for(&entries);
-        assert!(matches!(report.status, CheckStatus::Warning), "{}", report.message);
-        assert!(report.message.contains("leak-1"), "{}", report.message);
-        assert!(report.message.contains("leak-2"), "{}", report.message);
-        assert!(!report.message.contains("clean-1"), "{}", report.message);
-        assert!(!report.message.contains(&value), "the value must not be printed: {}", report.message);
+    fn doctor_lists_every_secret_bearing_memory_beyond_the_store_listing_limit_cas_7c32() {
+        let _env = crate::test_support::TestEnvGuard::temp_home();
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::store::init_cas_dir(temp.path()).unwrap();
+        drop(crate::store::open_store_local(&root).unwrap());
+        let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+             INSERT INTO entries (id, created, content, archived)
+             SELECT 'clean-' || a.v || '-' || n.i, '2026-01-01T00:00:00Z', 'Authorization: REDACTED', a.v
+             FROM n, (SELECT 0 AS v UNION ALL SELECT 1) a;",
+        )
+        .unwrap();
+        assert!(matches!(check(&root).status, CheckStatus::Ok), "{}", check(&root).message);
 
-        assert!(matches!(check_for(&entries[..1]).status, CheckStatus::Ok));
+        let value = token();
+        conn.execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25)
+             INSERT INTO entries (id, created, content) SELECT 'leak-' || n.i, '2020-01-01T00:00:00Z', 'key: {value}' FROM n;
+             INSERT INTO entries (id, created, title, content, archived)
+             VALUES ('old-archived', '2020-01-01T00:00:00Z', 'key {value}', 'ordinary', 1);"
+        ))
+        .unwrap();
+        let report = check(&root);
+        assert!(matches!(report.status, CheckStatus::Warning), "{}", report.message);
+        assert!(report.message.contains("leak-25"), "{}", report.message);
+        assert!(report.message.contains("old-archived"), "{}", report.message);
+        assert!(!report.message.contains("clean-0-1"), "{}", report.message);
+        assert!(!report.message.contains(&value), "{}", report.message);
     }
 }

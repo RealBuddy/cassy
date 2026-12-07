@@ -1361,8 +1361,6 @@ impl CasCore {
         &self,
         Parameters(req): Parameters<EntryUpdateRequest>,
     ) -> Result<CallToolResult, McpError> {
-        // Only what this call writes is scanned: an old memory that already
-        // holds a secret can still be rewritten redacted.
         if let Some(found) =
             crate::memory_secrets::find(req.title.as_deref(), req.content.as_deref())
         {
@@ -1528,7 +1526,6 @@ mod secret_refusal_tests {
     use super::*;
     use crate::test_support::TestEnvGuard;
 
-    /// Built at run time so this file holds no secret-shaped literal.
     fn token(separator: char) -> String {
         format!("sk{separator}live{separator}{}", "a1B2c3D4e5".repeat(4))
     }
@@ -1558,8 +1555,6 @@ mod secret_refusal_tests {
         (env, temp, CasCore::with_daemon(root, None, None))
     }
 
-    /// The refusal says where the value is and where credentials belong,
-    /// never the value itself.
     fn assert_refusal(error: &McpError, field: &str, value: &str) {
         let message: &str = &error.message;
         assert!(message.contains(field), "{message}");
@@ -1605,7 +1600,6 @@ mod secret_refusal_tests {
         let (_env, _temp, core) = fixture();
         let store = core.open_store().unwrap();
         let value = token('-');
-        // A memory stored before the refusal existed, holding a secret.
         store
             .add(&Entry { id: "old-1".into(), content: format!("key: {value}"), ..Default::default() })
             .unwrap();
@@ -1629,7 +1623,6 @@ mod secret_refusal_tests {
         assert_eq!(store.get("clean-1").unwrap().content, "before");
         assert_eq!(store.get("clean-1").unwrap().title, None);
 
-        // The way out for an old memory is to store it redacted.
         core.cas_update(Parameters(update("old-1", None, Some("key: REDACTED".into()))))
             .await
             .expect("a redacted rewrite is allowed");
