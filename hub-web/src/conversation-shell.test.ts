@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import { URL } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { KEYBOARD_VIEWPORT_PROPERTY, conversationHeaderMarkup, conversationShellMarkup, applyKeyboardViewport, bindKeyboardViewport, keyboardViewportHeight, type VisualViewportLike } from "./conversation-shell";
 import { pairDialogMarkup } from "./pair-dialog-markup";
@@ -100,7 +101,7 @@ describe("cold-load list states (journey F14)", () => {
 
 describe("cloudBrand", () => {
   it("paints every Commander lockup with theme tokens and keeps the favicon paths", () => {
-    const favicon = readFileSync(new URL("../public/favicon.svg", import.meta.url), "utf8");
+    const favicon = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../public/favicon.svg"), "utf8");
     const original = new DOMParser().parseFromString(favicon, "image/svg+xml");
     const paths = (root: ParentNode) => [...root.querySelectorAll("path")].map(path => path.getAttribute("d"));
     const originalPaths = paths(original);
