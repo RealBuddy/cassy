@@ -42,7 +42,7 @@ const FIX_BROWSER: &str = "run `npx playwright install chromium-headless-shell`,
 /// What the hub serves under `/commander/`: bytes and content type by name.
 type Assets = fn(&str) -> Option<(&'static [u8], &'static str)>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Viewport {
     Desktop,

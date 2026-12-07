@@ -29,6 +29,8 @@ function fakeHost(states: Record<string, unknown>) {
     image: async (hub, id) => { calls.push(`image ${hub} ${id}`); return new Blob(); },
     write: (hub, body) => write(`write ${JSON.stringify(body)}`, hub),
     revert: (hub, to) => write(`revert ${to}`, hub),
+    library: async () => ({ themes: [] }),
+    libraryChoice: (hub, body) => write(`library ${JSON.stringify(body)}`, hub),
   };
   return { host, calls, states, control };
 }
