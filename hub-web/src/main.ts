@@ -48,7 +48,7 @@ import { focusConversationAction, applyActionAvailability, arrangeConversationSh
 import { clockLabel } from "./thread-model";
 import { syncContextRail, waitingOnOperator } from "./context-rail";
 import { applyScheme, colourwayPreference, COLOURWAYS, markAppearanceCommands, schemePreference, setScheme, type Colourway, type SchemePreference } from "./scheme";
-import { DEFAULT_LOOK, ThemeController } from "./theme";
+import { ThemeController } from "./theme";
 import { paintThemeChip } from "./theme-chip";
 import { applyAttentionEnrichment, attentionUrl, coalesceAttention, createAttentionItem, dismissableInfoItems, groupAttention, machineEventAttention, machineEventRaisesAttention, mergeAttentionItem, type AttentionAction, type AttentionContent, type AttentionEnrichment } from "./attention";
 import { renderAttentionPanel } from "./attention-view";
@@ -6293,12 +6293,12 @@ function globalShortcut(event: KeyboardEvent): void {
   }
 }
 
-/** The header always names the look on screen and who set it, opens Appearance, and offers the way back; with no look yet it names the default. */
+/** The header always names the look on screen and who set it, opens Appearance, and offers the way back; with no applied look it names the default. */
 function renderThemeChip(): void {
   const chip = document.querySelector<HTMLElement>("#theme-chip");
   if (!chip) return;
   const { look, canRevert } = themes.snapshot();
-  paintThemeChip(chip, look ?? DEFAULT_LOOK, { open: openAppearance, ...(canRevert ? { revert: () => { void themes.revertPrevious(); } } : {}) });
+  paintThemeChip(chip, look, { open: openAppearance, ...(canRevert ? { revert: () => { void themes.revertPrevious(); } } : {}) });
 }
 
 function bindEvents(): void {

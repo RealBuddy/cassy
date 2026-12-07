@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import { ThemeController, parseThemeState, themeProperties, type AppliedTheme, type SolvedTheme, type ThemeHost } from "./theme";
+import { DEFAULT_LOOK, ThemeController, parseThemeState, themeProperties, type AppliedTheme, type SolvedTheme, type ThemeHost } from "./theme";
+import { paintThemeChip } from "./theme-chip";
 import { allowedProperty, customActive, paintCustom, restoreCustom, ROLES, type Role } from "./theme-paint";
 
 const root = document.documentElement;
@@ -121,5 +122,19 @@ it("boots the cached theme through theme-bootstrap.js exactly as theme-paint.ts 
     new Function(source)();
     expect({ cssText: root.style.cssText, custom: root.dataset.theme === "custom" }).toEqual(viaModule);
     expect(root.style.cssText).not.toContain("--evil");
+  }
+});
+
+it("names an operator's pick \"you\" in the header chip and an unset look \"default\" (cas-ada6)", () => {
+  const chip = document.createElement("div");
+  const picked: AppliedTheme = { id: "moss", choice: { colourway: "moss" }, author: { name: "operator", role: "operator" }, intent: "manual", set_at: EARLY };
+  paintThemeChip(chip, picked, { open: () => {} });
+  expect(chip.hidden).toBe(false);
+  expect(chip.textContent).toContain("Moss");
+  expect(chip.querySelector(".theme-chip-by")?.textContent).toBe("you · manual");
+  for (const unset of [undefined, DEFAULT_LOOK]) {
+    paintThemeChip(chip, unset, { open: () => {} });
+    expect(chip.hidden).toBe(false);
+    expect(chip.querySelector(".theme-chip-by")?.textContent).toBe("default");
   }
 });
