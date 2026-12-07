@@ -3733,17 +3733,34 @@ pub(crate) mod tests {
         let review = review_scope::inputs(&core, &walk, None, &walk_dispatch).unwrap();
         assert_eq!(review["mode"], "full");
 
-        cas_store::claim_verification_dispatch_bound(
-            &root, &walk_dispatch.id, "candidate-owner", "stopped-verifier", "stopped-capability",
+        let agents = core.open_agent_store().unwrap();
+        let mut owner = agents.get("candidate-owner").unwrap();
+        owner.machine_id = Some(cas_types::Agent::get_or_generate_machine_id());
+        agents.update(&owner).unwrap();
+        let owner = agents.get("candidate-owner").unwrap();
+        let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+        conn.execute("UPDATE verification_dispatches SET deadline_at=?2 WHERE id=?1",
+            rusqlite::params![walk_dispatch.id, (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()]).unwrap();
+        cas_store::timeout_verification_dispatch(&root, &walk.id, chrono::Utc::now()).unwrap().unwrap();
+        let reissued = cas_store::recover_expired_dead_verifier_dispatch(
+            &root, &walk_dispatch.id, &owner, None, chrono::Utc::now(),
         ).unwrap();
-        assert!(cas_store::release_failed_verifier_dispatch(
-            &root, &walk_dispatch.id, "stopped-verifier", "verifier stopped",
-        ).unwrap());
+        assert_eq!(reissued.state, cas_types::VerificationDispatchState::Pending);
         let replacement = cas_store::claim_verification_dispatch_bound(
             &root, &walk_dispatch.id, "candidate-owner", "replacement-verifier", "replacement-capability",
         ).unwrap();
         assert_eq!(replacement.repository, walk_dispatch.repository);
         automatic::prompt(&core, &walk, &replacement).unwrap();
+        let mut verdict = cas_types::Verification::approved("ver-replacement".into(), walk.id.clone(), "Walk evidence verified".into());
+        verdict.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+        verdict.agent_id = Some("candidate-owner".into());
+        verdict.issuer_agent_id = verdict.agent_id.clone();
+        verdict.dispatch_id = Some(replacement.id.clone());
+        use cas_store::VerificationStore;
+        cas_store::SqliteVerificationStore::open(&root).unwrap().add(&verdict).unwrap();
+        cas_store::resolve_verification_dispatch_with_conn(&conn, &replacement.id, "candidate-owner", None, true).unwrap();
+        assert_eq!(cas_store::get_verification_dispatch(&root, &replacement.id).unwrap().state,
+            cas_types::VerificationDispatchState::Resolved);
 
         let own = cas_store::create_verification_dispatch_bound(
             &root, &task.id, "candidate-owner", "candidate-owner",
