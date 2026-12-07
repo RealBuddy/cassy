@@ -18,8 +18,8 @@ function scopes() {
   }));
 }
 
-// Written onto <html> at run time by theme.ts; tokens.css reads each with a house fallback, so the static set never defines them.
-const RUNTIME = new Set(["--theme-motion-chrome", "--theme-motion-reveal", "--theme-motion-easing"]);
+// Written onto <html> at run time by a set theme, so the static set never defines them: tokens.css reads the motion ones with a house fallback, and only a theme's own CSS reads the image.
+const RUNTIME = new Set(["--theme-motion-chrome", "--theme-motion-reveal", "--theme-motion-easing", "--theme-background-image"]);
 
 function assertResolved(properties: Record<string, string>, names: string[], chain: string[] = []) {
   for (const name of names) {

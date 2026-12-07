@@ -1,7 +1,7 @@
 ---
 version: alpha
 name: Cassy Commander
-description: Strata, the one look of Cassy Commander, the hub web client; flat tone steps on a banded page, one accent, five colourways, light and dark.
+description: Strata, the one look of Cassy Commander, the hub web client; flat tone steps on a solid page, one accent, five colourways, light and dark.
 source: [hub-web/design-tokens.json, hub-web/src/tokens.css, hub-web/public/cassy-tokens.css]
 inherits: petrastella
 colors:
@@ -11,8 +11,8 @@ colors:
   on-primary-dark: "#0A1B45"
   bg: "#E5E9EF"
   bg-dark: "#161A20"
-  band: "#D9DFE8"
-  band-dark: "#1C2129"
+  hover: "#D9DFE8"
+  hover-dark: "#1C2129"
   surface: "#F8FAFC"
   surface-dark: "#252B34"
   sunken: "#DCE2EA"
@@ -129,7 +129,7 @@ components:
   ask-tray: { backgroundColor: "{colors.ask}", textColor: "{colors.on-ask}" }
   blocker-card: { backgroundColor: "{colors.crit}", textColor: "{colors.on-crit}" }
   blocker-tint: { backgroundColor: "{colors.crit-tint}", textColor: "{colors.ink}" }
-  page-band: { backgroundColor: "{colors.band}", textColor: "{colors.ink}" }
+  row-hover: { backgroundColor: "{colors.hover}", textColor: "{colors.ink}" }
   meta-text: { textColor: "{colors.ink-muted}", typography: "{typography.label-md}" }
   evidence-note: { textColor: "{colors.evidence}", typography: "{typography.mono-xs}" }
   link: { textColor: "{colors.action}" }
@@ -147,7 +147,7 @@ maps:
   primary: "--color-action"
   on-primary: "--accent-fg"
   bg: "--bg-root"
-  band: "--bg-band"
+  hover: "--bg-hover"
   surface: "--bg-panel"
   sunken: "--bg-raised"
   line: "--line-subtle"
@@ -189,7 +189,7 @@ maps:
 ## Overview
 
 Commander (hub-web) is a plain TypeScript client with one surface, Conversations: a list, a thread and a context rail, in the **Strata** look. Strata is the only look; a colourway changes its colours, never its structure.
-Depth is tone, never blur. The page is `--bg-root` with two flat bands of `--bg-band`; a panel or card is the lighter `--bg-panel`; a well or field is the deeper `--bg-raised`. Nothing is translucent and one shadow exists, for overlays.
+Depth is tone, never blur. The page is solid `--bg-root`; a panel or card is the lighter `--bg-panel`; a well or field is the deeper `--bg-raised`. Nothing is translucent and one shadow exists, for overlays.
 Four rules carry the look: **four radii** (container, control, tag, pill); **round means press** (only something you can press is a pill); **one accent** (action, link, selection and the operator's own bubble share it; it never marks status); **amber means needs you** (an open question, in every colourway).
 Light and dark both ship. The scheme follows the OS with light as the fallback; Appearance stores `system`, `light` or `dark` in `commander.scheme`, and `hub-web/src/scheme.ts` sets `html[data-scheme]`. Appearance also offers the colourways (`COLOURWAYS` in `scheme.ts`), stored in `commander.colourway` and set as `html[data-colourway]`; the default sets no attribute.
 Token source: `hub-web/design-tokens.json` holds the colourways, the shared status colours, the four radii and the one shadow; `docs/design/design-tokens.json` (the house file) supplies type, space and motion. `hub-web/scripts/generate-tokens.mjs` writes `hub-web/src/tokens.css` from both and refuses a colourway whose text pairs fall under 4.5:1 or whose marks fall under 3:1, naming the pair. The pairs, washes and machine accents it checks live in the `$contrast` block of `hub-web/design-tokens.json`, which the agent-theme solver in `cas-cli/src/theme/` reads too. The frontmatter records the default colourway's value in each scheme; `maps` names the variable that carries each role (a `spacing` step `space-N` is `--space-N`), and `hub-web/src/tokens.test.ts` fails when either drifts.
@@ -202,9 +202,9 @@ Commander supports Chrome and Edge 122+, Firefox 125+, and Safari 17.4+ on macOS
 
 ## Colors
 
-- **Roles.** A colourway is two families, each in light and dark. Neutral: `canvas`, `mark` (the band), `surface`, `sunken`, `line`, `edge`, `ink`, `ink2`, `off`. Accent: `action`, `on-action`, `link`, `select`, `you`, `on-you`. Status is shared by every colourway: `needs`, `on-needs`, `needs-ink`, `needs-mark`, `ok`, `danger`, `idle`. tokens.css carries them as `--light-<role>` and `--dark-<role>`; a scheme block points each product token at its scheme's role, so a colourway is 30 values and every surface follows.
+- **Roles.** A colourway is two families, each in light and dark. Neutral: `canvas`, `mark` (the hover tone), `surface`, `sunken`, `line`, `edge`, `ink`, `ink2`, `off`. Accent: `action`, `on-action`, `link`, `select`, `you`, `on-you`. Status is shared by every colourway: `needs`, `on-needs`, `needs-ink`, `needs-mark`, `ok`, `danger`, `idle`. tokens.css carries them as `--light-<role>` and `--dark-<role>`; a scheme block points each product token at its scheme's role, so a colourway is 30 values and every surface follows.
 - **Colourways.** Slate (cool slate, cobalt) is the default; Petrol (sandstone, teal), Graphite (grey, violet), Midnight (blue-black, orchid) and Moss (sage, pine) are the others. The first in `hub-web/design-tokens.json` is the default. No colourway may use an amber or orange accent.
-- **Fields.** `--bg-root` is the page and `--bg-band` its band. `--bg-panel` is every panel, card, dialog and bubble; `--bg-raised` is every well and field. `--bg-hover` is the opaque band tone, so hovered text keeps a measured backdrop; `--bg-active` is the accent's `select` wash.
+- **Fields.** `--bg-root` is the page. `--bg-panel` is every panel, card, dialog and bubble; `--bg-raised` is every well and field. `--bg-hover` is the opaque `mark` tone, so hovered text keeps a measured backdrop; `--bg-active` is the accent's `select` wash.
 - **Ink.** `--ink`/`--text-hi` and `--ink-mid`/`--text-mid`. There is no tertiary text step; timestamps and meta use `--ink-mid`. Both are measured on all four fields and on `select`.
 - **One accent.** `--color-action` and `--color-focus` are `action`; `--color-verdict` is `link`. Send, the compose button and every `.primary` are a flat `--you-bg` fill with `--you-fg` text and keep that fill on hover. The accent never marks status.
 - **Status.** `--state-ok`, `--state-warn` (amber ink), `--state-crit`, `--state-idle` and `--state-off`. `--state-idle` and `--state-off` are dots, measured at 3:1, never text: an offline label is `--ink-mid`. A message known **not sent** is critical (`--crit-bg` outline, glyph and label); one only **not confirmed** is caution (`--warn-text`), in the thread and on the dismissed-messages chip; a settled record drops to `--ink-mid`.
@@ -237,12 +237,12 @@ Commander supports Chrome and Edge 122+, Firefox 125+, and Safari 17.4+ on macOS
 
 ## Elevation & Depth
 
-- **Page (level 0).** `--bg-root` with two flat bands of `--bg-band` on a fixed layer behind the shell, hard-edged, never a gradient. The list and the reading column are open to it.
+- **Page (level 0).** Solid `--bg-root`. The list and the reading column are open to it. A set theme may carry its own CSS, which can draw a backdrop here (`docs/design/hub-web/agent-themes.md`); the house look draws none.
 - **Panel (level 1).** The conversation heading, context rail, composer, project cards and bubbles: opaque `--bg-panel`, no border and no shadow. The tone step is the separation.
 - **Well (level 2).** Fields, search, worker cards and Team lanes inside a panel: `--bg-raised`.
 - **Overlay (level 3).** Dialogs, menus, popovers, drawers, the emoji picker and the image viewer are `--bg-panel` with `--shadow-overlay`, the only shadow, over the `--overlay-backdrop` scrim. Full-screen phone sheets are square and carry no shadow.
 - ❌ No blur, gradient, glow, left-edge bar or second shadow. A new surface picks a tone step; `npm run lint:css` fails on a backdrop filter, a gradient, a literal radius, a literal colour, a serif, a left-edge accent or a shadow other than `--shadow-overlay`.
-- Accessibility: the bands and panel geometry sit inside `@media (forced-colors: none)`. More contrast firms `--ink-mid` and `--line-subtle`, draws card edges in `--line-strong` and removes the bands; more contrast or reduced transparency make the status washes opaque. Strata adds no motion.
+- Accessibility: the panel geometry sits inside `@media (forced-colors: none)`. More contrast firms `--ink-mid` and `--line-subtle`, draws card edges in `--line-strong`; more contrast or reduced transparency make the status washes opaque. Strata adds no motion.
 
 ## Shapes
 
@@ -371,7 +371,7 @@ The lockup at the top of the list is `button#app-switcher-toggle` ("Cassy Cloud 
 - ❌ Never add a blur, a glow, a gradient token or a second shadow, or reintroduce a look switch (`data-look`, `?look=`).
 - ✅ Use the accent only for actions, links, the selection and focus; amber only for what needs the operator.
 - ❌ Never use the accent, a machine accent or `--bg-hover` to mean status, never give a colourway an amber or orange accent, and never make a fact a pill.
-- ✅ Keep text on one of the measured fields (`--bg-root`, `--bg-band`, `--bg-panel`, `--bg-raised`, `--bg-active`); give a new dark background the generated dark-well scope.
+- ✅ Keep text on one of the measured fields (`--bg-root`, `--bg-hover`, `--bg-panel`, `--bg-raised`, `--bg-active`); give a new dark background the generated dark-well scope.
 - ❌ Never put light-scheme ink on `--bg-terminal` or wire ANSI colours to application tokens.
 - ✅ The only shadow is `--shadow-overlay`, on overlays; no inset edge or ring. `tokens.test.ts` and `npm run lint:css` check it.
 - ❌ Never render conversation content inside `.pane-host`, give it a visible size, or add a second presentation beside Conversations.
