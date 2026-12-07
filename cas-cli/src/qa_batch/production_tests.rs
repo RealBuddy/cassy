@@ -253,6 +253,34 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     assert_eq!(waiver_candidate(), Ok(Some(candidate.clone())), "the prepared candidate is bound without regenerating");
     let walked = sweep(&synthetic);
     let receipt = receive(&synthetic, &synthetic, Some(&walked)).unwrap();
+    let (ledger, _) = publish_walk(&artifacts, &root, repo, &owner, &task.id, &synthetic, Some(&walked));
+    std::fs::write(repo.join("functional-only.png"), CAPTURE).unwrap();
+    let annotation = serde_json::json!({"frame":walked, "sha256":"0".repeat(64), "verdict":"FAIL",
+        "reviewer":"external-reviewer", "design":"hub-web/DESIGN.md", "ux":"confirmation checked",
+        "applicable_states":["pending", "empty", "confirmation"], "state_evidence":{}});
+    let body = format!("{}\n## Frame index\n- M01: functional-only.png\n\ndesign-ux-review: {annotation}\n", std::fs::read_to_string(&ledger).unwrap());
+    std::fs::write(&ledger, &body).unwrap();
+    let context = crate::artifacts::PublishContext {
+        store: &artifacts, roots: crate::artifacts::paths::PublishRoots::new(&root, &repo.join("artifacts"), &owner.id),
+        task_id: owner.id.clone(), cloud: None,
+    };
+    let artifact = crate::artifacts::publish(&context, &ledger).unwrap().artifact;
+    let incomplete = prepare_receipt(&root, &recorder, "external-reviewer", &[task.id.clone()], &synthetic,
+        &artifact.id, &ledger, cas_store::QA_BATCH_RECEIPT_SCHEMA).unwrap();
+    cas_store::record_qa_batch_receipt(&root, &incomplete).unwrap();
+    let evidence = frame_review::for_task(&root, &task.id).into_iter()
+        .find(|entry| entry["ledger_artifact_id"] == artifact.id).unwrap();
+    assert_eq!(evidence["evidence"]["counts"], serde_json::json!({
+        "expected":3, "reviewed":1, "missing":2, "failed":1, "substituted":2, "missing_states":3, "invalid":0,
+    }));
+    assert!(evidence["evidence"]["frames"].as_array().unwrap().iter().any(|frame| frame["path"] == "functional-only.png"));
+    assert_eq!(evidence["evidence"]["reviews"][0], annotation);
+    assert_eq!(frame_review::for_ledger(&ledger), evidence["evidence"]);
+    let events = cas_store::quality_events_for_task(&root, &task.id).unwrap();
+    assert!(events.iter().any(|event| matches!(&event.payload, cas_store::QualityPayload::CheckRun {
+        check_id, outcome: cas_store::CheckOutcome::Fail, ..
+    } if check_id == "qa_frame_review_advisory")));
+    assert!(tasks.get(&task.id).unwrap().notes.contains("\"missing_states\":3"));
     let assets = git(repo, &["rev-parse", &format!("{synthetic}:hub-web/dist")]);
     assert_eq!(receipt.production_asset_hash.as_deref(), Some(assets.as_str()));
     production::admit(&root, repo, "main", &candidate, Some(&synthetic), None).unwrap();
