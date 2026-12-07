@@ -1,6 +1,6 @@
 ---
 name: cas-text-audit
-description: Use when auditing agent docs (AGENTS.md, skills, rules, specs): prose vs rules and lints, which instructions earn their context; not for writing docs (cas-writing-for-agents) or auditing tests (cas-test-audit).
+description: Use when auditing agent docs (AGENTS.md, skills, rules, specs) for prose vs rules and lints, or for which instructions earn their context; not for writing docs (cas-writing-for-agents) or auditing tests (cas-test-audit).
 metadata:
   managed_by: cas
 ---
