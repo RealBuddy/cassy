@@ -866,6 +866,17 @@ export class HubConnectionSupervisor {
     });
   }
 
+  /** A short-lived URL for a theme's scene, served by this machine under its scene policy (cas-0625); undefined when the theme has none. */
+  themeScene(id: string): Promise<string | undefined> {
+    return withRequestDeadline(async signal => {
+      const { response } = await this.authorizedFetch("POST", `/v1/theme/scene/${encodeURIComponent(id)}`, { signal });
+      const body = await response.json().catch(() => undefined) as Record<string, unknown> | undefined;
+      // A frame is only ever pointed at this paired machine's own origin.
+      const url = response.ok && typeof body?.url === "string" ? new URL(body.url, this.machine.baseUrl) : undefined;
+      return url && url.origin === new URL(this.machine.baseUrl).origin ? url.href : undefined;
+    });
+  }
+
   /** The machine's main project folders and launch roots (cas-41b9). */
   async projects(signal?: AbortSignal): Promise<ProjectCatalog> {
     return this.request("GET", "/v1/projects", undefined, signal);

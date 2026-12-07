@@ -15,7 +15,7 @@ function span(className: string, text = ""): HTMLSpanElement {
  * name over who set it and why, which opens Appearance, and one step back when
  * there is a previous look. The name button still reads "Theme: …" aloud.
  */
-export function paintThemeChip(chip: HTMLElement, look: AppliedTheme, on: { open: () => void; revert?: () => void }): void {
+export function paintThemeChip(chip: HTMLElement, look: AppliedTheme, on: { open: () => void; revert?: () => void }, note?: string): void {
   const name = document.createElement("button");
   name.type = "button";
   name.className = "theme-chip-name btn btn-quiet btn-row";
@@ -23,7 +23,7 @@ export function paintThemeChip(chip: HTMLElement, look: AppliedTheme, on: { open
   const title = span("theme-chip-title");
   title.append(span("sr-only", "Theme: "), choiceName(look.choice));
   const text = span("theme-chip-text");
-  text.append(title, span("theme-chip-by", `${authorLabel(look)} · ${look.intent}`));
+  text.append(title, span("theme-chip-by", `${authorLabel(look)} · ${look.intent}${note ? ` · ${note}` : ""}`));
   const swatch = span("theme-chip-swatch");
   swatch.setAttribute("aria-hidden", "true");
   name.append(swatch, text);

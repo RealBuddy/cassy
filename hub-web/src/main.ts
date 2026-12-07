@@ -289,6 +289,7 @@ const themes = new ThemeController({
   hubs: () => [...machines.keys()].filter(id => connectionStates.get(id)?.phase === "live"),
   read: id => connections.get(id)!.theme(),
   image: (id, image) => connections.get(id)!.themeImage(image),
+  scene: (id, theme) => connections.get(id)!.themeScene(theme),
   write: (id, body) => connections.get(id)!.writeTheme(body),
   revert: (id, to) => connections.get(id)!.revertTheme(to),
 });
@@ -6295,9 +6296,9 @@ function globalShortcut(event: KeyboardEvent): void {
 function renderThemeChip(): void {
   const chip = document.querySelector<HTMLElement>("#theme-chip");
   if (!chip) return;
-  const { look, canRevert } = themes.snapshot();
-  if (!look || look.author.name === "operator") { chip.hidden = true; chip.replaceChildren(); return; }
-  paintThemeChip(chip, look, { open: openAppearance, ...(canRevert ? { revert: () => { void themes.revertPrevious(); } } : {}) });
+  const { look, canRevert, scenePaused } = themes.snapshot();
+  if (!look || (look.author.name === "operator" && !scenePaused)) { chip.hidden = true; chip.replaceChildren(); return; }
+  paintThemeChip(chip, look, { open: openAppearance, ...(canRevert ? { revert: () => { void themes.revertPrevious(); } } : {}) }, scenePaused ? "scene paused" : undefined);
 }
 
 function bindEvents(): void {
