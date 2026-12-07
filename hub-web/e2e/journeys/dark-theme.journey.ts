@@ -253,6 +253,7 @@ test("HUB-J10 browse and preview a team theme before applying it", journeyPart, 
     const preview = page.getByRole("dialog", { name: `Preview ${ROSE.name}` });
     await expect(preview.getByRole("status")).toHaveText(`A screenshot is unavailable: ${noBrowserFirst.why}. To fix it, ${noBrowserFirst.fix}.`);
     await expect(preview.getByRole("button", { name: "Apply theme" })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("team-theme-preview-unavailable.png") });
     await preview.getByRole("button", { name: "Retry preview" }).click();
     await expect(preview.getByRole("img")).toBeVisible();
     expect(theme.current).toBeNull();
