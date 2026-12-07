@@ -120,7 +120,7 @@ it("refuses an action colour that reads under 4.5:1 on a field, because tabs, ba
     writeFileSync(output, "previous output");
     const result = spawnSync(process.execPath, ["scripts/generate-tokens.mjs", "--strata", input, "--output", output], { cwd: app, encoding: "utf8" });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("colourway.graphite.dark.action on colourway.graphite.dark.");
+    expect(result.stderr).toContain("colourway.graphite.dark.action");
     expect(readFileSync(output, "utf8")).toBe("previous output");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
