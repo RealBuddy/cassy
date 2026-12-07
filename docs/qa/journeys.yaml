@@ -3495,6 +3495,28 @@ bug_families:
     tasks: [cas-0be2]
     journeys: [HUB-J5]
     invariants: [HUB-J5-DRAFT-HOLD]
+  peer-retry-idle-staffing:
+    title: Peer actions wake over the cap, linked replies settle their retries, and idle staffing respects the crown and retired lanes
+    tasks: [cas-1230]
+    journeys: [FACTORY-SUPERVISE]
+    invariants: [FACTORY-PEER-CAP-FEEDBACK, FACTORY-SCOPED-IDLE-STAFFING]
+  production-walk-asset-identity:
+    title: Production QA walks survive unrelated main commits and require fresh evidence when Commander assets change
+    tasks: [cas-b981]
+    journeys: [FACTORY-MERGE, FACTORY-QA-RECEIPT]
+  scorecard-unrecorded-turn-spend:
+    title: Scorecard reports missing turn spend and skips Cloud turns without spend data
+    tasks: [cas-110f]
+    journeys: [FACTORY-SUPERVISE]
+  stale-peer-park-at-merge:
+    title: Merge refreshes a peer park when the merge machine still sees an active task
+    tasks: [cas-2c30]
+    journeys: [FACTORY-MERGE]
+  svg-attachment-preview:
+    title: Commander displays SVG attachments inline and opens them in the image viewer
+    tasks: [cas-3d05]
+    invariants: [HUB-J22-GOAL, HUB-J4-IMAGE-INSPECTION]
+    journeys: [HUB-J22, HUB-J4]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

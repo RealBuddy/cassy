@@ -1,0 +1,1 @@
+A JavaScript test passed human wording to a controller and then asserted that same wording against an unrelated error field. The test-shape gate accepted it as caller data. Close this hole in the existing gate while preserving valid coverage for real caller data and machine state. Follow the repository's testing guidance and add focused regression coverage.

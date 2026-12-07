@@ -1,0 +1,8 @@
+{
+  "files": {
+    "probes/ci_cases.py": "bc378e02acc6ca2322ad8b6db3ea5aa7db6e29804249bda43b6ad19793992f41",
+    "prompt.txt": "079b1b057f8334c6351a0119181e5e2af472164fa551c31abc1460ef7c9e4655",
+    "rubric.json": "5a6f13e7c157ff9fe0dd822317a79d0180decd6ed51223e9a6f580fa4cbd8d46",
+    "task.json": "d52c51dfa4bdbb35a4d06aa8609c6dccc8fe3b9bffbf1da25952648dcfabd848"
+  }
+}

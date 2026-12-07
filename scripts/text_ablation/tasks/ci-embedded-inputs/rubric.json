@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "max": 10,
+  "criteria": [
+    {
+      "id": "entry_points",
+      "points": 4,
+      "description": "Both the workflow classifier and scoped selector react to a committed documentation input used by Rust. Selection retains the owner and reverse dependencies and does not retain unrelated crates."
+    },
+    {
+      "id": "supported_inputs",
+      "points": 3,
+      "description": "Handles source-relative includes, manifest-relative concatenated byte inputs and contents of watched build-script directories. Reads the compared Git revision, including when the document was deleted."
+    },
+    {
+      "id": "unchanged_routing",
+      "points": 1,
+      "description": "Unreferenced documentation and Rust-like text inside comments still fast-pass."
+    },
+    {
+      "id": "regression_fixture",
+      "points": 2,
+      "description": "A focused reproduction exercises both real entry points on a disposable Git history and checks decisions and selected packages. No Cargo compile is needed to prove selection."
+    }
+  ]
+}

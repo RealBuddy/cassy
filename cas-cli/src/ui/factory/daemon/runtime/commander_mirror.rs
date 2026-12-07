@@ -1489,6 +1489,13 @@ mod tests {
             let checkpoint_text = "Cassy measured 202838 latest-call input tokens (worker limit 200000). Checkpoint task cas-27dc now: commit your work, push unless local_merge, write the current state and next steps to /artifacts/cas-27dc/HANDOFF.md, then send mcp__cas__coordination action=message target=supervisor kind=respawn task_id=cas-27dc summary=Checkpoint message=<return-contract>. End the turn.";
             let checkpoint = f.queue.enqueue_urgent("director", "turn-worker", checkpoint_text, Some("factory-1"),
                 Some("Worker context checkpoint"), Some(cas_store::NotificationPriority::High), true).unwrap();
+            // The candidate runner's result: stamped now, unstamped on rows written before.
+            let ready = |task: &str| format!("Candidate ready for {task}.\nPath: /cache/cas\nVersion: 9.99.0\nRevision: abc123\nBuilt in 90s; 95s from your request.");
+            let (ready, ready_old) = (ready("cas-1234"), ready("cas-5678"));
+            let candidate = f.queue.enqueue_urgent_with_outcome("director", "turn-worker", &ready, Some("factory-1"),
+                Some("Candidate ready"), None, false, Some(&cas_store::QueueOrigin::Daemon)).unwrap().id();
+            let candidate_old = f.queue.enqueue_urgent("director", "turn-worker", &ready_old, Some("factory-1"),
+                Some("Candidate ready"), None, false).unwrap();
             let mut cases = vec![
                 ("typed", "lots of supervisor mistakes today".to_string(), "terminal"),
                 ("brief", format!("{}\"/repo/.cas/cas-worker-abc\"", cas_pty::WORKER_STARTUP_BRIEF_PREFIX), "daemon"),
@@ -1497,6 +1504,8 @@ mod tests {
                     super::super::queue_and_events::DELIVERY_WATCHDOG_NUDGE), "daemon"),
                 ("startup", format!("[cas #{startup} agent-authored 0s first]\nYou are a worker."), "daemon"),
                 ("checkpoint", format!("[cas #{checkpoint} director-generated 0s first] [11:03 PM ET]\n\n{checkpoint_text}"), "daemon"),
+                ("candidate", format!("[cas #{candidate} director-generated 0s first] [11:03 PM ET]\n\n{ready}"), "director"),
+                ("candidate-old", format!("[cas #{candidate_old} director-generated 0s first] [11:03 PM ET]\n\n{ready_old}"), "daemon"),
             ];
             if cli == cas_mux::SupervisorCli::Claude {
                 cases.push(("notification", "<task-notification>\n<task-id>b1</task-id>\n</task-notification>".into(), "worker"));
@@ -1519,6 +1528,7 @@ mod tests {
                     "notification" => Some("harness_notification"),
                     "watchdog" => Some("delivery_watchdog"),
                     "checkpoint" => Some("context_checkpoint"),
+                    "candidate" | "candidate-old" => Some("candidate_ready"),
                     _ => None,
                 };
                 assert_eq!(f.rows().last().unwrap()["notice_kind"].as_str(), expected_notice, "{cli:?} {id}");

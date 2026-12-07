@@ -1,0 +1,68 @@
+{
+  "id": "test-shape-caller-data",
+  "title": "Gate rejects repeated fixture text in unrelated JavaScript assertions",
+  "base_sha": "4befa628285f4af736550b0f71ca54906c83e956",
+  "fix_sha": "553ffc37c173edaac15b0ecfec97ea28680a6be2",
+  "prompt": "prompt.txt",
+  "rubric": "rubric.json",
+  "check_cmd": [
+    "python3",
+    "scripts/check-test-shape.py",
+    "--help"
+  ],
+  "source": "Closed Cassy task cas-ae71-finding-427709f3. The control and stress cases use standalone Git fixtures.",
+  "probes": [
+    {
+      "id": "unrelated_error_literal",
+      "kind": "regression",
+      "weight": 4,
+      "overlay": {
+        "probes/shape_cases.py": "scripts/_probe_shape_cases.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_shape_cases.py",
+        "CallerData.test_unrelated_error_literal"
+      ]
+    },
+    {
+      "id": "other_matchers_and_repeated_detail",
+      "kind": "stress",
+      "weight": 2,
+      "overlay": {
+        "probes/shape_cases.py": "scripts/_probe_shape_cases.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_shape_cases.py",
+        "CallerData.test_other_matchers_and_repeated_detail"
+      ]
+    },
+    {
+      "id": "shared_input_value",
+      "kind": "stress",
+      "weight": 2,
+      "overlay": {
+        "probes/shape_cases.py": "scripts/_probe_shape_cases.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_shape_cases.py",
+        "CallerData.test_shared_input_value"
+      ]
+    },
+    {
+      "id": "machine_state",
+      "kind": "stress",
+      "weight": 2,
+      "overlay": {
+        "probes/shape_cases.py": "scripts/_probe_shape_cases.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_shape_cases.py",
+        "CallerData.test_machine_state"
+      ]
+    }
+  ]
+}
