@@ -16,8 +16,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct LibraryTheme {
     id: String,
-    name: String,
-    description: String,
+    pub name: String,
+    pub description: String,
     author: LibraryAuthor,
     machine: Option<String>,
     created_at: String,
@@ -57,12 +57,26 @@ impl ThemeLibrary {
         let config = CloudConfig::load_from_cas_dir_inheriting_user_credentials(cas_root)
             .map_err(|error| unavailable(format!("could not read Cloud configuration: {error}")))?;
         let team = config.active_team_id();
+        Self::from_config(config, team)
+    }
+
+    pub(crate) fn for_user() -> Result<Self, Refusal> {
+        let config = CloudConfig::load_user()
+            .map_err(|error| unavailable(format!("could not read Cloud configuration: {error}")))?;
+        let team = config.default_team_id.clone().or_else(|| match config.teams.as_slice() {
+            [team] => Some(team.id.clone()),
+            _ => None,
+        });
+        Self::from_config(config, team)
+    }
+
+    fn from_config(config: CloudConfig, team: Option<String>) -> Result<Self, Refusal> {
         let token = config
             .token
             .filter(|token| !token.is_empty())
             .ok_or_else(|| unavailable("run `cas login` to use the team theme library"))?;
         let team = team.ok_or_else(|| {
-            unavailable("link the project to a Cloud team to use its theme library")
+            unavailable("choose a Cloud team to use its theme library")
         })?;
         Self::new(&config.endpoint, token, &team)
     }
