@@ -1,3 +1,4 @@
+use crate::delivery_identity::DeliveryIdentity;
 use crate::mcp::tools::core::task::audit;
 pub(crate) mod gate_text;
 mod loaded_proof;
@@ -25841,8 +25842,8 @@ fn line_requests(
 ) -> Vec<delivery_evolution::LineRequest> {
     let Ok(range) = delivery_line_range(repo, commit, target, paths, base) else { return Vec::new() };
     range.paths.into_iter().map(|path| delivery_evolution::LineRequest {
-        parent: range.parent.clone(),
-        delivery: range.delivery.clone(),
+        parent: range.base.clone(),
+        delivery: range.source.clone(),
         path,
     }).collect()
 }
@@ -25896,26 +25897,15 @@ fn delivery_content_presence_on_target_for_paths(
     }
 }
 
-/// cas-0e29e: the first-parent range and delivered paths one
-/// `delivery_content_presence_on_target_for_paths` call walks, each path from
-/// `parent` to `target` (all resolved commits).
-#[derive(Clone)]
-struct DeliveryLineRange {
-    parent: String,
-    delivery: String,
-    target: String,
-    paths: Vec<String>,
-}
-
 fn delivery_line_range(
     repo_path: &std::path::Path,
     delivery_commit: &str,
     target_ref: &str,
     selected_paths: Option<&[String]>,
     base: Option<&str>,
-) -> Result<DeliveryLineRange, DeliveryContentPresence> {
+) -> Result<DeliveryIdentity, DeliveryContentPresence> {
     type Key = (std::path::PathBuf, String, String, Option<Vec<String>>, Option<String>);
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Key, DeliveryLineRange>>> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Key, DeliveryIdentity>>> = std::sync::OnceLock::new();
     let immutable = delivery_git::oid(delivery_commit) && delivery_git::oid(target_ref)
         && base.is_none_or(delivery_git::oid);
     let key = (repo_path.to_path_buf(), delivery_commit.to_string(), target_ref.to_string(),
@@ -25938,104 +25928,28 @@ fn delivery_line_range_uncached(
     target_ref: &str,
     selected_paths: Option<&[String]>,
     base: Option<&str>,
-) -> Result<DeliveryLineRange, DeliveryContentPresence> {
-    use std::process::Command;
-
+) -> Result<DeliveryIdentity, DeliveryContentPresence> {
     if !is_safe_git_refname(delivery_commit) || !is_safe_git_refname(target_ref)
         || base.is_some_and(|base| !is_safe_git_refname(base)) {
         return Err(DeliveryContentPresence::Unknown {
             reason: "delivery commit or target ref is not safe to pass to Git".to_string(),
         });
     }
-    if !git_ref_exists(repo_path, delivery_commit) || !git_ref_exists(repo_path, target_ref) {
+    let Some(mut identity) = DeliveryIdentity::for_content(repo_path, delivery_commit, target_ref, base) else {
         return Err(DeliveryContentPresence::Unknown {
-            reason: format!(
-                "delivery commit `{delivery_commit}` or target `{target_ref}` does not resolve"
-            ),
+            reason: format!("could not measure delivery `{delivery_commit}` against `{target_ref}`"),
+        });
+    };
+    // Lifecycle-owned metadata is outside G-56's repository boundary. Task
+    // attribution may further narrow the shared delivery to its owned paths.
+    identity.paths.retain(|path| path != ".cas" && !path.starts_with(".cas/")
+        && selected_paths.is_none_or(|selected| selected.contains(path)));
+    if identity.paths.is_empty() {
+        return Err(DeliveryContentPresence::Unknown {
+            reason: format!("delivery commit `{delivery_commit}` has no measurable delivery tree effect"),
         });
     }
-
-    let Some(delivery) = resolve_branch_sha(repo_path, &format!("{delivery_commit}^{{commit}}"))
-    else {
-        return Err(DeliveryContentPresence::Unknown {
-            reason: format!("delivery commit `{delivery_commit}` does not peel to a commit"),
-        });
-    };
-    let delivery_commit = delivery.as_str();
-
-    let Some(delivery_parent) = base.map(str::to_string)
-        .or_else(|| resolve_branch_sha(repo_path, &format!("{delivery_commit}^1")))
-    else {
-        return Err(DeliveryContentPresence::Unknown {
-            reason: format!("delivery commit `{delivery_commit}` has no resolvable first parent"),
-        });
-    };
-    let Some(target) = resolve_branch_sha(repo_path, target_ref) else {
-        return Err(DeliveryContentPresence::Unknown {
-            reason: format!("target `{target_ref}` does not resolve to a commit"),
-        });
-    };
-
-    // Match repository_proof: lifecycle-owned .cas metadata is outside the
-    // repository delivery boundary, including when accidentally tracked.
-    let names = Command::new("git")
-        .args([
-            "diff",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            &delivery_parent,
-            delivery_commit,
-            "--",
-            ".",
-            ":(exclude).cas",
-            ":(exclude).cas/**",
-        ])
-        .current_dir(repo_path)
-        .measurement_output();
-    let names = match names {
-        Ok(output) if output.status.success() => output.stdout,
-        Ok(output) => {
-            return Err(DeliveryContentPresence::Unknown {
-                reason: format!(
-                    "Git could not enumerate delivery paths (exit {})",
-                    output.status
-                ),
-            });
-        }
-        Err(error) => {
-            return Err(DeliveryContentPresence::Unknown {
-                reason: format!("failed to enumerate delivery paths: {error}"),
-            });
-        }
-    };
-    let paths = names
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .map(|path| String::from_utf8(path.to_vec()))
-        .filter(|path| {
-            selected_paths
-                .is_none_or(|selected| path.as_ref().map_or(true, |path| selected.contains(path)))
-        })
-        .collect::<Result<Vec<_>, _>>();
-    let paths = match paths {
-        Ok(paths) if !paths.is_empty() => paths,
-        Ok(_) => {
-            return Err(DeliveryContentPresence::Unknown {
-                reason: format!(
-                    "delivery commit `{delivery_commit}` has no first-parent tree effect"
-                ),
-            });
-        }
-        Err(_) => {
-            return Err(DeliveryContentPresence::Unknown {
-                reason: "delivery paths are not valid UTF-8 and cannot be reported safely"
-                    .to_string(),
-            });
-        }
-    };
-
-    Ok(DeliveryLineRange { parent: delivery_parent, delivery, target, paths })
+    Ok(identity)
 }
 
 fn delivery_content_presence_on_target_for_paths_raw(
@@ -26046,7 +25960,7 @@ fn delivery_content_presence_on_target_for_paths_raw(
     resolution_only: bool,
     base: Option<&str>,
 ) -> DeliveryContentPresence {
-    let DeliveryLineRange { parent: delivery_parent, delivery, target, paths } =
+    let DeliveryIdentity { base: delivery_parent, source: delivery, target, paths, .. } =
         match delivery_line_range(repo_path, delivery_commit, target_ref, selected_paths, base) {
             Ok(range) => range,
             Err(unknown) => return unknown,
@@ -36048,8 +35962,8 @@ esac
 
     /// GH #819: the worker syncs the current target into its factory branch
     /// before `worktree_merge`, leaving a merge tip with no first-parent tree
-    /// effect. The task's earlier first-parent content commits are the
-    /// delivery proof; the sync merge itself is not.
+    /// effect. The shared identity still measures the task's earlier content,
+    /// excluding the imported target changes before and after integration.
     #[test]
     fn merge_tip_uses_task_content_commits_for_delivery_proof_cas_f7c8() {
         let dir = init_factory_repo("worker");
@@ -36061,6 +35975,7 @@ esac
             p,
             &["commit", "-q", "-m", "feat(cas-test1): first delivery"],
         );
+        let first_tip = head_sha(p);
         std::fs::write(p.join("second.rs"), "// second task change\n").unwrap();
         git(p, &["add", "second.rs"]);
         git(
@@ -36102,6 +36017,16 @@ esac
             "precondition: the target-sync merge tip has no first-parent tree effect"
         );
 
+        let own_paths = vec!["first.rs".to_string(), "second.rs".to_string()];
+        let range = delivery_line_range(p, &merge_tip, "main", None, None).unwrap();
+        let identity = DeliveryIdentity::measure(p, &merge_tip, "main", None).unwrap();
+        assert_eq!(range.base, identity.base);
+        assert_eq!(range.paths, own_paths);
+        let selected = vec!["second.rs".to_string()];
+        let attributed = delivery_line_range(p, &merge_tip, "main", Some(&selected), Some(&first_tip)).unwrap();
+        assert_eq!(attributed.base, first_tip);
+        assert_eq!(attributed.paths, selected);
+
         // Mirrors worktree_merge: the target branch now contains the worker
         // merge tip, but its first-parent tree effect remains empty.
         git(p, &["checkout", "-q", "main"]);
@@ -36117,7 +36042,12 @@ esac
             ],
         );
         assert!(git_commit_is_ancestor(p, &merge_tip, "main"));
-        assert!(matches!(delivery_content_presence_on_target(p, &merge_tip, "main"), DeliveryContentPresence::Unknown { .. }));
+        assert_eq!(delivery_content_presence_on_target(p, &merge_tip, "main"),
+            DeliveryContentPresence::Present { paths: own_paths.clone() });
+        git(p, &["rm", "target.rs"]);
+        git(p, &["commit", "-qm", "remove imported target-only content"]);
+        assert_eq!(delivery_content_presence_on_target(p, &merge_tip, "main"),
+            DeliveryContentPresence::Present { paths: own_paths });
 
         let mut task = worker_task("worker");
         task.status = TaskStatus::AwaitingMerge;
@@ -36130,6 +36060,41 @@ esac
             ),
             "a target-sync merge tip must be proven from task content commits"
         );
+    }
+
+    /// A chmod-only delivery has the same blob before and after. G-56 must
+    /// reject a reverted mode even when later edits preserved that blob or
+    /// changed its text; unrelated text edits cannot erase a surviving chmod.
+    #[test]
+    fn reverted_executable_bit_is_dropped_cas_afbc_improvements() {
+        let dir = init_factory_repo("worker");
+        let p = dir.path();
+        let path = "release.sh";
+        std::fs::write(p.join(path), "echo release\n").unwrap();
+        git(p, &["add", path]);
+        git(p, &["update-index", "--chmod=-x", path]);
+        git(p, &["commit", "-qm", "seed release script"]);
+        git(p, &["update-index", "--chmod=+x", path]);
+        git(p, &["commit", "-qm", "cas-test1: make release executable"]);
+        let delivery = head_sha(p);
+        git(p, &["checkout", "-q", "main"]);
+        git(p, &["merge", "--no-ff", "factory/worker", "-m", "merge executable delivery"]);
+        assert_eq!(delivery_content_presence_on_target(p, &delivery, "main"),
+            DeliveryContentPresence::Present { paths: vec![path.into()] });
+        for changed_text in [false, true] {
+            if changed_text {
+                std::fs::write(p.join(path), "echo later release\n").unwrap();
+                git(p, &["add", path]);
+            }
+            git(p, &["update-index", "--chmod=-x", path]);
+            git(p, &["commit", "-qm", "revert executable mode"]);
+            assert_eq!(delivery_content_presence_on_target(p, &delivery, "main"),
+                DeliveryContentPresence::Dropped { paths: vec![path.into()] });
+            git(p, &["update-index", "--chmod=+x", path]);
+            git(p, &["commit", "-qm", "restore executable mode"]);
+            assert_eq!(delivery_content_presence_on_target(p, &delivery, "main"),
+                DeliveryContentPresence::Present { paths: vec![path.into()] });
+        }
     }
 
     /// GH #895: GitHub updates a worker branch by merging the target into it,

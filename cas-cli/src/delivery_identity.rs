@@ -15,14 +15,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[derive(Clone)]
 pub struct DeliveryIdentity {
     /// Where the delivery's own change starts.
     pub base: String,
     /// Paths the delivery itself changes.
     pub paths: Vec<String>,
     repo: PathBuf,
-    source: String,
-    target: String,
+    pub(crate) source: String,
+    pub(crate) target: String,
 }
 
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
@@ -38,11 +39,27 @@ impl DeliveryIdentity {
         let target = freshest_target_ref(repo, target);
         let (before, _) = crate::qa_evidence::delivery_range(repo, source, &target, recorded_base)?;
         let base = git(repo, &["merge-base", &before, source])?;
-        let paths = git(repo, &["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", &base, source, "--"])?
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        Some(Self { base, paths, repo: repo.to_path_buf(), source: source.to_owned(), target })
+        Self::from_base(repo, source, &target, base)
+    }
+
+    /// Content gates use the same source boundary as review gates. A task's
+    /// attributed first-parent range is already bounded by its caller and must
+    /// retain that boundary, including when later task commits replaced it.
+    pub(crate) fn for_content(repo: &Path, source: &str, target: &str, attributed_base: Option<&str>) -> Option<Self> {
+        let source = git(repo, &["rev-parse", "--verify", &format!("{source}^{{commit}}")])?;
+        let target = git(repo, &["rev-parse", "--verify", &format!("{target}^{{commit}}")])?;
+        match attributed_base {
+            Some(base) => {
+                let base = git(repo, &["rev-parse", "--verify", &format!("{base}^{{commit}}")])?;
+                Self::from_base(repo, &source, &target, base)
+            }
+            None => Self::measure(repo, &source, &target, None),
+        }
+    }
+
+    fn from_base(repo: &Path, source: &str, target: &str, base: String) -> Option<Self> {
+        let paths = changed_paths(repo, &base, source)?;
+        Some(Self { base, paths, repo: repo.to_path_buf(), source: source.to_owned(), target: target.to_owned() })
     }
 
     /// The patch id of the delivery's own change, without generated artifacts: two tips with
@@ -78,7 +95,9 @@ pub fn merged_tree(repo: &Path, target: &str, source: &str) -> Option<String> {
 
 /// Changed paths between two trees or commits, including deletions.
 pub(crate) fn changed_paths(repo: &Path, before: &str, after: &str) -> Option<Vec<String>> {
-    let diff = git(repo, &["diff", "--name-only", "--no-renames", "-z", before, after, "--"])?;
+    let output = run(repo, &["diff", "--name-only", "--no-renames", "-z", before, after, "--"]).ok()?;
+    if !output.status.success() { return None; }
+    let diff = String::from_utf8(output.stdout).ok()?;
     Some(diff.split_terminator('\0').map(str::to_owned).collect())
 }
 
@@ -86,15 +105,20 @@ fn run(repo: &Path, args: &[&str]) -> Result<Output, String> {
     Command::new("git").arg("-C").arg(repo).args(args).measurement_output().map_err(|error| error.to_string())
 }
 
-/// `path`'s blob at `revision`; `None` when the path is absent there.
-fn blob(repo: &Path, revision: &str, path: &str) -> Result<Option<String>, String> {
-    let found = run(repo, &["rev-parse", "--verify", "--quiet", &format!("{revision}:{path}")])?;
-    if found.status.success() {
-        return Ok(Some(String::from_utf8_lossy(&found.stdout).trim().to_owned()));
+/// `path`'s (mode, object id) at `revision`; `None` when the path is absent there.
+fn tree_entry(repo: &Path, revision: &str, path: &str) -> Result<Option<(u32, String)>, String> {
+    let found = run(repo, &["ls-tree", "--full-tree", "-z", revision, "--", path])?;
+    if !found.status.success() {
+        return Err(format!("Git could not read `{revision}`"));
     }
-    // `--quiet` exits 1 for an absent path; a revision Git cannot read is an error.
-    run(repo, &["rev-parse", "--verify", "--quiet", &format!("{revision}^{{tree}}")])?
-        .status.success().then_some(None).ok_or_else(|| format!("Git could not read `{revision}`"))
+    if found.stdout.is_empty() { return Ok(None); }
+    let entry = String::from_utf8_lossy(&found.stdout);
+    let mut fields = entry.split('\t').next().unwrap_or_default().split_whitespace();
+    let (Some(mode), Some(_kind), Some(oid)) = (fields.next(), fields.next(), fields.next()) else {
+        return Err(format!("Git could not read tree entry `{revision}:{path}`"));
+    };
+    let mode = u32::from_str_radix(mode, 8).map_err(|error| error.to_string())?;
+    Ok(Some((mode, oid.to_owned())))
 }
 
 fn blob_text(repo: &Path, oid: &str) -> Result<Option<String>, String> {
@@ -117,13 +141,21 @@ fn line_counts(text: &str) -> HashMap<&str, usize> {
 /// delivery's own effect is the lines whose count it moved; it stands while the target keeps each
 /// one on the delivered side, wherever the lines now sit and whatever has been rewritten around
 /// them. Lines with a letter or digit decide; a delivery that moved only others is judged by them.
-/// An absent or binary path stands only as the delivery left it.
+/// Delivered mode changes must also survive. An absent or binary path stands
+/// only as the delivery left it.
 pub fn effect_stands(repo: &Path, parent: &str, delivery: &str, target: &str, path: &str) -> Result<bool, String> {
-    let (before, delivered, now) = (blob(repo, parent, path)?, blob(repo, delivery, path)?, blob(repo, target, path)?);
+    let (before, delivered, now) = (tree_entry(repo, parent, path)?, tree_entry(repo, delivery, path)?, tree_entry(repo, target, path)?);
+    let mode = |entry: &Option<(u32, String)>| entry.as_ref().map(|(mode, _)| *mode);
+    let mode_changed = mode(&before) != mode(&delivered);
+    if mode_changed && mode(&delivered) != mode(&now) {
+        return Ok(false);
+    }
+    let (before, delivered, now) = (before.map(|(_, oid)| oid), delivered.map(|(_, oid)| oid), now.map(|(_, oid)| oid));
     if delivered == now {
         return Ok(true);
     }
     let (Some(before), Some(delivered), Some(now)) = (before, delivered, now) else { return Ok(false) };
+    if before == delivered { return Ok(mode_changed); }
     let (Some(before), Some(delivered), Some(now)) =
         (blob_text(repo, &before)?, blob_text(repo, &delivered)?, blob_text(repo, &now)?)
     else {
