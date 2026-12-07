@@ -736,12 +736,14 @@ impl TurnTotals {
 }
 
 /// Tokens and minutes spent, with the cached share of input kept apart.
-/// `input_tokens` includes `cached_input_tokens`, as in `TurnTotals`.
+/// `input_tokens` includes all cached input. `cached_input_tokens` sums the
+/// reported samples and stays absent when no turn reported a cache count.
 #[derive(Debug, Default, Serialize)]
 struct Spend {
     turns: u64,
     input_tokens: u64,
-    cached_input_tokens: u64,
+    cached_input_tokens: Option<u64>,
+    missing_cached_turns: u64,
     output_tokens: u64,
     minutes: f64,
 }
@@ -750,7 +752,11 @@ impl Spend {
     fn add(&mut self, input: Option<u64>, cached: Option<u64>, output: Option<u64>, minutes: Option<f64>) {
         self.turns += 1;
         self.input_tokens = self.input_tokens.saturating_add(input.unwrap_or(0));
-        self.cached_input_tokens = self.cached_input_tokens.saturating_add(cached.unwrap_or(0));
+        if let Some(cached) = cached {
+            self.cached_input_tokens = Some(self.cached_input_tokens.unwrap_or(0).saturating_add(cached));
+        } else {
+            self.missing_cached_turns += 1;
+        }
         self.output_tokens = self.output_tokens.saturating_add(output.unwrap_or(0));
         self.minutes += minutes.unwrap_or(0.0);
     }
@@ -1418,8 +1424,15 @@ fn duration(minutes: Option<f64>) -> String {
 
 fn render_spend(out: &mut String, report: &LedgerReport) {
     use std::fmt::Write;
-    let line = |label: &str, s: &Spend| format!("{label}: {} turns, {} input ({} cached), {} output, {:.1} min",
-        s.turns, s.input_tokens, s.cached_input_tokens, s.output_tokens, s.minutes);
+    let line = |label: &str, s: &Spend| {
+        let cache = match (s.cached_input_tokens, s.missing_cached_turns) {
+            (None, _) => "cached unrecorded".to_owned(),
+            (Some(cached), 0) => format!("{cached} cached"),
+            (Some(cached), missing) => format!("{cached} cached, unrecorded for {missing} of {} turns", s.turns),
+        };
+        format!("{label}: {} turns, {} input ({cache}), {} output, {:.1} min",
+            s.turns, s.input_tokens, s.output_tokens, s.minutes)
+    };
     let _ = writeln!(out, "\nSpend by harness/model/effort");
     for (split, spend) in &report.spend_by_split {
         let _ = writeln!(out, "  {}", line(split, spend));
@@ -2270,7 +2283,7 @@ mod tests {
         ];
         let report = aggregate("v9.99.0".into(), true, None, None, &events);
         let a = &report.spend_by_task["cas-a"];
-        assert_eq!((a.total.input_tokens, a.total.cached_input_tokens, a.total.output_tokens), (150, 65, 20));
+        assert_eq!((a.total.input_tokens, a.total.cached_input_tokens, a.total.output_tokens), (150, Some(65), 20));
         assert_eq!(a.by_split.keys().map(String::as_str).collect::<Vec<_>>(),
             ["claude/claude-opus-5-5/high", "codex/gpt-6.1-sol/xhigh lane=heavy"]);
         assert_eq!(report.spend_by_task["other/cas-a"].total.input_tokens, 7, "another project's task id is its own row");
@@ -2282,6 +2295,50 @@ mod tests {
         assert_eq!(state("turn_spend"), health::Health::Ok);
         assert_eq!(state("feature_feedback"), health::Health::Empty);
         assert_eq!(state("park_to_train_merge"), health::Health::Broken, "an unread sensor is not a zero");
+    }
+
+    #[test]
+    fn scorecard_distinguishes_unrecorded_cache_from_measured_zero() {
+        let sample = |cached_input_tokens| turn("", Some("cas-a"), Some(cas_store::TurnSpend {
+            harness: Some("codex".into()), model: Some("gpt-6.1-sol".into()), cached_input_tokens,
+            ..Default::default()
+        }), 100, None);
+        let report = |events: &[QualityEvent]| aggregate("window".into(), false, None, None, events);
+        let unrecorded = report(&[sample(None), sample(None)]);
+        let mixed = report(&[sample(None), sample(Some(0))]);
+        let measured_zero = report(&[sample(Some(0)), sample(Some(0))]);
+        let view = |report: &LedgerReport| {
+            let mut text = String::new();
+            render_spend(&mut text, report);
+            let json = serde_json::to_value(&report.spend_by_task["cas-a"].total).unwrap();
+            (text, json["cached_input_tokens"].clone(), json["missing_cached_turns"].clone())
+        };
+        let (unrecorded_text, cached, missing) = view(&unrecorded);
+        assert!(cached.is_null());
+        assert_eq!(missing, 2);
+        let (mixed_text, cached, missing) = view(&mixed);
+        assert_eq!(cached, 0);
+        assert_eq!(missing, 1);
+        let (zero_text, cached, missing) = view(&measured_zero);
+        assert_eq!(cached, 0);
+        assert_eq!(missing, 0);
+        assert_ne!(unrecorded_text, zero_text);
+        assert_ne!(mixed_text, zero_text);
+        assert_ne!(unrecorded_text, mixed_text);
+    }
+
+    #[test]
+    fn scorecard_turn_spend_is_broken_below_half_model_attribution() {
+        use health::Health::{Broken, Empty, Ok};
+        for (with_model, turns, expected) in [(0, 0, Empty), (0, 100, Broken), (49, 100, Broken), (50, 100, Ok)] {
+            let events: Vec<_> = (0..turns).map(|i| {
+                let spend = if i < with_model { spend("codex", "gpt-6.1-sol", "high", 0) } else { None };
+                turn("", None, spend, i, None)
+            }).collect();
+            let report = aggregate("window".into(), false, None, None, &events);
+            let state = health::assess(&report).into_iter().find(|row| row.sensor == "turn_spend").unwrap().state;
+            assert_eq!(state, expected, "model attribution {with_model}/{turns}");
+        }
     }
 
     #[test]
