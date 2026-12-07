@@ -3,7 +3,7 @@
  * Scheme: light by default, dark under prefers-color-scheme: dark; html[data-scheme="light"|"dark"] forces one.
  * Colourway: the first by default; html[data-colourway="<key>"] names another.
  * Sync and check: node hub-web/scripts/sync-cassy-tokens.mjs (cassy hub-web/DESIGN.md "Shared tokens").
- * cassy-tokens-sha256: e7ec4d5c93997f419b58ed4018e669359455b05f9d79f641460c6a67f46bef34
+ * cassy-tokens-sha256: 9f8acc84daaa0d4d13bf250e0db99efa19effd1b5a2052a0d27e77eea6b08be2
  */
 html {
   --light-needs: #F4B740;
@@ -257,7 +257,6 @@ html {
   --attention-payload-max-height: 180px;
   --connection-log-max-height: 60dvh;
   --bg-root: var(--light-canvas);
-  --bg-band: var(--light-mark);
   --bg-panel: var(--light-surface);
   --bg-raised: var(--light-sunken);
   --bg-hover: var(--light-mark);
@@ -380,7 +379,6 @@ html {
     --attention-payload-max-height: 180px;
     --connection-log-max-height: 60dvh;
     --bg-root: var(--dark-canvas);
-    --bg-band: var(--dark-mark);
     --bg-panel: var(--dark-surface);
     --bg-raised: var(--dark-sunken);
     --bg-hover: var(--dark-mark);
@@ -503,7 +501,6 @@ html[data-scheme="light"] {
   --attention-payload-max-height: 180px;
   --connection-log-max-height: 60dvh;
   --bg-root: var(--light-canvas);
-  --bg-band: var(--light-mark);
   --bg-panel: var(--light-surface);
   --bg-raised: var(--light-sunken);
   --bg-hover: var(--light-mark);
@@ -625,7 +622,6 @@ html[data-scheme="dark"] {
   --attention-payload-max-height: 180px;
   --connection-log-max-height: 60dvh;
   --bg-root: var(--dark-canvas);
-  --bg-band: var(--dark-mark);
   --bg-panel: var(--dark-surface);
   --bg-raised: var(--dark-sunken);
   --bg-hover: var(--dark-mark);
@@ -690,7 +686,6 @@ html[data-scheme="dark"] {
   :root, html:root[data-scheme] {
     color-scheme: light;
     --bg-root: var(--light-canvas);
-    --bg-band: var(--light-mark);
     --bg-panel: var(--light-surface);
     --bg-raised: var(--light-sunken);
     --bg-hover: var(--light-mark);
@@ -752,7 +747,6 @@ html[data-scheme="dark"] {
     --ink-mid: color-mix(in srgb, var(--ink) 84%, var(--bg-panel));
     --text-mid: color-mix(in srgb, var(--ink) 84%, var(--bg-panel));
     --line-subtle: var(--line-strong);
-    --bg-band: var(--bg-root);
   }
 }
 @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {

@@ -876,6 +876,16 @@ export class HubConnectionSupervisor {
     return this.request("GET", "/v1/theme", undefined, signal);
   }
 
+  /** A theme's background image, up to 16 MB (cas-cli/src/hub/theme_routes.rs). */
+  themeImage(id: string): Promise<Blob> {
+    return withRequestDeadline(async signal => {
+      const path = `/v1/theme/image/${encodeURIComponent(id)}`;
+      const { response } = await this.authorizedFetch("GET", path, { signal });
+      if (!response.ok) throw await hubRequestError("GET", path, response);
+      return response.blob();
+    }, undefined, 60_000);
+  }
+
   writeTheme(body: Record<string, unknown>): Promise<unknown> {
     return this.request("PUT", "/v1/theme", body);
   }

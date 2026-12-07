@@ -5,6 +5,7 @@
  * cas-cli/src/theme/store.rs; nothing here redefines it.
  */
 import { colourwayPreference, COLOURWAYS, DEFAULT_COLOURWAY, isColourway, setColourway, setCustomTheme, type Colourway } from "./scheme";
+import { paintThemeBackground } from "./theme-css";
 import { allowedProperty, customActive, ROLES, type Role, type ThemeProperties } from "./theme-paint";
 
 export type Intent = "manual" | "requested" | "mood";
@@ -20,6 +21,10 @@ export interface SolvedTheme {
   radius: { container: number; control: number; tag: number };
   shadow: Shadow;
   motion: { pace: Pace; easing: Easing; effects: string[] };
+  /** The theme's own CSS, checked by the hub; painted by theme-css.ts. */
+  css?: string;
+  /** A background image the hub serves at /v1/theme/image/{id}; CSS reads it as var(--theme-background-image). */
+  background?: { id: string; media_type: string };
 }
 export type Choice = { colourway: Colourway } | { custom: SolvedTheme };
 export interface AppliedTheme { id: string; choice: Choice; author: Author; intent: Intent; set_at: string }
@@ -68,7 +73,12 @@ function parseSolved(value: unknown): SolvedTheme | undefined {
   if (typeof value.solver !== "number" || typeof name !== "string" || name.length < 1 || name.length > 40 || /[\u0000-\u001f]/.test(name)) return undefined;
   if (!light || !dark || !isKey(SHADOWS, shadow) || !isKey(PACES, motion.pace) || !isKey(EASINGS, motion.easing) || !Array.isArray(motion.effects)) return undefined;
   if (!radii.every(px => allowedProperty("--radius-tag", `${px}px`) && Number.isInteger(px))) return undefined;
+  const { css, background } = value;
+  if (css !== undefined && (typeof css !== "string" || css.length > 100_000)) return undefined;
+  if (background !== undefined && !(isRecord(background) && typeof background.id === "string" && /^[0-9a-f]{16}$/.test(background.id) && typeof background.media_type === "string")) return undefined;
   return {
+    ...(css === undefined ? {} : { css }),
+    ...(background === undefined ? {} : { background: { id: background.id as string, media_type: background.media_type as string } }),
     solver: value.solver, name, light, dark, shadow,
     radius: { container: radii[0] as number, control: radii[1] as number, tag: radii[2] as number },
     motion: { pace: motion.pace, easing: motion.easing, effects: motion.effects.filter(effect => effect === "crossfade") },
@@ -126,6 +136,8 @@ export interface ThemeHost {
   /** Machines this browser can reach right now. */
   hubs(): string[];
   read(hub: string): Promise<unknown>;
+  /** A theme's background image, from the machine that holds the theme. */
+  image(hub: string, id: string): Promise<Blob>;
   write(hub: string, body: Record<string, unknown>): Promise<unknown>;
   revert(hub: string, to: "previous" | "default"): Promise<unknown>;
 }
@@ -288,8 +300,14 @@ export class ThemeController {
     if (key === this.painted) return;
     const crossfade = this.painted !== undefined && "custom" in applied.choice && applied.choice.custom.motion.effects.includes("crossfade");
     this.painted = key;
-    if ("custom" in applied.choice) setCustomTheme(themeProperties(applied.choice.custom), crossfade);
-    else setColourway(applied.choice.colourway);
+    paintThemeBackground(undefined);
+    if (!("custom" in applied.choice)) return setColourway(applied.choice.colourway);
+    const { css, background, motion } = applied.choice.custom;
+    setCustomTheme(themeProperties(applied.choice.custom), crossfade, css === undefined ? undefined : { css, still: motion.pace === "still" });
+    const hub = this.leader()?.hub;
+    if (!background || !hub) return;
+    // The image arrives after the colours; a look that changed meanwhile keeps its own.
+    void this.host.image(hub, background.id).then(image => { if (this.painted === key) paintThemeBackground(URL.createObjectURL(image)); }, () => undefined);
   }
 
   private emit(): void {

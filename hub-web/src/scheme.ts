@@ -1,3 +1,4 @@
+import type { ThemeLook } from "./theme-css";
 import { customActive, paintCustom, restoreCustom, type ThemeProperties } from "./theme-paint";
 
 export type Scheme = "light" | "dark";
@@ -118,8 +119,8 @@ export function setColourway(next: Colourway): void {
 }
 
 /** Paint an agent theme's allow-listed properties over the chosen colourway. */
-export function setCustomTheme(properties: ThemeProperties, crossfade = false): void {
-  repaint(() => { paintCustom(properties); }, crossfade);
+export function setCustomTheme(properties: ThemeProperties, crossfade = false, look?: ThemeLook): void {
+  repaint(() => { paintCustom(properties, true, look); }, crossfade);
 }
 
 export function colourwayPreference(): Colourway {
