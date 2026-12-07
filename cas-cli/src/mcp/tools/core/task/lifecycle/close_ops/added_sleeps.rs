@@ -9,15 +9,18 @@ fn journey_spec(path: &str) -> bool {
     path.rsplit('/').next().is_some_and(|file| file.contains(".journey."))
 }
 
-fn sleeps(diff_text: &str) -> Vec<String> {
+fn sleeps(diff_text: &str) -> Vec<(String, usize)> {
     added_diff_entries(diff_text)
         .into_iter()
         .filter_map(|entry| match entry {
             DiffEntry::Added(added) => Some(added),
             DiffEntry::HunkBoundary => None,
         })
-        .filter(|added| journey_spec(&added.path) && SLEEP_RE.is_match(added.content))
-        .map(|added| format!("- {}:{}", added.path, added.file_line))
+        .filter(|added| journey_spec(&added.path))
+        .filter_map(|added| {
+            let calls = SLEEP_RE.find_iter(added.content).count();
+            (calls > 0).then(|| (format!("- {}:{}", added.path, added.file_line), calls))
+        })
         .collect()
 }
 
@@ -25,15 +28,16 @@ fn sleeps(diff_text: &str) -> Vec<String> {
 pub(super) fn at_park(repo: &Path, target: &str, head: Option<&str>) -> Option<String> {
     let head = head?;
     let found = sleeps(&added_comments::delivery_diff(repo, target, head)?);
-    if found.is_empty() {
+    let calls: usize = found.iter().map(|(_, calls)| calls).sum();
+    if calls == 0 {
         return None;
     }
     Some(crate::gates::tag(
         "G-180",
         format!(
             "Advisory: the delivery adds {} fixed sleep(s) (`waitForTimeout`) to Playwright journey specs.\n{}\n\nNext: wait on the event the step needs: a web-first `expect(...)`, `expect.poll`, or `waitForResponse`. A fixed sleep passes on a fast machine and flakes on a slow one.",
-            found.len(),
-            found.join("\n"),
+            calls,
+            found.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>().join("\n"),
         ),
     ))
 }

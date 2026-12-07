@@ -194,7 +194,6 @@ fn advisory(repo: &Path, head: &str, diff_text: &str) -> Option<String> {
     ))
 }
 
-/// Zero-context diff of the delivery against its target, for the park advisories.
 pub(super) fn delivery_diff(repo: &Path, target: &str, head: &str) -> Option<String> {
     let target = freshest_target_ref(repo, target);
     let base = git_merge_base(repo, head, &target)?;
