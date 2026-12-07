@@ -793,18 +793,26 @@ fn original_candidate_for_dispatch(
         "VERIFIED_DELIVERY_CANDIDATE_PARSE: candidate manifest {} for dispatch {} (key {bound_key}): {error}",
         manifest.display(), dispatch.id,
     ))?;
-    let key = candidate_manifest_key(&candidate)?;
+    const MISMATCH: &str = "candidate does not match its immutable dispatch proof";
+    if bound_key != candidate_manifest_key(&candidate)? {
+        return Err(MISMATCH.into());
+    }
+    if candidate.task_id != dispatch.task_id {
+        let no_code_task = crate::store::open_task_store(root)
+            .ok()
+            .and_then(|tasks| tasks.get(&dispatch.task_id).ok())
+            .is_some_and(|task| crate::qa_pass::is_no_code(&task));
+        return if no_code_task { Ok(None) } else { Err(MISMATCH.into()) };
+    }
     if candidate.proof != *proof
-        || candidate.task_id != dispatch.task_id
         || candidate.repository.to_string_lossy() != proof.repository_root
         || candidate.cas_root != root
-        || bound_key != key
         || git(
             &candidate.repository,
             &["rev-parse", &format!("{}^{{tree}}", proof.head_commit)],
         )? != candidate.tree
     {
-        return Err("candidate does not match its immutable dispatch proof".into());
+        return Err(MISMATCH.into());
     }
     Ok(Some(candidate))
 }
@@ -3760,6 +3768,82 @@ pub(crate) mod tests {
         assert!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().is_some());
         let rows = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(20).unwrap();
         assert!(!rows.iter().any(|row| row.summary.as_deref() == Some("premerge_candidate_failed")), "{rows:?}");
+    }
+
+    #[test]
+    fn walk_pinned_at_another_tasks_candidate_commit_resolves_without_candidate_cas_8d357() {
+        let BatchDelivery { _env, dir, root, core, task, .. } = batch_delivery("cas-8d35");
+        let repo = dir.path();
+        let digest = context_digest(&root, &task).unwrap();
+        let candidate = core.build_verification_candidate_sync(
+            &task, repo, "factory/w", "main", digest, None,
+        ).unwrap();
+        let mut walk = Task::new("cas-8d36".into(), "Batch QA walk".into());
+        walk.execution_note = Some("no-code".into());
+        walk.status = cas_types::TaskStatus::InProgress;
+        core.open_task_store().unwrap().add(&walk).unwrap();
+        let code = Task::new("cas-8d37".into(), "Code delivery".into());
+        core.open_task_store().unwrap().add(&code).unwrap();
+        let deadline = chrono::Utc::now() + chrono::Duration::minutes(10);
+        let pinned = repository_proof::pin_repository_proof_to_head(&candidate.proof).unwrap();
+        let walk_dispatch = cas_store::create_verification_dispatch_bound(
+            &root, &walk.id, "candidate-owner", "candidate-owner",
+            &cas_types::VerificationProofBoundary::task_at(pinned.clone()), deadline, false,
+        ).unwrap();
+        let code_dispatch = cas_store::create_verification_dispatch_bound(
+            &root, &code.id, "candidate-owner", "candidate-owner",
+            &cas_types::VerificationProofBoundary::task_at(pinned), deadline, false,
+        ).unwrap();
+
+        assert_eq!(candidate_for_dispatch(&root, &walk_dispatch), Ok(None));
+        assert!(candidate_for_dispatch(&root, &code_dispatch).is_err());
+        core.verify_premerge_promotion(&walk, &walk_dispatch, "ver-walk").unwrap();
+        let review = review_scope::inputs(&core, &walk, None, &walk_dispatch).unwrap();
+        assert_eq!(review["mode"], "full");
+
+        let agents = core.open_agent_store().unwrap();
+        let mut owner = agents.get("candidate-owner").unwrap();
+        owner.machine_id = Some(cas_types::Agent::get_or_generate_machine_id());
+        agents.update(&owner).unwrap();
+        let owner = agents.get("candidate-owner").unwrap();
+        let conn = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+        conn.execute("UPDATE verification_dispatches SET deadline_at=?2 WHERE id=?1",
+            rusqlite::params![walk_dispatch.id, (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()]).unwrap();
+        cas_store::timeout_verification_dispatch(&root, &walk.id, chrono::Utc::now()).unwrap().unwrap();
+        let reissued = cas_store::recover_expired_dead_verifier_dispatch(
+            &root, &walk_dispatch.id, &owner, None, chrono::Utc::now(),
+        ).unwrap();
+        assert_eq!(reissued.state, cas_types::VerificationDispatchState::Pending);
+        let replacement = cas_store::claim_verification_dispatch_bound(
+            &root, &walk_dispatch.id, "candidate-owner", "replacement-verifier", "replacement-capability",
+        ).unwrap();
+        assert_eq!(replacement.repository, walk_dispatch.repository);
+        automatic::prompt(&core, &walk, &replacement).unwrap();
+        let mut verdict = cas_types::Verification::approved("ver-replacement".into(), walk.id.clone(), "Walk evidence verified".into());
+        verdict.provenance = cas_types::VerificationProvenance::SupervisorDirect;
+        verdict.agent_id = Some("candidate-owner".into());
+        verdict.issuer_agent_id = verdict.agent_id.clone();
+        verdict.dispatch_id = Some(replacement.id.clone());
+        use cas_store::VerificationStore;
+        cas_store::SqliteVerificationStore::open(&root).unwrap().add(&verdict).unwrap();
+        cas_store::resolve_verification_dispatch_with_conn(&conn, &replacement.id, "candidate-owner", None, true).unwrap();
+        assert_eq!(cas_store::get_verification_dispatch(&root, &replacement.id).unwrap().state,
+            cas_types::VerificationDispatchState::Resolved);
+
+        let own = cas_store::create_verification_dispatch_bound(
+            &root, &task.id, "candidate-owner", "candidate-owner",
+            &cas_types::VerificationProofBoundary::task_at(candidate.proof.clone()), deadline, false,
+        ).unwrap();
+        assert_eq!(candidate_for_dispatch(&root, &own).unwrap().unwrap().task_id, task.id);
+        let mut forged = own.clone();
+        forged.repository.as_mut().unwrap().state_digest = "0".repeat(64);
+        assert!(candidate_for_dispatch(&root, &forged).is_err());
+
+        let manifest = candidate.directory().unwrap().join("candidate.json");
+        let mut corrupt = candidate.clone();
+        corrupt.target_sha = "0".repeat(40);
+        std::fs::write(&manifest, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        assert!(candidate_for_dispatch(&root, &walk_dispatch).is_err());
     }
 
     /// cas-02d0: a finished background candidate starts its pre-merge review

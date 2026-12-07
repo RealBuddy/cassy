@@ -2751,7 +2751,7 @@ echo '{"loggedIn":true}'
         // the owner hears about either outcome. GH #2383: an approval of a
         // train delivery whose worker blocked on the wait closes it for the
         // train owner; a real gate stays held and is recorded on the task.
-        for case in ["approved", "foreign-train", "rejected"] {
+        for case in ["approved", "foreign-train", "rejected", "candidate-lane"] {
             let status = if case == "rejected" { "rejected" } else { "approved" };
             let dir = tempfile::tempdir().unwrap();
             let repo = dir.path();
@@ -2786,6 +2786,27 @@ echo '{"loggedIn":true}'
             worker.factory_session = owner.factory_session.clone();
             core.open_agent_store().unwrap().register(&worker).unwrap();
             core.bind_agent_identity(worker.id.clone(), crate::mcp::AgentIdentitySource::ServerInternal).unwrap();
+            let mut candidate_head = None;
+            if case == "candidate-lane" {
+                use super::super::tests::{commit_file, run};
+                run(repo, &["config", "user.name", "Fixture"]);
+                run(repo, &["config", "user.email", "fixture@example.invalid"]);
+                run(repo, &["checkout", "-q", "-b", "factory/walked"]);
+                let walked_tip = commit_file(repo, "walked.rs", "delivery\n", "delivery");
+                run(repo, &["checkout", "-q", "main"]);
+                let mut walked = Task::new("cas-8d35-walked".into(), "Walked delivery".into());
+                walked.status = cas_types::TaskStatus::AwaitingMerge;
+                walked.deliverables.factory_branch_anchor = Some(walked_tip);
+                core.open_task_store().unwrap().add(&walked).unwrap();
+                let preparer = CasCore::with_daemon(root.clone(), None, None);
+                preparer.set_agent_id_for_testing(owner.id.clone());
+                let candidate = preparer.build_verification_candidate_sync(
+                    &walked, repo, "factory/walked", "main",
+                    super::super::context_digest(&root, &walked).unwrap(), None,
+                ).unwrap();
+                run(repo, &["checkout", "-q", "--detach", &candidate.proof.head_commit]);
+                candidate_head = Some(candidate.proof.head_commit);
+            }
             // Factory reviews cross the real local control boundary. A session
             // name alone cannot stand in for the daemon that claims the review.
             use crate::ui::factory::{ClientMessage, DaemonMessage, SessionState,
@@ -2856,6 +2877,9 @@ echo '{"loggedIn":true}'
             let dispatch = cas_store::get_verification_dispatch(&root, &dispatch.id).unwrap();
             assert_eq!(dispatch.requester_agent_id, worker.id);
             assert_eq!(dispatch.owner_agent_id, owner.id);
+            if let Some(head) = candidate_head {
+                assert_eq!(dispatch.repository.as_ref().map(|proof| &proof.head_commit), Some(&head));
+            }
             assert!(core.open_task_store().unwrap().get(&task.id).unwrap().pending_verification);
             assert!(owns(&root, &dispatch));
             assert_ne!(dispatch.verifier_agent_id.as_deref(), Some(worker.id.as_str()));
