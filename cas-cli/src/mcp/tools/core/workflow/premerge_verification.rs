@@ -154,10 +154,29 @@ fn continue_delivery(core: &CasCore, task: &Task, source: &str, candidate: &Cand
                 .and_then(|dispatch| candidate_for_dispatch(&core.cas_root, &dispatch).ok().flatten())
                 .is_some_and(|reviewed| reviewed.source_sha == candidate.source_sha);
             let preparing = error.data.as_ref().is_some_and(|data| data["reason"] == "candidate_preparation_pending");
-            if reviewing || preparing { Ok(()) } else { Err(error.message.to_string()) }
+            if !(reviewing || preparing) { return Err(error.message.to_string()); }
+            if let Err(failure) = walk_forecast_notice(core, task, &error) {
+                tracing::warn!(task_id = %task.id, error = %failure, "Production walk forecast notice failed");
+            }
+            Ok(())
         }
         Ok(_) => Err("no pre-merge review was dispatched".into()),
     }
+}
+
+fn walk_forecast_notice(core: &CasCore, task: &Task, held: &McpError) -> Result<(), String> {
+    let Some(forecast) = held.data.as_ref().and_then(|data| data["production_batch_qa"].as_str()) else {
+        return Ok(());
+    };
+    let agents = core.open_agent_store().map_err(|e| e.to_string())?.list(None)
+        .map_err(|e| e.to_string())?;
+    let owner = core.get_agent_id().map_err(|e| e.to_string())?;
+    let recipient = crate::supervisor_notices::resolve(&agents, Some(&owner), None);
+    crate::supervisor_notices::enqueue_with_context(&core.cas_root, &recipient, "production_walk_forecast",
+        &format!("Task {} needs a production browser walk and its review has started; staff the walk now: {forecast}", task.id),
+        &format!("{}:{:x}", task.id, Sha256::digest(forecast)),
+        Some(serde_json::json!({"task_id": task.id, "branch_tip": task.deliverables.factory_branch_anchor})))
+        .map_err(|e| e.to_string())
 }
 
 fn candidate_preparation_notice(
@@ -2506,8 +2525,16 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn carried_review_uses_the_live_production_qa_candidate() {
+    struct ProductionDelivery {
+        _env: crate::test_support::TestEnvGuard,
+        dir: tempfile::TempDir,
+        root: PathBuf,
+        core: CasCore,
+        task: Task,
+        owner: cas_types::Agent,
+    }
+
+    fn production_delivery(file: &str) -> ProductionDelivery {
         let mut env = crate::test_support::TestEnvGuard::temp_home();
         crate::store::known_repos::ensure_host_schema().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -2524,7 +2551,7 @@ pub(crate) mod tests {
         let branch = "factory/worker";
         let checkout = root.join("worktrees/worker");
         run(repo, &["worktree", "add", "-qb", branch, checkout.to_str().unwrap(), "main"]);
-        let source = commit_file(&checkout, "index.html", "<h1>Delivery</h1>\n", "delivery");
+        let source = commit_file(&checkout, file, "<h1>Delivery</h1>\n", "delivery");
         let core = CasCore::with_daemon(root.clone(), None, None);
         let agents = core.open_agent_store().unwrap();
         let owner = cas_types::Agent::new_with_role("owner".into(), "supervisor".into(), cas_types::AgentRole::Supervisor);
@@ -2547,6 +2574,14 @@ pub(crate) mod tests {
         task.deliverables.record_park(Some(branch), Some(&source), Some("worker"));
         core.open_task_store().unwrap().add(&task).unwrap();
         cas_store::defer_qa_batch_evidence(&root, &task.id, &source).unwrap();
+        ProductionDelivery { _env: env, dir, root, core, task, owner }
+    }
+
+    #[tokio::test]
+    async fn carried_review_uses_the_live_production_qa_candidate() {
+        let ProductionDelivery { _env, dir, root, core, task, owner } = production_delivery("index.html");
+        let repo = dir.path();
+        let branch = "factory/worker";
         let held = core.prepare_premerge_verification(&task, repo, branch, "main").unwrap_err();
         let dispatch = cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap()
             .unwrap_or_else(|| panic!("verification was not dispatched: {held:?}"));
@@ -2598,6 +2633,39 @@ pub(crate) mod tests {
         automatic::approved(&core, &dispatch).await.unwrap();
         let reported = refusals();
         assert!(reported.iter().any(|refusal| crate::gates::codes_in(refusal).contains(&"G-92")), "{reported:?}");
+    }
+
+    #[test]
+    fn finished_candidate_forecasts_the_production_walk_its_merge_will_need_cas_64a0() {
+        for (file, rendered) in [("index.html", true), ("engine.rs", false)] {
+            let ProductionDelivery { _env, dir, root, core, task, owner } = production_delivery(file);
+            let repo = dir.path();
+            let candidate = core.build_verification_candidate(&task, repo, "factory/worker", "main",
+                context_digest(&root, &task).unwrap(), None).unwrap();
+            candidate_preparation_notice(&core, &task, "factory/worker", "cas-64a0", &Ok(candidate.clone()));
+            assert!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().is_some(), "{file}");
+            let forecasts: Vec<String> = crate::store::open_supervisor_queue_store(&root).unwrap()
+                .list_pending(&owner.id).unwrap().iter()
+                .map(|row| serde_json::from_str::<serde_json::Value>(&row.payload).unwrap())
+                .filter(|notice| notice["kind"] == "production_walk_forecast")
+                .filter_map(|notice| notice["detail"].as_str().map(str::to_owned)).collect();
+            if !rendered {
+                assert!(forecasts.is_empty(), "{file}: {forecasts:?}");
+                continue;
+            }
+            let [forecast] = forecasts.as_slice() else { panic!("{file}: {forecasts:?}") };
+            let head = &candidate.proof.head_commit;
+            let tokens: Vec<&str> = forecast.split_ascii_whitespace().collect();
+            assert!(tokens.contains(&format!("candidate_sha={head}").as_str()), "{forecast}");
+            assert!(tokens.contains(&format!("walk_build={head}").as_str()), "{forecast}");
+            assert!(tokens.iter().any(|token| token.starts_with("walk_sweep=")), "{forecast}");
+            assert!(tokens.iter().any(|token| token.starts_with("walk_journeys=")), "{forecast}");
+            let refusal = crate::qa_batch::production::admit(&root, repo, "main",
+                &cas_store::ProductionCandidate { source_sha: candidate.source_sha.clone(),
+                    base_sha: candidate.target_sha.clone(), tree: candidate.tree.clone() },
+                Some(head), Some(&task.id)).unwrap_err();
+            assert!(forecast.contains(&refusal), "{forecast}");
+        }
     }
 
     #[test]
