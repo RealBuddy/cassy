@@ -636,13 +636,13 @@ pub struct KnowledgeRequest {
     pub limit: Option<usize>,
 }
 
-/// Commander theme request: read, preview, set and revert.
+/// Commander theme and team library request.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct ThemeRequest {
     /// Action to perform
     #[schemars(
         schema_with = "crate::actions::theme_action_schema",
-        description = "Operation. preview renders four captures of a spec; set applies only a preview you received."
+        description = "Operation. preview renders four captures of a spec. apply_from_library previews a saved theme by name, then applies it when called again with preview_id and intent."
     )]
     pub action: String,
 
@@ -653,8 +653,8 @@ pub struct ThemeRequest {
     #[serde(default)]
     pub spec: Option<serde_json::Value>,
 
-    /// Preview to apply (set).
-    #[schemars(description = "set: preview_id from a preview made in the last 30 minutes")]
+    /// Preview to save or apply.
+    #[schemars(description = "save: save this local preview instead of the current custom theme. set/apply_from_library: apply a matching local preview from the last 30 minutes.")]
     #[serde(default)]
     pub preview_id: Option<String>,
 
@@ -668,8 +668,8 @@ pub struct ThemeRequest {
     #[serde(default)]
     pub colourway: Option<String>,
 
-    /// Why the theme is being set (set).
-    #[schemars(description = "set: requested (the operator asked) or mood (your own)")]
+    /// Why the theme is being applied.
+    #[schemars(description = "set/apply_from_library: requested (the operator asked) or mood (your own)")]
     #[serde(default)]
     pub intent: Option<String>,
 
@@ -677,6 +677,16 @@ pub struct ThemeRequest {
     #[schemars(description = "revert: previous (default) or default")]
     #[serde(default)]
     pub to: Option<String>,
+
+    /// Name in the team theme library.
+    #[schemars(description = "save: library name, defaults to the theme's name. apply_from_library: required library name.")]
+    #[serde(default)]
+    pub name: Option<String>,
+
+    /// Free-text description in the team theme library.
+    #[schemars(description = "save: optional free-text description, up to 2,000 characters")]
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// Unified team operations request

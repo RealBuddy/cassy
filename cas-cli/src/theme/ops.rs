@@ -13,8 +13,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::capture::{self, Capture, CapturesUnavailable, Shots};
-use super::store::{Author, Intent, RevertTo, ThemeChoice, ThemeState, ThemeStore, mood_interval};
-use super::{Background, ContrastReport, Refusal, RefusalCode, Role, SolvedTheme, ThemeSpec, colourways, contrast, css, default_colourway, solve};
+use super::library::{local_background, require_portable};
+use super::store::{AppliedTheme, Author, Intent, RevertTo, ThemeChoice, ThemeState, ThemeStore, mood_interval};
+use super::{
+    Background, ContrastReport, Refusal, RefusalCode, Role, RoleOverrides, Seeds, SolvedTheme,
+    ThemeSpec, colourways, contrast, css, default_colourway, solve,
+};
 
 /// A preview is good for this long, then `set` wants a fresh one.
 pub fn preview_ttl() -> Duration {
@@ -42,6 +46,8 @@ struct SavedPreview {
     previewed_at: DateTime<Utc>,
     theme: SolvedTheme,
     report: ContrastReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spec: Option<ThemeSpec>,
     /// Whether the agent was shown captures, or only the contrast report.
     captured: bool,
 }
@@ -163,6 +169,20 @@ impl Themes {
         shoot: impl FnOnce(&Path, &ThemeChoice) -> Result<Shots, CapturesUnavailable>,
     ) -> Result<Preview, Refusal> {
         let spec: ThemeSpec = serde_json::from_value(spec).map_err(|error| out_of_bounds(format!("the theme spec is not valid: {error}")))?;
+        self.preview_spec(spec, now, shoot)
+    }
+
+    pub(crate) fn preview_library(&self, spec: ThemeSpec, now: DateTime<Utc>) -> Result<Preview, Refusal> {
+        require_portable(&spec)?;
+        self.preview_spec(spec, now, capture::capture)
+    }
+
+    fn preview_spec(
+        &self,
+        spec: ThemeSpec,
+        now: DateTime<Utc>,
+        shoot: impl FnOnce(&Path, &ThemeChoice) -> Result<Shots, CapturesUnavailable>,
+    ) -> Result<Preview, Refusal> {
         let mut solved = solve(&spec)?;
 
         let previews = self.previews();
@@ -194,7 +214,14 @@ impl Themes {
         }
         let captures = shots.map(|shots| shots.captures);
         std::fs::create_dir_all(&folder).map_err(unwritable)?;
-        let saved = SavedPreview { preview_id: preview_id.clone(), previewed_at: now, theme: solved.theme.clone(), report: solved.report.clone(), captured: captures.is_ok() };
+        let saved = SavedPreview {
+            preview_id: preview_id.clone(),
+            previewed_at: now,
+            theme: solved.theme.clone(),
+            report: solved.report.clone(),
+            spec: spec.background_image.is_none().then_some(spec),
+            captured: captures.is_ok(),
+        };
         let temporary = tempfile::NamedTempFile::new_in(&folder).map_err(unwritable)?;
         serde_json::to_writer_pretty(temporary.as_file(), &saved).map_err(unwritable)?;
         temporary.as_file().sync_all().map_err(unwritable)?;
@@ -204,6 +231,55 @@ impl Themes {
         self.prune_images();
 
         Ok(Preview { preview_id, theme: solved.theme, report: solved.report, report_path, captures })
+    }
+
+    pub(crate) fn library_spec(&self, preview_id: Option<&str>) -> Result<ThemeSpec, Refusal> {
+        let (theme, spec) = if let Some(id) = preview_id {
+            let saved = self.read_preview(id)?;
+            (saved.theme, saved.spec)
+        } else {
+            let current = self.store.read().map_err(unwritable)?.current;
+            let Some(AppliedTheme { id, choice: ThemeChoice::Custom(theme), .. }) = current else {
+                return Err(out_of_bounds("preview a custom theme and save its preview_id, or apply a custom theme before saving the current theme"));
+            };
+            let spec = self.read_preview(&id).ok().and_then(|saved| saved.spec);
+            (theme, spec)
+        };
+        if theme.background.is_some() {
+            return Err(local_background());
+        }
+        if let Some(spec) = spec {
+            return Ok(spec);
+        }
+        // Older themes and pruned previews have only their solved palette.
+        // Use every role as an override so the target previews that palette.
+        let seed = |role| theme.light.get(&role).cloned().ok_or_else(|| out_of_bounds("the saved theme has an incomplete palette"));
+        Ok(ThemeSpec {
+            name: theme.name,
+            seeds: Seeds { canvas: seed(Role::Canvas)?, accent: seed(Role::Action)? },
+            roles: RoleOverrides { light: theme.light, dark: theme.dark },
+            radius: theme.radius,
+            shadow: theme.shadow,
+            motion: theme.motion,
+            css: theme.css,
+            background_image: None,
+        })
+    }
+
+    pub(crate) fn set_from_library(
+        &self,
+        author: Author,
+        spec: ThemeSpec,
+        preview_id: String,
+        intent: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<Value, Refusal> {
+        require_portable(&spec)?;
+        let choice = ThemeChoice::Custom(solve(&spec)?.theme);
+        if choice.id() != preview_id {
+            return Err(Refusal::new(RefusalCode::PreviewRequired, "preview this library theme locally and look at its captures before applying it"));
+        }
+        self.set(author, SetRequest { preview_id: Some(preview_id), intent, ..SetRequest::default() }, now)
     }
 
     /// Applies a preview the caller has seen, a history entry or a colourway.
@@ -253,28 +329,32 @@ impl Themes {
         Ok(applied)
     }
 
-    /// The saved preview, if this machine made it in the last 30 minutes.
-    fn load_preview(&self, id: &str, now: DateTime<Utc>) -> Result<(ThemeChoice, bool), Refusal> {
+    fn read_preview(&self, id: &str) -> Result<SavedPreview, Refusal> {
         if id.len() != 16 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(out_of_bounds("preview_id is the 16-character id a preview returned"));
         }
         let missing = || Refusal::new(RefusalCode::PreviewRequired, format!("there is no preview `{id}` on this machine; preview the spec first"));
         let bytes = std::fs::read(self.previews().join(id).join("report.json")).map_err(|_| missing())?;
         let saved: SavedPreview = serde_json::from_slice(&bytes).map_err(|_| missing())?;
-        let choice = ThemeChoice::Custom(saved.theme);
-        if saved.preview_id != id || choice.id() != id {
+        if saved.preview_id != id || ThemeChoice::Custom(saved.theme.clone()).id() != id {
             return Err(missing());
         }
+        Ok(saved)
+    }
+
+    /// The saved preview, if this machine made it in the last 30 minutes.
+    fn load_preview(&self, id: &str, now: DateTime<Utc>) -> Result<(ThemeChoice, bool), Refusal> {
+        let saved = self.read_preview(id)?;
         if now - saved.previewed_at > preview_ttl() {
             return Err(Refusal::new(RefusalCode::PreviewExpired, format!("preview `{id}` is older than {} minutes; preview it again", preview_ttl().num_minutes())));
         }
-        if !saved.captured && matches!(&choice, ThemeChoice::Custom(theme) if theme.paints_freely()) {
+        if !saved.captured && saved.theme.paints_freely() {
             return Err(Refusal::new(
                 RefusalCode::PreviewRequired,
                 format!("preview `{id}` has css or an image and was never captured, so nothing checked that its text reads; make captures available, then preview it again"),
             ));
         }
-        Ok((choice, saved.captured))
+        Ok((ThemeChoice::Custom(saved.theme), saved.captured))
     }
 
     fn keep_image(&self, path: &Path) -> Result<Background, Refusal> {
@@ -523,6 +603,37 @@ mod tests {
         let set = themes.set(agent("supervisor"), requested(&seen.preview_id), at(37)).unwrap();
         assert_eq!(set["seen_captures"], true);
         assert_eq!(themes.read(at(37)).unwrap()["current"]["choice"]["custom"]["css"], ROSE_WAVES);
+    }
+
+    #[test]
+    fn library_apply_requires_a_matching_preview_on_this_machine() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let target_dir = tempfile::tempdir().unwrap();
+        let source = Themes::new(source_dir.path());
+        let target = Themes::new(target_dir.path());
+        let without_browser = |_: &Path, _: &ThemeChoice| Err(CapturesUnavailable { why: "no browser".into(), fix: "install one".into() });
+        let preview = source.preview_with(forest(), at(0), without_browser).unwrap();
+        let spec = source.library_spec(Some(&preview.preview_id)).unwrap();
+        assert_eq!(spec, serde_json::from_value::<ThemeSpec>(forest()).unwrap());
+
+        let apply = |spec: ThemeSpec, id: &str| {
+            target.set_from_library(agent("supervisor"), spec, id.into(), Some("requested".into()), at(1))
+        };
+        assert_eq!(code(apply(spec.clone(), &preview.preview_id)), RefusalCode::PreviewRequired);
+
+        let local = target.preview_with(json!(spec), at(0), without_browser).unwrap();
+        let mut changed = spec.clone();
+        changed.css = Some(ROSE_WAVES.into());
+        assert_eq!(code(apply(changed.clone(), &local.preview_id)), RefusalCode::PreviewRequired);
+        let unseen = target.preview_with(json!(changed), at(0), without_browser).unwrap();
+        assert_eq!(code(apply(changed, &unseen.preview_id)), RefusalCode::PreviewRequired);
+        assert_eq!(target.read(at(1)).unwrap()["revision"], 0);
+        assert_eq!(apply(spec.clone(), &local.preview_id).unwrap()["id"], local.preview_id);
+        assert_eq!(target.library_spec(None).unwrap(), spec);
+
+        std::fs::remove_file(local.report_path).unwrap();
+        let restored = solve(&target.library_spec(None).unwrap()).unwrap();
+        assert_eq!(restored.theme, local.theme);
     }
 
     #[test]

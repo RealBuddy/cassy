@@ -22,6 +22,16 @@ Any session can `read` and `preview`. Supervisors and interactive sessions can `
 
 `set` also takes `history_id=<id>` (an earlier theme from `read`) or `colourway=<key>` (a built-in), each with an intent and no preview.
 
+## Share themes across machines
+
+The Cloud theme library uses the active team of the Cassy project. Sign in to Cloud and use a project linked to that team on each machine.
+
+1. `theme action=save description="<mood or notes>"` saves the current custom theme. Pass `preview_id=<id>` to save a local preview instead. The spec's name is the library name unless you supply `name`. Saving the same name updates the entry and its description.
+2. `theme action=list` shows names, descriptions, authors, machines and timestamps.
+3. On the destination machine, call `theme action=apply_from_library name="<name>"` and look at the local captures. Call it again with the same `name`, the returned `preview_id`, and `intent=requested` or `mood`. An updated theme that changes the preview needs a new preview. The usual role and mood rules apply.
+
+Cloud accepts up to 64 KiB of JSON per spec and 2,000 characters per description. Use a CSS data image for portable artwork because `background_image` points to a file on one machine.
+
 ## Spec bounds
 
 | Field | Bound |
@@ -94,5 +104,8 @@ The operator has their own routes: Revert on the Commander header chip or Appear
 | `operator_holds_theme` | The operator chose the current theme; mood waits for Hand back |
 | `mood_rate_limited` | Wait until `retry_at` |
 | `hub_state_unwritable` | Nothing was saved. The machine's theme folder cannot be written; tell the operator |
+| `library_not_found` | List the active team's library and pick an existing name |
+| `library_spec_too_large` | Shorten the spec to fit Cloud's 64 KiB limit |
+| `library_unavailable` | Follow the message to check the Cloud login, team access or connection |
 
 A preview without captures is not a refusal: its `captures_unavailable` names the cause and a `fix` (a headless browser, or `CAS_THEME_BROWSER`). Apply the fix and preview again. Set unseen only for a requested change, and say you could not see it. A theme with `css` or an image cannot be set unseen at all (`preview_required`), because nothing checked that its text reads. A set that reports `hub_running: false` is saved and shows when Commander next connects.

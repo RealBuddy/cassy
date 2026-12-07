@@ -992,7 +992,7 @@ impl CasService {
     // ========================================================================
 
     #[tool(
-        description = "Commander theme: read the current theme and vocabulary, preview a spec (captures and contrast report), set a preview you have seen, revert. Read the cas-commander-themes skill before your first change."
+        description = "Read, preview, set or revert a Commander theme. Save the current custom theme or a local preview to the Cloud team library, list entries, or use apply_from_library to preview and confirm a saved theme. Read the cas-commander-themes skill before your first change."
     )]
     pub async fn theme(
         &self,
@@ -1008,9 +1008,12 @@ impl CasService {
                 "preview" => this.theme_preview(req).await,
                 "set" => this.theme_set(req).await,
                 "revert" => this.theme_revert(req).await,
+                "save" => this.theme_save(req).await,
+                "list" => this.theme_list().await,
+                "apply_from_library" => this.theme_apply_from_library(req).await,
                 _ => Err(Self::error(
                     ErrorCode::INVALID_PARAMS,
-                    format!("Unknown theme action: {action}. Valid: read, preview, set, revert"),
+                    format!("Unknown theme action: {action}. Valid: {}", cas_mcp::actions::THEME_ACTIONS.join(", ")),
                 )),
             };
 
