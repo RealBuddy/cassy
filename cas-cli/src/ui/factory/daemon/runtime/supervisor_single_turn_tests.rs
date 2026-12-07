@@ -580,106 +580,113 @@ fn event(daemon: &FactoryDaemon, body: &str) -> i64 {
     enqueue(daemon, "lifecycle-wake:ci-red-run:factory/test:abc", body, cas_store::QueueOrigin::Daemon)
 }
 
-/// GH #1400: a protected draft is a recoverable hold, even beyond the
-/// transport retry budget. The independent operator lane must still work.
 #[tokio::test(flavor = "current_thread")]
 async fn codex_dirty_composer_keeps_relay_and_escalates_without_touching_draft() {
+    use crate::ui::factory::{DaemonMessage, OperatorTurnKind};
+
     if !fixture_child("codex_dirty_composer_keeps_relay_and_escalates_without_touching_draft") {
         return;
     }
     let mut env = crate::test_env_guard::TestEnvGuard::temp_home();
-    let (root, mut daemon) = fixture_for(cas_mux::SupervisorCli::Codex).await;
-    env.set("CAS_FACTORY_SESSION", &daemon.session_name);
-    let cas = daemon.app.cas_dir().to_path_buf();
-    let name = daemon.app.supervisor_name().to_string();
-    let draft = "operator draft: keep this text";
-    daemon.app.mux.get(&name).unwrap()
-        .deliver_user_input(draft.as_bytes(), cas_mux::UserInputKind::KeyStream).await.unwrap();
-    let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
-    // Use the production typed-relay producer, not a hand-written envelope.
-    assert!(matches!(super::lifecycle::enqueue_supervisor_unread_relay(
-        &cas, "waiting-worker", 1400, 1,
-    ), super::lifecycle::WorkerAttentionRelayOutcome::Persisted { .. }));
-    let relay = queue.peek_all(10).unwrap().into_iter()
-        .find(|row| row.source.starts_with("lifecycle-wake:worker-attention:")).unwrap();
-    assert!(relay.prompt.contains("kind=\"supervisor_unread\""));
-    let id = relay.id;
-    let conn = rusqlite::Connection::open(cas.join("cas.db")).unwrap();
-    // Advance durable time, never sleep through a 15-minute retry window.
-    conn.execute(
-        "UPDATE prompt_queue SET created_at=?1, first_attempt_at=?1, delivery_attempts=119 WHERE id=?2",
-        rusqlite::params![(chrono::Utc::now() - chrono::Duration::minutes(16)).to_rfc3339(), id],
-    ).unwrap();
-    // Selection and its admission probe finish on different daemon turns.
-    // Wait for the durable safety hold, then inspect its outcome once.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            daemon.process_prompt_queue().await.unwrap();
-            settle_injected_writes(&mut daemon).await;
-            if queue.message_delivery_report(id).unwrap().unwrap().stage == cas_store::DeliveryStage::Gated {
-                break;
+    for unread_watchdog in [false, true] {
+        let (root, mut daemon) = fixture_for(cas_mux::SupervisorCli::Codex).await;
+        env.set("CAS_FACTORY_SESSION", &daemon.session_name);
+        let cas = daemon.app.cas_dir().to_path_buf();
+        let name = daemon.app.supervisor_name().to_string();
+        let draft = "operator draft: keep this text";
+        daemon.app.mux.get(&name).unwrap()
+            .deliver_user_input(draft.as_bytes(), cas_mux::UserInputKind::KeyStream).await.unwrap();
+        let queue = crate::store::open_prompt_queue_store(&cas).unwrap();
+        let id = if unread_watchdog {
+            assert!(matches!(super::lifecycle::enqueue_supervisor_unread_relay(
+                &cas, "waiting-worker", 1400, 1,
+            ), super::lifecycle::WorkerAttentionRelayOutcome::Persisted { .. }));
+            queue.peek_all(10).unwrap().into_iter()
+                .find(|row| row.source.starts_with("lifecycle-wake:worker-attention:")).unwrap().id
+        } else {
+            let body = lifecycle_body(&daemon, cas_types::TaskStatus::AwaitingMerge,
+                "task_awaiting_merge", "in_progress", 2231, "Waiting for merge.");
+            enqueue(&daemon, "lifecycle-wake:2231", &body, cas_store::QueueOrigin::Daemon)
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while queue.message_delivery_report(id).unwrap().unwrap().stage != cas_store::DeliveryStage::Gated {
+                daemon.process_prompt_queue().await.unwrap();
+                settle_injected_writes(&mut daemon).await;
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        }
-    }).await.expect("the protected draft reaches its durable hold");
-    let report = queue.message_delivery_report(id).unwrap().unwrap();
-    assert_eq!(report.stage, cas_store::DeliveryStage::Gated, "protected draft must not abandon a relay: {report:?}");
-    assert!(report.delivered_at.is_none() && report.confirmed_at.is_none());
-    assert!(queue.queued_prompt(id).unwrap().unwrap().processed_at.is_none());
-    let (attempts, next): (i64, Option<String>) = conn.query_row(
-        "SELECT delivery_attempts,next_attempt_at FROM prompt_queue WHERE id=?", [id],
-        |row| Ok((row.get(0)?,row.get(1)?)),
-    ).unwrap();
-    assert_eq!(attempts, 119, "a pre-write safety hold spends no transport attempts");
-    assert!(next.is_some(), "the durable hold must schedule its next check");
-    // Advance both retry clocks through more holds than the actual re-nudge
-    // budget. No PTY attempt occurs while the operator keeps this draft.
-    for _ in 0..25 {
-        conn.execute("UPDATE prompt_queue SET next_attempt_at=?1 WHERE id=?2",
-            rusqlite::params![chrono::Utc::now().to_rfc3339(), id]).unwrap();
-        if let Some(last) = daemon.lifecycle_redelivery_attempts.get_mut(&id) {
-            *last -= Duration::from_secs(120);
-        }
-        daemon.process_prompt_queue().await.unwrap();
-        settle_injected_writes(&mut daemon).await;
-    }
-    assert_eq!(daemon.lifecycle_redelivery_counts.get(&id).copied().unwrap_or(0), 0,
-        "protected composer holds must never spend the re-nudge budget");
-    let held_report = queue.message_delivery_report(id).unwrap().unwrap();
-    assert_eq!(held_report.stage, cas_store::DeliveryStage::Gated, "{held_report:?}");
-    let _ = held_report.pending_detail.as_deref().unwrap();
-    super::queue_and_events::escalate_undelivered_supervisor_relays(
-        &cas, queue.as_ref(), &daemon.session_name, &name, "Codex", chrono::Utc::now(),
-    );
-    let alerts = queue.peek_operator_replies(&daemon.session_name, 10).unwrap();
-    assert_eq!(alerts.len(), 1, "one durable escalation outside the blocked supervisor pane");
-    let held = queue.list_undelivered_lifecycle_relays(10).unwrap()
-        .into_iter().find(|row| row.prompt_id == id).unwrap();
-    assert!(held.next_attempt_at.is_some());
-    assert_eq!(held.operator_alert_id, Some(alerts[0].id));
-    let payload: crate::ui::factory::OperatorReplyPayload = serde_json::from_str(&alerts[0].prompt).unwrap();
-    assert_eq!(payload.kind, crate::ui::factory::OperatorTurnKind::Blocker);
+        }).await.expect("the live draft reaches its durable hold");
 
-    assert!(super::queue_and_events::escalate_undelivered_supervisor_relays(
-        &cas, queue.as_ref(), &daemon.session_name, &name, "Codex", chrono::Utc::now(),
-    ).is_empty(), "escalation survives repeated sweeps without duplicates");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while std::fs::read_to_string(root.path().join("input")).unwrap() != draft {
-            tokio::task::yield_now().await;
+        daemon.escalate_undelivered_supervisor_relays();
+        assert!(daemon.app.supervisor_draft_hold_notice().is_none());
+        assert!(queue.peek_operator_replies(&daemon.session_name, 10).unwrap().is_empty());
+
+        let conn = rusqlite::Connection::open(cas.join("cas.db")).unwrap();
+        for age in [3, 16] {
+            let now = chrono::Utc::now();
+            let created = now - chrono::Duration::minutes(age);
+            conn.execute(
+                "UPDATE prompt_queue SET created_at=?1, first_attempt_at=?1, next_attempt_at=?2,
+                    delivery_attempts=119 WHERE id=?3",
+                rusqlite::params![created.to_rfc3339(), now.to_rfc3339(), id],
+            ).unwrap();
+            daemon.queue_jobs.inline_parked.get_mut(&id).unwrap().1 = created;
+            daemon.last_prompt_poison_sweep = Some(Instant::now() - Duration::from_secs(61));
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    daemon.process_prompt_queue().await.unwrap();
+                    settle_injected_writes(&mut daemon).await;
+                    if daemon.app.supervisor_draft_hold_notice().is_some()
+                        && daemon.queue_jobs.inline_parked.contains_key(&id)
+                        && daemon.relay_jobs.idle()
+                        && !queue.peek_operator_replies(&daemon.session_name, 10).unwrap().is_empty()
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap_or_else(|_| {
+                let notice_visible = daemon.app.supervisor_draft_hold_notice().is_some();
+                let replies = queue.peek_operator_replies(&daemon.session_name, 10).unwrap().len();
+                let report = queue.message_delivery_report(id).unwrap();
+                panic!("wake {id} at {age}m, unread watchdog {unread_watchdog}: pane notice {notice_visible}, Commander replies {replies}, delivery {report:?}");
+            });
+            let DaemonMessage::ConversationHistory { replies, .. } =
+                daemon.conversation_history_page("history".into(), "device", None, 10).unwrap()
+            else { panic!("expected Commander history"); };
+            assert_eq!(replies.len(), 1, "one escalation for the same pending wake across sweeps");
+            assert_eq!(replies[0].kind, OperatorTurnKind::Blocker);
+            let notice = replies[0].notice.as_ref().unwrap();
+            assert_eq!(notice.subject, Some(id));
+            assert!(!notice.resolved);
+
+            let report = queue.message_delivery_report(id).unwrap().unwrap();
+            assert_eq!(report.stage, cas_store::DeliveryStage::Gated, "{report:?}");
+            assert!(report.delivered_at.is_none() && report.confirmed_at.is_none());
+            assert!(queue.queued_prompt(id).unwrap().unwrap().processed_at.is_none());
+            let (attempts, next): (i64, Option<String>) = conn.query_row(
+                "SELECT delivery_attempts,next_attempt_at FROM prompt_queue WHERE id=?", [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(attempts, 119, "a draft hold spends no transport attempts");
+            assert!(next.is_some(), "the durable hold must schedule its next check");
         }
-    }).await.expect("only the operator's draft reaches the PTY while held");
-    assert!(daemon.app.mux.get(&name).unwrap().is_composer_dirty());
-    // Only an explicit operator action clears the draft. The next durable
-    // check can now submit the original body exactly once.
-    daemon.app.mux.get(&name).unwrap()
-        .deliver_user_input(b"\x15", cas_mux::UserInputKind::KeyStream).await.unwrap();
-    // Leave the durable hold deadline and re-nudge clock untouched: becoming
-    // input-ready must re-offer immediately, not wait two more minutes.
-    typed_once(&root, &mut daemon, &format!("(msg {id})")).await;
-    settle_injected_writes(&mut daemon).await;
-    let delivered = queue.message_delivery_report(id).unwrap().unwrap();
-    assert!(delivered.delivered_at.is_some());
-    assert!(delivered.confirmed_at.is_none(), "PTY submit is not an observed Codex model turn");
+        assert_eq!(daemon.lifecycle_redelivery_counts.get(&id).copied().unwrap_or(0), 0);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while std::fs::read_to_string(root.path().join("input")).unwrap() != draft {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("only the operator's draft reaches the PTY while held");
+        assert!(daemon.app.mux.get(&name).unwrap().is_composer_dirty());
+
+        daemon.app.mux.get(&name).unwrap()
+            .deliver_user_input(b"\x15", cas_mux::UserInputKind::KeyStream).await.unwrap();
+        typed_once(&root, &mut daemon, &format!("(msg {id})")).await;
+        settle_injected_writes(&mut daemon).await;
+        assert!(daemon.app.supervisor_draft_hold_notice().is_none());
+        let delivered = queue.message_delivery_report(id).unwrap().unwrap();
+        assert!(delivered.delivered_at.is_some());
+        assert!(delivered.confirmed_at.is_none(), "PTY submit is not an observed Codex model turn");
+    }
 }
 
 /// A task-lifecycle wake body for a freshly stored task.

@@ -393,6 +393,7 @@ impl FactoryApp {
             full_pane_hyperlinks: new_hyperlink_map(),
             compact_pane_hyperlinks: new_hyperlink_map(),
             operator_draft_hold: false,
+            wake_draft_hold: false,
         };
 
         app.queue_initial_supervisor_intro();
@@ -585,6 +586,7 @@ impl FactoryApp {
             full_pane_hyperlinks: new_hyperlink_map(),
             compact_pane_hyperlinks: new_hyperlink_map(),
             operator_draft_hold: false,
+            wake_draft_hold: false,
         };
 
         for worker in &worker_names {
@@ -842,6 +844,7 @@ impl FactoryApp {
             full_pane_hyperlinks: new_hyperlink_map(),
             compact_pane_hyperlinks: new_hyperlink_map(),
             operator_draft_hold: false,
+            wake_draft_hold: false,
         }
     }
 }

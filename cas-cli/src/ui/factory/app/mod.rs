@@ -1510,6 +1510,7 @@ pub struct FactoryApp {
     /// unsubmitted supervisor-pane draft. The daemon clears it once the
     /// composer is clean.
     pub(crate) operator_draft_hold: bool,
+    pub(crate) wake_draft_hold: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1613,8 +1614,15 @@ impl FactoryApp {
     /// cas-062b: the supervisor pane's one-line notice while a Commander
     /// message waits behind the operator's own unsubmitted draft.
     pub(crate) fn supervisor_draft_hold_notice(&self) -> Option<&'static str> {
-        (self.operator_draft_hold && self.mux.pane_composer_dirty(&self.supervisor_name))
-            .then_some(" Commander message waiting: send or clear your draft ")
+        if !self.mux.pane_composer_dirty(&self.supervisor_name) {
+            return None;
+        }
+        if self.operator_draft_hold {
+            Some(" Commander message waiting: send or clear your draft ")
+        } else {
+            self.wake_draft_hold
+                .then_some(" Supervisor updates waiting. Send or clear your draft. ")
+        }
     }
 
     fn filter_director_agents_to_current_session(&mut self) {
