@@ -1,6 +1,7 @@
 //! Validation shared by batch recording and close. No process or polling work.
 pub(crate) mod release_close;
 pub(crate) mod production;
+mod templates;
 pub(crate) mod frame_review;
 #[cfg(test)]
 pub(crate) mod production_tests;
@@ -1019,6 +1020,7 @@ pub(crate) fn prepare_receipt(
     let mut heads = BTreeMap::new();
     let mut overrides = BTreeMap::new();
     let mut walk = production::Walk::default();
+    let mut template_observations = Vec::new();
     for id in task_ids {
         let task = tasks.get(id).map_err(|e| format!("task {id}: {e}"))?;
         if !crate::mcp::tools::core::task::task_owned_by_project(&task, root, Some(&project)) {
@@ -1054,11 +1056,12 @@ pub(crate) fn prepare_receipt(
         }
         if batch_report.is_some() {
             walk.cover(root, &repo, &task, &anchor, &staging)?;
+            template_observations.push((task, repo, anchor.clone(), target));
         }
         heads.insert(id.clone(), anchor);
     }
     let (production_candidate, production_asset_hash, production_carry) = match &batch_report {
-        Some(report) => walk.validate(staging, &body, &ledger, report)?
+        Some(report) => walk.validate(root, staging, &body, &ledger, report)?
             .map(|walk| (Some(walk.candidate), Some(walk.asset_hash), walk.carry))
             .unwrap_or_default(),
         None => (None, None, None),
@@ -1085,6 +1088,14 @@ pub(crate) fn prepare_receipt(
         imported: false,
     };
     if let Some(report) = &batch_report {
+        let dir = ledger.parent().ok_or("ledger has no directory")?;
+        let qa = crate::config::Config::load(root).map_err(|error| error.to_string())?.qa();
+        for (_, repo, _, _) in &template_observations {
+            crate::qa_evidence::check_batch_template_scope(dir, &receipt.staging_sha, repo, &qa.registry.path)?;
+        }
+        for (task, repo, anchor, target) in template_observations {
+            templates::observe(root, &repo, &task, &anchor, &target, &receipt.staging_sha, &ledger);
+        }
         frame_review::record(root, &receipt, &body, report);
     }
     Ok(receipt)

@@ -887,6 +887,14 @@ export class HubConnectionSupervisor {
     return this.request("GET", "/v1/theme", undefined, signal);
   }
 
+  themeLibrary(signal: AbortSignal): Promise<unknown> {
+    return this.request("GET", "/v1/theme/library", undefined, signal, 60_000);
+  }
+
+  themeLibraryChoice(body: import("./theme").LibraryRequest, signal?: AbortSignal): Promise<unknown> {
+    return this.request("POST", "/v1/theme/library", body, signal, body.action === "preview" ? 180_000 : 20_000);
+  }
+
   themeImage(id: string): Promise<Blob> {
     return withRequestDeadline(async signal => {
       const path = `/v1/theme/image/${encodeURIComponent(id)}`;

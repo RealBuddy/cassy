@@ -292,6 +292,8 @@ const themes = new ThemeController({
   scene: (id, theme) => connections.get(id)!.themeScene(theme),
   write: (id, body) => connections.get(id)!.writeTheme(body),
   revert: (id, to) => connections.get(id)!.revertTheme(to),
+  library: (id, signal) => connections.get(id)!.themeLibrary(signal),
+  libraryChoice: (id, body, signal) => connections.get(id)!.themeLibraryChoice(body, signal),
 });
 themes.onChange(() => renderThemeChip());
 const lastLiveAt = new Map<string, number>();
@@ -4898,7 +4900,7 @@ function render(captureDraft = true, stoppedSelection = false): void {
           <section class="palette-group" data-palette-group="appearance" role="group" aria-labelledby="palette-group-appearance">
             <h3 id="palette-group-appearance" class="palette-group-heading" data-testid="palette-group-heading">Appearance</h3>
             ${(["system", "light", "dark"] as const).map((scheme) => `<button type="button" class="palette-command" role="menuitemradio" aria-checked="${schemePreference() === scheme}" data-palette-scheme="${scheme}"><span>Appearance · ${scheme === "system" ? "System" : scheme === "light" ? "Light" : "Dark"}</span><small data-testid="palette-command-hint">${scheme === "system" ? "Follow this device" : "Use this scheme"}</small></button>`).join("")}
-            <button type="button" class="palette-command" data-palette-action="appearance"><span>Appearance · Themes and history</span><small>Who set this look, and go back</small></button>
+            <button type="button" class="palette-command" data-palette-action="appearance"><span>Appearance · Themes and history</span><small>Browse team themes and past looks</small></button>
             <button type="button" class="palette-command" data-palette-action="default-theme"><span>Appearance · Default theme</span><small data-testid="palette-command-hint">${applePlatform() ? "⌘⌥0" : "Ctrl+Alt+0"}</small></button>
             <div class="palette-colourways" role="group" aria-label="Colour">${COLOURWAYS.map(({ key, name, hint }) => `<button type="button" class="palette-command" role="menuitemradio" aria-checked="${colourwayPreference() === key}" data-palette-colourway="${key}"><span>Colour · ${name}</span><small data-testid="palette-command-hint">${hint}</small></button>`).join("")}</div>
           </section>

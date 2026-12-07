@@ -31,6 +31,8 @@ function fakeHost(states: Record<string, unknown>) {
     scene: async (hub, id) => { calls.push(`scene ${hub} ${id}`); return `https://${hub}.test/v1/scenes/t/${id}`; },
     write: (hub, body) => write(`write ${JSON.stringify(body)}`, hub),
     revert: (hub, to) => write(`revert ${to}`, hub),
+    library: async () => ({ themes: [] }),
+    libraryChoice: (hub, body) => write(`library ${JSON.stringify(body)}`, hub),
   };
   return { host, calls, states, control };
 }

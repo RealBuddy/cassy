@@ -1,7 +1,12 @@
 use super::*;
+use crate::theme::capture::Viewport;
+use crate::theme::library::ThemeLibrary;
+use crate::theme::ops::Themes;
 use crate::theme::store::{Author, Intent, RevertTo, ThemeChoice, ThemeState, ThemeStore};
-use crate::theme::{Refusal, RefusalCode};
+use crate::theme::{Refusal, RefusalCode, Role, Scheme, solve};
 use super::super::visual_pages::{PageContentSecurityPolicy, scene_csp};
+use base64::Engine as _;
+use serde_json::json;
 
 /// A manual change from Commander: exactly one field.
 #[derive(Deserialize)]
@@ -50,15 +55,105 @@ fn written<R: SessionReadModel>(
             state.events.theme_changed(theme.revision, theme.set_at);
             Json(theme).into_response()
         }
-        Err(refusal) => {
-            let status = match refusal.code {
-                RefusalCode::HubStateUnwritable => StatusCode::INTERNAL_SERVER_ERROR,
-                _ => StatusCode::UNPROCESSABLE_ENTITY,
-            };
-            (status, Json(refusal)).into_response()
-        }
+        Err(refusal) => refused(refusal),
     };
     with_cors(response, headers)
+}
+
+fn refused(refusal: Refusal) -> Response {
+    let status = match refusal.code {
+        RefusalCode::HubStateUnwritable => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, Json(refusal)).into_response()
+}
+
+const LIBRARY: &str = "/v1/theme/library";
+const SWATCH_ROLES: [Role; 5] = [Role::Canvas, Role::Surface, Role::Ink, Role::Action, Role::Link];
+
+pub(super) async fn library<R: SessionReadModel>(
+    State(state): State<HubState<R>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = store(&state, HubAction::MachineRead, "GET", LIBRARY, &headers) {
+        return response;
+    }
+    let result = tokio::task::spawn_blocking(|| {
+        let library = Arc::new(ThemeLibrary::for_user()?);
+        let mut entries = library.list()?;
+        entries.sort_by_key(|entry| !entry.name.eq_ignore_ascii_case("Rose after hours"));
+        Ok::<_, Refusal>((library, entries))
+    }).await;
+    let (library, entries) = match result {
+        Ok(Ok(catalog)) => catalog,
+        Ok(Err(error)) => return with_cors(refused(error), &headers),
+        Err(error) => return with_cors(internal_error(error.into()), &headers),
+    };
+    let themes: Vec<_> = stream::iter(entries).map(|entry| {
+        let library = Arc::clone(&library);
+        tokio::task::spawn_blocking(move || {
+            let palette = library.get(&entry.name).ok().and_then(|entry| solve(&entry.spec).ok()).map(|solved| {
+                let colours = |roles: &std::collections::BTreeMap<Role, String>| SWATCH_ROLES.map(|role| roles[&role].clone());
+                json!({"light": colours(&solved.theme.light), "dark": colours(&solved.theme.dark)})
+            });
+            json!({"name": entry.name, "description": entry.description, "palette": palette})
+        })
+    }).buffered(4).collect().await;
+    match themes.into_iter().collect::<Result<Vec<_>, _>>() {
+        Ok(themes) => with_cors(Json(json!({"themes": themes})).into_response(), &headers),
+        Err(error) => with_cors(internal_error(error.into()), &headers),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum LibraryChoice {
+    Preview { name: String, viewport: Viewport, scheme: Scheme },
+    Apply { name: String, preview_id: String },
+}
+
+pub(super) async fn library_choice<R: SessionReadModel>(
+    State(state): State<HubState<R>>,
+    headers: HeaderMap,
+    Json(choice): Json<LibraryChoice>,
+) -> Response {
+    let store = match store(&state, HubAction::Mutation, "POST", LIBRARY, &headers) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
+    let result = tokio::task::spawn_blocking(move || -> Result<_, Refusal> {
+        let library = ThemeLibrary::for_user()?;
+        let themes = Themes::new(store.dir().parent().expect("theme directory has a hub root"));
+        let now = chrono::Utc::now();
+        match choice {
+            LibraryChoice::Preview { name, viewport, scheme } => {
+                let preview = themes.preview_library(library.get(&name)?.spec, now)?;
+                let image = preview.captures.as_ref().ok().into_iter().flatten()
+                    .find(|capture| capture.viewport == viewport && capture.scheme == scheme)
+                    .and_then(|capture| std::fs::read(&capture.path).ok())
+                    .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+                let can_apply = image.is_some() || !preview.theme.paints_freely();
+                Ok((json!({"preview_id": preview.preview_id, "image": image, "can_apply": can_apply, "captures_unavailable": preview.captures.as_ref().err()}), None))
+            }
+            LibraryChoice::Apply { name, preview_id } => {
+                themes.set_from_library(Author::operator(), library.get(&name)?.spec, preview_id, Some("requested".into()), now)?;
+                let theme = store.read().map_err(|error| Refusal::new(RefusalCode::HubStateUnwritable, error.to_string()))?;
+                let announcement = (theme.revision, theme.set_at);
+                Ok((json!(theme), Some(announcement)))
+            }
+        }
+    }).await;
+    let response = match result {
+        Ok(Ok((body, announcement))) => {
+            if let Some((revision, set_at)) = announcement {
+                state.events.theme_changed(revision, set_at);
+            }
+            Json(body).into_response()
+        }
+        Ok(Err(error)) => refused(error),
+        Err(error) => internal_error(error.into()),
+    };
+    with_cors(response, &headers)
 }
 
 pub(super) async fn read<R: SessionReadModel>(

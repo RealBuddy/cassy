@@ -5,6 +5,7 @@ import { ATLAS, PELICAN } from "./world";
 import { journeyNow } from "./clock";
 import { HubDouble } from "./hub-double";
 import { FOREST, SUPERVISOR, ThemeDouble } from "./theme-double";
+import { ROSE, TEAM_THEMES } from "./theme-library-seeds";
 import type { Page } from "@playwright/test";
 
 // A row is named "<project> on <machine>, …"; the row's own controls are not.
@@ -214,6 +215,60 @@ const openCommands = (page: Page) => page.getByRole("button", { name: "Appearanc
 const appearanceSheet = (page: Page) => page.getByRole("dialog", { name: "Appearance" });
 // Every transition on the element, as the distinct durations it computes.
 const durations = (page: Page, selector: string) => page.locator(selector).first().evaluate((element) => [...new Set(getComputedStyle(element).transitionDuration.split(",").map((part) => part.trim()))]);
+
+test("HUB-J10 browse and preview a team theme before applying it", journeyPart, async ({ page, journey }, info) => {
+  const noBrowserFirst = { why: "no headless browser found", fix: "install Chromium or set CAS_THEME_BROWSER" };
+  const theme = new ThemeDouble("atlas", { entries: TEAM_THEMES, candidate: ROSE, noBrowserFirst });
+  await journey.hub({ machines: [ATLAS], paired: ["atlas"], theme });
+  const sheet = appearanceSheet(page);
+  const library = sheet.getByRole("region", { name: "Team theme library" });
+  const gallery = library.getByRole("list");
+  for (const [layout, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 800 }]] as const) {
+    for (const scheme of ["light", "dark"] as const) {
+      await journey.stage(`Compare team themes on ${layout} in ${scheme}`, async () => {
+        await page.setViewportSize(viewport);
+        await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+        await journey.open();
+        await expect(html(page)).toHaveAttribute("data-scheme", scheme);
+        await expect(conversationRow(page)).toBeVisible();
+        await openCommands(page);
+        await commandPalette(page).locator('[data-palette-action="appearance"]').click();
+        const swatches = gallery.getByRole("button");
+        await expect(swatches).toHaveCount(TEAM_THEMES.length);
+        await expect(swatches.nth(0)).toHaveAccessibleName(ROSE.name);
+        for (const entry of TEAM_THEMES) {
+          const swatch = swatches.and(page.getByRole("button", { name: entry.name, exact: true }));
+          await expect(swatch).toHaveAccessibleDescription(entry.description);
+          await expect(swatch.locator('[data-role="canvas"]')).toHaveAttribute("data-chip", entry.palette![scheme][0]!);
+        }
+        await library.evaluate(element => element.scrollIntoView({ block: "nearest" }));
+        // Scrolling to an edge can leave a fractional pixel outside the dialog.
+        await expect(library).toBeInViewport({ ratio: 0.998 });
+        await page.screenshot({ path: info.outputPath(`team-theme-library-${layout}-${scheme}.png`) });
+      });
+    }
+  }
+  await journey.stage("Preview and confirm Rose after hours", async () => {
+    const rose = gallery.getByRole("button", { name: ROSE.name, exact: true });
+    await rose.press("Enter");
+    const preview = page.getByRole("dialog", { name: `Preview ${ROSE.name}` });
+    await expect(preview.getByRole("status")).toContainText(noBrowserFirst.why);
+    await expect(preview.getByRole("status")).toContainText(noBrowserFirst.fix);
+    await expect(preview.getByRole("button", { name: "Apply theme" })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("team-theme-preview-unavailable.png") });
+    await preview.getByRole("button", { name: "Retry preview" }).click();
+    await expect(preview.getByRole("img")).toBeVisible();
+    expect(theme.current).toBeNull();
+    await preview.getByRole("button", { name: "Back" }).click();
+    await expect(rose).toBeFocused();
+    await rose.press("Enter");
+    await preview.getByRole("button", { name: "Apply theme" }).click();
+    await expect(html(page)).toHaveAttribute("data-theme", "custom");
+    await expect(rose).toBeFocused();
+    expect(theme.current?.choice).toEqual({ custom: ROSE });
+    expect(theme.current?.author).toEqual({ name: "operator", role: "operator" });
+  });
+});
 
 test("HUB-J10 a theme set in one window repaints the other and reverts (cas-6a6f)", journeyPart, async ({ page, journey, browser, baseURL }) => {
   if (await phoneLayout(page)) return;

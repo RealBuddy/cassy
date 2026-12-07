@@ -1377,7 +1377,7 @@ export class HubDouble {
       this.sceneTickets.set(ticket, { id, origin: route.request().headers()["origin"] ?? "" });
       return route.fulfill({ headers: { "cache-control": "no-store" }, json: { url: `/v1/scenes/${ticket}/${encodeURIComponent(id)}`, expires_at: this.stamp(600_000) } });
     }
-    if (theme && machineId === theme.machine && (path === "/v1/theme" || path === "/v1/theme/revert")) {
+    if (theme && machineId === theme.machine && ["/v1/theme", "/v1/theme/revert", "/v1/theme/library"].includes(path)) {
       const { status, json } = theme.answer(method, path, route.request().postDataJSON());
       return route.fulfill({ status, json });
     }
