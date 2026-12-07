@@ -122,6 +122,17 @@ pub fn record_qa_batch_receipt(root: &Path, receipt: &QaBatchReceipt) -> Result<
         VALUES (?1, ?2, ?3, ?4)",
         params![receipt.id, receipt.project_id, json, receipt.recorded_at],
     )?;
+    if receipt.schema_version == QA_BATCH_RECEIPT_SCHEMA {
+        for task in receipt.task_heads.keys() {
+            crate::delivery_reasons::note_delivery_reason_with_conn(
+                &guard,
+                task,
+                &crate::delivery_reasons::DeliveryReason::QaWalkReceived,
+                Some(&receipt.id),
+                &receipt.recorder_agent_id,
+            );
+        }
+    }
     Ok(())
 }
 
@@ -186,6 +197,13 @@ pub fn defer_qa_batch_evidence(root: &Path, task: &str, head: &str) -> Result<()
         delivered_head=excluded.delivered_head, deferred_at=excluded.deferred_at",
         params![task, head, Utc::now().to_rfc3339()],
     )?;
+    crate::delivery_reasons::note_delivery_reason_with_conn(
+        &guard,
+        task,
+        &crate::delivery_reasons::DeliveryReason::QaWalkRequired,
+        Some(head),
+        "qa-batch",
+    );
     Ok(())
 }
 

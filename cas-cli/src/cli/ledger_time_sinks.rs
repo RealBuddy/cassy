@@ -16,6 +16,8 @@ use super::{Measure, median, parse_time, sensors, unknown};
 mod detail;
 #[path = "ledger_delivery_waterfall.rs"]
 mod delivery;
+#[path = "ledger_delivery_reasons.rs"]
+mod delivery_reasons;
 
 type Time = DateTime<Utc>;
 type Span = (Time, Time);
@@ -169,6 +171,7 @@ pub(super) struct TimeSinks {
     ci: Measure<Ci>,
     reviews: Reviews,
     peer_latency: Measure<Peers>,
+    delivery_reason_minutes: Measure<delivery_reasons::DeliveryReasons>,
     tokens_per_shipped_fix: Measure<Shipped>,
     top_five: Vec<Sink>,
     ranking_scope: &'static str,
@@ -313,6 +316,7 @@ pub(super) fn build(root: &Path, db: &Connection, since: Time, until: Time) -> R
         ci: measured(ci(root, (since, until))),
         reviews,
         peer_latency: measured(peers(db, (since, until))),
+        delivery_reason_minutes: measured(delivery_reasons::build(db, (since, until))),
         tokens_per_shipped_fix: measured(shipped(db, &events, (since, until))),
         top_five: vec![],
         ranking_scope: "Recorded wall/agent/job minutes; categories overlap and are not additive. Missing sensors are excluded.",
@@ -1141,6 +1145,7 @@ pub(super) fn render(out: &mut String, value: &Measure<TimeSinks>) {
             t.coverage
         ))
     );
+    delivery_reasons::render(out, &s.delivery_reason_minutes);
     detail::render(out, &s.detail);
     let _ = writeln!(
         out,

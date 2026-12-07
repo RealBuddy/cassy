@@ -121,6 +121,16 @@ fn admit_branch_ci(state: &BranchCiState) -> Result<(), String> {
     Ok(())
 }
 
+fn ci_refusal_reason(state: &BranchCiState) -> cas_store::DeliveryReason {
+    use cas_store::DeliveryReason;
+    match state {
+        BranchCiState::CodePending { .. } => DeliveryReason::CiPending,
+        BranchCiState::Red { .. } => DeliveryReason::CiRed,
+        BranchCiState::MissingCommit { .. } => DeliveryReason::held("G-107"),
+        _ => DeliveryReason::held("G-108"),
+    }
+}
+
 impl BranchCiState {
     /// The commit this state describes.
     fn sha(&self) -> &str {
@@ -5352,12 +5362,30 @@ impl CasCore {
                     Err(error) => retry_notice = format!("\nAutomatic retry could not be saved: {error}. Retry this merge manually."),
                 }
             }
+            if let Some(task_id) = task_id {
+                cas_store::note_delivery_reason(
+                    &cas_root,
+                    task_id,
+                    &ci_refusal_reason(&branch_ci_state),
+                    Some(branch_ci_state.sha()),
+                    &self.get_agent_id().unwrap_or_else(|_| "unregistered".to_string()),
+                );
+            }
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!("{ci_prefix}{message}{retry_notice}")),
                 data: data.or_else(|| matches!(branch_ci_state, BranchCiState::CodePending { .. })
                     .then(|| serde_json::json!({"reason": crate::factory_ci_retry::CI_PENDING}))),
             });
+        }
+        if let (Some(task_id), BranchCiState::Green { sha, .. }) = (task_id, &branch_ci_state) {
+            cas_store::note_delivery_reason(
+                &cas_root,
+                task_id,
+                &cas_store::DeliveryReason::CiGreen,
+                Some(sha.as_str()),
+                &self.get_agent_id().unwrap_or_else(|_| "unregistered".to_string()),
+            );
         }
         // GH #2833: a push into a branch cancels the gate run on its main-bound
         // PR. Queue the merge until that run (or a QA walk on its head) ends.
