@@ -2673,7 +2673,7 @@ fn hub_audit_group_commit_rotates_and_bounds_retention() {
 }
 
 #[test]
-fn supervisor_commands_are_a_closed_leased_control_without_freeform_input() {
+fn supervisor_commands_are_a_closed_leased_control_whose_only_text_is_the_shell_line() {
     let known: ClientMessage = serde_json::from_value(serde_json::json!({
         "SupervisorCommand": { "command": "compact", "client_ref": "cmd-1", "confirmed": false }
     })).expect("an allowlisted supervisor command is exposed");
@@ -2684,6 +2684,18 @@ fn supervisor_commands_are_a_closed_leased_control_without_freeform_input() {
             "command": command, "client_ref": "cmd-2", "confirmed": true
         }});
         assert!(serde_json::from_value::<ClientMessage>(frame).is_err(), "arbitrary command accepted: {command}");
+    }
+    // cas-4039: `shell` alone carries text, one plain line, and no log prints it.
+    let shell = |input: &str| serde_json::from_value::<ClientMessage>(serde_json::json!({"SupervisorCommand": {
+        "command": "shell", "input": input, "client_ref": "cmd-3"
+    }}));
+    let typed = shell("  echo hi  ").expect("a one-line shell command is exposed");
+    assert_eq!(required_scope(&typed), Some(Scope::PaneInput));
+    assert!(!format!("{typed:?}").contains("echo hi"), "the line must not print: {typed:?}");
+    assert!(serde_json::to_string(&typed).unwrap().contains(r#""input":"echo hi""#));
+    let long = "x".repeat(5000);
+    for input in ["", "   ", "echo a\nwhoami", "echo \u{1b}[200~", long.as_str()] {
+        assert!(shell(input).is_err(), "unsafe shell line accepted: {input:?}");
     }
 }
 
