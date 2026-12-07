@@ -254,6 +254,8 @@ pub(super) fn analyze(
                     name: journey.name.clone().unwrap_or_else(|| journey.id.clone()),
                     status: "live".into(),
                     kind: None,
+                    main: false,
+                    steps: vec![],
                     share_pct: None,
                     basis: None,
                     entry: journey.entry.clone(),

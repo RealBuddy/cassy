@@ -45,7 +45,7 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
         { name: 'explicit classic MIME type', scripts: '<script type="text/javascript" src="/main.js"></script>', status: 'PASS' },
         { name: 'module with classic companion', scripts: module + '<script src="/other.js"></script>', status: 'PASS' },
         { name: 'inline module forbids classic fallback', scripts: '<script type="module">void 0;</script>' + classic },
-        { name: 'missing declaration', scripts: '<script>void 0;</script>' },
+        { name: 'missing declaration', scripts: '<script>void 0;</script>', receiptRead: true },
         { name: 'data block cannot replace a loaded classic declaration', scripts: '<script src="/main.js" onload="this.remove()"></script><script type="application/json" src="/main.js"></script>' },
         { name: 'unloaded declaration', scripts: '<script src="/missing.js"></script>' },
         { name: 'multiple classic declarations', scripts: classic + '<script src="/other.js"></script>' },
@@ -56,7 +56,7 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
         { name: 'foreign companion', scripts: classic + foreignScript, foreignAllowed: true },
         { name: 'stale document digest', scripts: classic, wrongAsset: 'index', status: 'REFUSED' },
         { name: 'wrong script digest', scripts: classic, wrongAsset: 'main', status: 'REFUSED' },
-        { name: 'invalid receipt revision', scripts: classic, invalidRevision: true },
+        { name: 'invalid receipt revision', scripts: classic, invalidRevision: true, receiptRead: true },
         { name: 'document continuity', scripts: classic, navigation: true, status: 'FAIL' },
         { name: 'candidate-built email HTML', scripts: '', template: 'email', status: 'PASS' },
         { name: 'candidate-built notification HTML', scripts: '', template: 'notification', status: 'PASS' },
@@ -82,6 +82,7 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
           if (!row.status) {
             await assert.rejects(inspect(options));
             assert.ok(requests.includes('/entry.html'));
+            assert.equal(requests.includes('/RECEIPT.json'), Boolean(row.receiptRead), row.name);
             return;
           }
           const result = await inspect(options);

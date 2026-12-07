@@ -1331,7 +1331,7 @@ async function openVisualPage(page, url, options) {
   });
   const loaded = entry.modules ? entry.urls : entry.urls.filter(url => scripts.has(url));
   const main = loaded.length === 1 && scripts.get(loaded[0]);
-  const staticTemplate = !entry.modules && entry.urls.length === 0;
+  const staticTemplate = !entry.modules && entry.urls.length === 0 && scripts.size === 0;
   if (!staticTemplate && (!main || new URL(main.url()).origin !== origin)) throw new Error('The candidate entry script was not loaded from the swept origin.');
   const receipt = await page.evaluate(async () => {
     const response = await fetch('/RECEIPT.json', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) });

@@ -54,7 +54,7 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
         ];
         for (id, kind, locale, source) in entries {
             write(source, "<h1>Old message</h1>");
-            let url = format!("/templates/{kind}/{locale}.html");
+            let url = format!("/templates/{kind}/{locale}.html?locale={locale}");
             registry.push_str(&format!("  - id: {id}\n    status: live\n    kind: {kind}\n    entry: {{url: '{url}', trigger: Read message}}\n    steps: [Read]\n    owners: ['{source}']\n    invariants: [READ]\n"));
             catalog.push_str(&format!("\n### {id} · Read {kind} ({locale})\n\n- **Entry:** `{url}`\n- **Touches:** `{source}`\n"));
         }
@@ -131,7 +131,7 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
                 .unwrap(),
             entries
                 .iter()
-                .map(|entry| entry.0.to_owned())
+                .map(|entry| (entry.0.to_owned(), 1))
                 .collect::<Vec<_>>(),
             "{selection}"
         );
@@ -151,7 +151,7 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
                 let file = format!("{id}-{scheme}.png");
                 write(&format!("visual-qa/{file}"), "");
                 std::fs::write(repo.join("visual-qa").join(&file), png).unwrap();
-                shots.push(serde_json::json!({"path": file, "sha256": hash, "url": format!("http://127.0.0.1:3000{path}"),
+                shots.push(serde_json::json!({"path": file, "sha256": hash, "url": format!("http://127.0.0.1:3000{path}?locale={locale}"),
                     "scheme": scheme, "viewport": {"width":390,"height":800},
                     "templateBuild": {"revision": if id == "NOTICE-J1" && scheme == "light" { "old-build" } else { &head },
                         "path": path, "expected": "a".repeat(64), "observed": "a".repeat(64)}}));
@@ -260,11 +260,27 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
             cloud: None,
         };
         let image = crate::artifacts::publish(&image_context, &repo.join("visual-qa/APP.png")).unwrap().artifact;
+        artifacts.mark_uploaded(&image.id, "template-image-fixture").unwrap();
+        artifacts.mark_committed(&image.id, None).unwrap();
         let mut image_task = task.clone();
         image_task.notes = format!("{head} {}", image.id);
         write("visual-qa/visual-qa.json", &stale_app_build.to_string());
         assert!(crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::check_batch_visual_evidence(
             &root, &image_task, repo, repo, &head, None).is_ok(), "{selection}: tip-bound image alternative");
+        for optional in ["{", r#"{"screenshots": "unparseable"}"#] {
+            write("visual-qa/visual-qa.json", optional);
+            assert!(crate::qa_evidence::check_batch_template_scope(repo, &head, repo,
+                "docs/qa/journeys.yaml").is_ok(), "{selection}: malformed optional report");
+            assert!(crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::check_batch_visual_evidence(
+                &root, &image_task, repo, repo, &head, None).is_ok(), "{selection}: malformed report retains image alternative");
+        }
+        std::fs::remove_file(repo.join("visual-qa/visual-qa.json")).unwrap();
+        std::fs::create_dir(repo.join("visual-qa/visual-qa.json")).unwrap();
+        assert!(crate::qa_evidence::check_batch_template_scope(repo, &head, repo,
+            "docs/qa/journeys.yaml").is_ok(), "{selection}: unreadable optional report");
+        assert!(crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::check_batch_visual_evidence(
+            &root, &image_task, repo, repo, &head, None).is_ok(), "{selection}: unreadable report retains image alternative");
+        std::fs::remove_dir(repo.join("visual-qa/visual-qa.json")).unwrap();
         write("visual-qa/visual-qa.json", &undeclared(&mixed).to_string());
         assert!(crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::check_batch_visual_evidence(
             &root, &image_task, repo, repo, &head, None).is_err(), "{selection}: image alternative retains template scope");

@@ -31,7 +31,7 @@ pub(super) fn selected(
 fn route(url: &str) -> String {
     url::Url::parse(url)
         .map(|url| url.path().to_owned())
-        .unwrap_or_else(|_| url.to_owned())
+        .unwrap_or_else(|_| url.split(['?', '#']).next().unwrap_or(url).to_owned())
 }
 
 fn digest(value: Option<&str>) -> bool {
