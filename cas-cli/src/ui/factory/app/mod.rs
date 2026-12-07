@@ -5423,7 +5423,7 @@ mod tests {
     /// that order so its held reminder is cancelled.
     #[test]
     fn normal_worker_shutdown_cancels_held_reminder_after_agent_deletion() {
-        use crate::store::{AgentStore, ReminderStore, ReminderTriggerType};
+        use crate::store::{ReminderStore, ReminderTriggerType};
         use crate::types::{Agent, AgentRole};
 
         let home = tempfile::tempdir().unwrap();
@@ -5533,7 +5533,7 @@ mod tests {
     /// that session's held reminders.
     #[test]
     fn worker_removal_does_not_cancel_same_named_foreign_session_reminder() {
-        use crate::store::{AgentStore, ReminderStore, ReminderTriggerType};
+        use crate::store::{ReminderStore, ReminderTriggerType};
         use crate::types::{Agent, AgentRole};
 
         let home = tempfile::tempdir().unwrap();
@@ -5605,7 +5605,6 @@ mod tests {
     /// A session shutdown cancels every held worker's reminders.
     #[test]
     fn session_shutdown_cancels_held_workers_reminders_cas_5f4b() {
-        use crate::store::AgentStore;
         use crate::types::{Agent, AgentRole};
 
         let project = tempfile::tempdir().unwrap();
@@ -6203,7 +6202,7 @@ mod tests {
         );
         supervisor.factory_session = Some(session.into());
         cas_store::AgentStore::register(&stores.agent_store, &supervisor).unwrap();
-        let now = Utc::now();
+        let now = chrono::Utc::now();
         let mut holder = crate::cloud::crown::Holder {
             agent_id: "remote-supervisor".into(), name: "remote".into(), machine: "other-machine".into(),
             renewed_at: now, expires_at: now + chrono::Duration::minutes(10), epoch: 1, renewal_count: 1,
