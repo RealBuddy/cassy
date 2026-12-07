@@ -575,7 +575,7 @@ impl SqliteTaskStore {
                     _ => None,
                 };
                 if let Some((reason, tip)) = reason
-                    && !crate::delivery_store::delivery_owns_task_lifecycle(&tx, &task.id)
+                    && !crate::delivery_store::delivery_owns_task_lifecycle(&tx, &task.id)?
                 {
                     let actor = if reason == DeliveryReason::Parked {
                         task.assignee.as_deref().unwrap_or("cassy")
