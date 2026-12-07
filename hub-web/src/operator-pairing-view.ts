@@ -131,7 +131,6 @@ export function renderPairingCard(node: HTMLElement, card: PairingCard, on: Pair
   const section = doc.createElement("section");
   section.className = "pairing-card";
   section.dataset.testid = "pairing-card";
-  section.setAttribute("aria-label", "Pairing link");
   const title = doc.createElement("h3"); title.textContent = "Read-only pairing link";
   const meta = doc.createElement("p"); meta.className = "pairing-card-meta";
   meta.textContent = card.expired
