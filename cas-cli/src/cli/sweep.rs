@@ -18,15 +18,9 @@ use crate::worktree::sweep::{
 /// Flags shared by `cas worktree sweep` and `cas sweep-all`.
 #[derive(Args, Clone, Debug)]
 pub struct SweepBaseArgs {
-    /// Report only — do not remove any worktree or write any patch.
+    /// Report only — do not remove any worktree.
     #[arg(long)]
     pub dry_run: bool,
-    /// Dirty worktrees are normally skipped. With this flag, dirty+merged
-    /// worktrees are first captured to `<repo>/.cas/salvage/*.patch` (via the
-    /// Unit 2 salvage module) and then removed. Unmerged worktrees are still
-    /// preserved regardless of this flag.
-    #[arg(long)]
-    pub salvage_dirty: bool,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -43,7 +37,6 @@ pub struct SweepArgs {
 pub fn execute_sweep(args: &SweepArgs) -> Result<()> {
     let opts = SweepOptions {
         dry_run: args.base.dry_run,
-        salvage_dirty: args.base.salvage_dirty,
     };
 
     if args.all_repos {
@@ -62,7 +55,6 @@ pub fn execute_sweep(args: &SweepArgs) -> Result<()> {
 pub fn execute_sweep_all(args: &SweepBaseArgs) -> Result<()> {
     let opts = SweepOptions {
         dry_run: args.dry_run,
-        salvage_dirty: args.salvage_dirty,
     };
     run_all(opts)
 }
@@ -138,24 +130,23 @@ fn print_repo(report: &RepoSweepReport, _opts: SweepOptions) {
 fn badge(d: &Disposition) -> &'static str {
     match d {
         Disposition::Removed => "[removed]       ",
-        Disposition::SalvagedAndRemoved { .. } => "[salvaged+rm]   ",
+        Disposition::SkippedLive { .. } => "[skip: live]    ",
         Disposition::SkippedDirty { .. } => "[skip: dirty]   ",
         Disposition::SkippedUnmerged { .. } => "[skip: unmerged]",
         Disposition::SkippedDirtyUnmerged { .. } => "[skip: d+u]     ",
         Disposition::SkippedExternalSymlinks { .. } => "[skip: links]   ",
         Disposition::WouldRemove => "[would remove]  ",
-        Disposition::WouldSalvageAndRemove => "[would salvage] ",
         Disposition::Error { .. } => "[error]         ",
     }
 }
 
 fn detail(d: &Disposition) -> Option<String> {
     match d {
-        Disposition::SalvagedAndRemoved { patch_path } => {
-            Some(format!("patch: {}", patch_path.display()))
-        }
+        Disposition::SkippedLive { worker } => Some(format!(
+            "{worker} is live; sweep never touches a live worker's worktree"
+        )),
         Disposition::SkippedDirty { modified_files } => Some(format!(
-            "{modified_files} modified file(s); rerun with --salvage-dirty to capture"
+            "{modified_files} modified file(s); commit or discard them first"
         )),
         Disposition::SkippedUnmerged { unmerged_commits } => Some(format!(
             "{unmerged_commits} unmerged commit(s); merge or delete the branch first"
@@ -165,7 +156,7 @@ fn detail(d: &Disposition) -> Option<String> {
             unmerged_commits,
         } => Some(format!(
             "{modified_files} modified + {unmerged_commits} unmerged; \
-             unmerged worktrees are never auto-removed"
+             dirty and unmerged worktrees are never auto-removed"
         )),
         Disposition::SkippedExternalSymlinks { links } => Some(format!(
             "{} live link(s) from primary node_modules resolve into this worktree; run the package-manager reinstall before retrying ({})",

@@ -8,9 +8,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use cas_types::{Agent, AgentRole, AgentStatus};
 use tempfile::TempDir;
 
-use crate::worktree::sweep::{Disposition, SweepOptions, sweep_one_repo};
+use crate::worktree::sweep::{Disposition, RepoSweepReport, SweepOptions, sweep_one_repo};
 
 fn git(dir: &Path, args: &[&str]) -> std::process::Output {
     Command::new("git")
@@ -175,7 +176,7 @@ fn sweep_refuses_worktree_with_primary_node_modules_link_into_it() {
 }
 
 #[test]
-fn sweep_dirty_worktree_skips_without_flag() {
+fn sweep_dirty_worktree_is_never_removed() {
     let temp = TempDir::new().unwrap();
     let repo = bootstrap_repo(&temp);
     let wt = add_worktree(&repo, "worker2");
@@ -193,30 +194,6 @@ fn sweep_dirty_worktree_skips_without_flag() {
         report.worktrees[0].disposition,
     );
     assert!(wt.exists(), "dirty worktree must NOT be removed");
-}
-
-#[test]
-fn sweep_dirty_worktree_salvages_and_removes_with_flag() {
-    let temp = TempDir::new().unwrap();
-    let repo = bootstrap_repo(&temp);
-    let wt = add_worktree(&repo, "worker3");
-    fs::write(wt.join("dirty.txt"), "wip\n").unwrap();
-
-    let opts = SweepOptions {
-        dry_run: false,
-        salvage_dirty: true,
-    };
-    let report = sweep_one_repo(&repo, opts);
-
-    assert_eq!(report.worktrees.len(), 1);
-    match &report.worktrees[0].disposition {
-        Disposition::SalvagedAndRemoved { patch_path } => {
-            assert!(patch_path.exists(), "salvage patch must be on disk");
-            assert!(patch_path.starts_with(repo.join(".cas/salvage")));
-        }
-        other => panic!("expected SalvagedAndRemoved, got {other:?}"),
-    }
-    assert!(!wt.exists(), "worktree dir must be removed");
 }
 
 #[test]
@@ -240,7 +217,7 @@ fn sweep_unmerged_worktree_is_skipped() {
 }
 
 #[test]
-fn sweep_dirty_and_unmerged_is_skipped_even_with_salvage_flag() {
+fn sweep_dirty_and_unmerged_is_skipped() {
     let temp = TempDir::new().unwrap();
     let repo = bootstrap_repo(&temp);
     let wt = add_worktree(&repo, "worker5");
@@ -250,11 +227,7 @@ fn sweep_dirty_and_unmerged_is_skipped_even_with_salvage_flag() {
     git_ok(&wt, &["commit", "-q", "-m", "feature commit"]);
     fs::write(wt.join("dirty.txt"), "extra wip\n").unwrap();
 
-    let opts = SweepOptions {
-        dry_run: false,
-        salvage_dirty: true, // must not override unmerged guard
-    };
-    let report = sweep_one_repo(&repo, opts);
+    let report = sweep_one_repo(&repo, SweepOptions::default());
     match &report.worktrees[0].disposition {
         Disposition::SkippedDirtyUnmerged {
             modified_files,
@@ -276,24 +249,10 @@ fn dry_run_makes_no_filesystem_changes() {
     let dirty = add_worktree(&repo, "dirty");
     fs::write(dirty.join("x.txt"), "wip\n").unwrap();
 
-    let opts = SweepOptions {
-        dry_run: true,
-        salvage_dirty: true,
-    };
-    let report = sweep_one_repo(&repo, opts);
+    let report = sweep_one_repo(&repo, SweepOptions { dry_run: true });
 
     assert!(clean.exists(), "dry run must not remove clean worktree");
     assert!(dirty.exists(), "dry run must not remove dirty worktree");
-    assert!(
-        !repo.join(".cas/salvage").exists()
-            || repo
-                .join(".cas/salvage")
-                .read_dir()
-                .unwrap()
-                .next()
-                .is_none(),
-        "dry run must not write a salvage patch"
-    );
     assert!(!report.prune_ran, "dry run must not invoke git prune");
     let kinds: Vec<_> = report
         .worktrees
@@ -478,4 +437,74 @@ fn non_worktree_subdir_is_ignored() {
     let report = sweep_one_repo(&repo, SweepOptions::default());
     assert_eq!(report.worktrees.len(), 0);
     assert!(plain.exists());
+}
+
+#[test]
+fn sweep_never_touches_a_live_workers_worktree_cas_0716() {
+    let temp = TempDir::new().unwrap();
+    let repo = bootstrap_repo(&temp);
+    let fresh = add_worktree(&repo, "fresh-heartbeat");
+    let process_only = add_worktree(&repo, "process-only");
+    let retired = add_worktree(&repo, "retired");
+
+    let worker = |name: &str, status: AgentStatus, heartbeat_age_secs: i64| {
+        let mut agent = Agent::new(format!("id-{name}"), name.to_string());
+        agent.role = AgentRole::Worker;
+        agent.status = status;
+        agent.last_heartbeat = chrono::Utc::now() - chrono::Duration::seconds(heartbeat_age_secs);
+        agent
+    };
+    let mut harness = worker("process-only", AgentStatus::Active, 3600);
+    let own_pid = std::process::id();
+    harness.pid = Some(own_pid);
+    harness.metadata.insert(
+        crate::mcp::daemon::PID_STARTTIME_KEY.to_string(),
+        crate::mcp::daemon::read_pid_starttime(own_pid)
+            .expect("own start time is readable")
+            .to_string(),
+    );
+    let agents = crate::store::open_agent_store(&repo.join(".cas")).unwrap();
+    agents
+        .register(&worker("fresh-heartbeat", AgentStatus::Active, 1))
+        .unwrap();
+    agents.register(&harness).unwrap();
+    agents
+        .register(&worker("retired", AgentStatus::Shutdown, 3600))
+        .unwrap();
+
+    let disposition = |report: &RepoSweepReport, name: &str| {
+        report
+            .worktrees
+            .iter()
+            .find(|w| w.worktree_path.ends_with(name))
+            .unwrap_or_else(|| panic!("no record for {name}"))
+            .disposition
+            .clone()
+    };
+
+    let preview = sweep_one_repo(&repo, SweepOptions { dry_run: true });
+    assert!(matches!(
+        disposition(&preview, "fresh-heartbeat"),
+        Disposition::SkippedLive { .. }
+    ));
+    assert!(matches!(
+        disposition(&preview, "process-only"),
+        Disposition::SkippedLive { .. }
+    ));
+    assert!(matches!(
+        disposition(&preview, "retired"),
+        Disposition::WouldRemove
+    ));
+
+    fs::write(fresh.join("wip.txt"), "uncommitted\n").unwrap();
+    let wet = sweep_one_repo(&repo, SweepOptions::default());
+    assert!(matches!(
+        disposition(&wet, "fresh-heartbeat"),
+        Disposition::SkippedLive { .. }
+    ));
+    assert!(fresh.join("wip.txt").exists() && process_only.exists());
+    assert!(
+        !retired.exists(),
+        "the retired worker's checkout is reclaimed"
+    );
 }

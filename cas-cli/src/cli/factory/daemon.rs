@@ -50,7 +50,7 @@ pub(super) fn execute_daemon(
                     Ok(Some(summary)) => tracing::info!(
                         repos = summary.repos_visited,
                         reclaimed = summary.reclaimed,
-                        salvaged = summary.salvaged,
+                        preserved = summary.preserved,
                         "opportunistic sweep complete"
                     ),
                     Ok(None) => {}

@@ -2,9 +2,8 @@
 //!
 //! Given a single repo root, enumerate every factory/agent worktree directory
 //! underneath (`<repo>/.cas/worktrees/*`), classify each by merge-status and
-//! dirty-status, and remove the ones that are safe. Optionally capture dirty
-//! worktree state via [`crate::worktree::salvage::salvage`] first (Unit 2)
-//! so no WIP is lost.
+//! dirty-status, and remove only the ones that are clean, merged and not owned
+//! by a live agent.
 //!
 //! The module exposes a `sweep_one_repo` entry point so the CLI (`cas
 //! worktree sweep` / `cas sweep-all`) and Unit 3's opportunistic trigger can
@@ -16,13 +15,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Result;
+use cas_types::Agent;
 use tracing::{debug, warn};
 
-use crate::worktree::{
-    ExternalSymlink,
-    salvage::{self, SalvageOutcome},
-    scan_project_node_modules_symlinks_into,
-};
+use crate::worktree::{ExternalSymlink, scan_project_node_modules_symlinks_into};
 
 pub mod opportunistic;
 
@@ -31,23 +27,16 @@ pub mod opportunistic;
 pub struct SweepOptions {
     /// Report only — do not remove any worktree, do not write any patch.
     pub dry_run: bool,
-    /// If a worktree is dirty, first write a salvage patch under
-    /// `<repo>/.cas/salvage/` and then remove it. Clean+merged worktrees
-    /// are removed regardless of this flag; unmerged worktrees are never
-    /// removed regardless of this flag.
-    pub salvage_dirty: bool,
 }
 
 /// What the sweep decided to do with a single worktree.
 #[derive(Debug, Clone)]
 pub enum Disposition {
+    /// A live agent owns this worktree → skipped, whatever its git state.
+    SkippedLive { worker: String },
     /// Clean + merged → removed.
     Removed,
-    /// Dirty; `--salvage-dirty` was set → salvage patch written then removed.
-    SalvagedAndRemoved {
-        patch_path: PathBuf,
-    },
-    /// Dirty; `--salvage-dirty` was NOT set → skipped on disk.
+    /// Dirty → skipped on disk.
     SkippedDirty {
         modified_files: usize,
     },
@@ -66,9 +55,8 @@ pub enum Disposition {
     SkippedExternalSymlinks {
         links: Vec<ExternalSymlink>,
     },
-    /// Dry-run preview of what would happen without the flag.
+    /// Dry-run preview of a removal.
     WouldRemove,
-    WouldSalvageAndRemove,
     /// Worktree path vanished or is otherwise unreadable (reaped by another
     /// process mid-scan, permission error, etc.).
     Error {
@@ -80,7 +68,8 @@ impl Disposition {
     pub fn is_skip(&self) -> bool {
         matches!(
             self,
-            Disposition::SkippedDirty { .. }
+            Disposition::SkippedLive { .. }
+                | Disposition::SkippedDirty { .. }
                 | Disposition::SkippedUnmerged { .. }
                 | Disposition::SkippedDirtyUnmerged { .. }
                 | Disposition::SkippedExternalSymlinks { .. }
@@ -88,10 +77,7 @@ impl Disposition {
     }
 
     pub fn is_removed(&self) -> bool {
-        matches!(
-            self,
-            Disposition::Removed | Disposition::SalvagedAndRemoved { .. }
-        )
+        matches!(self, Disposition::Removed)
     }
 }
 
@@ -100,8 +86,8 @@ impl Disposition {
 pub struct WorktreeSweepRecord {
     pub worktree_path: PathBuf,
     pub disposition: Disposition,
-    /// Size reclaimed from disk, in bytes. Populated only for
-    /// `Removed` / `SalvagedAndRemoved` in non-dry-run mode.
+    /// Size reclaimed from disk, in bytes. Populated only for `Removed`
+    /// in non-dry-run mode.
     pub bytes_reclaimed: u64,
 }
 
@@ -169,6 +155,16 @@ pub fn sweep_one_repo(repo_root: &Path, opts: SweepOptions) -> RepoSweepReport {
         return report;
     }
 
+    let agents = match registered_agents(repo_root) {
+        Ok(agents) => agents,
+        Err(error) => {
+            report.repo_error = Some(format!(
+                "agent registry unreadable; no worktrees classified: {error}"
+            ));
+            return report;
+        }
+    };
+
     // An origin fetch failure must not turn stale tracking refs into a verdict.
     let has_origin = Command::new("git")
         .args(["remote", "get-url", "origin"])
@@ -234,7 +230,14 @@ pub fn sweep_one_repo(repo_root: &Path, opts: SweepOptions) -> RepoSweepReport {
         }
         any_worktrees = true;
 
-        let rec = sweep_one_worktree(repo_root, &path, opts, &commit);
+        let rec = match live_owner(&agents, &path) {
+            Some(worker) => WorktreeSweepRecord {
+                worktree_path: path,
+                disposition: Disposition::SkippedLive { worker },
+                bytes_reclaimed: 0,
+            },
+            None => sweep_one_worktree(repo_root, &path, opts, &commit),
+        };
         report.worktrees.push(rec);
     }
 
@@ -284,6 +287,32 @@ pub fn sweep_all_known(opts: SweepOptions) -> Result<SweepAllReport> {
         report.repos.push(sweep_one_repo(&repo.path, opts));
     }
     Ok(report)
+}
+
+pub(crate) fn registered_agents(repo_root: &Path) -> Result<Vec<Agent>> {
+    Ok(crate::store::open_agent_store(&repo_root.join(".cas"))?.list(None)?)
+}
+
+/// Name of the live agent that owns `worktree_path`, by worker name or
+/// recorded `clone_path`. Liveness is `worker_status`'s authority.
+pub(crate) fn live_owner(agents: &[Agent], worktree_path: &Path) -> Option<String> {
+    let name = worktree_path.file_name().and_then(|n| n.to_str());
+    agents
+        .iter()
+        .find(|agent| {
+            let owns = Some(agent.name.as_str()) == name
+                || agent
+                    .metadata
+                    .get("clone_path")
+                    .is_some_and(|recorded| same_dir(Path::new(recorded), worktree_path));
+            owns && crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent)
+                .is_live()
+        })
+        .map(|agent| agent.name.clone())
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 // ---------- internals ----------
@@ -336,10 +365,7 @@ fn sweep_one_worktree(
         }
     };
 
-    let dirty = modified_files > 0;
-    let unmerged_commits = unmerged > 0;
-
-    match (dirty, unmerged_commits) {
+    match (modified_files > 0, unmerged > 0) {
         (true, true) => {
             rec.disposition = Disposition::SkippedDirtyUnmerged {
                 modified_files,
@@ -354,55 +380,8 @@ fn sweep_one_worktree(
             return rec;
         }
         (true, false) => {
-            if !opts.salvage_dirty {
-                rec.disposition = Disposition::SkippedDirty { modified_files };
-                return rec;
-            }
-            // Dirty + salvage-dirty → salvage then remove.
-            if opts.dry_run {
-                rec.disposition = Disposition::WouldSalvageAndRemove;
-                return rec;
-            }
-            let worker = worktree_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown");
-            let links = scan_project_node_modules_symlinks_into(worktree_path, repo_root);
-            if !links.is_empty() {
-                rec.disposition = Disposition::SkippedExternalSymlinks { links };
-                return rec;
-            }
-            match salvage::salvage(worktree_path, repo_root, worker) {
-                Ok(Some(SalvageOutcome { patch_path, .. })) => {
-                    let size = dir_size(worktree_path);
-                    if let Err(e) = remove_worktree_forced(repo_root, worktree_path) {
-                        rec.disposition = Disposition::Error {
-                            reason: format!("salvage ok but remove failed: {e}"),
-                        };
-                        return rec;
-                    }
-                    rec.bytes_reclaimed = size;
-                    rec.disposition = Disposition::SalvagedAndRemoved { patch_path };
-                }
-                Ok(None) => {
-                    // Race: dirty at status time, clean at salvage time.
-                    // Proceed with plain remove.
-                    let size = dir_size(worktree_path);
-                    if let Err(e) = remove_worktree_forced(repo_root, worktree_path) {
-                        rec.disposition = Disposition::Error {
-                            reason: format!("remove failed: {e}"),
-                        };
-                        return rec;
-                    }
-                    rec.bytes_reclaimed = size;
-                    rec.disposition = Disposition::Removed;
-                }
-                Err(e) => {
-                    rec.disposition = Disposition::Error {
-                        reason: format!("salvage failed: {e}"),
-                    };
-                }
-            }
+            rec.disposition = Disposition::SkippedDirty { modified_files };
+            return rec;
         }
         (false, false) => {
             let links = scan_project_node_modules_symlinks_into(worktree_path, repo_root);
@@ -451,7 +430,7 @@ fn uncommitted_count(worktree_path: &Path) -> std::io::Result<usize> {
 /// otherwise a repo where our parent fallback ("main") doesn't exist as a
 /// local ref would cause committed-but-unmerged worktrees to be silently
 /// classified as mergeable and deleted.
-fn unmerged_count(worktree_path: &Path, parent: &str) -> std::io::Result<usize> {
+pub(crate) fn unmerged_count(worktree_path: &Path, parent: &str) -> std::io::Result<usize> {
     let out = Command::new("git")
         .args(["rev-list", "--count", &format!("{parent}..HEAD")])
         .current_dir(worktree_path)
@@ -478,7 +457,7 @@ fn unmerged_count(worktree_path: &Path, parent: &str) -> std::io::Result<usize> 
 /// Returns `None` when no local candidate can be verified; the caller
 /// treats this as "cannot classify merge state" and skips the worktree
 /// rather than falling back to a branch that may not exist.
-fn resolve_parent_branch(repo_root: &Path) -> Option<String> {
+pub(crate) fn resolve_parent_branch(repo_root: &Path) -> Option<String> {
     // 1. origin/HEAD symref.
     if let Ok(out) = Command::new("git")
         .args(["symbolic-ref", "refs/remotes/origin/HEAD"])
