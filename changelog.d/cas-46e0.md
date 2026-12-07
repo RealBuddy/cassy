@@ -1,0 +1,3 @@
+### Changed — Commander
+
+- **Themes: a solid page, and a supervisor's own CSS backdrop** — Was: every theme showed two fixed bands behind the conversation, and a theme could only set tokens. Now: the page is solid, and a supervisor's theme can carry its own CSS and one still background image (gradients, shapes, slow waves). The CSS cannot load a file. It cannot move under reduced motion or pace still, and it cannot repaint the needs-you card or the status colours. `theme preview` measures every line of text on the rendered page and refuses a theme that leaves one unreadable (`render_unreadable`), naming the line.

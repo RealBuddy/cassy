@@ -298,7 +298,7 @@ function plantBrokenContrast(): void {
   document.querySelector("main")?.append(defect);
 }
 
-if (fixtureName === "theme-specimen") renderThemeSpecimen(app);
+if (fixtureName === "theme-specimen") void renderThemeSpecimen(app);
 else if (fixtureName === "attention-notice-details") renderAttentionNoticeFixture(app);
 else if (fixtureName.startsWith("fleet-ops-")) renderFleetOpsFixture(app, fixtureName);
 else if (fixtureName.startsWith("pairing") || fixtureName.startsWith("launch") || fixtureName.startsWith("accounts") || fixtureName.startsWith("appearance")) renderDialogFixture();

@@ -2,6 +2,31 @@
  * Source: hub-web/design-tokens.json (Strata colour, radius, elevation) + docs/design/design-tokens.json (type, space, motion).
  */
 
+@layer {
+  html[data-theme-css] {
+    --light-needs: #F4B740 !important;
+    --light-on-needs: #2A1A05 !important;
+    --light-needs-ink: #774C00 !important;
+    --light-needs-mark: #A45F00 !important;
+    --light-ok: #256F37 !important;
+    --light-danger: #A53024 !important;
+    --light-idle: #4A8563 !important;
+    --dark-needs: #F4B740 !important;
+    --dark-on-needs: #2A1A05 !important;
+    --dark-needs-ink: #F0BC57 !important;
+    --dark-needs-mark: #F4B740 !important;
+    --dark-ok: #7CCB86 !important;
+    --dark-danger: #F08C80 !important;
+    --dark-idle: #3E8A63 !important;
+  }
+  html[data-theme-css] .obj.t-a:not(.blk, [data-answered="true"], [data-retired], .ask-collapsed) :is(.obj-body, .obj-foot) {
+    --ask-rail-fill: #F4B740 !important;
+    --ask-rail-ink: #2A1A05 !important;
+    background: var(--ask-rail-fill) !important;
+    color: var(--ask-rail-ink) !important;
+  }
+}
+
 html {
   --light-needs: #F4B740;
   --light-on-needs: #2A1A05;
@@ -256,7 +281,6 @@ html {
   --attention-payload-max-height: 180px;
   --connection-log-max-height: 60dvh;
   --bg-root: var(--light-canvas);
-  --bg-band: var(--light-mark);
   --bg-panel: var(--light-surface);
   --bg-raised: var(--light-sunken);
   --bg-hover: var(--light-mark);
@@ -380,7 +404,6 @@ html {
     --attention-payload-max-height: 180px;
     --connection-log-max-height: 60dvh;
     --bg-root: var(--dark-canvas);
-    --bg-band: var(--dark-mark);
     --bg-panel: var(--dark-surface);
     --bg-raised: var(--dark-sunken);
     --bg-hover: var(--dark-mark);
@@ -504,7 +527,6 @@ html[data-scheme="light"] {
   --attention-payload-max-height: 180px;
   --connection-log-max-height: 60dvh;
   --bg-root: var(--light-canvas);
-  --bg-band: var(--light-mark);
   --bg-panel: var(--light-surface);
   --bg-raised: var(--light-sunken);
   --bg-hover: var(--light-mark);
@@ -627,7 +649,6 @@ html[data-scheme="dark"] {
   --attention-payload-max-height: 180px;
   --connection-log-max-height: 60dvh;
   --bg-root: var(--dark-canvas);
-  --bg-band: var(--dark-mark);
   --bg-panel: var(--dark-surface);
   --bg-raised: var(--dark-sunken);
   --bg-hover: var(--dark-mark);
@@ -774,7 +795,6 @@ html[data-scheme="dark"] .machine-accent-4 {
 .connection-log pre {
   color-scheme: dark;
   --bg-root: var(--dark-canvas);
-  --bg-band: var(--dark-mark);
   --bg-panel: var(--dark-surface);
   --bg-raised: var(--dark-sunken);
   --bg-hover: var(--dark-mark);
@@ -800,7 +820,6 @@ html[data-scheme="dark"] .machine-accent-4 {
   :root, html:root[data-scheme] {
     color-scheme: light;
     --bg-root: var(--light-canvas);
-    --bg-band: var(--light-mark);
     --bg-panel: var(--light-surface);
     --bg-raised: var(--light-sunken);
     --bg-hover: var(--light-mark);
@@ -875,7 +894,6 @@ html[data-scheme="dark"] .machine-accent-4 {
   .connection-log pre {
     color-scheme: light;
     --bg-root: var(--light-canvas);
-    --bg-band: var(--light-mark);
     --bg-panel: var(--light-surface);
     --bg-raised: var(--light-sunken);
     --bg-hover: var(--light-mark);
@@ -903,7 +921,6 @@ html[data-scheme="dark"] .machine-accent-4 {
     --ink-mid: color-mix(in srgb, var(--ink) 84%, var(--bg-panel));
     --text-mid: color-mix(in srgb, var(--ink) 84%, var(--bg-panel));
     --line-subtle: var(--line-strong);
-    --bg-band: var(--bg-root);
   }
 }
 @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {

@@ -286,6 +286,7 @@ const connectionStates = new Map<string, ConnectionState>();
 const themes = new ThemeController({
   hubs: () => [...machines.keys()].filter(id => connectionStates.get(id)?.phase === "live"),
   read: id => connections.get(id)!.theme(),
+  image: (id, image) => connections.get(id)!.themeImage(image),
   write: (id, body) => connections.get(id)!.writeTheme(body),
   revert: (id, to) => connections.get(id)!.revertTheme(to),
 });

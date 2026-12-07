@@ -6,11 +6,14 @@
  * `theme-bootstrap.js` repeats the allow-list for the boot cache; theme.test.ts
  * runs both on the same inputs.
  */
+import { paintThemeCss, type ThemeLook } from "./theme-css";
+
 export const ROLES = ["canvas", "mark", "surface", "sunken", "line", "edge", "ink", "ink2", "off", "action", "on-action", "link", "select", "you", "on-you"] as const;
 export type Role = typeof ROLES[number];
 export type ThemeProperties = Readonly<Record<string, string>>;
 
 const CACHE_KEY = "commander.theme";
+const LOOK_KEY = "commander.theme.css";
 const SELECTOR = 'html[data-theme="custom"]';
 const BEZIER_NUMBER = String.raw`\d(?:\.\d+)?`;
 const RULES: ReadonlyArray<readonly [RegExp, RegExp]> = [
@@ -53,8 +56,7 @@ function ruleStyle(): CSSStyleDeclaration {
   return (rule = sheet.cssRules[0] as CSSStyleRule).style;
 }
 
-/** Paint a custom theme, or clear it with undefined. Returns whether one is active. */
-export function paintCustom(properties: ThemeProperties | undefined, cache = true): boolean {
+export function paintCustom(properties: ThemeProperties | undefined, cache = true, look?: ThemeLook): boolean {
   const checked = checkedProperties(properties);
   if (checked || written.length) {
     const style = ruleStyle();
@@ -63,20 +65,30 @@ export function paintCustom(properties: ThemeProperties | undefined, cache = tru
     for (const [name, value] of Object.entries(checked ?? {})) { style.setProperty(name, value); written.push(name); }
   }
   active = checked !== undefined;
+  paintThemeCss(active ? look : undefined);
   if (cache) {
     try {
       if (checked) localStorage.setItem(CACHE_KEY, JSON.stringify(checked));
       else localStorage.removeItem(CACHE_KEY);
+      if (checked && look) localStorage.setItem(LOOK_KEY, JSON.stringify(look));
+      else localStorage.removeItem(LOOK_KEY);
     } catch { /* The look lasts for this page. */ }
   }
   return active;
+}
+
+function storedLook(): ThemeLook | undefined {
+  const look: unknown = JSON.parse(localStorage.getItem(LOOK_KEY) ?? "null");
+  if (typeof look !== "object" || look === null) return undefined;
+  const { css, still } = look as Record<string, unknown>;
+  return typeof css === "string" && typeof still === "boolean" ? { css, still } : undefined;
 }
 
 /** Re-apply the boot cache; harmless after theme-bootstrap.js already did. */
 export function restoreCustom(): boolean {
   try {
     const stored = localStorage.getItem(CACHE_KEY);
-    if (stored) return paintCustom(JSON.parse(stored), false);
+    if (stored) return paintCustom(JSON.parse(stored), false, storedLook());
   } catch { /* A bad cache is no cache. */ }
   return paintCustom(undefined, false);
 }

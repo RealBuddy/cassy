@@ -285,6 +285,37 @@ test("HUB-J10 reduced motion zeroes every duration, an agent theme's too (cas-6a
   });
 });
 
+const DRIFT = `.conversation-shell::before { content: ""; position: fixed; z-index: -1; inset: 0; pointer-events: none; background: var(--bg-active); animation: journey-drift 60s linear infinite; }
+@keyframes journey-drift { to { transform: translateX(-50%); } }
+.obj.t-a :is(.obj-body, .obj-foot) { background: rgb(1, 2, 3) !important; }`;
+const drifting = (page: Page) => page.evaluate(() => document.getAnimations().filter((animation) => (animation as CSSAnimation).animationName === "journey-drift").length);
+
+test("HUB-J10 an agent theme's own CSS moves the backdrop inside the rails (cas-46e0)", journeyPart, async ({ page, journey }) => {
+  if (await phoneLayout(page)) return;
+  const theme = new ThemeDouble("atlas");
+  theme.agentSets({ ...FOREST, css: DRIFT }, SUPERVISOR);
+  const hub = await journey.hub({ machines: [ATLAS], paired: ["atlas"], theme });
+  await journey.stage("An agent theme's own CSS moves the backdrop inside the rails", async () => {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
+    await journey.open();
+    await conversationRow(page).click();
+    await expect.poll(() => hub.hasSocket(PELICAN), { timeout: 15_000, message: "the conversation socket never opened before the supervisor's question" }).toBe(true);
+    hub.supervisorSays(PELICAN, "Fix the gate in this patch or send it back for review?", { kind: "ask", options: ["Fix the gate", "Send for review"] });
+    const card = page.getByRole("log").locator(".obj.t-a .obj-body");
+    await expect(card).toBeVisible();
+    await expect.poll(() => drifting(page), { message: "the theme's backdrop animates" }).toBe(1);
+    expect(await card.evaluate((element) => getComputedStyle(element).backgroundColor), "the open needs-you card keeps its amber fill").toBe("rgb(244, 183, 64)");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect.poll(() => drifting(page), { message: "reduced motion holds the backdrop" }).toBe(0);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect.poll(() => drifting(page)).toBe(1);
+    await eventsOpen(page);
+    theme.agentSets({ ...FOREST, name: "Forest still", css: DRIFT, motion: { ...FOREST.motion, pace: "still" } }, SUPERVISOR);
+    await expect(html(page)).toHaveAttribute("data-theme-pace", "still");
+    expect(await drifting(page), "pace still holds the backdrop").toBe(0);
+  });
+});
+
 test("HUB-J10 Ctrl+Alt+0 restores the default with the hub unreachable (cas-6a6f)", journeyPart, async ({ page, journey }) => {
   if (await phoneLayout(page)) return;
   const theme = new ThemeDouble("atlas");

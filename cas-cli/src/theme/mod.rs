@@ -2,14 +2,19 @@
 //!
 //! A [`ThemeSpec`] is what an agent or the Appearance sheet sends; [`solve`]
 //! turns it into a [`SolvedTheme`] whose every `$contrast` pair passes in both
-//! schemes, or a [`Refusal`]. [`store::ThemeStore`] keeps the machine hub's
+//! schemes, or a [`Refusal`]. A theme may also carry its own CSS and a
+//! background image: [`css`] refuses CSS that loads a file or an image that
+//! moves, and [`render`] measures the text on the page the CSS produced.
+//! [`store::ThemeStore`] keeps the machine hub's
 //! current choice, history and mood settings. The hub routes, the MCP `theme`
 //! tool and `cas theme` all call this module and nothing else.
 
 pub mod capture;
 mod color;
 mod contrast;
+pub(crate) mod css;
 pub mod ops;
+mod render;
 mod solver;
 pub mod store;
 #[cfg(test)]
@@ -196,9 +201,27 @@ pub struct ThemeSpec {
     pub shadow: Shadow,
     #[serde(default)]
     pub motion: Motion,
+    /// The theme's own CSS, applied after Commander's: up to 100,000
+    /// characters, and it may not load a file ([`css::check`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css: Option<String>,
+    /// Absolute path on this machine of a still PNG, JPEG or WebP of up to
+    /// 16 MB, which the CSS shows as `var(--theme-background-image)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_image: Option<String>,
 }
 
-/// What gets stored and applied: hex, whole px and enums only.
+/// A theme's background image, kept by the hub under `theme/images/<id>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Background {
+    /// The first 16 hex characters of the image's SHA-256.
+    pub id: String,
+    pub media_type: String,
+}
+
+/// What gets stored and applied: hex, whole px and enums, plus the checked
+/// CSS and image of a theme that has them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SolvedTheme {
@@ -210,6 +233,18 @@ pub struct SolvedTheme {
     pub radius: Radius,
     pub shadow: Shadow,
     pub motion: Motion,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
+}
+
+impl SolvedTheme {
+    /// Whether the theme changes the page beyond its solved tokens, so only a
+    /// capture can say whether its text still reads.
+    pub fn paints_freely(&self) -> bool {
+        self.css.is_some() || self.background.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,7 +257,8 @@ pub enum PairKind {
 }
 
 /// One measured pair. `fg` and `bg` are role or status names; a wash or a
-/// machine accent is named in `bg`.
+/// machine accent is named in `bg`. In a `render_unreadable` refusal `fg` is
+/// a line of text on the captured page and `bg` the capture it was read in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairCheck {
     pub kind: PairKind,
@@ -275,6 +311,15 @@ pub enum RefusalCode {
     PreviewExpired,
     /// Only supervisors and interactive sessions may change the theme.
     RoleRefused,
+    /// The theme's CSS could load a file: `@import`, `image-set()`, `src()`,
+    /// or a `url()` that is neither `#id` nor a `data:` image.
+    CssLoadsFile,
+    /// The background image, or a `data:` image in the CSS, is not a still
+    /// PNG, JPEG or WebP (or a still SVG, in the CSS) within the size bound.
+    ImageRefused,
+    /// Text on the captured page reads worse than its floor because of the
+    /// theme's CSS or image; `pairs` names the lines.
+    RenderUnreadable,
 }
 
 /// Why nothing was solved or saved.
@@ -282,7 +327,8 @@ pub enum RefusalCode {
 pub struct Refusal {
     pub code: RefusalCode,
     pub message: String,
-    /// For `contrast_unsolvable`: the pairs no lightness could satisfy.
+    /// For `contrast_unsolvable`: the pairs no lightness could satisfy. For
+    /// `render_unreadable`: the lines of text that do not read, worst first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<PairCheck>,
     /// For `mood_rate_limited`: when the next mood set is allowed.

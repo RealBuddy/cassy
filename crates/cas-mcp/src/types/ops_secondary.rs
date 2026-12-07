@@ -648,7 +648,7 @@ pub struct ThemeRequest {
 
     /// Theme spec for preview.
     #[schemars(
-        description = "preview: {name, seeds:{canvas,accent}, roles?, radius?, shadow?, motion?}; read lists the bounds"
+        description = "preview: {name, seeds:{canvas,accent}, roles?, radius?, shadow?, motion?, css?, background_image?}; read lists the bounds"
     )]
     #[serde(default)]
     pub spec: Option<serde_json::Value>,

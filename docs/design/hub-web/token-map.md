@@ -193,7 +193,7 @@ a dark well reads the dark roles in either scheme.
 | Strata role | Product tokens |
 | --- | --- |
 | canvas | `--bg-root` |
-| mark | `--bg-band`, `--bg-hover` |
+| mark | `--bg-hover` |
 | surface | `--bg-panel`, `--panel`, `--sheet-bg`, `--sup-bg`, `--tray-chip-bg`, `--pin-chip-bg`, `--crit-tint`, `--crit-fg` (light) |
 | sunken | `--bg-raised`, `--bg-terminal` (dark value, both schemes), `--crit-fg` (dark) |
 | line | `--line-subtle`, `--fold` |

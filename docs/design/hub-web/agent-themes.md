@@ -2,7 +2,7 @@
 
 Status: design, December 6 2026. This file records decisions only; [DESIGN.md](../../../hub-web/DESIGN.md) stays the spec for Strata.
 
-An agent restyles Commander by setting Strata tokens. It never writes CSS. Code solves every colour for contrast, the agent sees rendered captures before it applies anything, and every paired browser repaints live. One action reverts.
+An agent restyles Commander by setting Strata tokens, and may add its own CSS and one background image on top (section 4). Code solves every colour for contrast, the agent sees rendered captures before it applies anything, and every paired browser repaints live. One action reverts.
 
 ## What we keep from T3 Code, and what we change
 
@@ -12,12 +12,12 @@ T3 (`~/src/t3code` at `28592454`) gets these right, and we keep them: two seed c
 | --- | --- |
 | The agent is blind: `THEME_GUIDE` ends "You cannot see the result" | `preview` renders the real Commander specimen headlessly. It returns four captures and a contrast report. `set` accepts only a preview the agent has already received. |
 | `colors` overrides are trusted | An override is a starting point. The solver moves its lightness until every pair it touches passes, and reports each move. |
-| Free CSS, plus a 125-line fetch sanitizer (`apps/web/src/themeCss.ts`) | No CSS text exists anywhere in the path, so nothing needs sanitizing. A theme is a closed set of token values. |
-| Keyframes come in through free CSS | Motion is three tokens. Reduced motion is enforced in generated CSS, where a theme cannot reach it. |
+| Free CSS is checked only for file loads, and nothing checks what it does to the text | The same freedom and the same refusal (section 4), checked once on the hub. The preview then measures every line of text on the rendered page and refuses a theme that leaves one unreadable. |
+| Keyframes can ignore reduced motion, and CSS can repaint anything | Rails in the first cascade layer hold animation under reduced motion and pace `still`, and keep the needs-you card and the status colours. Theme CSS cannot outrank them. |
 | One server's clients only; mobile excluded | Desktop, phone and hosted Commander all use the same machine-hub API. Changes made by hand spread to every paired hub. |
 | Undo means "set the stock theme" | Revert goes back one step, a shortcut restores the default, and a history keeps the last ten themes. |
 
-## 1. Theme schema: Strata tokens only
+## 1. Theme schema
 
 A **theme spec** is what an agent or the Appearance sheet sends. A **solved theme** is what gets stored and applied.
 
@@ -28,7 +28,9 @@ A **theme spec** is what an agent or the Appearance sheet sends. A **solved them
   "roles": { "dark": { "link": "#7FD3A4" } },
   "radius": { "container": 14, "control": 8, "tag": 4 },
   "shadow": "soft",
-  "motion": { "pace": "standard", "easing": "gentle", "effects": ["crossfade"] }
+  "motion": { "pace": "standard", "easing": "gentle", "effects": ["crossfade"] },
+  "css": ".conversation-shell { background: linear-gradient(var(--bg-root), var(--bg-active)); }",
+  "background_image": "<home>/Pictures/dusk.jpg"
 }
 ```
 
@@ -42,10 +44,12 @@ A **theme spec** is what an agent or the Appearance sheet sends. A **solved them
 | `motion.pace` | `still` (0/0 ms), `brisk` (80/140 ms), `standard` (120/200 ms) | chrome/reveal durations. Nothing goes over 200 ms, the house limit. |
 | `motion.easing` | `standard` = (0.2, 0, 0, 1); `gentle` = (0.4, 0, 0.2, 1) | |
 | `motion.effects` | subset of `["crossfade"]` | Adding an effect requires a DESIGN.md decision. |
+| `css` | CSS text | Optional, up to 100,000 characters. It may not load a file (section 4). |
+| `background_image` | absolute path on the agent's machine | Optional, and only with `css`. A still PNG, JPEG or WebP of up to 16 MB (section 4). |
 
-**Solved theme:** `{ solver: 1, name, light: {15 roles: hex}, dark: {15 roles: hex}, radius, shadow, motion }`. Values are hex, whole px or enums, and nothing else. Status colours (`needs`, `ok`, `danger`, …), machine accents, type, space and layout are not part of a theme.
+**Solved theme:** `{ solver: 1, name, light: {15 roles: hex}, dark: {15 roles: hex}, radius, shadow, motion, css?, background?: {id, media_type} }`. Token values are hex, whole px or enums, and nothing else; `css` is the spec's text as sent, and `background.id` names the image the hub kept. Status colours (`needs`, `ok`, `danger`, …), machine accents, type, space and layout are not part of a theme.
 
-**How a client applies it.** Commander keeps an adopted stylesheet with a single rule, `html[data-theme="custom"]`. It writes each allow-listed property name with `style.setProperty`: `--light-*`, `--dark-*`, `--radius-container|control|tag`, `--shadow-overlay`, `--overlay-backdrop` and `--theme-motion-*`. The browser re-checks each value's shape and never parses style text. This is the same mechanism as `html[data-colourway]`, so the scheme blocks, print set, more-contrast and forced-colours rules in `tokens.css` keep working unchanged.
+**How a client applies it.** Commander keeps an adopted stylesheet with a single rule, `html[data-theme="custom"]`. It writes each allow-listed property name with `style.setProperty`: `--light-*`, `--dark-*`, `--radius-container|control|tag`, `--shadow-overlay`, `--overlay-backdrop` and `--theme-motion-*`. The browser re-checks each value's shape and never parses style text for the tokens. The theme's `css` goes into a second adopted sheet (section 4). This is the same mechanism as `html[data-colourway]`, so the scheme blocks, print set, more-contrast and forced-colours rules in `tokens.css` keep working unchanged.
 
 **Built-in colourways are themes too.** The current choice is either `{ colourway: "moss" }` or `{ custom: <solved theme> }`. The colourway choice moves from `localStorage` into the same synced state. `localStorage` remains only as a boot cache so the page doesn't flash. Scheme (system, light, dark) stays per device: a theme always carries both schemes.
 
@@ -72,9 +76,9 @@ A **theme spec** is what an agent or the Appearance sheet sends. A **solved them
 
 - **Roles.** Any session can call `read` and `preview`. Supervisors and interactive sessions can call `set` and `revert`. Factory workers get `role_refused`.
 - **Author.** The author is the caller's agent name and role, taken from the MCP session, never from input. Commander shows it.
-- **Refusal codes:** `preview_required`, `preview_expired`, `contrast_unsolvable`, `accent_reserved_hue`, `out_of_bounds`, `role_refused`, `mood_themes_off`, `operator_holds_theme`, `mood_rate_limited` (with `retry_at`), and `hub_state_unwritable`.
+- **Refusal codes:** `preview_required`, `preview_expired`, `contrast_unsolvable`, `accent_reserved_hue`, `out_of_bounds`, `css_loads_file`, `image_refused`, `render_unreadable` (with the lines as `pairs`), `role_refused`, `mood_themes_off`, `operator_holds_theme`, `mood_rate_limited` (with `retry_at`), and `hub_state_unwritable`.
 
-## 4. Mood themes: the supervisor's own path
+### Mood themes: the supervisor's own path
 
 The supervisor uses the same tool, with `set intent=mood`.
 
@@ -87,17 +91,36 @@ The supervisor uses the same tool, with `set intent=mood`.
 | One-step revert | **Revert** on the chip, `theme revert`, or the shortcut. |
 | Honesty | Whether `intent` says `requested` or `mood` is the agent's claim. It is recorded in history and shown on the chip, and the skill says when each applies. The operator can always see who did what and undo it. |
 
+## 4. A theme's own CSS and image
+
+The operator asked for T3 Code's freedom (December 6): the agent that sets the theme writes real CSS, so it can draw gradients, shapes and moving backdrops. The page itself is solid `--bg-root`; the fixed bands that used to sit behind it are gone, so a theme with no CSS is a solid page.
+
+- **Who.** Only a session that may `set` can apply one: supervisors and interactive sessions. A worker's `set` is `role_refused` as for any theme.
+- **The one refusal, as in T3.** The CSS may not load a file: no `@import`, no `image-set()` or `src()`, and `url()` only for `#id` or a `data:` image. `cas-cli/src/theme/css.rs` reads the text as a browser tokenizes it. A backslash escape outside a string is refused as well, because it can spell `url` where the reader would not see it; so an escaped class name such as `.sm\:flex` cannot be used. The refusal is `css_loads_file` and quotes the place.
+- **Images are still.** A `data:` image and the background image must be a PNG, JPEG or WebP that does not animate, or (in a `data:` address only) an SVG with no animation, `<image>` or `<foreignObject>`. Anything else is `image_refused`. The motion rails stop CSS animation, and an image that animates itself would move regardless.
+- **Background image.** `preview` copies the file into `~/.cas/hub/theme/images/<content hash>`, and the solved theme carries `{id, media_type}`. Commander fetches it from `GET /v1/theme/image/{id}` and exposes it to the CSS as `var(--theme-background-image)`. Images no applied theme, history entry or kept preview shows are removed.
+- **How a client applies it.** `hub-web/src/theme-css.ts` puts the text into one adopted stylesheet, after the app's styles and unlayered, so it can restyle anything the rails do not hold. The preview specimen paints through the same function.
+- **Rails.** These sit in an anonymous first cascade layer of `tokens.css` and `styles.css` with `!important`. An important declaration in the first layer outranks every later layer and all unlayered CSS, and an anonymous layer cannot be reopened, so the theme's sheet never wins:
+  - under `prefers-reduced-motion: reduce`, and when the theme's pace is `still`, every animation and transition is `none`;
+  - while the tab is hidden, animations are paused;
+  - the status colours, and the fill and ink of an open needs-you card, keep their values.
+  On a phone, `theme-css.ts` also drops keyframes that animate anything but `transform` and `opacity`, so a moving backdrop costs the compositor only.
+- **Checked on the page.** The solver proves the tokens; it cannot know what the CSS puts behind the text. `preview` therefore measures the rendered page (section 5) and refuses with `render_unreadable`, naming each line and its capture. A theme with CSS or an image can be `set` only from a preview that was captured, so one is never applied unseen.
+
+Known limits. The rails answer rules aimed at what they hold; they are not a sandbox, and CSS that hides a whole ancestor of the needs-you card hides the card. The rendered check measures the still frame the captures show, not every frame of an animation. The hub is the only place the CSS is checked; Commander relies on that check, the constructable sheet and the hub's content security policy.
+
 ## 5. Captures: where and how they are rendered
 
 - **Specimen.** `hub-web/fixtures/theme-specimen` is composed from existing visual-QA fixture renderers. It has the list with an open row, a thread with supervisor and operator bubbles, the amber ask card, a code frame, the composer, pills and tags, and a dialog over the scrim. Together these paint every themed role, all four radii and the overlay shadow. It is built as a second Vite entry into `hub-web/dist/theme-specimen.html` and embedded in `cas` like the rest of `dist`. It is also added to `FIXTURE_NAMES`, so the strict visual-QA gate covers it in every built-in colourway and it cannot rot.
 - **Renderer.** The theme module serves the embedded specimen from a temporary loopback listener (`127.0.0.1:0`). It is up only for the capture and doesn't need the hub running. It passes the solved theme in the query string and the scheme as `html[data-scheme]`, so no media emulation is needed.
 - **Browser.** Lookup order: `CAS_THEME_BROWSER`, then Playwright's `chromium-headless-shell`, then system Chrome or Chromium on Linux and macOS. Each run is `--headless=new` with a throwaway `--user-data-dir`, `--hide-scrollbars`, `--window-size` and `--screenshot`. On Linux it also gets `--ozone-platform=headless`. `DISPLAY` and `WAYLAND_DISPLAY` are removed from the child's environment, so it never touches `:0`. Each capture has a 20-second timeout, and the four run in parallel.
 - **Output.** Captures go to `~/.cas/hub/theme/previews/<preview_id>/{desktop,phone}-{light,dark}.png`, next to `report.json`, and only the last 20 previews are kept.
+- **Rendered contrast check.** For a theme with CSS or an image, each of the four views is photographed four more times: with and without the theme's CSS, each once as it is and once with every glyph transparent. The specimen lists where its lines of text are (`data-theme-probes`); a pixel that differs between the two shots is a glyph pixel, and a line's contrast is its ink against the ground under those pixels, taken at the tenth percentile so antialiased edges do not decide it. A line fails below nine tenths of its floor (4.5, or 3 for large text), or of what the same theme measures without its CSS when that is lower, so the CSS answers only for what it changed. Up to four browsers run at once, and the verdict is saved as `unreadable.json` beside the captures.
 
 ## 6. Storage and sync
 
 - **Machine hub state.** `~/.cas/hub/theme/state.json` holds `{ revision, set_at, current, owner, mood_themes, last_mood_set_at, history[10] }`. It sits beside the pairing store, following the same precedent as `dismissed-sessions`. Writes are atomic, using a temporary file and a rename under a lock, and a failed write leaves the previous state in place.
-- **Routes.** `GET /v1/theme`, `PUT /v1/theme` (a manual choice, or a settings or hand-back change) and `POST /v1/theme/revert` all use `Scope::MachineRead`, a read-level scope like the `Scope::SessionRead` that dismissals use. A theme is the operator's own cosmetic preference, not fleet control.
+- **Routes.** `GET /v1/theme`, `PUT /v1/theme` (a manual choice, or a settings or hand-back change), `POST /v1/theme/revert` and `GET /v1/theme/image/{id}` (a theme's background image, immutable under its content hash) all use `Scope::MachineRead`, a read-level scope like the `Scope::SessionRead` that dismissals use. A theme is the operator's own cosmetic preference, not fleet control.
 - **Live push.** The hub watches `theme/` with the `notify` crate it already depends on, and emits a new `MachineEventKind::ThemeChanged` on `/v1/events`, with `{ revision, set_at }` in its `payload`. Browsers then `GET /v1/theme`, and they also fetch it when they connect. A browser applies a revision only once, so replayed events are ignored. Re-setting identical content still bumps the revision.
 - **Across machines.** A browser paired to several hubs applies the newest `set_at` among them, so one operator sees one look everywhere. Agent writes go only to the hub on the agent's own machine. Manual choices, the mood toggle and hand-back go to every hub the browser can reach, so a hold on one machine can't be beaten by a mood set on another.
 - **Hosted Commander** (`hub.petrastella.io`) is a static origin that talks to the same machine hubs, so it gets themes with no extra work and stores nothing. Using CSSOM `setProperty` on an adopted sheet needs no CSP change.
@@ -115,7 +138,7 @@ A theme writes `--theme-motion-chrome`, `--theme-motion-reveal` and `--theme-mot
 }
 ```
 
-The `crossfade` effect uses `document.startViewTransition` only when reduced motion is not requested; otherwise the repaint is instant, and atomic as in `scheme.ts`. The literal 100 to 200 ms transitions in `styles.css` move to `var(--motion-chrome)` or `var(--motion-reveal)`. A new stylelint rule then requires `transition` and `transition-duration` values to use `var(--motion-*)` or be `none`. Infinite status loops such as the pulses and spinners are not theme motion. They keep their existing reduced-motion `none`.
+The `crossfade` effect uses `document.startViewTransition` only when reduced motion is not requested; otherwise the repaint is instant, and atomic as in `scheme.ts`. The literal 100 to 200 ms transitions in `styles.css` move to `var(--motion-chrome)` or `var(--motion-reveal)`. A new stylelint rule then requires `transition` and `transition-duration` values to use `var(--motion-*)` or be `none`. Infinite status loops such as the pulses and spinners are not theme motion. They keep their existing reduced-motion `none`. A theme's own CSS can add animations; the rails in section 4 hold them under reduced motion and pace `still`.
 
 ## 8. Revert, shortcut and history
 
@@ -126,17 +149,16 @@ The `crossfade` effect uses `document.startViewTransition` only when reduced mot
 
 ## 9. Refused, on purpose
 
-- CSS text, selectors, at-rules, `url()`, images and backgrounds: no sanitizer is needed when there is no input to sanitize.
+- CSS that loads a file, images that move, and CSS or an image that leaves a line of text unreadable on the rendered page.
 - Fonts, type scale, spacing, layout sizes, and the 999px pill.
 - Status colours, machine accents, and amber or orange accents.
-- Gradients, blur, glow, a second shadow and left-edge bars, which Strata's lint already forbids.
-- Keyframes, new animations, durations over 200 ms, and any way to turn reduced motion off.
+- Token durations over 200 ms, and any way to turn reduced motion off, to move while the pace is `still`, or to repaint the needs-you card or a status colour.
 - An agent `set` without a preview; worker sets; mood sets without opt-in, faster than every 5 minutes, or while the operator holds the theme.
 - An agent writing another machine's hub, or another person's Commander.
 
 ## Alternatives rejected
 
-1. **Keep T3's free CSS with a stronger sanitizer.** That breaks Strata's lint guarantees, and the sanitizer is the attack surface.
+1. **A closed backdrop vocabulary instead of CSS** (the first design here). It kept Strata's lint guarantees, but the operator wanted the agent free to make things the vocabulary's author had not thought of. Free CSS with rails and a rendered check replaced it.
 2. **Solve in the browser.** The agent couldn't get a contrast report without a browser, and every client would have to agree on the solver version. Solving once in Rust, and having clients apply stored values, removes both problems.
 3. **Store themes on the hosted origin.** It is static by design. Machine hubs already hold per-operator state and push events.
 

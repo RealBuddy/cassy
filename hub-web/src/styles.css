@@ -1,6 +1,15 @@
 @import "./tokens.css";
 @import "./fonts.css";
 
+@layer {
+  @media (prefers-reduced-motion: reduce) {
+    html[data-theme-css], html[data-theme-css] *, html[data-theme-css]::before, html[data-theme-css]::after, html[data-theme-css] *::before, html[data-theme-css] *::after { animation: none !important; transition: none !important; }
+  }
+  html[data-theme-pace="still"], html[data-theme-pace="still"] *, html[data-theme-pace="still"]::before, html[data-theme-pace="still"]::after, html[data-theme-pace="still"] *::before, html[data-theme-pace="still"] *::after { animation: none !important; transition: none !important; }
+  html[data-theme-hidden], html[data-theme-hidden] *, html[data-theme-hidden]::before, html[data-theme-hidden]::after, html[data-theme-hidden] *::before, html[data-theme-hidden] *::after { animation-play-state: paused !important; }
+  html[data-theme-ink="hidden"] *, html[data-theme-ink="hidden"] *::before, html[data-theme-ink="hidden"] *::after, html[data-theme-ink="hidden"] *::placeholder { color: transparent !important; -webkit-text-fill-color: transparent !important; text-shadow: none !important; }
+}
+
 * { box-sizing: border-box; }
 
 html {
@@ -3875,16 +3884,6 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 
 @media (forced-colors: none) {
   :root .conversation-shell { position: relative; isolation: isolate; background: var(--bg-root); }
-  :root .conversation-shell::before, :root .conversation-shell::after {
-    content: "";
-    position: fixed;
-    inset-inline: 0;
-    z-index: -1;
-    background: var(--bg-band);
-    pointer-events: none;
-  }
-  :root .conversation-shell::before { top: 24%; height: 19%; }
-  :root .conversation-shell::after { top: 75%; bottom: 0; }
 
   :root .conversation-sidebar { margin: var(--space-2) 0 var(--space-2) var(--space-2); background: transparent; }
   :root .conversation-heading,

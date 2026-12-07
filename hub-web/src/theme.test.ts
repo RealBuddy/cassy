@@ -26,6 +26,7 @@ function fakeHost(states: Record<string, unknown>) {
   const host: ThemeHost = {
     hubs: () => Object.keys(states),
     read: async hub => { calls.push(`read ${hub}`); return states[hub]; },
+    image: async (hub, id) => { calls.push(`image ${hub} ${id}`); return new Blob(); },
     write: (hub, body) => write(`write ${JSON.stringify(body)}`, hub),
     revert: (hub, to) => write(`revert ${to}`, hub),
   };
@@ -65,6 +66,24 @@ it("applies each revision once and lets the newest set_at across machines win", 
   expect(calls).toEqual(["read a", "read b"]);
   expect(stores.mock.calls.filter(([key]) => key === "commander.theme").length).toBe(2);
   expect(themes.snapshot().look?.id).toBe("newer");
+});
+
+it("keeps a theme's CSS for the next boot and fetches its background from the machine that holds the theme", async () => {
+  const css = ".conversation-shell { background-image: var(--theme-background-image); }";
+  const waves = applied("waves", "#222222", LATE);
+  Object.assign((waves.choice as { custom: SolvedTheme }).custom, { css, background: { id: "0123456789abcdef", media_type: "image/webp" } });
+  const { host, calls } = fakeHost({ a: hubState(1, applied("older", "#111111", EARLY)), b: hubState(1, waves) });
+  // jsdom has no object URLs.
+  Object.assign(URL, { createObjectURL: () => "blob:waves", revokeObjectURL: () => undefined });
+  const themes = new ThemeController(host);
+  await themes.sync("a");
+  await themes.sync("b");
+  await vi.waitFor(() => expect(root.style.getPropertyValue("--theme-background-image")).toBe('url("blob:waves")'));
+  expect(calls.filter(call => call.startsWith("image"))).toEqual(["image b 0123456789abcdef"]);
+  expect(JSON.parse(localStorage.getItem("commander.theme.css")!)).toEqual({ css, still: false });
+
+  (waves.choice as { custom: SolvedTheme }).custom.css = "a".repeat(100_001);
+  expect(parseThemeState(hubState(2, waves))).toBeUndefined();
 });
 
 it("restores the default at once when the machine cannot be told, and its older agent theme cannot undo it", async () => {
