@@ -1345,7 +1345,7 @@ export class HubDouble {
     const secretRoute = /^\/v1\/sessions\/([^/]+)\/secrets\/(\d+)$/.exec(path);
     if (secretRoute && method === "POST") return this.answerSecret(route, machineId, decodeURIComponent(secretRoute[1]!), Number(secretRoute[2]));
     const theme = this.options.theme;
-    if (theme && machineId === theme.machine && (path === "/v1/theme" || path === "/v1/theme/revert")) {
+    if (theme && machineId === theme.machine && ["/v1/theme", "/v1/theme/revert", "/v1/theme/library"].includes(path)) {
       const { status, json } = theme.answer(method, path, route.request().postDataJSON());
       return route.fulfill({ status, json });
     }
