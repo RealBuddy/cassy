@@ -992,7 +992,7 @@ impl CasService {
     // ========================================================================
 
     #[tool(
-        description = "Read, preview, set or revert a Commander theme. Save the current custom theme or a local preview to the Cloud team library, list entries, or use apply_from_library to preview and confirm a saved theme. Read the cas-commander-themes skill before your first change."
+        description = "Commander themes and the Cloud team library. Read cas-commander-themes before changing a theme."
     )]
     pub async fn theme(
         &self,

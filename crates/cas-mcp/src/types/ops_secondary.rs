@@ -642,7 +642,7 @@ pub struct ThemeRequest {
     /// Action to perform
     #[schemars(
         schema_with = "crate::actions::theme_action_schema",
-        description = "Operation. preview renders four captures of a spec. apply_from_library previews a saved theme by name, then applies it when called again with preview_id and intent."
+        description = "apply_from_library: preview by name, then confirm with name, preview_id and intent."
     )]
     pub action: String,
 
@@ -654,7 +654,7 @@ pub struct ThemeRequest {
     pub spec: Option<serde_json::Value>,
 
     /// Preview to save or apply.
-    #[schemars(description = "save: save this local preview instead of the current custom theme. set/apply_from_library: apply a matching local preview from the last 30 minutes.")]
+    #[schemars(description = "Local preview ID. Required to confirm a library theme, optional for save.")]
     #[serde(default)]
     pub preview_id: Option<String>,
 
