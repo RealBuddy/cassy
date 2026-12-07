@@ -736,7 +736,7 @@
     }
   },
   "$contrast": {
-    "$description": "Every pair a colourway or an agent theme must pass, in both schemes. scripts/generate-tokens.mjs refuses a colourway that fails one; the cas theme solver moves lightness until a theme passes every one. Floors are WCAG contrast ratios.",
+    "$description": "Every pair a colourway or an agent theme must pass, in both schemes. scripts/generate-tokens.mjs refuses a colourway that fails one; the cas theme solver moves lightness until a theme passes every one. Floors are WCAG contrast ratios. A colour that paints text (action does, for selected tabs, badges and links) takes the text floor.",
     "floors": { "text": 4.5, "mark": 3 },
     "pairs": [
       { "fg": "ink", "on": ["canvas", "mark", "surface", "sunken", "select"], "floor": "text" },
@@ -749,7 +749,7 @@
       { "fg": "on-you", "on": ["you"], "floor": "text" },
       { "fg": "on-needs", "on": ["needs"], "floor": "text" },
       { "fg": "edge", "on": ["canvas", "mark", "surface", "sunken"], "floor": "mark" },
-      { "fg": "action", "on": ["canvas", "mark", "surface", "sunken", "select"], "floor": "mark" },
+      { "fg": "action", "on": ["canvas", "mark", "surface", "sunken", "select"], "floor": "text" },
       { "fg": "needs-mark", "on": ["canvas", "mark", "surface"], "floor": "mark" },
       { "fg": "off", "on": ["canvas", "mark", "surface"], "floor": "mark" },
       { "fg": "idle", "on": ["canvas", "mark", "surface", "sunken"], "floor": "mark" }
