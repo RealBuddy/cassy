@@ -1,4 +1,3 @@
-//! Optional, ledger-bound design/UX evidence for the existing independent review.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
