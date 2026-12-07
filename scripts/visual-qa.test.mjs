@@ -60,6 +60,7 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
         { name: 'document continuity', scripts: classic, navigation: true, status: 'FAIL' },
         { name: 'candidate-built email HTML', scripts: '', template: 'email', status: 'PASS' },
         { name: 'candidate-built notification HTML', scripts: '', template: 'notification', status: 'PASS' },
+        { name: 'template journey state writes its report', scripts: '', template: 'email', templateJourney: true, status: 'PASS' },
         { name: 'stale template is observed without blocking', scripts: '', template: 'email', staleTemplate: true, status: 'PASS' },
         { name: 'missing template hash is observed without blocking', scripts: '', template: 'notification', missingTemplate: true, status: 'PASS' },
       ]) {
@@ -73,6 +74,7 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
           const options = { urls: [origin + '/entry.html'], artifactDir: await mkdtemp(join(directory, 'capture-')),
             strict: true, requireBuild: true, schemes: ['light'], viewports: ['390x800'] };
           if (row.navigation) options.journey = { name: 'navigation', states: [{ name: 'replaced', steps: [{ click: 'a' }, { waitFor: 'body[data-next]' }] }] };
+          if (row.templateJourney) options.journey = { name: 'read email', states: [{ name: 'message', steps: [{ waitFor: 'h1' }] }] };
           if (!row.status) {
             await assert.rejects(inspect(options));
             assert.ok(requests.includes('/entry.html'));
@@ -84,10 +86,18 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
           if (row.template) {
             assert.equal(result.build, undefined, 'static HTML has no fabricated entry module binding');
             assert.equal(requests.includes('/main.js'), false);
-            assert.equal(result.screenshots.length, 1);
-            assert.deepEqual(result.screenshots[0].templateBuild, { revision: receipt.revision, path: '/entry.html',
-              expected: receipt.templates['/entry.html'] ?? null, observed: digest(document) });
-            assert.match(result.screenshots[0].sha256, /^[a-f0-9]{64}$/);
+            assert.equal(result.screenshots.length, row.templateJourney ? 2 : 1);
+            for (const shot of result.screenshots) {
+              assert.deepEqual(shot.templateBuild, { revision: receipt.revision, path: '/entry.html',
+                expected: receipt.templates['/entry.html'] ?? null, observed: digest(document) });
+              assert.match(shot.sha256, /^[a-f0-9]{64}$/);
+            }
+            if (row.templateJourney) {
+              assert.deepEqual(result.journeyRuns[0].steps.map(step => step.status), ['ok']);
+              const report = JSON.parse(await readFile(join(options.artifactDir, 'visual-qa.json'), 'utf8'));
+              assert.deepEqual(report.screenshots, result.screenshots);
+              assert.equal(report.status, 'PASS');
+            }
             return;
           }
           assert.deepEqual(result.build, receipt);

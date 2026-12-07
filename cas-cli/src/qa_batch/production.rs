@@ -153,7 +153,7 @@ impl Walk {
 
     /// The candidate, assets and carry a strict production ledger attests.
     pub(super) fn validate(
-        self, head: &str, body: &str, ledger: &Path, report: &Report,
+        self, root: &Path, head: &str, body: &str, ledger: &Path, report: &Report,
     ) -> Result<Option<ValidatedWalk>, String> {
         let Some((candidate, repo)) = self.candidate else { return Ok(None) };
         let assets = asset_hash(&repo, &candidate.tree);
@@ -166,7 +166,8 @@ impl Walk {
         let asset_hash = assets.ok_or_else(|| refused("cannot read the candidate asset tree".into()))?;
         let dir = ledger.parent().ok_or("ledger has no directory")?.canonicalize().map_err(|error| refused(error.to_string()))?;
         let not_before = crate::qa_evidence::committer_time(&repo, head).ok_or_else(|| refused("cannot read the candidate commit time".into()))?;
-        let (_, captures) = crate::qa_evidence::batch_visual_evidence(&dir, not_before, head, Some(&candidate.base_sha)).map_err(refused)?;
+        let qa = Config::load(root).map_err(|error| refused(error.to_string()))?.qa();
+        let (_, captures) = crate::qa_evidence::batch_visual_evidence(&dir, not_before, head, Some(&candidate.base_sha), &repo, &qa.registry.path).map_err(refused)?;
         let captured = |row: &&crate::qa_ledger::Row| {
             row.verdict == Verdict::Pass
                 && evidence_cell_path(&dir, &row.evidence_path).is_some_and(|path| captures.iter().any(|shot| {
@@ -203,7 +204,7 @@ pub(crate) fn check_ledger(root: &Path, owner: &Task, ledger: &Path, report: &Re
             walk.cover(root, &repo, &task, &anchor, &staging)?;
         }
     }
-    walk.validate(head, &body, &ledger, report).map(drop)
+    walk.validate(root, head, &body, &ledger, report).map(drop)
 }
 
 /// The rendered journeys the deliveries in `scope` affect at `head`: the rows its walk owes.
@@ -359,7 +360,7 @@ pub(crate) fn covering_walk(
         asset_hash(repo, &walked.tree).as_deref() == Some(assets.as_str())
             && surface(&receipt.staging_sha, &walked.base_sha).as_deref() == Some(current.as_str())
             && ledger.parent().zip(crate::qa_evidence::committer_time(repo, &receipt.staging_sha)).is_some_and(|(dir, not_before)|
-                crate::qa_evidence::batch_visual_evidence(dir, not_before, &receipt.staging_sha, Some(&walked.base_sha)).is_ok())
+                crate::qa_evidence::batch_visual_evidence(dir, not_before, &receipt.staging_sha, Some(&walked.base_sha), repo, &qa.registry.path).is_ok())
     })
 }
 

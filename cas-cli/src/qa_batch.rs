@@ -1060,7 +1060,7 @@ pub(crate) fn prepare_receipt(
         heads.insert(id.clone(), anchor);
     }
     let (production_candidate, production_asset_hash, production_carry) = match &batch_report {
-        Some(report) => walk.validate(staging, &body, &ledger, report)?
+        Some(report) => walk.validate(root, staging, &body, &ledger, report)?
             .map(|walk| (Some(walk.candidate), Some(walk.asset_hash), walk.carry))
             .unwrap_or_default(),
         None => (None, None, None),

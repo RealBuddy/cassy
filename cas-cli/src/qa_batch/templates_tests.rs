@@ -195,11 +195,17 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
                 &ledger,
                 cas_store::QA_BATCH_RECEIPT_SCHEMA,
             )
-            .unwrap()
         };
-        let receipt = receive();
+        let mut unregistered = run.clone();
+        unregistered["screenshots"][0]["url"] = "http://127.0.0.1:3000/app".into();
+        unregistered["screenshots"][0]["templateBuild"]["path"] = "/app".into();
+        write("visual-qa/visual-qa.json", &unregistered.to_string());
+        assert!(receive().unwrap_err().contains("does not bind the browser's entry assets"),
+            "{selection}: template metadata cannot exempt an unregistered application route");
+        write("visual-qa/visual-qa.json", &run.to_string());
+        let receipt = receive().unwrap();
         cas_store::record_qa_batch_receipt(&root, &receipt).unwrap();
-        receive(); // repeated observation of the same problem must not count twice
+        receive().unwrap();
         let connection = rusqlite::Connection::open(root.join("cas.db")).unwrap();
         let count: i64 = connection.query_row("SELECT count(*) FROM quality_events WHERE task_id='cas-template' AND local_note LIKE 'allowed:%'", [], |row| row.get(0)).unwrap();
         assert_eq!(

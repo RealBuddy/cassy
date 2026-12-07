@@ -1559,7 +1559,7 @@ async function inspectVisualQa(options) {
             try {
               for (const route of state.routes) await installRoute(page, route, holds);
               const opened = await openVisualPage(page, url, options);
-              if (opened) builds.push(opened.binding);
+              if (opened?.binding) builds.push(opened.binding);
               // Verify an explicitly requested startup shell before interaction;
               // a declared post-interaction loading state remains inspectable.
               if (options.readySelector) {

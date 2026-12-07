@@ -187,7 +187,8 @@ pub(crate) fn check_batch_visual_evidence(
     let not_before = crate::qa_evidence::committer_time(repo, head)
         .ok_or_else(|| format!("cannot measure the delivered commit time for {head}"))?;
     let base = base.and_then(|reference| resolve_branch_sha(repo, &format!("{reference}^{{commit}}")));
-    crate::qa_evidence::batch_visual_evidence(dir, not_before, head, base.as_deref())
+    let qa = crate::config::Config::load(cas_root).map_err(|error| error.to_string())?.qa();
+    crate::qa_evidence::batch_visual_evidence(dir, not_before, head, base.as_deref(), repo, &qa.registry.path)
         .and_then(|(mut reports, screenshots)| {
             reports.extend(crate::qa_ledger::check_visual_capture(dir, task, &screenshots)?);
             Ok(reports)

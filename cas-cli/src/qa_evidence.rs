@@ -1246,14 +1246,25 @@ fn is_sha256(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn check_visual_build(run: &VisualQaRun, report: &Path, revision: &str) -> Result<(), String> {
+fn check_visual_build(run: &VisualQaRun, report: &Path, revision: &str, repo: &Path, registry_path: &str) -> Result<(), String> {
     if run.strict != Some(true) {
         return Err(format!("{} was not recorded with --strict", report.display()));
     }
-    if run.build.is_none() && !run.screenshots.is_empty()
-        && run.screenshots.iter().all(|shot| shot.template_build.is_some())
-    {
-        return Ok(());
+    if run.build.is_none() {
+        let route = |url: &str| url::Url::parse(url).map(|url| url.path().to_owned()).unwrap_or_else(|_| url.to_owned());
+        let templates = git(repo, &["show", &format!("{revision}:{registry_path}")])
+            .and_then(|text| crate::qa_registry::parse(&text).ok())
+            .map(|registry| registry.journeys.into_iter()
+                .filter(|journey| journey.status == "live" && matches!(journey.kind.as_deref(), Some("email" | "notification")))
+                .filter_map(|journey| journey.entry.map(|entry| route(&entry.url)))
+                .collect::<Vec<_>>()).unwrap_or_default();
+        if !run.screenshots.is_empty() && run.screenshots.iter().all(|shot| {
+            let path = route(&shot.url);
+            templates.contains(&path) && shot.template_build.as_ref()
+                .and_then(|binding| binding.get("path")).and_then(|value| value.as_str()) == Some(path.as_str())
+        }) {
+            return Ok(());
+        }
     }
     if !run.build.as_ref().is_some_and(|build| {
         build.revision == revision
@@ -1283,13 +1294,15 @@ pub(crate) fn batch_visual_evidence(
     not_before: i64,
     head: &str,
     base: Option<&str>,
+    repo: &Path,
+    registry_path: &str,
 ) -> Result<(Vec<PathBuf>, Vec<BatchVisualCapture>), String> {
     let dir = dir.canonicalize().map_err(|error| error.to_string())?;
     let report = resolve_bundle_file(&dir, "visual_qa_json", BATCH_VISUAL_REPORT)
         .map_err(|refusal| refusal.problem)?;
     let claim = "Batch visual QA";
     let run = read_visual_qa_run(&report, claim)?;
-    check_visual_build(&run, &report, head)?;
+    check_visual_build(&run, &report, head, repo, registry_path)?;
     let targets = check_run_provenance(&run, &report, claim, Some((not_before, head)), None)?;
     let mut reports = vec![report.clone()];
     if let Err(pass_error) = check_passing_visual_qa(&run, &report, claim) {
@@ -1300,7 +1313,7 @@ pub(crate) fn batch_visual_evidence(
             return Err("the scoped baseline must be a separate run of the base build".into());
         }
         let base_run = read_visual_qa_run(&baseline, claim)?;
-        check_visual_build(&base_run, &baseline, base)?;
+        check_visual_build(&base_run, &baseline, base, repo, registry_path)?;
         let base_targets = check_run_provenance(&base_run, &baseline, claim, None, None)?;
         compare_visual_qa_runs(&run, &base_run, &report, &baseline, &targets, &base_targets, claim)?;
         reports.push(baseline);
