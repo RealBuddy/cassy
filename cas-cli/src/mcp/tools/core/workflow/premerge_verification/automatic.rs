@@ -2789,6 +2789,8 @@ echo '{"loggedIn":true}'
             let mut candidate_head = None;
             if case == "candidate-lane" {
                 use super::super::tests::{commit_file, run};
+                run(repo, &["config", "user.name", "Fixture"]);
+                run(repo, &["config", "user.email", "fixture@example.invalid"]);
                 run(repo, &["checkout", "-q", "-b", "factory/walked"]);
                 let walked_tip = commit_file(repo, "walked.rs", "delivery\n", "delivery");
                 run(repo, &["checkout", "-q", "main"]);
