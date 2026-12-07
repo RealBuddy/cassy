@@ -28,6 +28,10 @@ pub(crate) struct SweepReport {
     pub cursors: BTreeMap<PathBuf, PathBuf>,
     #[serde(default)]
     pub managed_review_reports: Vec<String>,
+    /// Registered stores whose path no longer exists. They hold nothing to
+    /// protect or reclaim, so they are skipped rather than failing the sweep.
+    #[serde(default)]
+    pub missing_stores: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +63,7 @@ impl SweepReport {
         }
         for report in &self.managed_review_reports { out.push_str(report); }
         for error in &self.errors { out.push_str(&format!("  Preserved: {error}\n")); }
+        for store in &self.missing_stores { out.push_str(&format!("  Skipped missing store: {}\n", store.display())); }
         out.push_str(&format!("HOST_RETENTION_STATUS_JSON={}\n", serde_json::to_string(self).unwrap()));
         out
     }
@@ -116,7 +121,7 @@ pub(crate) fn automatic(cas: &Path, idle: bool) {
     }
 }
 
-fn load_projects(cas: &Path, deadline: Instant, include_recent: bool) -> Result<(Vec<Project>, References)> {
+fn load_projects(cas: &Path, deadline: Instant, include_recent: bool) -> Result<(Vec<Project>, References, Vec<PathBuf>)> {
     let registry = crate::store::known_repos::open_host_known_repo_store()?;
     let registered = {
         let db = cas_store::shared_db::shared_connection(&crate::store::known_repos::host_cas_dir().join("cas.db"))?;
@@ -142,9 +147,17 @@ fn load_projects(cas: &Path, deadline: Instant, include_recent: bool) -> Result<
     };
     for task in global_tasks.iter().filter(|task| !task.is_terminal() || (include_recent && task.updated_at >= Utc::now() - chrono::Duration::days(14))) { refs.add(task)?; }
     let mut seen = BTreeSet::new();
+    let mut missing = Vec::new();
     for root in roots {
         ensure!(Instant::now() < deadline, "reference inventory budget exhausted; nothing deleted");
-        let root = root.canonicalize().with_context(|| format!("unreadable registered store {}", root.display()))?;
+        // A registered store whose path is gone (a closed task's scratch repo)
+        // has no tasks or citations to read; one such row must not stall
+        // retention for every other store. Present but unreadable stores still
+        // fail the inventory, because their citations could protect evidence.
+        let root = match root.canonicalize() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && root != cas => { missing.push(root); continue; }
+            canonical => canonical.with_context(|| format!("unreadable registered store {}", root.display()))?,
+        };
         no_symlink_ancestors(&root)?;
         if !seen.insert(root.clone()) { continue; }
         ensure!(root.join("cas.db").is_file(), "registered store has no database: {}", root.display());
@@ -210,13 +223,13 @@ fn load_projects(cas: &Path, deadline: Instant, include_recent: bool) -> Result<
         }
         if before == protected.len() { break; }
     }
-    Ok((projects, refs))
+    Ok((projects, refs, missing))
 }
 
 /// Explicit regenerable-file cleanup shares live/release reference protection,
 /// independently of the longer whole-directory and recent-note windows.
 pub(crate) fn protected_tasks(cas: &Path) -> Result<BTreeSet<String>> {
-    let (projects, refs) = load_projects(cas, Instant::now() + BUDGET, false)?;
+    let (projects, refs, _) = load_projects(cas, Instant::now() + BUDGET, false)?;
     let mut protected = BTreeSet::new();
     for project in projects {
         let store = cas_store::SqliteArtifactStore::open(&project.root)?;
@@ -412,6 +425,17 @@ pub(crate) fn preview(cas: &Path, deadline: Instant) -> Result<SweepReport> {
     sweep_until(cas, false, deadline)
 }
 
+/// Directories a sweep would reclaim now, largest first, from a scan bounded
+/// by `budget`. Empty when the scan finds nothing or cannot run.
+pub(crate) fn reclaimable_by_size(cas: &Path, budget: Duration) -> Vec<(PathBuf, u64)> {
+    let Ok(report) = preview(cas, Instant::now() + budget) else { return Vec::new() };
+    let mut found: Vec<_> = report.rows.into_iter()
+        .filter(|row| row.disposition == "reclaimable" && row.bytes > 0)
+        .map(|row| (row.path, row.bytes)).collect();
+    found.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    found
+}
+
 fn sweep_until(cas: &Path, apply: bool, deadline: Instant) -> Result<SweepReport> {
     let state = state_dir();
     no_symlink_ancestors(&state)?;
@@ -426,7 +450,7 @@ fn sweep_until(cas: &Path, apply: bool, deadline: Instant) -> Result<SweepReport
     let previous = last_report();
     let mut report = SweepReport { cursors: previous.as_ref().map(|report| report.cursors.clone()).unwrap_or_default(), at: Utc::now().timestamp(), applied: apply, used_percent: disk_percent(cas).unwrap_or(0).max(disk_percent(&crate::store::known_repos::host_cas_dir()).unwrap_or(0)), ..Default::default() };
     let (mut projects, refs) = match load_projects(cas, deadline, true) {
-        Ok(snapshot) => snapshot,
+        Ok((projects, refs, missing)) => { report.missing_stores = missing; (projects, refs) }
         Err(error) => { report.errors.push(error.to_string()); report.incomplete = true; if apply { persist(&report)?; } return Ok(report); }
     };
     // Resume after the previous project's final candidate, so a large or
@@ -608,6 +632,57 @@ mod tests {
             "tasks",
             "review_dispatch_id"
         ));
+    }
+
+    /// cas-c709: prowl kept 45 GiB of artifacts because one registered scratch
+    /// repo had been deleted, and the whole host pass reported "unreadable".
+    #[test]
+    fn host_retention_skips_a_missing_store_but_stops_on_an_unreadable_one() {
+        let env = crate::test_support::TestEnvGuard::temp_home();
+        crate::store::known_repos::ensure_host_schema().unwrap();
+        let register = |name: &str| {
+            let project = env.home().join(name);
+            let root = crate::store::init_cas_dir(&project).unwrap();
+            fs::write(root.join("config.toml"), format!("[project]\ncanonical_id = {name:?}\n")).unwrap();
+            crate::store::known_repos::register_repo_strict(&project).unwrap();
+            (project, root)
+        };
+        let (gone, _) = register("a-gone");
+        let (broken, broken_root) = register("m-broken");
+        let (_, healthy) = register("z-healthy");
+        let payload = b"scratch data";
+        let old = SystemTime::now() - Duration::from_secs(2 * 86400);
+        let expired = |name: &str| {
+            let path = healthy.join("scratch").join(name);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("inventory"), payload).unwrap();
+            for aged in [path.join("inventory"), path.clone()] {
+                File::open(aged).unwrap().set_times(fs::FileTimes::new().set_modified(old)).unwrap();
+            }
+            path
+        };
+
+        fs::remove_dir_all(&gone).unwrap();
+        let (first, second) = (expired("first"), expired("second"));
+        assert_eq!(reclaimable_by_size(&healthy, BUDGET).len(), 2, "the preview survives the missing store");
+        let report = sweep(&healthy, true).unwrap();
+        assert!(!report.incomplete && report.errors.is_empty(), "{report:?}");
+        assert!(report.missing_stores.len() == 1 && report.missing_stores[0].ends_with("a-gone/.cas"), "{report:?}");
+        assert_eq!(report.reclaimed_bytes(), 2 * payload.len() as u64, "{report:?}");
+        assert!(!first.exists() && !second.exists());
+
+        // Negative control: a store that exists but cannot be read may cite
+        // evidence, so it still fails the pass and nothing is deleted.
+        fs::remove_file(broken_root.join("cas.db")).unwrap();
+        let retained = expired("third");
+        let report = sweep(&healthy, true).unwrap();
+        assert!(report.incomplete, "{report:?}");
+        assert!(report.errors.iter().any(|error| error.contains("m-broken")), "{report:?}");
+        assert_eq!(report.reclaimed_bytes(), 0, "{report:?}");
+        assert_eq!(fs::read(retained.join("inventory")).unwrap(), payload);
+        assert!(broken.exists());
+        let registered = crate::store::known_repos::open_host_known_repo_store().unwrap().list().unwrap();
+        assert!(registered.iter().any(|repo| repo.path.ends_with("a-gone")), "skipping a store never deregisters it: {registered:?}");
     }
 
     #[test]

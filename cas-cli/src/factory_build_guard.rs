@@ -7,7 +7,7 @@
 //! root count as worker builders.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::{BuildGuardConfig, FactoryConfig};
 use crate::factory_target_cache::{FilesystemCapacity, TargetCachePolicy};
@@ -22,6 +22,11 @@ const ESTIMATED_LANE_GROWTH_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 const ADMISSION_GC_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(300);
 const ADMISSION_GC_STATE: &str = "build-guard-admission-gc.json";
 const MATERIAL_CHANGE_MIN_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// A refused spawn names this many of the largest reclaimable directories,
+/// found by a retention preview bounded to this scan time.
+const REFUSAL_RECLAIMABLE_DIRS: usize = 3;
+const REFUSAL_RECLAIMABLE_SCAN: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The last admission GC for one Cassy root, keyed by its location under `cas_root`.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -172,6 +177,10 @@ pub(crate) struct BuildGuardSnapshot {
     pub pressure: HostPressure,
     pub limits: BuildGuardConfig,
     pub disk: Option<Result<FilesystemCapacity, String>>,
+    /// The path whose filesystem `disk` measured.
+    pub disk_path: Option<PathBuf>,
+    /// Largest reclaimable directories (largest first), set only for a refusal.
+    pub reclaimable: Vec<(PathBuf, u64)>,
 }
 
 impl BuildGuardSnapshot {
@@ -198,6 +207,7 @@ impl BuildGuardSnapshot {
         probe: impl Fn(&Path, TargetCachePolicy) -> std::io::Result<FilesystemCapacity>,
     ) -> Self {
         let existing = crate::factory_scratch::build_filesystem(cas_root, config);
+        self.disk_path = Some(existing.clone());
         let policy = TargetCachePolicy::from(config);
         let measure = || {
             probe(&existing, policy).map_err(|error| {
@@ -270,6 +280,22 @@ impl BuildGuardSnapshot {
         self
     }
 
+    /// Name what could be freed when the disk is what refuses this admission.
+    fn with_reclaimable(mut self, scan: impl FnOnce() -> Vec<(PathBuf, u64)>) -> Self {
+        if self.violations().iter().any(|violation| violation.starts_with("disk ")) {
+            self.reclaimable = scan();
+            self.reclaimable.truncate(REFUSAL_RECLAIMABLE_DIRS);
+        }
+        self
+    }
+
+    /// Blocking bounded scan; call it only where a refusal is about to be shown.
+    pub(crate) fn with_reclaimable_dirs(self, cas_root: &Path) -> Self {
+        self.with_reclaimable(|| {
+            crate::artifacts::retention::host::reclaimable_by_size(cas_root, REFUSAL_RECLAIMABLE_SCAN)
+        })
+    }
+
     fn with_host(mut self, proc_root: &Path, config: &FactoryConfig) -> Self {
         self.load_1m = std::fs::read_to_string(proc_root.join("loadavg"))
             .ok()
@@ -309,8 +335,13 @@ impl BuildGuardSnapshot {
                         .saturating_add(self.requested_builders);
                     if disk_pressure(disk, lanes) {
                         violations.push(format!(
-                            "disk {:.2}GiB available; estimated {} lane(s) x 10GiB growth would reach the {}% high watermark; free target caches before retrying",
+                            "disk {:.2}GiB available on the filesystem of {} ({}% of {:.0}GiB used); estimated {} lane(s) x 10GiB growth would reach the {}% high watermark; free target caches before retrying",
                             disk.available_bytes as f64 / 1024_f64.powi(3),
+                            self.disk_path
+                                .as_deref()
+                                .map_or_else(|| String::from("an unrecorded path"), |path| path.display().to_string()),
+                            disk.used_percent,
+                            disk.total_bytes as f64 / 1024_f64.powi(3),
                             lanes,
                             disk.high_watermark_percent,
                         ));
@@ -387,8 +418,24 @@ impl BuildGuardSnapshot {
     pub(crate) fn refusal_message(&self) -> String {
         let violations = self.violations();
         if let Some(disk) = violations.iter().find(|reason| reason.starts_with("disk ")) {
+            let reclaimable = if self.reclaimable.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nLargest reclaimable directories: {}.",
+                    self.reclaimable
+                        .iter()
+                        .map(|(path, bytes)| format!(
+                            "{} ({:.2}GiB)",
+                            path.display(),
+                            *bytes as f64 / 1024_f64.powi(3)
+                        ))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
+            };
             return format!(
-                "Waiting for build admission: {disk}.\nRetry the same spawn_workers request after restoring disk headroom."
+                "Waiting for build admission: {disk}.{reclaimable}\nRetry the same spawn_workers request after restoring disk headroom."
             );
         }
         let retry = if violations
@@ -518,6 +565,8 @@ fn evaluate_with_builders(
         pressure: HostPressure::default(),
         limits: BuildGuardConfig::default(),
         disk: None,
+        disk_path: None,
+        reclaimable: Vec::new(),
     }
 }
 
@@ -610,6 +659,7 @@ fn inspect_task(
         snapshot.with_disk_probe(cas_root, config, crate::factory_target_cache::capacity_status)
     } else {
         let filesystem = crate::factory_scratch::build_filesystem(cas_root, config);
+        snapshot.disk_path = Some(filesystem.clone());
         snapshot.disk = Some(crate::factory_target_cache::capacity_status(
             &filesystem, TargetCachePolicy::from(config),
         ).map_err(|error| format!("disk capacity unavailable: {error}")));
@@ -1296,6 +1346,39 @@ mod tests {
             pressure: false,
         }));
         assert_eq!(snapshot.disk_reading(), "disk_available=151.00GiB");
+    }
+
+    /// cas-c709: prowl refused gabber and cloud spawns at the watermark without
+    /// saying which volume was measured or what could be freed.
+    #[test]
+    fn cas_c709_disk_refusal_names_volume_watermark_and_three_largest_reclaimable_dirs() {
+        let gib = 1024_u64.pow(3);
+        let mut snapshot = evaluate(18, Some(1.0), 0, 1, 4);
+        snapshot.disk_path = Some(PathBuf::from("/data/cas-root"));
+        snapshot.disk = Some(Ok(FilesystemCapacity {
+            total_bytes: 926 * gib,
+            available_bytes: 80 * gib,
+            used_percent: 91,
+            high_watermark_percent: 89,
+            low_watermark_percent: 80,
+            pressure: false,
+        }));
+        let largest_first = (0..5)
+            .map(|index| (PathBuf::from(format!("/data/reclaim-{index}")), (50 - index) * gib))
+            .collect::<Vec<_>>();
+        let refused = snapshot.clone().with_reclaimable(|| largest_first);
+        let message = refused.refusal_message();
+        assert!(message.contains("/data/cas-root") && message.contains("89%"), "{message}");
+        assert_eq!(refused.reclaimable.len(), 3);
+        for (index, expected) in [(0, true), (1, true), (2, true), (3, false)] {
+            assert_eq!(message.contains(&format!("/data/reclaim-{index}")), expected, "{message}");
+        }
+        assert!(message.contains("50.00GiB"), "{message}");
+
+        // Negative control: without a disk refusal nothing is scanned or named.
+        let admitted = evaluate(18, Some(1.0), 0, 1, 4)
+            .with_reclaimable(|| unreachable!("no scan when the disk is not the refusal"));
+        assert!(admitted.reclaimable.is_empty());
     }
 
     #[test]

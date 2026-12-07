@@ -3414,9 +3414,14 @@ impl CasService {
         }
         // gate[G-135 spawn]: Local builder capacity admission
         if !build_guard.violations().is_empty() && !force_build_guard {
+            // The refusal names what could be freed; scan off the async executor.
+            let (root, guard) = (self.inner.cas_root.clone(), build_guard.clone());
+            let refused = tokio::task::spawn_blocking(move || guard.with_reclaimable_dirs(&root))
+                .await
+                .unwrap_or(build_guard);
             return Err(Self::error(
                 ErrorCode::INVALID_REQUEST,
-                crate::gates::tag("G-135", build_guard.refusal_message()),
+                crate::gates::tag("G-135", refused.refusal_message()),
             ));
         }
         let live_workers = crate::factory_build_routing::live_workers(&self.inner.cas_root)
