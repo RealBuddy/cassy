@@ -83,10 +83,9 @@ pub(super) fn assess(report: &LedgerReport) -> Vec<SensorHealth> {
     let c = &report.spend_coverage;
     rows.push(if c.turns == 0 {
         row("turn_spend", Health::Empty, "no model turns in the window")
-    } else if c.with_model == 0 {
-        row("turn_spend", Health::Empty, format!("0 of {} turns carry model, effort or harness; turns recorded before the producer stored them cannot be split", c.turns))
     } else {
-        row("turn_spend", Health::Ok, format!("{} of {} turns carry model identity, {} carry a task", c.with_model, c.turns, c.with_task))
+        let state = if c.with_model < c.turns.div_ceil(2) { Health::Broken } else { Health::Ok };
+        row("turn_spend", state, format!("{} of {} turns carry model identity, {} carry a task", c.with_model, c.turns, c.with_task))
     });
 
     for scorer in &report.scorers {

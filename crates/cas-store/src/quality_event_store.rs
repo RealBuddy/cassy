@@ -754,6 +754,11 @@ pub fn import_quality_events(
                 refused += 1;
                 continue;
             }
+            // Cloud's turn wire can omit spend. Ignore those valid rows so they
+            // neither add unattributed input nor count as sync validation errors.
+            if matches!(&row.payload, QualityPayload::Turn { spend: None, .. }) {
+                continue;
+            }
             let project_id = if project_id == current_project { "" } else { project_id };
             let payload = serde_json::to_string(&row.payload).map_err(|e| invalid(e.to_string()))?;
             inserted += conn.execute(
@@ -960,30 +965,23 @@ mod tests {
     }
 
     #[test]
-    fn review_and_notice_evidence_survive_local_and_cloud_roundtrip() {
+    fn review_evidence_survives_local_and_cloud_roundtrip() {
         let root = tempfile::tempdir().unwrap();
-        for (key, payload, field, expected) in [
-            ("review", serde_json::json!({"kind":"check_run", "check_id":"task_verifier",
-                "stage":"verifier", "outcome":"fail", "review": {"verification_id":"ver-1",
-                "cycle_id":"dc-one", "provenance":"independent"}}), "review",
-                serde_json::json!({"verification_id":"ver-1", "cycle_id":"dc-one", "provenance":"independent"})),
-            ("wake", serde_json::json!({"kind":"turn", "woken_by":"daemon", "notice_kind":"ci_completed",
-                "actions":[], "no_op":true, "input_tokens":null, "output_tokens":null, "minutes":null}),
-                "notice_kind", serde_json::json!("ci_completed")),
-        ] {
-            let mut event = NewQualityEvent::new(key, serde_json::from_value(payload).unwrap());
-            event.local_note = Some("private evidence".into());
-            assert!(record_quality_event(root.path(), &event).unwrap());
-            let mut wire = quality_events_after(root.path(), 0, 20).unwrap().pop().unwrap().to_wire();
-            let json = serde_json::to_value(&wire).unwrap();
-            assert_eq!(json["payload"][field], expected);
-            assert!(json.get("local_note").is_none());
-            let peer = tempfile::tempdir().unwrap();
-            wire.project_id = Some("peer-project".into());
-            assert_eq!(import_quality_events(peer.path(), &[wire], "local-project").unwrap(), (1, 0));
-            let imported = quality_events_between(peer.path(), None, None).unwrap();
-            assert_eq!(serde_json::to_value(&imported[0].payload).unwrap()[field], expected);
-        }
+        let expected = serde_json::json!({"verification_id":"ver-1", "cycle_id":"dc-one", "provenance":"independent"});
+        let payload = serde_json::json!({"kind":"check_run", "check_id":"task_verifier",
+            "stage":"verifier", "outcome":"fail", "review": expected});
+        let mut event = NewQualityEvent::new("review", serde_json::from_value(payload).unwrap());
+        event.local_note = Some("private evidence".into());
+        assert!(record_quality_event(root.path(), &event).unwrap());
+        let mut wire = quality_events_after(root.path(), 0, 20).unwrap().pop().unwrap().to_wire();
+        let json = serde_json::to_value(&wire).unwrap();
+        assert_eq!(json["payload"]["review"], expected);
+        assert!(json.get("local_note").is_none());
+        let peer = tempfile::tempdir().unwrap();
+        wire.project_id = Some("peer-project".into());
+        assert_eq!(import_quality_events(peer.path(), &[wire], "local-project").unwrap(), (1, 0));
+        let imported = quality_events_between(peer.path(), None, None).unwrap();
+        assert_eq!(serde_json::to_value(&imported[0].payload).unwrap()["review"], expected);
     }
 
     #[test]
@@ -1107,7 +1105,7 @@ mod tests {
         assert!(record_quality_event(dir.path(), &code).is_err());
     }
     #[test]
-    fn a_turn_on_the_wire_carries_only_the_fields_cloud_accepts() {
+    fn cloud_turn_import_requires_spend_and_push_keeps_the_wire_whitelist() {
         // Cloud's turn whitelist (quality-events.ts TURN_FIELDS).
         const CLOUD_TURN_FIELDS: [&str; 9] = ["kind", "woken_by", "notice_kind", "supersedes", "actions", "no_op",
             "input_tokens", "output_tokens", "minutes"];
@@ -1121,9 +1119,22 @@ mod tests {
         });
         assert!(record_quality_event(root.path(), &turn).unwrap());
         let row = quality_events_after(root.path(), 0, 10).unwrap().pop().unwrap();
-        assert!(matches!(&row.payload, QualityPayload::Turn { spend: Some(_), .. }), "local row keeps its spend");
-        let wire = serde_json::to_value(row.to_wire()).unwrap();
+        let mut stripped = row.to_wire();
+        stripped.project_id = Some("peer-project".into());
+        let wire = serde_json::to_value(&stripped).unwrap();
         let keys: Vec<_> = wire["payload"].as_object().unwrap().keys().filter(|k| !CLOUD_TURN_FIELDS.contains(&k.as_str())).collect();
         assert!(keys.is_empty(), "fields Cloud would refuse: {keys:?}");
+        assert_eq!(wire["payload"]["notice_kind"], "merge_ready");
+
+        let peer = tempfile::tempdir().unwrap();
+        assert_eq!(import_quality_events(peer.path(), std::slice::from_ref(&stripped), "this-project").unwrap(), (0, 0));
+        assert!(quality_events_between(peer.path(), None, None).unwrap().is_empty());
+
+        let measured = QualityEventWire { payload: row.payload, ..stripped };
+        assert_eq!(import_quality_events(peer.path(), &[measured], "this-project").unwrap(), (1, 0));
+        let stored = quality_events_between(peer.path(), None, None).unwrap().pop().unwrap();
+        assert!(matches!(stored.payload, QualityPayload::Turn {
+            spend: Some(TurnSpend { cached_input_tokens: Some(4), .. }), notice_kind: Some(kind), ..
+        } if kind == "merge_ready"));
     }
 }
