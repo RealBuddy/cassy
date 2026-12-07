@@ -373,6 +373,7 @@ conversation shows the terminal canvas or sits on a bare panel for more than
 12. An agent theme's own CSS moves the backdrop inside the rails — its animation runs, stops under reduced motion and under pace still, and the open needs-you card keeps its amber fill against a rule that repaints it
 13. Ctrl+Alt+0 restores the default with the hub unreachable — the default look is on screen at once, and the machine takes it when it returns
 14. An agent theme and the Appearance sheet run under the hosted policy — the adopted sheet paints and the sheet opens with no policy violation
+15. Preview and confirm Rose after hours — the swatches show their light or dark colours and descriptions on phone and desktop, and confirming a preview applies the theme on the paired hub
 
 #### Expected experience
 
