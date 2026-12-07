@@ -1,4 +1,6 @@
-# Batch design and UX evidence
+## Core Concepts
+
+### Batch design and UX evidence
 
 Batch receipts inventory the union of sweep screenshots, functional ledger image
 captures and `## Frame index` entries. Each optional `design-ux-review: <JSON>`
