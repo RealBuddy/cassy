@@ -345,6 +345,11 @@ const NOT_NOTICE_DIGEST_SQL: &str = "AND NOT (
 const NOT_NOTICE_DIGEST_Q_SQL: &str = "AND NOT (COALESCE(q.kind, '') IN ('state', 'delete', 'worker_peer_copy', 'supervisor_digest')
      OR (COALESCE(q.origin_kind, '') = 'daemon' AND COALESCE(q.kind, '') = 'notice_digest'))";
 
+const SUPERVISOR_RELAY_DRAFT_HOLD_SQL: &str = "COALESCE(q.last_pending_detail,
+    CASE WHEN q.highest_stage = 'gated' AND q.last_pending_reason IS NULL
+         THEN q.holding_detail END) = ?
+    AND q.processed_at IS NULL AND q.origin_kind IS NOT 'paired_device' AND q.urgent = 0";
+
 /// cas-286c: explicit-read cards never consume automatic delivery slots.
 const NOT_RECOVERY_REFERENCE_Q_SQL: &str = "AND NOT (COALESCE(q.origin_kind, '') = 'daemon'
      AND q.source = 'delivery-watchdog' AND COALESCE(q.kind, '') = 'recovery_reference')";
@@ -3078,6 +3083,7 @@ pub trait PromptQueueStore: Send + Sync {
         factory_session: &str,
         supervisor_aliases: &[&str],
         older_than_secs: i64,
+        draft_hold: Option<(&str, i64)>,
         limit: usize,
     ) -> Result<Vec<QueuedPrompt>>;
 
@@ -3085,8 +3091,13 @@ pub trait PromptQueueStore: Send + Sync {
     /// supervisor, by the delivery conditions of
     /// [`Self::undelivered_supervisor_lifecycle_relays`] (cas-4491f: the
     /// escalation re-checks each candidate under its write). A row that is
-    /// gone is no longer undelivered.
-    fn supervisor_relay_still_undelivered(&self, prompt_id: i64) -> Result<bool>;
+    /// gone is no longer undelivered. When `draft_detail` is supplied, the
+    /// row must also match the scan's draft hold predicate.
+    fn supervisor_relay_still_undelivered(
+        &self,
+        prompt_id: i64,
+        draft_detail: Option<&str>,
+    ) -> Result<bool>;
 
     /// cas-2961: same-session workers that `sender_agent_id` messaged at or
     /// after `since` and that have not written to anyone since, by name.
@@ -7833,11 +7844,15 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         })
     }
 
-    fn supervisor_relay_still_undelivered(&self, prompt_id: i64) -> Result<bool> {
+    fn supervisor_relay_still_undelivered(
+        &self,
+        prompt_id: i64,
+        draft_detail: Option<&str>,
+    ) -> Result<bool> {
         let conn = crate::shared_db::lock_connection(&self.conn)?;
         let pending: Option<i64> = conn
             .query_row(
-                "SELECT 1 FROM prompt_queue q
+                &format!("SELECT 1 FROM prompt_queue q
                  WHERE q.id = ?
                    AND q.transport_delivered_at IS NULL
                    AND q.acked_at IS NULL
@@ -7848,8 +7863,9 @@ impl PromptQueueStore for SqlitePromptQueueStore {
                    )
                    AND NOT EXISTS (
                         SELECT 1 FROM prompt_queue_recipient_seen seen WHERE seen.prompt_id = q.id
-                   )",
-                params![prompt_id],
+                   )
+                   AND (? IS NULL OR ({SUPERVISOR_RELAY_DRAFT_HOLD_SQL}))"),
+                params![prompt_id, draft_detail, draft_detail],
                 |row| row.get(0),
             )
             .optional()?;
@@ -7898,6 +7914,7 @@ impl PromptQueueStore for SqlitePromptQueueStore {
         factory_session: &str,
         supervisor_aliases: &[&str],
         older_than_secs: i64,
+        draft_hold: Option<(&str, i64)>,
         limit: usize,
     ) -> Result<Vec<QueuedPrompt>> {
         let aliases: Vec<String> = supervisor_aliases
@@ -7909,10 +7926,14 @@ impl PromptQueueStore for SqlitePromptQueueStore {
             return Ok(Vec::new());
         }
         let now = Utc::now();
-        let cutoff = now
-            .checked_sub_signed(chrono::Duration::seconds(older_than_secs.max(0)))
-            .unwrap_or(now)
-            .to_rfc3339();
+        let cutoff = |seconds: i64| {
+            now.checked_sub_signed(chrono::Duration::seconds(seconds.max(0)))
+                .unwrap_or(now)
+                .to_rfc3339()
+        };
+        let (draft_detail, draft_cutoff) = draft_hold.map_or((None, None), |(detail, seconds)| {
+            (Some(detail.to_string()), Some(cutoff(seconds)))
+        });
         let stale_cutoff =
             (now - chrono::Duration::seconds(PROMPT_QUEUE_STALE_TTL_SECS)).to_rfc3339();
         let alias_slots = vec!["?"; aliases.len()].join(", ");
@@ -7935,7 +7956,8 @@ impl PromptQueueStore for SqlitePromptQueueStore {
              WHERE q.factory_session = ?
                AND ((q.source LIKE 'lifecycle-wake:%' {NOT_NOTICE_DIGEST_Q_SQL}) {worker_rows})
                AND lower(q.target) IN ({alias_slots})
-               AND (q.created_at <= ? OR q.highest_stage = 'abandoned')
+               AND (q.created_at <= ? OR q.highest_stage = 'abandoned'
+                    OR ({SUPERVISOR_RELAY_DRAFT_HOLD_SQL} AND q.created_at <= ?))
                AND q.created_at >= ?
                AND q.transport_delivered_at IS NULL
                AND q.acked_at IS NULL
@@ -7954,12 +7976,14 @@ impl PromptQueueStore for SqlitePromptQueueStore {
              ORDER BY q.id ASC
              LIMIT ?"
         );
-        let mut values: Vec<Box<dyn rusqlite::ToSql>> = Vec::with_capacity(aliases.len() + 4);
+        let mut values: Vec<Box<dyn rusqlite::ToSql>> = Vec::with_capacity(aliases.len() + 6);
         values.push(Box::new(factory_session.to_string()));
         for alias in aliases {
             values.push(Box::new(alias));
         }
-        values.push(Box::new(cutoff));
+        values.push(Box::new(cutoff(older_than_secs)));
+        values.push(Box::new(draft_detail));
+        values.push(Box::new(draft_cutoff));
         values.push(Box::new(stale_cutoff));
         values.push(Box::new(limit as i64));
         let mut stmt = conn.prepare(&sql)?;
@@ -13421,6 +13445,7 @@ mod tests {
                     "factory-a",
                     &["Cosmic-Bear-43", "supervisor"],
                     9 * 60,
+                    None,
                     50,
                 )
                 .unwrap()
@@ -13480,7 +13505,7 @@ mod tests {
             .unwrap();
         }
         let rows = store
-            .undelivered_supervisor_lifecycle_relays("live-session", &["supervisor"], 9 * 60, 10)
+            .undelivered_supervisor_lifecycle_relays("live-session", &["supervisor"], 9 * 60, None, 10)
             .unwrap();
         assert_eq!(
             rows.iter().map(|row| row.id).collect::<Vec<_>>(),
@@ -22701,7 +22726,7 @@ mod cas_bf890_notice_digest_tests {
             EnqueueIdempotentResult::Created(id) => id,
             _ => unreachable!(),
         };
-        let alertable = store.undelivered_supervisor_lifecycle_relays(SESSION, &["supervisor"], 0, 50).unwrap();
+        let alertable = store.undelivered_supervisor_lifecycle_relays(SESSION, &["supervisor"], 0, None, 50).unwrap();
         assert_eq!(alertable.iter().map(|row| row.id).collect::<Vec<_>>(), vec![action], "digest rows must not become operator watchdog pages");
         store.conn.lock().unwrap().execute("UPDATE prompt_queue SET created_at=?", [(Utc::now() - chrono::Duration::seconds(61)).to_rfc3339()]).unwrap();
         assert_eq!(store.list_undelivered_lifecycle_relays(50).unwrap().iter().map(|row| row.prompt_id).collect::<Vec<_>>(), vec![action]);

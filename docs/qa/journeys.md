@@ -775,13 +775,13 @@ The opt-in `hub-web/playwright.rich-content-hub.config.ts` repeats this named jo
 - Diagrams follow the selected theme; Diagram source is keyboard reachable. Parse or chunk-load errors leave the original code visible.
 - Diffs retain literal code and line markers, and a hand-written `+`/`-` change without an `@@` line colors the same way with no line numbers. More than 24 lines start collapsed and allocate line DOM only when opened.
 - Media reserve their viewport before tickets or bytes arrive. Video and audio have controls, never autoplay, and preload no media bytes. An expired video ticket is renewed once, preserving the requested playback and native Range seeking.
-- PDF previews render only the first page as pixels. Each file's chip and supported preview share one card; image thumbnails replace their type plate and open the original preview. A failed preview leaves a compact chip with an inline note.
+- PDF previews render only the first page as pixels. Each file's chip and supported preview share one card; an image shows inline, scaled to the thread, and opens full size; other types keep the file card. A failed image keeps a placeholder that says why; another failed preview leaves a compact chip with an inline note.
 
 #### Edge paths
 
 - Rust lifetimes stay plain beside colored character literals; JSX word apostrophes and unfinished script single-quoted strings never consume the next line; shell single quotes preserve complete multi-line awk/jq programs. A block that exceeds the retained-cache budget leaves earlier entries cached. Named regressions: `hub-web/src/markdown-renderer.test.ts` (cas-7457).
 - Invalid diagram syntax remains readable source.
-- Missing or local-only artifacts show Preview unavailable beside their original Open link.
+- Missing or local-only artifacts say why the preview did not load: in the image placeholder for an image attachment, beside the original Open link for any other file.
 - A transient preview failure recovers after the session reconnects, without rebuilding the attachment or moving its caption.
 - SVG from the renderer is sanitized before DOM node insertion; the unit boundary regression supplies script, event-handler and foreignObject payloads.
 
@@ -799,7 +799,7 @@ The opt-in `hub-web/playwright.rich-content-hub.config.ts` repeats this named jo
 2. Preview a long paste, screenshot and picked file together
 3. A connection loss keeps the files visibly, then reuses the upload identity
 4. Sent files show their names and an image preview after reload and on another phone
-5. A missing preview stays on its own file card
+5. A missing image says why in its own box
 6. A slow 10 MiB photo shows byte progress, then Saving, then Delivered
 7. A refusal names its file and keeps the hub's reason
 
@@ -807,7 +807,7 @@ The opt-in `hub-web/playwright.rich-content-hub.config.ts` repeats this named jo
 
 - Every attachment is named and removable before sending; long text has a bounded preview and screenshots have thumbnails.
 - Native Commander's real image policy permits pending raster object-URL thumbnails to decode; SVG and HTML remain named files without previews. The real-hub HUB-J24 part loads the embedded document directly on loopback and checks image-policy events before upload.
-- Sent and received images use a reserved thumbnail inside their own named file card; the card opens the existing full preview. A real failing content fetch collapses the preview to an inline note without an empty panel.
+- Sent and received images show inline in the thread, scaled to its width inside a reserved box, and open the existing full preview on click. A real failing content fetch leaves a compact placeholder that says why in the same place.
 - Files remain through reconnect and shell replacement, with a visible reminder to send before closing the page.
 
 #### Edge paths
