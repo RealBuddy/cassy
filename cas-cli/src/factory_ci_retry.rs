@@ -96,6 +96,17 @@ pub(crate) fn arm(root: &Path, request: &Retry) -> Result<()> {
             &serde_json::json!({"sha": request.ci_sha, "workflow": "CI"}), true)?;
     }
     temporary.persist(path).map_err(|e| e.error)?;
+    // cas-94da: the merge now waits on a gate run or on CI, not on anyone.
+    if let Some(task) = request.task_id() {
+        let armed = |reason: &cas_store::DeliveryReason, detail: &str| {
+            cas_store::note_delivery_reason(root, task, reason, Some(detail), &request.supervisor)
+        };
+        armed(&cas_store::DeliveryReason::MergeRetryArmed, &request.sha);
+        match &request.gate_hold {
+            Some(head) => armed(&cas_store::DeliveryReason::held("G-178"), head),
+            None => armed(&cas_store::DeliveryReason::CiPending, &request.ci_sha),
+        }
+    }
     Ok(())
 }
 
@@ -154,6 +165,14 @@ fn source_matches(request: &Retry) -> Result<bool> {
 }
 
 fn notice(root: &Path, request: &Retry, session: &str, detail: &str, red: bool) -> Result<()> {
+    if let Some(task) = request.task_id() {
+        let reason = if red {
+            cas_store::DeliveryReason::CiRed
+        } else {
+            cas_store::DeliveryReason::held("merge_stopped")
+        };
+        cas_store::note_delivery_reason(root, task, &reason, Some(detail), &request.supervisor);
+    }
     let key = if red {
         // Share the existing CI watcher's key: polling order and daemon restarts
         // must not produce a second red-CI supervisor turn for the same lane SHA.
@@ -562,7 +581,13 @@ async fn attempt(
             notice("CI completed red", true)?;
             return Ok(true);
         }
-        CiStatus::Green => {}
+        CiStatus::Green => {
+            if let Some(task) = request.task_id() {
+                cas_store::note_delivery_reason(
+                    root, task, &cas_store::DeliveryReason::CiGreen, Some(&request.ci_sha), &request.supervisor,
+                );
+            }
+        }
     }
     if let Err(error) = source {
         notice(&format!(

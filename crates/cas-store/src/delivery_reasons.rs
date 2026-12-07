@@ -270,10 +270,16 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     )?)
 }
 
-/// One task's reasons, oldest first.
+/// One task's reasons, oldest first. A read: it installs nothing, and a
+/// database that predates the table has none.
 pub fn delivery_reasons_for_task(root: &Path, task_id: &str) -> Result<Vec<DeliveryReasonRow>> {
+    let conn = Connection::open(root.join("cas.db"))?;
+    crate::shared_db::install_busy_handler(&conn)?;
+    if !table_exists(&conn, "delivery_reasons")? {
+        return Ok(Vec::new());
+    }
     rows_from(
-        &open(root)?,
+        &conn,
         "SELECT task_id, reason, detail, actor, at FROM delivery_reasons
          WHERE task_id = ?1 ORDER BY id",
         params![task_id],
@@ -450,15 +456,14 @@ mod tests {
             create_worker_delivery(root.path(), &receipt, State::AwaitingVerification, "worker-session")
                 .unwrap();
         let conn = open(root.path()).unwrap();
-        let held = DeliveryReason::held("G-178");
         for (reason, detail) in [
-            (&held, "gate run in flight"),
-            (&DeliveryReason::MergeRetryArmed, "gate hold"),
-            (&DeliveryReason::CiPending, "lane CI"),
-            (&DeliveryReason::CiGreen, "lane CI"),
+            (DeliveryReason::held("G-178"), "gate run in flight"),
+            (DeliveryReason::MergeRetryArmed, "gate hold"),
+            (DeliveryReason::CiPending, "lane CI"),
+            (DeliveryReason::CiGreen, "lane CI"),
         ] {
             record_delivery_reason_with_conn(
-                &conn, "cas-timeline", reason, Some(detail), "supervisor-session", Utc::now(),
+                &conn, "cas-timeline", &reason, Some(detail), "supervisor-session", Utc::now(),
             )
             .unwrap();
         }

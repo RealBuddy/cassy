@@ -1896,6 +1896,14 @@ impl CasCore {
         ) {
             CandidatePreparation::Ready(result) => result,
             CandidatePreparation::Pending(_) => {
+                // cas-94da: the merge waits on the candidate build.
+                cas_store::note_delivery_reason(
+                    &self.cas_root,
+                    &task.id,
+                    &cas_store::DeliveryReason::CandidatePreparing,
+                    Some(&source_sha),
+                    &self.get_agent_id().unwrap_or_else(|_| "unregistered".to_string()),
+                );
                 let mut error = fail(format!(
                     "task {}: candidate preparation continues in the background; merge held. The merge continues automatically when preparation finishes (review starts, and its approval lands the delivery) and reports its outcome; do not retry", task.id));
                 error.data = Some(serde_json::json!({"reason": "candidate_preparation_pending"}));

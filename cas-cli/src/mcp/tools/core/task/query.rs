@@ -372,6 +372,11 @@ impl CasCore {
             output.push('\n');
         }
 
+        // cas-94da: each reason the delivery waited on, with its minutes.
+        let timeline = cas_store::delivery_reasons_for_task(&self.cas_root, &task.id)
+            .ok()
+            .filter(|rows| !rows.is_empty())
+            .map(|rows| cas_store::format_delivery_timeline(&rows));
         match cas_store::get_latest_worker_delivery(&self.cas_root, &task.id) {
             Ok(Some((receipt, transaction))) => {
                 let next_action = match transaction.state {
@@ -405,10 +410,14 @@ impl CasCore {
                     }
                 };
                 delivery_next_action = Some(next_action);
+                let timeline_line = timeline
+                    .as_deref()
+                    .map(|timeline| format!("Timeline: {timeline}\n"))
+                    .unwrap_or_default();
                 read_status.insert_str(
                     0,
                     &format!(
-                        "Transactional delivery: {}\nReceipt: {}\nCommit: {}\n",
+                        "Transactional delivery: {}\nReceipt: {}\nCommit: {}\n{timeline_line}",
                         transaction.state, receipt.id, receipt.commit_sha
                     ),
                 );
@@ -416,6 +425,9 @@ impl CasCore {
                     "\nTransactional delivery: {}\n  Receipt: {}\n  Commit: {}\n  Next action: {}",
                     transaction.state, receipt.id, receipt.commit_sha, next_action
                 ));
+                if let Some(timeline) = &timeline {
+                    output.push_str(&format!("\n  Timeline: {timeline}"));
+                }
                 if let Some(artifact_path) = receipt.artifact_path {
                     output.push_str(&format!("\n  Durable artifact: {artifact_path}"));
                 }
