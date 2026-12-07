@@ -1574,6 +1574,67 @@ mod tests {
         assert_eq!(rows[1].actor.as_deref(), Some(worker.id.as_str()));
     }
 
+    /// cas-418f: a registered worker whose ledger holds one old turn, while its
+    /// transcript also holds a later turn of `calls` separate one-second tool calls.
+    fn replay_fixture(calls: i64) -> TurnFixture {
+        let f = TurnFixture::new(cas_mux::SupervisorCli::Claude);
+        crate::store::open_event_store(&f.root).unwrap();
+        crate::store::open_agent_store(&f.root).unwrap().register(&f.agents[0]).unwrap();
+        let mut earlier = cas_store::NewQualityEvent::new("turn|claude|native-ledger-session|earlier", cas_store::QualityPayload::Turn {
+            supersedes: None, notice_kind: None, woken_by: cas_store::WakeChannel::Unknown,
+            no_op: true, actions: vec![], input_tokens: None, output_tokens: None, minutes: None, spend: None,
+        });
+        earlier.actor = Some(f.agents[0].id.clone());
+        earlier.occurred_at = DateTime::parse_from_rfc3339("2026-11-02T11:00:00Z").unwrap().with_timezone(&Utc);
+        crate::quality_ledger::emit_checked(&f.root, &earlier).unwrap();
+        let start = DateTime::parse_from_rfc3339("2026-11-02T12:00:00Z").unwrap().with_timezone(&Utc);
+        let at = |second: i64| (start + chrono::Duration::seconds(second)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let read = serde_json::json!({"action": "mine"});
+        let mut lines = vec![serde_json::json!({"type":"user","uuid":"later","timestamp":at(0),"message":{"content":"Review the task"}})];
+        for call in 0..calls {
+            let id = format!("call-{call}");
+            lines.push(serde_json::json!({"type":"assistant","timestamp":at(2 * call + 1),"message":{"content":[{"type":"tool_use","id":id,"name":"mcp__cs__task","input":read}]}}));
+            lines.push(serde_json::json!({"type":"user","timestamp":at(2 * call + 2),"message":{"content":[{"type":"tool_result","tool_use_id":id,"content":"tasks"}]}}));
+        }
+        lines.push(serde_json::json!({"type":"assistant","timestamp":at(2 * calls + 3),"message":{"content":[{"type":"text","text":"Done."}],"stop_reason":"end_turn"}}));
+        f.append(&lines);
+        f
+    }
+
+    fn replay_since() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-11-01T00:00:00Z").unwrap().with_timezone(&Utc)
+    }
+
+    /// cas-418f: a 30-day replay refused "historical turn writes are pending" on a
+    /// worker turn of 400 tool calls: its tool timeline outgrew the 4 KB row cap,
+    /// the store refused it on every retry, and the replay never completed.
+    #[test]
+    fn a_turn_whose_tool_timeline_outgrows_a_row_still_replays_cas_418f() {
+        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+        let f = replay_fixture(400);
+        assert_eq!(super::super::backfill_quality_turns(&f.root, replay_since()).unwrap(), 1);
+        let rows = cas_store::quality_events_after(&f.root, 0, 20).unwrap();
+        assert_eq!(rows.len(), 2);
+        let replay = serde_json::to_value(&rows[1].payload).unwrap();
+        assert_eq!(replay["spend"]["harness"], "claude", "the turn's other measurements stay");
+        assert!(replay["spend"]["tool_windows_ms"].is_null(), "tool time is unsplit, not refused");
+    }
+
+    /// cas-418f negative control: a store that refuses every write is the
+    /// genuinely stuck outbox, and the replay still fails until the store recovers.
+    #[test]
+    fn a_store_that_refuses_writes_still_fails_the_replay_cas_418f() {
+        let _env = crate::test_env_guard::TestEnvGuard::temp_home();
+        let f = replay_fixture(1);
+        let db = rusqlite::Connection::open(f.root.join("cas.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER store_down BEFORE INSERT ON quality_events
+            BEGIN SELECT RAISE(ABORT, 'store unavailable'); END").unwrap();
+        assert!(super::super::backfill_quality_turns(&f.root, replay_since()).is_err());
+        assert_eq!(cas_store::quality_events_after(&f.root, 0, 20).unwrap().len(), 1);
+        db.execute_batch("DROP TRIGGER store_down").unwrap();
+        assert_eq!(super::super::backfill_quality_turns(&f.root, replay_since()).unwrap(), 1);
+    }
+
     /// cas-d511: 15 of 27 daemon "no-op" turns in one release merged, spawned, ran a
     /// verifier or launched a check through Codex code mode.
     #[test]
