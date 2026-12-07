@@ -36069,6 +36069,7 @@ esac
     fn reverted_executable_bit_is_dropped_cas_afbc_improvements() {
         let dir = init_factory_repo("worker");
         let p = dir.path();
+        git(p, &["config", "core.filemode", "false"]);
         let path = "release.sh";
         std::fs::write(p.join(path), "echo release\n").unwrap();
         git(p, &["add", path]);

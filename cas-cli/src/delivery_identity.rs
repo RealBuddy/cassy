@@ -53,7 +53,24 @@ impl DeliveryIdentity {
                 let base = git(repo, &["rev-parse", "--verify", &format!("{base}^{{commit}}")])?;
                 Self::from_base(repo, &source, &target, base)
             }
-            None => Self::measure(repo, &source, &target, None),
+            None => {
+                let identity = Self::measure(repo, &source, &target, None)?;
+                if !identity.paths.is_empty()
+                    || git(repo, &["rev-parse", "--verify", &format!("{source}^2")]).is_some()
+                {
+                    return Some(identity);
+                }
+                // SAFETY: a final review deletion can cancel an earlier addition.
+                // Only its deletion-only ordinary commit may supply a net-zero
+                // range; a sync merge must never charge imported target content.
+                let parent = git(repo, &["rev-parse", "--verify", &format!("{source}^1")])?;
+                let final_change = Self::from_base(repo, &source, &target, parent)?;
+                Some(if final_change.paths.iter().all(|path| matches!(tree_entry(repo, &source, path), Ok(None))) {
+                    final_change
+                } else {
+                    identity
+                })
+            }
         }
     }
 
