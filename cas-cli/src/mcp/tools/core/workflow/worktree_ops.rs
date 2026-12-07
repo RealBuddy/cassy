@@ -2073,7 +2073,6 @@ struct RemoteMergeSource {
 fn recorded_pushed_source(task: &cas_types::Task) -> Option<(&str, &str)> {
     if task.status != cas_types::TaskStatus::AwaitingMerge
         || task.delivery_mode != cas_types::DeliveryMode::PushBranch
-        || task.deliverables.work_target.is_none()
     {
         return None;
     }
@@ -4329,10 +4328,7 @@ impl CasCore {
         cleanup: Option<bool>,
         selected: Option<&RemoteMergeSource>,
     ) -> Result<Option<RemoteMergeSource>, McpError> {
-        let Some(task) = task.filter(|task| {
-            task.status == cas_types::TaskStatus::AwaitingMerge
-                && task.deliverables.work_target.is_some()
-        }) else {
+        let Some(task) = task.filter(|task| task.status == cas_types::TaskStatus::AwaitingMerge) else {
             return Ok(None);
         };
         let Some(selected) = selected else { return Ok(None); };
@@ -4513,8 +4509,9 @@ impl CasCore {
     /// worker merge to trunk — trunk requires explicit `allow_trunk=true`
     /// (independent of `force`, which only bypasses dirty worktree protection).
     /// The resolved task/target is always surfaced.
-    /// Remote-only deliveries require an explicit task with a WorkTarget,
-    /// parked branch and exact anchor. A registered supervisor may name that
+    /// Remote-only deliveries require an explicit task with a parked branch
+    /// and exact anchor; a task with no WorkTarget still needs `allow_trunk`
+    /// for its trunk destination. A registered supervisor may name that
     /// pushed branch or its full SHA; the normal QA/CI and receipt path remains
     /// in force, without registering the peer worker or cleaning its checkout.
     ///
@@ -4875,7 +4872,6 @@ impl CasCore {
             || (scoped_task.as_deref().is_some_and(|task| {
                 task.status == cas_types::TaskStatus::AwaitingMerge
                     && task.delivery_mode == cas_types::DeliveryMode::PushBranch
-                    && task.deliverables.work_target.is_some()
             }) && system_a.as_ref().is_some_and(|worktree| {
                 worktree.branch.starts_with("factory/") && !is_git_worktree(&worktree.path)
             }));
