@@ -774,18 +774,27 @@ fn original_candidate_for_dispatch(
         "VERIFIED_DELIVERY_CANDIDATE_PARSE: candidate manifest {} for dispatch {} (key {bound_key}): {error}",
         manifest.display(), dispatch.id,
     ))?;
-    let key = candidate_manifest_key(&candidate)?;
+    const MISMATCH: &str = "candidate does not match its immutable dispatch proof";
+    // The key hashes the task, so a manifest that no longer hashes to the name
+    // its commit carries is corrupt whoever it belongs to.
+    if bound_key != candidate_manifest_key(&candidate)? {
+        return Err(MISMATCH.into());
+    }
+    // A candidate commit is its own task's review boundary. A no-code walk's
+    // lane sits on the candidate it walks, and its close pins the proof there;
+    // that dispatch is a plain task proof, not a candidate of its own (cas-8d357).
+    if candidate.task_id != dispatch.task_id {
+        return Ok(None);
+    }
     if candidate.proof != *proof
-        || candidate.task_id != dispatch.task_id
         || candidate.repository.to_string_lossy() != proof.repository_root
         || candidate.cas_root != root
-        || bound_key != key
         || git(
             &candidate.repository,
             &["rev-parse", &format!("{}^{{tree}}", proof.head_commit)],
         )? != candidate.tree
     {
-        return Err("candidate does not match its immutable dispatch proof".into());
+        return Err(MISMATCH.into());
     }
     Ok(Some(candidate))
 }
@@ -3692,6 +3701,55 @@ pub(crate) mod tests {
         assert!(cas_store::get_latest_verification_dispatch(&root, &task.id).unwrap().is_some());
         let rows = crate::store::open_prompt_queue_store(&root).unwrap().peek_all(20).unwrap();
         assert!(!rows.iter().any(|row| row.summary.as_deref() == Some("premerge_candidate_failed")), "{rows:?}");
+    }
+
+    /// cas-8d357: a no-code batch QA walk's lane sits on the premerge candidate it
+    /// walks, and its close pins the dispatch proof at that lane head. The commit
+    /// belongs to the delivery's task: the walk's dispatch is a plain task proof that
+    /// close, verifier launch and reissue all resolve, while the delivery's own
+    /// dispatch and any corrupt manifest stay refused.
+    #[test]
+    fn walk_pinned_at_another_tasks_candidate_commit_resolves_without_candidate_cas_8d357() {
+        let BatchDelivery { _env, dir, root, core, task, .. } = batch_delivery("cas-8d35");
+        let repo = dir.path();
+        let digest = context_digest(&root, &task).unwrap();
+        let candidate = core.build_verification_candidate_sync(
+            &task, repo, "factory/w", "main", digest, None,
+        ).unwrap();
+        let mut walk = Task::new("cas-8d36".into(), "Batch QA walk".into());
+        walk.execution_note = Some("no-code".into());
+        walk.status = cas_types::TaskStatus::InProgress;
+        core.open_task_store().unwrap().add(&walk).unwrap();
+        let deadline = chrono::Utc::now() + chrono::Duration::minutes(10);
+        let pinned = repository_proof::pin_repository_proof_to_head(&candidate.proof).unwrap();
+        let walk_dispatch = cas_store::create_verification_dispatch_bound(
+            &root, &walk.id, "candidate-owner", "candidate-owner",
+            &cas_types::VerificationProofBoundary::task_at(pinned), deadline, false,
+        ).unwrap();
+
+        assert_eq!(candidate_for_dispatch(&root, &walk_dispatch), Ok(None));
+        core.verify_premerge_promotion(&walk, &walk_dispatch, "ver-walk").unwrap();
+        let review = review_scope::inputs(&core, &walk, None, &walk_dispatch).unwrap();
+        assert_eq!(review["mode"], "full");
+
+        // The delivery's own dispatch still resolves its candidate, and a proof
+        // that is not the candidate's recorded one is still refused.
+        let own = cas_store::create_verification_dispatch_bound(
+            &root, &task.id, "candidate-owner", "candidate-owner",
+            &cas_types::VerificationProofBoundary::task_at(candidate.proof.clone()), deadline, false,
+        ).unwrap();
+        assert_eq!(candidate_for_dispatch(&root, &own).unwrap().unwrap().task_id, task.id);
+        let mut forged = own.clone();
+        forged.repository.as_mut().unwrap().state_digest = "0".repeat(64);
+        assert!(candidate_for_dispatch(&root, &forged).is_err());
+
+        // A manifest that no longer hashes to the name its commit carries is
+        // refused for the walk as well; the candidate is not silently dropped.
+        let manifest = candidate.directory().unwrap().join("candidate.json");
+        let mut corrupt = candidate.clone();
+        corrupt.target_sha = "0".repeat(40);
+        std::fs::write(&manifest, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        assert!(candidate_for_dispatch(&root, &walk_dispatch).is_err());
     }
 
     /// cas-02d0: a finished background candidate starts its pre-merge review
