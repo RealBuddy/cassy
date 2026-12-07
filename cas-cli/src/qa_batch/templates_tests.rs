@@ -156,7 +156,7 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
                     "templateBuild": {"revision": if id == "NOTICE-J1" && scheme == "light" { "old-build" } else { &head },
                         "path": path, "expected": "a".repeat(64), "observed": "a".repeat(64)}}));
                 if scheme == "light" {
-                    rows.push_str(&format!("| {id} | {path} | Message visible ({source}:1) | visible: Message | PASS | fixture | visual-qa/{file} | - |\n"));
+                    rows.push_str(&format!("| {id} | {path}?locale={locale} | Message visible ({source}:1) | visible: Message | PASS | fixture | visual-qa/{file} | - |\n"));
                 }
             }
         }
