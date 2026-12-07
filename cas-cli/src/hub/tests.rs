@@ -7092,3 +7092,34 @@ async fn theme_write_is_read_back_and_announced() {
     assert_eq!(theme["current"]["choice"], serde_json::json!({"colourway": "moss"}));
     assert_eq!(theme["owner"], "operator");
 }
+
+/// Commander fetches a theme's background image by the id in the theme; only
+/// an image the hub kept is served, and only as the still image it is.
+#[tokio::test]
+async fn theme_image_is_served_by_its_id() {
+    let f = ops_fixture([Scope::MachineRead].into_iter().collect());
+    let images = f.hub_root.join("theme/images");
+    std::fs::create_dir_all(&images).unwrap();
+    std::fs::write(images.join("0123456789abcdef"), b"\xff\xd8\xff\xe0 dusk").unwrap();
+    std::fs::write(images.join("fedcba9876543210"), b"GIF89a").unwrap();
+
+    let get = |id: &'static str| {
+        let uri = format!("/v1/theme/image/{id}");
+        let proof = sign_dpop(&f.signing, &f.credential, "GET", &uri, chrono::Utc::now(), &uuid::Uuid::new_v4().to_string());
+        let request = Request::builder()
+            .uri(uri)
+            .header("origin", "https://controller.example")
+            .header("authorization", format!("DPoP {}", f.credential))
+            .header("dpop", proof)
+            .body(Body::empty())
+            .unwrap();
+        f.app.clone().oneshot(request)
+    };
+    let kept = get("0123456789abcdef").await.unwrap();
+    assert_eq!(kept.status(), StatusCode::OK);
+    assert_eq!(kept.headers()["content-type"], "image/jpeg");
+    assert_eq!(to_bytes(kept.into_body(), usize::MAX).await.unwrap(), b"\xff\xd8\xff\xe0 dusk".as_slice());
+    for absent in ["fedcba9876543210", "0000000000000000", "state.json"] {
+        assert_eq!(get(absent).await.unwrap().status(), StatusCode::NOT_FOUND, "{absent}");
+    }
+}

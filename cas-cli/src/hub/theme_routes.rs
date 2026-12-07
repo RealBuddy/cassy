@@ -1,6 +1,7 @@
-//! `GET`/`PUT /v1/theme` and `POST /v1/theme/revert`: the operator's own
-//! cosmetic preference, so a read-level scope. State lives in
-//! [`crate::theme::store`]; every change is announced as `ThemeChanged`.
+//! `GET`/`PUT /v1/theme`, `POST /v1/theme/revert` and
+//! `GET /v1/theme/image/{id}`: the operator's own cosmetic preference, so a
+//! read-level scope. State lives in [`crate::theme::store`]; every change is
+//! announced as `ThemeChanged`.
 use super::*;
 use crate::theme::store::{Author, Intent, RevertTo, ThemeChoice, ThemeState, ThemeStore};
 use crate::theme::{Refusal, RefusalCode};
@@ -75,6 +76,28 @@ pub(super) async fn read<R: SessionReadModel>(
         Ok(theme) => with_cors(Json(theme).into_response(), &headers),
         Err(error) => internal_error(error),
     }
+}
+
+/// A theme's background image, as `theme preview` kept it under its content
+/// hash. The id names the bytes, so a browser may keep them for good.
+pub(super) async fn image<R: SessionReadModel>(
+    State(state): State<HubState<R>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let store = match store(&state, HubAction::MachineRead, "GET", &format!("/v1/theme/image/{id}"), &headers) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
+    let named = id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let kept = named.then(|| std::fs::read(store.dir().join("images").join(&id)).ok()).flatten();
+    let Some((bytes, media_type)) = kept.and_then(|bytes| crate::theme::css::still_image(&bytes).ok().map(|media_type| (bytes, media_type))) else {
+        return with_cors(generic_not_found(), &headers);
+    };
+    let mut response = with_cors(bytes.into_response(), &headers);
+    response.headers_mut().insert("content-type", HeaderValue::from_static(media_type));
+    response.headers_mut().insert("cache-control", HeaderValue::from_static("private, max-age=31536000, immutable"));
+    response
 }
 
 pub(super) async fn write<R: SessionReadModel>(

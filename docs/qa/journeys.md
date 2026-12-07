@@ -380,8 +380,9 @@ Stopped-session draft regression (cas-45b8): type in two conversations, leave on
 9. An agent's theme repaints both and names its author — both windows carry the custom theme with its canvas, and the header chip names the supervisor
 10. Revert in one window repaints the other — the chip's Revert brings the previous colourway back on both and the chip goes away
 11. Reduced motion zeroes every duration, an agent theme's too — chrome moves in 120ms under an agent's standard pace and reads 0s once reduced motion is asked for
-12. Ctrl+Alt+0 restores the default with the hub unreachable — the default look is on screen at once, and the machine takes it when it returns
-13. An agent theme and the Appearance sheet run under the hosted policy — the adopted sheet paints and the sheet opens with no policy violation
+12. An agent theme's own CSS moves the backdrop inside the rails — its animation runs, stops under reduced motion and under pace still, and the open needs-you card keeps its amber fill against a rule that repaints it
+13. Ctrl+Alt+0 restores the default with the hub unreachable — the default look is on screen at once, and the machine takes it when it returns
+14. An agent theme and the Appearance sheet run under the hosted policy — the adopted sheet paints and the sheet opens with no policy violation
 
 #### Expected experience
 

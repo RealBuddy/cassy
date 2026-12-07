@@ -1,21 +1,21 @@
 ---
 name: cas-commander-themes
-description: Use when the operator asks to restyle Commander (colours, corners, shadow, motion) or a supervisor wants a mood theme; drives the `theme` tool. Not for editing Strata or DESIGN.md.
+description: Use when the operator asks to restyle Commander (colours, corners, shadow, motion, a backdrop or other CSS) or a supervisor wants a mood theme; drives the `theme` tool. Not for editing Strata or DESIGN.md.
 metadata:
   managed_by: cas
 ---
 
 # Commander themes
 
-A theme is a closed set of Strata token values, never CSS. Code solves every colour for contrast, you see rendered captures before anything changes, and every paired browser repaints live. Selectors, fonts, layout, status colours and keyframes are not themeable; do not look for a way in.
+A theme is a set of Strata token values, plus optional CSS and one background image of your own. Code solves every colour for contrast, you see rendered captures before anything changes, and every paired browser repaints live. Start from the tokens; add CSS when the request needs something tokens cannot say, such as a gradient or a moving backdrop.
 
 Any session can `read` and `preview`. Supervisors and interactive sessions can `set` and `revert`. A factory worker gets `role_refused`, so ask the supervisor.
 
 ## Change the theme
 
 1. `theme action=read`. Done when you can name `current` (with its author and intent), `owner`, `mood_themes` and the `vocabulary`. The vocabulary carries the bounds and an example spec; where it differs from this file, it wins.
-2. Write a spec shaped like the vocabulary `example`. `name` and `seeds` are required; add `roles`, `radius`, `shadow` or `motion` only for what the request needs, because the solver derives the rest.
-3. `theme action=preview spec={...}`. Done when you hold a `preview_id` and have looked at all four captures (desktop and phone, light and dark), not only the report. The solver guarantees contrast, not taste: check that the mood reads, and that the amber needs-you card still stands out.
+2. Write a spec shaped like the vocabulary `example`. `name` and `seeds` are required; add `roles`, `radius`, `shadow`, `motion`, `css` or `background_image` only for what the request needs, because the solver derives the rest.
+3. `theme action=preview spec={...}`. Done when you hold a `preview_id` and have looked at all four captures (desktop and phone, light and dark), not only the report. The solver guarantees contrast, not taste: check that the mood reads, that the amber needs-you card still stands out, and that your CSS draws what you meant at both sizes.
 4. Adjust and preview again until the captures are right. Previews are not rate limited, so iterate here; one adjustment is normal.
 5. `theme action=set preview_id=<id> intent=requested` (or `mood`, see below). Done when the result names the new `revision`. A raw spec is refused, and a preview older than 30 minutes expires.
 6. Tell the operator in one line what is now current and how to undo it.
@@ -32,6 +32,35 @@ Any session can `read` and `preview`. Supervisors and interactive sessions can `
 | `radius` | `container` 8 to 20, `control` 4 to 12, `tag` 2 to 8, strictly container > control > tag |
 | `shadow` | `none`, `soft`, `standard`, `firm` |
 | `motion` | `pace` `still`, `brisk` or `standard`; `easing` `standard` or `gentle`; `effects` only `crossfade`. Reduced motion always wins |
+| `css` | up to 100,000 characters. It cannot load a file: no `@import`, `image-set()` or `src()`, no backslash escape outside a string, and `url()` only for `#id` or a `data:` image |
+| `background_image` | absolute path on this machine of a still PNG, JPEG or WebP, up to 16 MB. It needs `css`, which shows it as `var(--theme-background-image)` |
+
+## Paint with CSS
+
+The page is solid canvas until your CSS draws on it. Your CSS is applied after Commander's own styles, so it can restyle anything; the vocabulary's `css` entry lists the stable selectors and the token custom properties to colour with. Use the tokens (`var(--bg-active)`, `var(--color-action)`) and not literal colours, so both schemes stay solved. Scope a rule to one scheme with `html[data-scheme="dark"]`.
+
+Draw a backdrop on `.conversation-shell`, or on its `::before` and `::after` as fixed layers behind the panels. This is the vocabulary's `example_with_css`, two slow waves along the foot of the page:
+
+```css
+.conversation-shell::before, .conversation-shell::after {
+  content: ""; position: fixed; z-index: -1; left: 0; bottom: 0;
+  width: 200%; height: 44%; pointer-events: none;
+  background: var(--bg-active);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 200' preserveAspectRatio='none'%3E%3Cpath d='M0 80C200 0 400 0 600 80S1000 160 1200 80V200H0Z'/%3E%3C/svg%3E") repeat-x bottom / 50% 100%;
+  opacity: 0.55;
+  animation: rose-drift 60s linear infinite;
+}
+.conversation-shell::after { height: 30%; opacity: 0.4; animation-duration: 90s; animation-direction: reverse; }
+@keyframes rose-drift { to { transform: translateX(-50%); } }
+```
+
+Commander keeps these whatever the CSS says, so do not spend rules on them:
+
+- Reduced motion and pace `still` stop every animation and transition; a hidden tab pauses them. Captures are taken with motion reduced, so they show the still frame.
+- On a phone, keyframes that animate anything but `transform` and `opacity` are dropped. Move a backdrop with `transform`.
+- The open needs-you card and the status colours keep their own colours.
+
+Preview measures every line of text on the rendered page, with and without your CSS. Text your CSS leaves below its floor refuses the preview with `render_unreadable`, naming the lines and the capture. Keep a backdrop quiet behind text: low opacity, the wash tokens, the edges of the page.
 
 ## Requested or mood
 
@@ -56,6 +85,9 @@ The operator has their own routes: Revert on the Commander header chip or Appear
 | `preview_expired` | Preview again; the id was over 30 minutes old |
 | `contrast_unsolvable` | The refusal names the pairs. Drop the `roles` overrides on them first, then change the seeds, and preview again |
 | `accent_reserved_hue` | Pick an accent outside the amber band, or one with chroma under 0.05 |
+| `css_loads_file` | The message quotes the place. Inline the asset as a `data:` image, or draw it with gradients and masks |
+| `image_refused` | Use a still PNG, JPEG or WebP (an SVG only inside a `data:` address, with no animation); convert a GIF or an animated image to one frame |
+| `render_unreadable` | `pairs` names each line, its capture and its measured ratio. Open that capture, then lower the opacity or move the layer away from the text, and preview again |
 | `out_of_bounds` | The message names the field. Also raised for no `intent`, more than one of `preview_id`, `history_id`, `colourway`, or an unknown id |
 | `role_refused` | You are a worker; ask the supervisor to set or revert |
 | `mood_themes_off` | The operator has not opted in; leave the theme alone |
@@ -63,4 +95,4 @@ The operator has their own routes: Revert on the Commander header chip or Appear
 | `mood_rate_limited` | Wait until `retry_at` |
 | `hub_state_unwritable` | Nothing was saved. The machine's theme folder cannot be written; tell the operator |
 
-A preview without captures is not a refusal: its `captures_unavailable` names the cause and a `fix` (a headless browser, or `CAS_THEME_BROWSER`). Apply the fix and preview again. Set unseen only for a requested change, and say you could not see it. A set that reports `hub_running: false` is saved and shows when Commander next connects.
+A preview without captures is not a refusal: its `captures_unavailable` names the cause and a `fix` (a headless browser, or `CAS_THEME_BROWSER`). Apply the fix and preview again. Set unseen only for a requested change, and say you could not see it. A theme with `css` or an image cannot be set unseen at all (`preview_required`), because nothing checked that its text reads. A set that reports `hub_running: false` is saved and shows when Commander next connects.
