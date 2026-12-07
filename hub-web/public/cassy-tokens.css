@@ -3,7 +3,7 @@
  * Scheme: light by default, dark under prefers-color-scheme: dark; html[data-scheme="light"|"dark"] forces one.
  * Colourway: the first by default; html[data-colourway="<key>"] names another.
  * Sync and check: node hub-web/scripts/sync-cassy-tokens.mjs (cassy hub-web/DESIGN.md "Shared tokens").
- * cassy-tokens-sha256: 9f8acc84daaa0d4d13bf250e0db99efa19effd1b5a2052a0d27e77eea6b08be2
+ * cassy-tokens-sha256: df79c42064e48199a07b46fe3fff683ba6d175cbff23e659ae3139aa0b8e463c
  */
 html {
   --light-needs: #F4B740;
@@ -246,6 +246,12 @@ html {
   --card-gap: 8px;
   --pill-status-height: 24px;
   --pill-action-height: 32px;
+  --btn-h: 36px;
+  --btn-pad: var(--space-3);
+  --btn-bg: var(--color-transparent);
+  --btn-fg: var(--ink);
+  --btn-edge: var(--color-transparent);
+  --btn-tone: var(--bg-raised);
   --avatar-size: 42px;
   --avatar-mark: 24px;
   --avatar-lane-size: 32px;
@@ -368,6 +374,12 @@ html {
     --card-gap: 8px;
     --pill-status-height: 24px;
     --pill-action-height: 32px;
+    --btn-h: 36px;
+    --btn-pad: var(--space-3);
+    --btn-bg: var(--color-transparent);
+    --btn-fg: var(--ink);
+    --btn-edge: var(--color-transparent);
+    --btn-tone: var(--bg-raised);
     --avatar-size: 42px;
     --avatar-mark: 24px;
     --avatar-lane-size: 32px;
@@ -490,6 +502,12 @@ html[data-scheme="light"] {
   --card-gap: 8px;
   --pill-status-height: 24px;
   --pill-action-height: 32px;
+  --btn-h: 36px;
+  --btn-pad: var(--space-3);
+  --btn-bg: var(--color-transparent);
+  --btn-fg: var(--ink);
+  --btn-edge: var(--color-transparent);
+  --btn-tone: var(--bg-raised);
   --avatar-size: 42px;
   --avatar-mark: 24px;
   --avatar-lane-size: 32px;
@@ -611,6 +629,12 @@ html[data-scheme="dark"] {
   --card-gap: 8px;
   --pill-status-height: 24px;
   --pill-action-height: 32px;
+  --btn-h: 36px;
+  --btn-pad: var(--space-3);
+  --btn-bg: var(--color-transparent);
+  --btn-fg: var(--ink);
+  --btn-edge: var(--color-transparent);
+  --btn-tone: var(--bg-raised);
   --avatar-size: 42px;
   --avatar-mark: 24px;
   --avatar-lane-size: 32px;

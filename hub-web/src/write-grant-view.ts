@@ -70,8 +70,8 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
     question.id = WRITE_ACCESS_QUESTION_ID;
     question.textContent = state.question();
     confirm.setAttribute("aria-describedby", question.id);
-    const cancel = button(document, "Cancel", "write-grant-cancel", "header:grant-cancel", () => on.cancel());
-    const go = button(document, state.stage === "confirm-revoke" ? "Revoke" : "Grant", "write-grant-go primary danger", "header:grant-go", () => on.confirm());
+    const cancel = button(document, "Cancel", "write-grant-cancel btn btn-secondary btn-sm", "header:grant-cancel", () => on.cancel());
+    const go = button(document, state.stage === "confirm-revoke" ? "Revoke" : "Grant", `write-grant-go btn btn-sm ${state.stage === "confirm-revoke" ? "btn-destructive" : "primary btn-primary"}`, "header:grant-go", () => on.confirm());
     if (state.stage === "sending") {
       go.disabled = true;
       cancel.disabled = true;
@@ -117,9 +117,9 @@ export function writeAccessPanel(document: Document, context: WriteAccessContext
 
     const actions = document.createElement("div");
     actions.className = "write-grant-actions";
-    const review = button(document, "Review grant", "write-grant-review primary", "header:grant-review", null);
+    const review = button(document, "Review grant", "write-grant-review primary btn btn-primary btn-sm", "header:grant-review", null);
     review.type = "submit";
-    const revoke = button(document, "Revoke…", "write-grant-revoke", "header:grant-revoke", () => {
+    const revoke = button(document, "Revoke…", "write-grant-revoke btn btn-secondary btn-sm", "header:grant-revoke", () => {
       const issue = state.askRevoke();
       if (issue) fieldFeedback(task.control).show(issue.message);
       else on.reviewed();
