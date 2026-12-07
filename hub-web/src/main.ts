@@ -1523,6 +1523,7 @@ function createPairingLink(machineId: string, session: string): void {
     create: async (origin) => {
       const outcome = await requestOperatorPairing(origin, machine.label, (body) => launchConnection(machineId).operatorPairing(body));
       if ("error" in outcome) return outcome.error;
+      countUsage("pairing.create");
       pairingCards.set(threadKey, outcome.card);
       repaintPairing(threadKey);
       // The card says "expired" the moment its link stops working.
