@@ -4000,7 +4000,7 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 :root .btn-primary { --btn-bg: var(--you-bg); --btn-fg: var(--you-fg); }
 /* One tone step from its ground: a ground that is already raised names the step back. */
 :root .btn-secondary { --btn-bg: var(--btn-tone, var(--bg-raised)); }
-:root :is(.status-row, .fleet-ops-confirm, .fleet-ops-preview, .fleet-ops-undo, .fleet-ops-result) { --btn-tone: var(--bg-panel); }
+:root :is(.status-row, .pairing-card, .fleet-ops-confirm, .fleet-ops-preview, .fleet-ops-undo, .fleet-ops-result) { --btn-tone: var(--bg-panel); }
 :root .btn-quiet { font-weight: var(--weight-medium); }
 :root .btn-destructive { --btn-bg: var(--tint-crit); --btn-fg: var(--state-crit); --btn-edge: var(--state-crit); }
 :root .btn-quiet.btn-destructive { --btn-bg: var(--color-transparent); --btn-edge: var(--color-transparent); }
