@@ -1477,16 +1477,16 @@ impl PtyConfig {
                 args.push("--settings".to_string());
                 args.push(settings_path.clone());
             }
+        }
 
-            // Factory agents cannot route AskUserQuestion to the human: under
-            // native Agent Teams it becomes a self-directed permission prompt.
-            // Remove it from Claude's model-visible tool surface up front.
-            // Supervisors also use Cassy's durable transport for messaging;
-            // workers retain native messaging only to their own subagents.
-            // Workers also never orchestrate workflows, schedule wakeups,
-            // report review findings or list agents (Cassy tasks, reminders
-            // and coordination do those jobs), so their schemas are dropped
-            // from every worker prompt; supervisors keep them.
+        // Factory agents cannot route AskUserQuestion to the human: under
+        // native Agent Teams it becomes a self-directed permission prompt.
+        // Remove it from Claude's model-visible tool surface up front.
+        // Supervisors also use Cassy's durable transport for messaging;
+        // workers retain native messaging only to their own subagents.
+        // Worker-host workers carry no Teams config, so workers get this
+        // regardless of `teams`.
+        if teams.is_some() || role == "worker" {
             args.push("--disallowedTools".to_string());
             args.push(if role == "supervisor" {
                 "AskUserQuestion,SendMessage".to_string()
@@ -6146,6 +6146,31 @@ echo SMOKE_DONE
                         "AskUserQuestion,Workflow,ScheduleWakeup,ReportFindings,ListAgents"
                     ]),
             "factory worker spawn must remove its unused tools from Claude's tool surface"
+        );
+    }
+
+    /// Worker-host workers are built with `teams: None`; they must still drop
+    /// the unused tool schemas.
+    #[tokio::test]
+    async fn test_pty_config_claude_worker_without_teams_drops_unused_tools() {
+        let config = PtyConfig::claude(
+            "worker-host-1",
+            "worker",
+            PathBuf::from("/tmp"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(
+            config.args.windows(2).any(|pair| pair
+                == [
+                    "--disallowedTools",
+                    "AskUserQuestion,Workflow,ScheduleWakeup,ReportFindings,ListAgents"
+                ]),
+            "worker spawn without Teams must still remove its unused tools"
         );
     }
 
