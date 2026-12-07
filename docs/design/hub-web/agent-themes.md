@@ -30,7 +30,7 @@ A **theme spec** is what an agent or the Appearance sheet sends. A **solved them
   "shadow": "soft",
   "motion": { "pace": "standard", "easing": "gentle", "effects": ["crossfade"] },
   "css": ".conversation-shell { background: linear-gradient(var(--bg-root), var(--bg-active)); }",
-  "background_image": "/home/me/Pictures/dusk.jpg"
+  "background_image": "<home>/Pictures/dusk.jpg"
 }
 ```
 
