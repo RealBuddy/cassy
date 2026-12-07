@@ -2234,8 +2234,14 @@ impl FactoryApp {
             |task, worker| delivery_evidence::evidence_hold(evidence, task, worker),
         )
         .filter(|state| {
-            !matches!(state, super::director::SupervisorActionableState::AssembleGatePipeline { epic_id }
-                if session_progress.assembled_epic.as_deref() == Some(epic_id.as_str()))
+            use super::director::SupervisorActionableState;
+            match state {
+                SupervisorActionableState::IdleFactoryReadyWork => !session_progress.peer_holds_crown,
+                SupervisorActionableState::AssembleGatePipeline { epic_id } => {
+                    session_progress.assembled_epic.as_deref() != Some(epic_id.as_str())
+                }
+                _ => true,
+            }
         })
     }
 
@@ -4047,6 +4053,8 @@ pub(crate) struct SessionProgressRead {
     /// The operator holds the next move: an open operator ask, or the
     /// session is on operator-requested standby (cas-bff7). No stall wakes.
     pub(crate) awaiting_operator: bool,
+    /// Another supervisor holds the live crown, so the idle staffing nudge waits.
+    pub(crate) peer_holds_crown: bool,
     /// The focused epic, when its notes already carry a passing
     /// `ASSEMBLY_PROOF` (GH #2825): its integration gate has run, so "assemble
     /// the epic" is no next step however long its close stays held.
@@ -4065,6 +4073,7 @@ pub(crate) fn session_progress_named(session: &str) -> SessionProgressRead {
         progress: Some((metadata.last_supervisor_mcp_call_at, metadata.supervisor_stall)),
         held_workers: Some(metadata.held_workers.into_iter().collect()),
         awaiting_operator: false,
+        peer_holds_crown: false,
         assembled_epic: None,
     }
 }
@@ -4076,6 +4085,11 @@ fn stall_session_progress_named(
 ) -> SessionProgressRead {
     let mut progress = session_progress_named(session);
     if progress.progress.is_none() { return progress }
+    progress.peer_holds_crown = crate::cloud::crown::snapshot(cas_dir).is_some_and(|crown| {
+        crown.holder.expires_at > Utc::now()
+            && crate::cloud::crown::session_supervisor(cas_dir, session)
+                .is_some_and(|supervisor| crown.holder.agent_id != supervisor)
+    });
     progress.assembled_epic = focused_epic
         .and_then(|epic| {
             use cas_store::TaskStore as _;
@@ -5409,7 +5423,7 @@ mod tests {
     /// that order so its held reminder is cancelled.
     #[test]
     fn normal_worker_shutdown_cancels_held_reminder_after_agent_deletion() {
-        use crate::store::{AgentStore, ReminderStore, ReminderTriggerType};
+        use crate::store::{ReminderStore, ReminderTriggerType};
         use crate::types::{Agent, AgentRole};
 
         let home = tempfile::tempdir().unwrap();
@@ -5519,7 +5533,7 @@ mod tests {
     /// that session's held reminders.
     #[test]
     fn worker_removal_does_not_cancel_same_named_foreign_session_reminder() {
-        use crate::store::{AgentStore, ReminderStore, ReminderTriggerType};
+        use crate::store::{ReminderStore, ReminderTriggerType};
         use crate::types::{Agent, AgentRole};
 
         let home = tempfile::tempdir().unwrap();
@@ -5591,7 +5605,6 @@ mod tests {
     /// A session shutdown cancels every held worker's reminders.
     #[test]
     fn session_shutdown_cancels_held_workers_reminders_cas_5f4b() {
-        use crate::store::AgentStore;
         use crate::types::{Agent, AgentRole};
 
         let project = tempfile::tempdir().unwrap();
@@ -6182,6 +6195,37 @@ mod tests {
         queue.record_terminal_operator_turn(session, &format!(
             "[CAS reply: explicitly acknowledges notification_id={ask}]\nStaff it",
         )).unwrap();
+        assert_eq!(stalls(&mut app), vec![SupervisorActionableState::IdleFactoryReadyWork]);
+
+        let mut supervisor = cas_types::Agent::new_with_role(
+            "local-supervisor".into(), "supervisor".into(), cas_types::AgentRole::Supervisor,
+        );
+        supervisor.factory_session = Some(session.into());
+        cas_store::AgentStore::register(&stores.agent_store, &supervisor).unwrap();
+        let now = chrono::Utc::now();
+        let mut holder = crate::cloud::crown::Holder {
+            agent_id: "remote-supervisor".into(), name: "remote".into(), machine: "other-machine".into(),
+            renewed_at: now, expires_at: now + chrono::Duration::minutes(10), epoch: 1, renewal_count: 1,
+        };
+        crate::cloud::crown::record(&cas, "fixture", &holder, now).unwrap();
+        assert!(stalls(&mut app).is_empty());
+        holder.expires_at = now - chrono::Duration::seconds(1);
+        crate::cloud::crown::record(&cas, "fixture", &holder, now).unwrap();
+        assert_eq!(stalls(&mut app), vec![SupervisorActionableState::IdleFactoryReadyWork]);
+
+        let lane = "epic/retired-train";
+        let mut retired = Task::new("cas-retired".into(), "Retired release train".into());
+        retired.task_type = TaskType::Epic;
+        retired.status = TaskStatus::Cancelled;
+        retired.branch = Some(lane.into());
+        stores.task_store.add(&retired).unwrap();
+        let mut backlog = stores.task_store.get("cas-backlog").unwrap();
+        backlog.deliverables.work_target = Some(cas_types::WorkTarget {
+            repo_selector: "project:fixture".into(), target_branch: lane.into(),
+        });
+        stores.task_store.update(&backlog).unwrap();
+        assert!(stalls(&mut app).is_empty());
+        stores.task_store.add(&Task::new("cas-live".into(), "Ready on the default branch".into())).unwrap();
         assert_eq!(stalls(&mut app), vec![SupervisorActionableState::IdleFactoryReadyWork]);
     }
 

@@ -151,7 +151,7 @@ pub(crate) fn is_ask(prompt: &str) -> bool {
 /// kind counts as a peer's does.
 /// cas-eea8: ready handoffs and merge requests also need immediate action.
 fn waking_kind(prompt: &str) -> bool {
-    use crate::cloud::peer_mailbox::PeerMessageKind::{Answer, Ask, Blocker, Secret};
+    use crate::cloud::peer_mailbox::PeerMessageKind::{Answer, Ask, Blocker, Ready, Secret};
     prompt.contains("<cas-blocker ")
         || crate::prompt_revalidation::parse_worker_action_envelope(prompt)
             .is_some_and(|action| action.kind == crate::prompt_revalidation::WorkerActionKind::Ready)
@@ -160,7 +160,7 @@ fn waking_kind(prompt: &str) -> bool {
         || prompt.contains(&format!("{WAKING_KIND_TAG}answer\"/>"))
         || crate::cloud::peer_mailbox::parse_envelope(prompt)
             .is_some_and(|peer| peer.in_reply_to.is_some()
-                || matches!(peer.kind, Some(Ask | Answer | Blocker | Secret)))
+                || matches!(peer.kind, Some(Ask | Answer | Blocker | Ready | Secret)))
 }
 
 fn wants_wake_text(prompt: &str) -> bool {
