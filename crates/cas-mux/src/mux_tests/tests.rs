@@ -4225,7 +4225,8 @@ fn cas_569f_dynamic_claude_launch_keeps_account_team_and_factory_identity() {
     assert!(env_value(&pane, "CAS_FACTORY_WORKER_LAUNCH_ERROR").is_none());
     for (flag, value) in [("--name", "dynamic"), ("--fallback-model", "haiku"),
         ("--team-name", "fixture-team"), ("--settings", "fixture-settings.json"),
-        ("--disallowedTools", "AskUserQuestion"), ("--permission-mode", "bypassPermissions")] {
+        ("--disallowedTools", "AskUserQuestion,Workflow,ScheduleWakeup,ReportFindings,ListAgents"),
+        ("--permission-mode", "bypassPermissions")] {
         assert!(pane.args.windows(2).any(|pair| pair == [flag, value]), "missing {flag} {value}");
     }
     assert!(pane.args.contains(&"--strict-mcp-config".into()));

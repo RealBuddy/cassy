@@ -1483,11 +1483,15 @@ impl PtyConfig {
             // Remove it from Claude's model-visible tool surface up front.
             // Supervisors also use Cassy's durable transport for messaging;
             // workers retain native messaging only to their own subagents.
+            // Workers also never orchestrate workflows, schedule wakeups,
+            // report review findings or list agents (Cassy tasks, reminders
+            // and coordination do those jobs), so their schemas are dropped
+            // from every worker prompt; supervisors keep them.
             args.push("--disallowedTools".to_string());
             args.push(if role == "supervisor" {
                 "AskUserQuestion,SendMessage".to_string()
             } else {
-                "AskUserQuestion".to_string()
+                "AskUserQuestion,Workflow,ScheduleWakeup,ReportFindings,ListAgents".to_string()
             });
         }
 
@@ -6136,8 +6140,12 @@ echo SMOKE_DONE
             config
                 .args
                 .windows(2)
-                .any(|pair| pair == ["--disallowedTools", "AskUserQuestion"]),
-            "factory worker spawn must remove AskUserQuestion from Claude's tool surface"
+                .any(|pair| pair
+                    == [
+                        "--disallowedTools",
+                        "AskUserQuestion,Workflow,ScheduleWakeup,ReportFindings,ListAgents"
+                    ]),
+            "factory worker spawn must remove its unused tools from Claude's tool surface"
         );
     }
 
