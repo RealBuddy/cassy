@@ -1217,9 +1217,11 @@ dialog:not([open]), dialog:not([open])::backdrop { pointer-events: none; }
 /* == Unit 3: command palette == */
 .command-palette {
   width: min(620px, calc(100vw - var(--space-6)));
-  /* cas-865c: at 1280×720 the full command list, Appearance rows included,
-     fits without scrolling (it used to cut "Appearance · Dark" in half). */
-  max-height: min(84dvh, 680px);
+  /* cas-865c: at 1280×720 the Appearance rows stay whole (the list used to cut
+     "Appearance · Dark" in half). Each command above them costs 48px, so the
+     palette takes 90dvh, with the 8dvh top margin still 14px clear of the
+     bottom edge (cas-b5c8 added one, Create a pairing link). */
+  max-height: min(90dvh, 680px);
   /* Anchored near the top, not centred: filtering shrinks the list, and a
      centred dialog would jump its search field on every keystroke. */
   margin-block: min(8dvh, 64px) auto;
