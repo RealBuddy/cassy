@@ -8,6 +8,11 @@ const conversationRow = (page: Page) => page.getByRole("navigation", { name: "Ch
 // The palette stays in the DOM when closed, so its rows are read with includeHidden.
 const palette = (page: Page) => page.getByRole("dialog", { name: "Commands", includeHidden: true });
 const pairingEntry = (page: Page) => palette(page).locator('[data-palette-action="pairing-link"]');
+// With the list's search field on screen, the first Control+k goes to it (journey F8) and the second opens the palette.
+const openCommands = async (page: Page) => {
+  await page.keyboard.press("Control+k");
+  if (!(await palette(page).isVisible())) await page.keyboard.press("Control+k");
+};
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Create a pairing link", exact: true });
 const card = (page: Page) => page.getByTestId("pairing-card");
 
@@ -24,7 +29,7 @@ for (const [width, colorScheme, part] of [[1280, "light", false], [390, "dark", 
       await journey.stage("Open Commands on a conversation", async () => {
         await journey.open();
         await conversationRow(page).click();
-        await page.keyboard.press("Control+k");
+        await openCommands(page);
         await expect(palette(page)).toBeVisible();
         await expect(pairingEntry(page)).toBeVisible();
         await expect(pairingEntry(page)).toContainText("A read-only link for another device");
@@ -41,7 +46,7 @@ for (const [width, colorScheme, part] of [[1280, "light", false], [390, "dark", 
         expect(hub.operatorPairings).toHaveLength(0);
       });
       await journey.stage("A bad address says so and sends nothing", async () => {
-        await page.keyboard.press("Control+k");
+        await openCommands(page);
         await pairingEntry(page).click();
         const origin = dialog(page).getByRole("textbox", { name: /Open the link on/ });
         const real = await origin.inputValue();
@@ -89,7 +94,7 @@ test.describe("pairing link without pane:input cas_b5c8", () => {
     await journey.stage("A pairing without pane:input", async () => {
       await journey.open();
       await conversationRow(page).click();
-      await page.keyboard.press("Control+k");
+      await openCommands(page);
       await expect(palette(page)).toBeVisible();
       await expect(pairingEntry(page)).toHaveCount(0);
       expect(hub.operatorPairings).toHaveLength(0);
