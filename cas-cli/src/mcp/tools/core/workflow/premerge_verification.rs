@@ -775,21 +775,15 @@ fn original_candidate_for_dispatch(
         manifest.display(), dispatch.id,
     ))?;
     const MISMATCH: &str = "candidate does not match its immutable dispatch proof";
-    // The key hashes the task, so a manifest that no longer hashes to the name
-    // its commit carries is corrupt whoever it belongs to.
     if bound_key != candidate_manifest_key(&candidate)? {
         return Err(MISMATCH.into());
     }
-    // A candidate commit is its own task's review boundary, so another task's
-    // candidate never carries this task's verdict. The exception is a no-code
-    // walk: its lane sits on the candidate it walks and its close pins the proof
-    // there, which makes that dispatch a plain task proof (cas-8d357).
     if candidate.task_id != dispatch.task_id {
-        let walk = crate::store::open_task_store(root)
+        let no_code_task = crate::store::open_task_store(root)
             .ok()
             .and_then(|tasks| tasks.get(&dispatch.task_id).ok())
             .is_some_and(|task| crate::qa_pass::is_no_code(&task));
-        return if walk { Ok(None) } else { Err(MISMATCH.into()) };
+        return if no_code_task { Ok(None) } else { Err(MISMATCH.into()) };
     }
     if candidate.proof != *proof
         || candidate.repository.to_string_lossy() != proof.repository_root
@@ -3708,12 +3702,6 @@ pub(crate) mod tests {
         assert!(!rows.iter().any(|row| row.summary.as_deref() == Some("premerge_candidate_failed")), "{rows:?}");
     }
 
-    /// cas-8d357: a no-code batch QA walk's lane sits on the premerge candidate it
-    /// walks, and its close pins the dispatch proof at that lane head. The commit
-    /// belongs to the delivery's task: the walk's dispatch is a plain task proof that
-    /// close, verifier launch and reissue all resolve, while a code task on that
-    /// commit, the delivery's own forged dispatch and any corrupt manifest stay
-    /// refused.
     #[test]
     fn walk_pinned_at_another_tasks_candidate_commit_resolves_without_candidate_cas_8d357() {
         let BatchDelivery { _env, dir, root, core, task, .. } = batch_delivery("cas-8d35");
@@ -3740,15 +3728,23 @@ pub(crate) mod tests {
         ).unwrap();
 
         assert_eq!(candidate_for_dispatch(&root, &walk_dispatch), Ok(None));
-        // Only a no-code walk may sit on another task's candidate: a code task
-        // pinned there would borrow that candidate's verdict.
         assert!(candidate_for_dispatch(&root, &code_dispatch).is_err());
         core.verify_premerge_promotion(&walk, &walk_dispatch, "ver-walk").unwrap();
         let review = review_scope::inputs(&core, &walk, None, &walk_dispatch).unwrap();
         assert_eq!(review["mode"], "full");
 
-        // The delivery's own dispatch still resolves its candidate, and a proof
-        // that is not the candidate's recorded one is still refused.
+        cas_store::claim_verification_dispatch_bound(
+            &root, &walk_dispatch.id, "candidate-owner", "stopped-verifier", "stopped-capability",
+        ).unwrap();
+        assert!(cas_store::release_failed_verifier_dispatch(
+            &root, &walk_dispatch.id, "stopped-verifier", "verifier stopped",
+        ).unwrap());
+        let replacement = cas_store::claim_verification_dispatch_bound(
+            &root, &walk_dispatch.id, "candidate-owner", "replacement-verifier", "replacement-capability",
+        ).unwrap();
+        assert_eq!(replacement.repository, walk_dispatch.repository);
+        automatic::prompt(&core, &walk, &replacement).unwrap();
+
         let own = cas_store::create_verification_dispatch_bound(
             &root, &task.id, "candidate-owner", "candidate-owner",
             &cas_types::VerificationProofBoundary::task_at(candidate.proof.clone()), deadline, false,
@@ -3758,8 +3754,6 @@ pub(crate) mod tests {
         forged.repository.as_mut().unwrap().state_digest = "0".repeat(64);
         assert!(candidate_for_dispatch(&root, &forged).is_err());
 
-        // A manifest that no longer hashes to the name its commit carries is
-        // refused for the walk as well; the candidate is not silently dropped.
         let manifest = candidate.directory().unwrap().join("candidate.json");
         let mut corrupt = candidate.clone();
         corrupt.target_sha = "0".repeat(40);
