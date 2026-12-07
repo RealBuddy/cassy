@@ -303,8 +303,11 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     cas_store::record_qa_batch_receipt(&root, &incomplete).unwrap();
     let evidence = frame_review::for_task(&root, &task.id).into_iter()
         .find(|entry| entry["ledger_artifact_id"] == artifact.id).unwrap();
+    // cas-c706: the sweep at rest adds one unreviewed frame per cell of the walk matrix to the
+    // fixture's two captures and the ledger's `functional-only.png`.
+    let matrix = crate::qa_evidence::BATCH_SWEEP_VIEWPORTS.len() * crate::qa_evidence::BATCH_SWEEP_SCHEMES.len();
     assert_eq!(evidence["evidence"]["counts"], serde_json::json!({
-        "expected":3, "reviewed":1, "missing":2, "failed":1, "substituted":2, "missing_states":3, "invalid":0,
+        "expected":3 + matrix, "reviewed":1, "missing":2 + matrix, "failed":1, "substituted":2, "missing_states":3, "invalid":0,
     }));
     assert!(evidence["evidence"]["frames"].as_array().unwrap().iter().any(|frame| frame["path"] == "functional-only.png"));
     assert_eq!(evidence["evidence"]["reviews"][0], annotation);
