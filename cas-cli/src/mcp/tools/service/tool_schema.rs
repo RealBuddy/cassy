@@ -81,7 +81,7 @@ pub(crate) const COORDINATION_FIELDS: &[&str] = &[
 
 /// Caller guidance for coordination's own actions.
 pub(crate) const COORDINATION_DESCRIPTIONS: &[(&str, &str)] = &[
-    ("action", "inbox=inbox_poll; interrupt sets urgent"),
+    ("action", "`inbox` is an alias of `inbox_poll`. interrupt sets urgent"),
     ("agent_type", "primary|sub_agent|worker|ci"),
     ("target", "agent|supervisor|all_workers|operator|commander:<label>; remind=self"),
     (

@@ -8,7 +8,7 @@ pub struct SearchContextRequest {
     /// Action to perform
     #[schemars(
         schema_with = "crate::actions::search_action_schema",
-        description = "BM25 search. history reports index gaps. impact_report=skill_impact."
+        description = "BM25. 'history' (search indexed git commits by text/path/time). impact_report=skill_impact."
     )]
     pub action: String,
 
@@ -191,12 +191,12 @@ pub struct SearchContextRequest {
     pub until: Option<String>,
 
     /// Include merge commits in history results
-    #[schemars(description = "history default false.")]
+    #[schemars(description = "Default false.")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub include_merges: Option<bool>,
 
     /// Request provenance on history results
-    #[schemars(description = "History task/session attribution.")]
+    #[schemars(description = "Task/session links. See index_status.")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub include_provenance: Option<bool>,
 }
