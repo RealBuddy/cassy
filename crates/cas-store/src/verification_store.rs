@@ -1546,7 +1546,6 @@ pub fn claim_verification_dispatch_bound(
         ));
     }
     let dispatch = get_verification_dispatch_with_conn(&conn, dispatch_id)?;
-    // cas-94da: the review is under way; the minutes before were queue wait.
     crate::delivery_reasons::note_delivery_reason_with_conn(
         &conn,
         &dispatch.task_id,
@@ -2886,7 +2885,6 @@ fn correct_parked_delivery_proof_scope_inner(
                     now.to_rfc3339(),
                 ],
             )?;
-            // cas-94da: this transition names its reason like every other.
             crate::delivery_reasons::record_delivery_reason_with_conn(
                 &tx,
                 &corrected_task.id,
@@ -3339,7 +3337,6 @@ fn request_changes_for_parked_delivery_impl(
                 now.to_rfc3339(),
             ],
         )?;
-        // cas-94da: this transition names its reason like every other.
         crate::delivery_reasons::record_delivery_reason_with_conn(
             &tx,
             task_id,

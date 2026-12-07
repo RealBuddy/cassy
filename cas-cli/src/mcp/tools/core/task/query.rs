@@ -372,7 +372,6 @@ impl CasCore {
             output.push('\n');
         }
 
-        // cas-94da: each reason the delivery waited on, with its minutes.
         let timeline = cas_store::delivery_reasons_for_task(&self.cas_root, &task.id)
             .ok()
             .filter(|rows| !rows.is_empty())

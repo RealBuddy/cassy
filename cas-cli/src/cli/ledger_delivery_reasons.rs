@@ -1,6 +1,3 @@
-//! cas-94da: the minutes each recorded delivery reason held a delivery.
-//! A reason holds a delivery from its row until the same task's next row, so
-//! the median per reason names where the park-to-landed minutes went.
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -13,16 +10,12 @@ use super::{Distribution, Measure, Span};
 #[derive(Serialize)]
 pub(super) struct DeliveryReasons {
     by_reason: BTreeMap<String, ReasonMinutes>,
-    /// Worker-delivery transitions in the window with no reason row beside
-    /// them. The delivery store writes both together, so this stays zero.
     unnamed_transitions: usize,
 }
 
 #[derive(Serialize)]
 struct ReasonMinutes {
-    /// Reasons that began in the window and were followed by another row.
     minutes: Distribution,
-    /// Reasons that began in the window and still hold at its end.
     open: usize,
 }
 

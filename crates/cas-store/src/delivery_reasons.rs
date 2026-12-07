@@ -1,13 +1,3 @@
-//! cas-94da: every delivery state change names its reason.
-//!
-//! A delivery's park-to-landed minutes were mostly unallocated: the state
-//! changed, but nothing recorded what the delivery was then waiting on. Each
-//! row here is one change with a stable reason code and a timestamp, so the
-//! minutes between two rows belong to the earlier row's reason. The delivery
-//! store writes one row inside the transaction of every worker-delivery
-//! transition; the CI, hold, retry, QA and landing sites write theirs through
-//! [`note_delivery_reason_with_conn`].
-
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -43,9 +33,7 @@ pub enum DeliveryReason {
     CandidatePreparing,
     VerifierQueued,
     VerifierRunning,
-    /// Approved; waiting for the merge owner to land it.
     AwaitingMergeOwner,
-    /// Held by the named gate, e.g. `G-178`.
     Held(String),
     CiPending,
     CiRed,
@@ -57,7 +45,6 @@ pub enum DeliveryReason {
     Merged,
     CloseReady,
     Landed,
-    /// Back with the worker, named by the state it returned in.
     Returned(String),
 }
 
@@ -125,13 +112,11 @@ impl DeliveryReason {
         })
     }
 
-    /// After these the delivery owes no wait: it landed, or the worker has it.
     fn ends_wait(&self) -> bool {
         matches!(self, Self::Landed | Self::Returned(_))
     }
 }
 
-/// The wait a worker-delivery state puts the delivery in.
 pub(crate) fn reason_for_state(state: WorkerDeliveryState) -> DeliveryReason {
     use WorkerDeliveryState as State;
     match state {
@@ -485,8 +470,6 @@ mod tests {
         let window = (Utc::now() - Duration::hours(1), Utc::now() + Duration::hours(1));
         assert_eq!(unnamed_delivery_transitions(&conn, window.0, window.1).unwrap(), 0);
 
-        // The wait before `landed` belongs to the reason that opened it, and
-        // landing itself opens none.
         let spans = reason_spans(&rows);
         assert_eq!(spans.len(), rows.len() - 1);
         assert!(spans.iter().all(|span| span.to.is_some()));
@@ -495,8 +478,6 @@ mod tests {
 
     #[test]
     fn a_transition_that_skips_the_reason_is_counted_unnamed() {
-        // Negative control: the same delivery, with one state change written
-        // behind the store's back.
         let root = TempDir::new().unwrap();
         let receipt = build_worker_completion_receipt(&receipt_input(), "worker", Utc::now());
         let transaction = create_worker_delivery(

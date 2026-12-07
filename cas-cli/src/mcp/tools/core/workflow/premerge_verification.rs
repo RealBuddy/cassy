@@ -1896,7 +1896,6 @@ impl CasCore {
         ) {
             CandidatePreparation::Ready(result) => result,
             CandidatePreparation::Pending(_) => {
-                // cas-94da: the merge waits on the candidate build.
                 cas_store::note_delivery_reason(
                     &self.cas_root,
                     &task.id,

@@ -183,8 +183,6 @@ pub fn record_observed_delivery_merge(
                 Utc::now().to_rfc3339()
             ],
         )?;
-        // cas-94da: the merge is the landing. A retry after an ambiguous
-        // completion finds the same latest row and adds nothing.
         note_delivery_reason_with_conn(
             &conn, task_id, &DeliveryReason::Landed, Some(merge_commit_sha), actor_agent_id,
         );
@@ -469,8 +467,6 @@ fn transaction_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerDeliv
     })
 }
 
-/// The only writer of delivery events. cas-94da: each new event also writes
-/// its reason row in the same transaction, so no state change goes unnamed.
 fn insert_event(
     conn: &Connection,
     transaction_id: &str,
@@ -611,7 +607,6 @@ fn create_worker_delivery_with_conn(
         transaction_from_row,
     )?;
     if inserted == 1 {
-        // A park names the park itself, then the first wait it starts.
         record_delivery_reason_with_conn(
             conn, &receipt.task_id, &DeliveryReason::Parked, Some(&transaction_id), actor_agent_id, now,
         )?;

@@ -121,7 +121,6 @@ fn admit_branch_ci(state: &BranchCiState) -> Result<(), String> {
     Ok(())
 }
 
-/// cas-94da: the wait a refused lane-CI admission puts the delivery in.
 fn ci_refusal_reason(state: &BranchCiState) -> cas_store::DeliveryReason {
     use cas_store::DeliveryReason;
     match state {

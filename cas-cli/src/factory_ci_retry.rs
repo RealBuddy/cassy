@@ -96,7 +96,6 @@ pub(crate) fn arm(root: &Path, request: &Retry) -> Result<()> {
             &serde_json::json!({"sha": request.ci_sha, "workflow": "CI"}), true)?;
     }
     temporary.persist(path).map_err(|e| e.error)?;
-    // cas-94da: the merge now waits on a gate run or on CI, not on anyone.
     if let Some(task) = request.task_id() {
         let armed = |reason: &cas_store::DeliveryReason, detail: &str| {
             cas_store::note_delivery_reason(root, task, reason, Some(detail), &request.supervisor)
