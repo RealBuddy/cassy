@@ -26085,7 +26085,7 @@ pub(crate) fn delivery_content_presence_in_parent(
     owners: &[&str],
 ) -> DeliveryContentPresence {
     delivery_content_presence_in_parent_for_paths(
-        repo_path, delivery_commit, parent_branch, None, false, owners, ContentBoundary::Delivery,
+        repo_path, delivery_commit, parent_branch, None, false, owners, ContentBoundary::AttributedCommit,
     )
 }
 
@@ -34259,6 +34259,17 @@ esac
             }
             other => panic!("valid receipt must clear the lane guard, got {other:?}"),
         }
+        let reused = init_factory_repo("worker");
+        let p = reused.path();
+        commit_file_at(p, "prior.rs", "fn prior_task() {}\n", "2020-01-01T00:00:00Z");
+        let prior = head_sha(p);
+        commit_file_at(p, "current.rs", "fn current_task() {}\n", "2026-08-04T12:00:00Z");
+        let current_receipt = head_sha(p);
+        git(p, &["checkout", "-q", "main"]);
+        git(p, &["merge", "--no-ff", "factory/worker", "-m", "integrate reused lane"]);
+        git(p, &["revert", "--no-edit", &prior]);
+        validate_task_commit_receipt(p, &current_receipt, "main", &window)
+            .expect("a receipt must not inherit an earlier task's reverted path on the reused lane");
     }
 
     /// cas-da3f (GH #382): a child whose parent epic has not been advanced
@@ -35971,7 +35982,8 @@ esac
 
     /// GH #819: the worker syncs the current target into its factory branch
     /// before `worktree_merge`, leaving a merge tip with no first-parent tree
-    /// effect.
+    /// effect. The task's earlier first-parent content commits are the
+    /// delivery proof; the sync merge itself is not.
     #[test]
     fn merge_tip_uses_task_content_commits_for_delivery_proof_cas_f7c8() {
         let dir = init_factory_repo("worker");
@@ -35983,7 +35995,6 @@ esac
             p,
             &["commit", "-q", "-m", "feat(cas-test1): first delivery"],
         );
-        let first_tip = head_sha(p);
         std::fs::write(p.join("second.rs"), "// second task change\n").unwrap();
         git(p, &["add", "second.rs"]);
         git(
@@ -36025,16 +36036,6 @@ esac
             "precondition: the target-sync merge tip has no first-parent tree effect"
         );
 
-        let own_paths = vec!["first.rs".to_string(), "second.rs".to_string()];
-        let range = delivery_line_range(p, &merge_tip, "main", None, &ContentBoundary::Delivery).unwrap();
-        let identity = DeliveryIdentity::measure(p, &merge_tip, "main", None).unwrap();
-        assert_eq!(range.base, identity.base);
-        assert_eq!(range.paths, own_paths);
-        let selected = vec!["second.rs".to_string()];
-        let attributed = delivery_line_range(p, &merge_tip, "main", Some(&selected), &ContentBoundary::Recorded(first_tip.clone())).unwrap();
-        assert_eq!(attributed.base, first_tip);
-        assert_eq!(attributed.paths, selected);
-
         // Mirrors worktree_merge: the target branch now contains the worker
         // merge tip, but its first-parent tree effect remains empty.
         git(p, &["checkout", "-q", "main"]);
@@ -36050,12 +36051,7 @@ esac
             ],
         );
         assert!(git_commit_is_ancestor(p, &merge_tip, "main"));
-        assert_eq!(delivery_content_presence_on_target(p, &merge_tip, "main"),
-            DeliveryContentPresence::Present { paths: own_paths.clone() });
-        git(p, &["rm", "target.rs"]);
-        git(p, &["commit", "-qm", "remove imported target-only content"]);
-        assert_eq!(delivery_content_presence_on_target(p, &merge_tip, "main"),
-            DeliveryContentPresence::Present { paths: own_paths });
+        assert!(matches!(delivery_content_presence_on_target(p, &merge_tip, "main"), DeliveryContentPresence::Unknown { .. }));
 
         let mut task = worker_task("worker");
         task.status = TaskStatus::AwaitingMerge;
@@ -36075,11 +36071,14 @@ esac
         let dir = init_factory_repo("worker");
         let p = dir.path();
         git(p, &["config", "core.filemode", "false"]);
+        git(p, &["checkout", "-q", "main"]);
         let path = "release.sh";
         std::fs::write(p.join(path), "echo release\n").unwrap();
         git(p, &["add", path]);
         git(p, &["update-index", "--chmod=-x", path]);
         git(p, &["commit", "-qm", "seed release script"]);
+        git(p, &["checkout", "-q", "factory/worker"]);
+        git(p, &["merge", "--ff-only", "main"]);
         git(p, &["update-index", "--chmod=+x", path]);
         git(p, &["commit", "-qm", "cas-test1: make release executable"]);
         let delivery = head_sha(p);
@@ -36101,6 +36100,21 @@ esac
             assert_eq!(delivery_content_presence_on_target(p, &delivery, "main"),
                 DeliveryContentPresence::Present { paths: vec![path.into()] });
         }
+        git(p, &["checkout", "-qb", "factory/added"]);
+        let added_base = head_sha(p);
+        let added = "added.sh";
+        std::fs::write(p.join(added), "echo added\n").unwrap();
+        git(p, &["add", added]);
+        git(p, &["update-index", "--chmod=-x", added]);
+        git(p, &["commit", "-qm", "add a non-executable script"]);
+        let added_delivery = head_sha(p);
+        git(p, &["checkout", "-q", "main"]);
+        git(p, &["merge", "--no-ff", "factory/added", "-m", "merge added script"]);
+        git(p, &["update-index", "--chmod=+x", added]);
+        git(p, &["commit", "-qm", "make the added script executable on main"]);
+        assert_eq!(delivery_content_presence_on_target(p, &added_delivery, "main"),
+            DeliveryContentPresence::Present { paths: vec![added.into()] });
+        assert!(crate::delivery_identity::effect_stands(p, &added_base, &added_delivery, "main", added).unwrap());
     }
 
     /// GH #895: GitHub updates a worker branch by merging the target into it,

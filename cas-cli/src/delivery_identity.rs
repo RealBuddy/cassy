@@ -66,9 +66,11 @@ impl DeliveryIdentity {
             }
             ContentBoundary::Delivery => {
                 let identity = Self::measure(repo, &source, &target, None)?;
-                if !identity.paths.is_empty()
-                    || git(repo, &["rev-parse", "--verify", &format!("{source}^2")]).is_some()
-                {
+                let merge = git(repo, &["rev-parse", "--verify", &format!("{source}^2")]).is_some();
+                if merge && changed_paths(repo, &format!("{source}^1"), &source)?.is_empty() {
+                    return None;
+                }
+                if !identity.paths.is_empty() || merge {
                     return Some(identity);
                 }
                 let parent = git(repo, &["rev-parse", "--verify", &format!("{source}^1")])?;
@@ -190,7 +192,8 @@ fn mode_effect_stands_uncached(repo: &Path, parent: &str, delivery: &str, target
     let (Some(before), Some(delivered)) = (fields.next(), fields.next()) else {
         return Err("Git returned an unreadable delivered mode change".into());
     };
-    if before.trim_start_matches(':') == delivered || delivered == "000000" { return Ok(true); }
+    let before = before.trim_start_matches(':');
+    if before == "000000" || before == delivered || delivered == "000000" { return Ok(true); }
     let delivered = u32::from_str_radix(delivered, 8).map_err(|error| error.to_string())?;
     Ok(tree_entry(repo, target, path)?.is_none_or(|(mode, _)| mode == delivered))
 }
@@ -204,7 +207,7 @@ fn mode_effect_stands_uncached(repo: &Path, parent: &str, delivery: &str, target
 pub fn effect_stands(repo: &Path, parent: &str, delivery: &str, target: &str, path: &str) -> Result<bool, String> {
     let (before, delivered, now) = (tree_entry(repo, parent, path)?, tree_entry(repo, delivery, path)?, tree_entry(repo, target, path)?);
     let mode = |entry: &Option<(u32, String)>| entry.as_ref().map(|(mode, _)| *mode);
-    let mode_changed = mode(&before) != mode(&delivered);
+    let mode_changed = before.is_some() && mode(&before) != mode(&delivered);
     if mode_changed && mode(&delivered) != mode(&now) {
         return Ok(false);
     }
