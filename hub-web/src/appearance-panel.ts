@@ -173,7 +173,8 @@ export class AppearanceSheet {
   private previewMarkup(selection: Selection): SafeHtml {
     const { entry, result, error, applying } = selection;
     const scheme = this.doc.documentElement.dataset.scheme === "dark" ? "dark" : "light";
-    const status = applying ? "Applying theme…" : error ?? (!result ? "Preparing preview…" : !result.image ? "A screenshot is unavailable." : "");
+    const missing = result?.unavailable ? `A screenshot is unavailable: ${result.unavailable.why}. To fix it, ${result.unavailable.fix}.` : !result?.image ? "A screenshot is unavailable." : "";
+    const status = applying ? "Applying theme…" : error ?? (!result ? "Preparing preview…" : missing);
     return html`<header class="appearance-heading"><h2 id="appearance-title">Preview ${entry.name}</h2>
       <button type="button" data-act="preview-back" data-focus="preview-back">Back</button></header>
       ${result?.image ? html`<img class="appearance-preview-image" src="data:image/png;base64,${result.image}" alt="Commander in ${entry.name}">` : entry.palette ? chips(entry.palette[scheme]) : ""}

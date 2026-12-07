@@ -127,12 +127,12 @@ pub(super) async fn library_choice<R: SessionReadModel>(
         match choice {
             LibraryChoice::Preview { name, viewport, scheme } => {
                 let preview = themes.preview_library(library.get(&name)?.spec, now)?;
-                let image = preview.captures.ok().into_iter().flatten()
+                let image = preview.captures.as_ref().ok().into_iter().flatten()
                     .find(|capture| capture.viewport == viewport && capture.scheme == scheme)
-                    .and_then(|capture| std::fs::read(capture.path).ok())
+                    .and_then(|capture| std::fs::read(&capture.path).ok())
                     .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
                 let can_apply = image.is_some() || !preview.theme.paints_freely();
-                Ok((json!({"preview_id": preview.preview_id, "image": image, "can_apply": can_apply}), None))
+                Ok((json!({"preview_id": preview.preview_id, "image": image, "can_apply": can_apply, "captures_unavailable": preview.captures.as_ref().err()}), None))
             }
             LibraryChoice::Apply { name, preview_id } => {
                 themes.set_from_library(Author::operator(), library.get(&name)?.spec, preview_id, Some("requested".into()), now)?;

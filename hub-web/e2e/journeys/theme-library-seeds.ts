@@ -1,6 +1,5 @@
 import type { LibraryEntry, SolvedTheme } from "../../src/theme";
 
-// Seed manifest art-7ad661d1 and the destination previews of those specs.
 export const TEAM_THEMES: LibraryEntry[] = [
   {"name": "Rose after hours", "description": "Rose after hours: a dusty-rose night theme with two slow waves drifting along the foot of the page, and see-through side, header and composer panels.", "palette": {"light": ["#EFE6EC", "#FFF7FC", "#241E22", "#C2416B", "#B1315D"], "dark": ["#1E181C", "#2F282D", "#F2E9EF", "#CF4D75", "#F36E94"]}},
   {"name": "Cherry Blossom", "description": "Rose-pink petals drift down on two crosswinds.", "palette": {"light": ["#F2E2E9", "#FFF5F9", "#261B20", "#C24C83", "#A9346D"], "dark": ["#21161B", "#32272C", "#F7E7EE", "#C75187", "#EB71A7"]}},

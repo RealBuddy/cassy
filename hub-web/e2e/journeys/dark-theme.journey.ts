@@ -216,7 +216,8 @@ const appearanceSheet = (page: Page) => page.getByRole("dialog", { name: "Appear
 const durations = (page: Page, selector: string) => page.locator(selector).first().evaluate((element) => [...new Set(getComputedStyle(element).transitionDuration.split(",").map((part) => part.trim()))]);
 
 test("HUB-J10 browse and preview a team theme before applying it", journeyPart, async ({ page, journey }, info) => {
-  const theme = new ThemeDouble("atlas", { entries: TEAM_THEMES, candidate: ROSE });
+  const noBrowserFirst = { why: "no headless browser found", fix: "install Chromium or set CAS_THEME_BROWSER" };
+  const theme = new ThemeDouble("atlas", { entries: TEAM_THEMES, candidate: ROSE, noBrowserFirst });
   await journey.hub({ machines: [ATLAS], paired: ["atlas"], theme });
   const sheet = appearanceSheet(page);
   const library = sheet.getByRole("region", { name: "Team theme library" });
@@ -250,6 +251,9 @@ test("HUB-J10 browse and preview a team theme before applying it", journeyPart, 
     const rose = gallery.getByRole("button", { name: ROSE.name, exact: true });
     await rose.press("Enter");
     const preview = page.getByRole("dialog", { name: `Preview ${ROSE.name}` });
+    await expect(preview.getByRole("status")).toHaveText(`A screenshot is unavailable: ${noBrowserFirst.why}. To fix it, ${noBrowserFirst.fix}.`);
+    await expect(preview.getByRole("button", { name: "Apply theme" })).toHaveCount(0);
+    await preview.getByRole("button", { name: "Retry preview" }).click();
     await expect(preview.getByRole("img")).toBeVisible();
     expect(theme.current).toBeNull();
     await preview.getByRole("button", { name: "Back" }).click();

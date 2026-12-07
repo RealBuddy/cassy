@@ -33,8 +33,12 @@ export class ThemeDouble {
   private readonly listeners = new Set<(announcement: ThemeAnnouncement) => void>();
   private lastMs = 0;
   private libraryPreviewed = false;
+  private libraryUnavailable?: { why: string; fix: string };
 
-  constructor(readonly machine: string, private readonly library?: { entries: LibraryEntry[]; candidate: SolvedTheme }) {}
+  /** `noBrowserFirst`: the first library preview has no screenshot, as on a machine without a headless browser. */
+  constructor(readonly machine: string, private readonly library?: { entries: LibraryEntry[]; candidate: SolvedTheme; noBrowserFirst?: { why: string; fix: string } }) {
+    this.libraryUnavailable = library?.noBrowserFirst;
+  }
 
   /** Calls `listener` with `{revision, set_at}` after every change, as the hub's event stream does. */
   watch(listener: (announcement: ThemeAnnouncement) => void): void {
@@ -60,8 +64,11 @@ export class ThemeDouble {
     if (method === "GET") return { status: 200, json: { themes: this.library?.entries ?? [] } };
     if (!this.library || method !== "POST" || this.library.candidate.name !== body.name) return { status: 404, json: {} };
     if (body.action === "preview" && (body.viewport === "desktop" || body.viewport === "phone") && (body.scheme === "light" || body.scheme === "dark")) {
+      const unavailable = this.libraryUnavailable;
+      this.libraryUnavailable = undefined;
+      if (unavailable) return { status: 200, json: { preview_id: PREVIEW_ID, can_apply: false, image: null, captures_unavailable: unavailable } };
       this.libraryPreviewed = true;
-      return { status: 200, json: { preview_id: PREVIEW_ID, can_apply: true, image: PREVIEW_PNG } };
+      return { status: 200, json: { preview_id: PREVIEW_ID, can_apply: true, image: PREVIEW_PNG, captures_unavailable: null } };
     }
     if (body.action !== "apply" || body.preview_id !== PREVIEW_ID || !this.libraryPreviewed) return { status: 422, json: { code: "preview_required" } };
     this.set({ custom: this.library.candidate }, PREVIEW_ID, OPERATOR, "requested");

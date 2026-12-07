@@ -150,7 +150,8 @@ export interface LibraryEntry {
   palette: { light: string[]; dark: string[] } | null;
 }
 export interface LibraryCatalog { hub: string; themes: LibraryEntry[] }
-export interface LibraryPreview { preview_id: string; image: string | null; can_apply: boolean }
+export interface CapturesUnavailable { why: string; fix: string }
+export interface LibraryPreview { preview_id: string; image: string | null; can_apply: boolean; unavailable: CapturesUnavailable | null }
 
 const swatch = (value: unknown): value is string[] =>
   Array.isArray(value) && value.length === 5 && value.every(colour => allowedProperty("--light-canvas", colour));
@@ -261,7 +262,10 @@ export class ThemeController {
     const value = await this.host.libraryChoice(hub, request, signal);
     if (!isRecord(value) || typeof value.preview_id !== "string" || typeof value.can_apply !== "boolean" ||
       (value.image !== null && !(typeof value.image === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(value.image)))) throw new Error("Invalid theme preview");
-    return { preview_id: value.preview_id, image: value.image, can_apply: value.can_apply };
+    const unavailable = value.captures_unavailable;
+    if (unavailable === null) return { preview_id: value.preview_id, image: value.image, can_apply: value.can_apply, unavailable };
+    if (!isRecord(unavailable) || typeof unavailable.why !== "string" || typeof unavailable.fix !== "string") throw new Error("Invalid theme preview");
+    return { preview_id: value.preview_id, image: value.image, can_apply: value.can_apply, unavailable: { why: unavailable.why, fix: unavailable.fix } };
   }
 
   async applyLibrary(hub: string, name: string, preview_id: string): Promise<void> {
