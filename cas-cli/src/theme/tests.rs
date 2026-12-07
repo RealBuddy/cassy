@@ -1,5 +1,6 @@
 use chrono::{Duration, TimeZone, Utc};
 
+use super::color::{Hex, ratio};
 use super::store::{Author, Intent, Owner, RevertTo, ThemeChoice, ThemeStore};
 use super::*;
 
@@ -43,6 +44,35 @@ fn infeasible_spec_is_refused_naming_the_pair() {
     let refusal = solver::solve_with(&spec("#F4F5F7", "#3B5BDB"), &table).unwrap_err();
     assert_eq!(refusal.code, RefusalCode::ContrastUnsolvable);
     assert!(refusal.pairs.iter().any(|pair| pair.fg == "ink" && pair.bg == "canvas" && !pair.pass), "{refusal:?}");
+}
+
+fn lowest_action_ratio(theme: &SolvedTheme) -> f64 {
+    let luminance = |scheme: &std::collections::BTreeMap<Role, String>, role: Role| Hex::parse(&scheme[&role]).unwrap().luminance();
+    [&theme.light, &theme.dark]
+        .into_iter()
+        .flat_map(|scheme| {
+            let action = luminance(scheme, Role::Action);
+            [Role::Canvas, Role::Mark, Role::Surface, Role::Sunken, Role::Select].map(|field| ratio(action, luminance(scheme, field)))
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn action_colour_is_held_at_the_text_floor() {
+    for (canvas, accent) in [("#F6E8EC", "#C2416B"), ("#14201A", "#5FBF8A"), ("#F4F5F7", "#3B5BDB"), ("#2A1630", "#C77DFF")] {
+        let lowest = lowest_action_ratio(&solve(&spec(canvas, accent)).expect("solvable").theme);
+        assert!(lowest >= 4.5, "{canvas} {accent}: {lowest:.2}");
+    }
+
+    let mut table = contrast::shipped().clone();
+    for scheme in [&mut table.light, &mut table.dark] {
+        for pair in scheme.pairs.iter_mut().filter(|pair| pair.fg.name() == "action") {
+            pair.floor = 3.0;
+        }
+    }
+    let at_mark_floor = solver::solve_with(&spec("#F6E8EC", "#C2416B"), &table).expect("solvable");
+    let lowest = lowest_action_ratio(&at_mark_floor.theme);
+    assert!(lowest < 4.5, "{lowest:.2}");
 }
 
 /// Amber means "needs you", so neither the accent seed nor an accent role may use it.

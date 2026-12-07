@@ -1,0 +1,17 @@
+{
+  "solver": 1,
+  "name": "Rose",
+  "light": {
+    "canvas": "#F6E8EC", "mark": "#ECDEE2", "surface": "#FFFCFD", "sunken": "#EFE1E5", "line": "#DDCFD3",
+    "edge": "#83767A", "ink": "#291F22", "ink2": "#5F5357", "off": "#7D7074", "action": "#B4335F",
+    "on-action": "#FFFFFF", "link": "#B4335F", "select": "#FCD9E0", "you": "#FCD9E0", "on-you": "#291F22"
+  },
+  "dark": {
+    "canvas": "#20171A", "mark": "#271E21", "surface": "#32272A", "sunken": "#180F12", "line": "#44393C",
+    "edge": "#A09397", "ink": "#F6E8EC", "ink2": "#BCAFB3", "off": "#A89B9F", "action": "#F36E94",
+    "on-action": "#3B081A", "link": "#F36E94", "select": "#522431", "you": "#522431", "on-you": "#F6E8EC"
+  },
+  "radius": { "container": 16, "control": 10, "tag": 6 },
+  "shadow": "standard",
+  "motion": { "pace": "standard", "easing": "standard", "effects": [] }
+}

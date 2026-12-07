@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createServer } from "node:http";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { extname, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,6 +66,13 @@ export const FIXTURE_NAMES = [
 // cas-5c55: the specimen is every built-in colourway's strict-gate fixture, so a
 // colourway that fails a pair on a themed role fails here, not in an agent's preview.
 export const SPECIMEN_COLOURWAYS = ["petrol", "graphite", "midnight", "moss"];
+
+// cas-12b7: a solved custom theme is photographed through the specimen's own `theme=served`
+// path, so every rule that paints text in the action colour is read on the theme's fields.
+// The negative control is the same rose with the three colours the solver emitted while the
+// action colour was held at the 3:1 mark floor (3.41:1 on the dark selected tab).
+const SOLVED_THEME_QUERY = "?fixture=theme-specimen&theme=served";
+const PRE_FIX_ROSE = { light: { action: "#C2416B" }, dark: { action: "#CF4D75", "on-action": "#29000E" } };
 
 export const REQUIRED_SCHEMES = ["light", "dark"];
 export const REQUIRED_VIEWPORTS = [
@@ -153,21 +160,34 @@ export async function runFixtureVisualQa({ artifactDir = defaultArtifactDir, bro
   await rm(outputDir, { recursive: true, force: true });
   await mkdir(outputDir, { recursive: true });
   await buildFixtureSite(outputDir);
+  const rose = JSON.parse(await readFile(join(fixtureRoot, "solved-rose.json"), "utf8"));
+  const serveTheme = (theme) => writeFile(join(outputDir, "preview-theme.json"), JSON.stringify(theme));
+  await serveTheme(rose);
   const { server, origin } = await serveDirectory(outputDir);
   try {
+    const sweep = (urls, dir) => runVisualQa({
+      urls,
+      artifactDir: dir,
+      schemes: REQUIRED_SCHEMES,
+      viewports: REQUIRED_VIEWPORTS,
+      allowlistPath,
+      strict: true,
+    });
+    const solved = `${origin}/${SOLVED_THEME_QUERY}`;
     const urls = [
       ...FIXTURE_NAMES.map((name) => `${origin}/?fixture=${name}${broken ? "&broken=1" : ""}`),
       ...SPECIMEN_COLOURWAYS.map((colourway) => `${origin}/?fixture=theme-specimen&colourway=${colourway}`),
+      solved,
     ];
     try {
-      return await runVisualQa({
-        urls,
-        artifactDir,
-        schemes: REQUIRED_SCHEMES,
-        viewports: REQUIRED_VIEWPORTS,
-        allowlistPath,
-        strict: true,
-      });
+      const result = await sweep(urls, artifactDir);
+      if (result.status !== "PASS") return result;
+      await serveTheme({ ...rose, light: { ...rose.light, ...PRE_FIX_ROSE.light }, dark: { ...rose.dark, ...PRE_FIX_ROSE.dark } });
+      const control = await sweep([solved], join(outputDir, "negative-control"));
+      if (!control.findings.some((finding) => finding.type === "contrast")) {
+        throw new Error("The pre-fix rose theme passed the strict gate: action-coloured text on a solved theme is no longer checked.");
+      }
+      return result;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       if (/browser|chrom(?:e|ium)|executable/i.test(detail)) {
@@ -201,7 +221,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       process.exitCode = 0;
     } else {
       const result = await runFixtureVisualQa(options);
-      if (result.status === "PASS") console.log(`PASS ${FIXTURE_NAMES.length} fixtures + ${SPECIMEN_COLOURWAYS.length} specimen colourways x ${REQUIRED_SCHEMES.length} schemes x ${REQUIRED_VIEWPORTS.length} viewports`);
+      if (result.status === "PASS") console.log(`PASS ${FIXTURE_NAMES.length} fixtures + ${SPECIMEN_COLOURWAYS.length} specimen colourways + 1 solved theme x ${REQUIRED_SCHEMES.length} schemes x ${REQUIRED_VIEWPORTS.length} viewports`);
       else for (const finding of result.findings) console.log(`FAIL ${finding.type} ${finding.elementPath} (${finding.url} · ${finding.scheme} · ${finding.viewport.name})`);
       process.exitCode = result.exitCode;
     }

@@ -379,7 +379,7 @@ fn vocabulary() -> Value {
         Role::Ink => "primary text",
         Role::Ink2 => "secondary text, timestamps and meta",
         Role::Off => "offline and disabled dots, 3:1 only, never text",
-        Role::Action => "the accent: focus ring, selected controls, fills that carry on-action text",
+        Role::Action => "the accent: focus ring, selected controls, fills that carry on-action text; action text (selected tabs, badges, links) is held at 4.5:1 on every field",
         Role::OnAction => "text on action fills and on machine-accent avatars",
         Role::Link => "links and the verdict mark",
         Role::Select => "the open conversation row and the accent wash",

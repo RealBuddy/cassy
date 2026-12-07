@@ -108,6 +108,22 @@ it("refuses a colourway whose text falls under AA, naming the pair, and leaves t
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+it("refuses an action colour that reads under 4.5:1 on a field, because tabs, badges and links are text in it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "commander-tokens-"));
+  try {
+    const source = strata();
+    source.colourway.graphite.dark.action.$value = "#867BBF";
+    const input = join(dir, "strata.json");
+    const output = join(dir, "tokens.css");
+    writeFileSync(input, JSON.stringify(source));
+    writeFileSync(output, "previous output");
+    const result = spawnSync(process.execPath, ["scripts/generate-tokens.mjs", "--strata", input, "--output", output], { cwd: app, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("colourway.graphite.dark.action");
+    expect(readFileSync(output, "utf8")).toBe("previous output");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 it("ships every Appearance colourway from the token source, the first as the default", () => {
   const keys = Object.keys(strata().colourway).filter((key) => !key.startsWith("$"));
   expect(COLOURWAYS.map(({ key }) => key)).toEqual(keys);
