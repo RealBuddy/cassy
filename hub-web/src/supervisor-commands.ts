@@ -3,7 +3,7 @@ import { menuList, watchMenu } from "./menu";
 import { bindModal, closeModal, dismissModal, openModal } from "./modal";
 
 /** Fixed semantic controls; the hub and daemon independently enforce this list. */
-export type SupervisorCommand = "compact" | "clear" | "model" | "usage" | "exit" | "finish" | "standby" | "mcp";
+export type SupervisorCommand = "compact" | "clear" | "model" | "usage" | "exit" | "finish" | "standby" | "mcp" | "shell";
 export type CommandKey = "previous" | "next" | "select" | "cancel";
 export interface CommandReceipt {
   client_ref: string;
@@ -50,6 +50,8 @@ interface CommandIntent {
   command: SupervisorCommand;
   phase: "confirming" | "sending" | "failed";
   draft?: string;
+  /** The text after `!`: the one line a command carries. Never stored on a receipt. */
+  input?: string;
   focus?: "cancel" | "confirm";
   message?: string;
 }
@@ -220,6 +222,7 @@ export class SlashCommands {
   }
   /** Claim only exact supported command tokens; other text uses the normal send. */
   submit(): boolean {
+    if (this.input.value.startsWith("!")) return this.submitShell();
     // The normal composer trims chat text; /mcp must stay semantic even
     // when pasted with surrounding whitespace, rather than open Claude's menu.
     const trimmed = this.input.value.trim();
@@ -234,6 +237,22 @@ export class SlashCommands {
     if (this.options.unavailable()) return true;
     const supported = commandsForHarness(this.options.harness()).find(item => item.id === command.id);
     if (text.trimEnd() === token && supported) this.choose(supported);
+    return true;
+  }
+  /** `! <command>` runs in the harness's own shell mode, as typed at the pane (cas-4039). */
+  private submitShell(): boolean {
+    const intent = this.options.session.intent;
+    if (intent && intent.phase !== "failed") return true;
+    if (intent) this.close();
+    this.mountAtComposer(); this.escaped = false; this.open = true; this.sync();
+    if (this.options.unavailable()) return true;
+    const line = this.input.value.slice(1).trim();
+    const harness = this.options.harness();
+    const refusal = harness !== "claude" ? `A ! command needs Claude Code's shell mode. This supervisor runs ${harness ?? "an unknown harness"}.`
+      : !line ? "Type a command after the !."
+      : /[\r\n]/.test(line) ? "A ! command is one line." : undefined;
+    if (refusal) { this.panel.replaceChildren(); this.notice(refusal); return true; }
+    this.options.session.choose("shell", false, "composer", this.input.value, line);
     return true;
   }
   private watch(): void {
@@ -390,9 +409,9 @@ export class SupervisorCommandSession {
     if (this.currentIntent && this.currentIntent.birth !== this.options.birth?.()) this.currentIntent = undefined;
     return this.currentIntent;
   }
-  choose(command: SupervisorCommand, needsConfirmation: boolean, origin: CommandOrigin, draft?: string): void {
+  choose(command: SupervisorCommand, needsConfirmation: boolean, origin: CommandOrigin, draft?: string, input?: string): void {
     if (this.intent) return;
-    const intent: CommandIntent = { birth: this.options.birth?.(), origin, command, draft, phase: "confirming" };
+    const intent: CommandIntent = { birth: this.options.birth?.(), origin, command, draft, input, phase: "confirming" };
     this.currentIntent = intent;
     if (needsConfirmation) this.options.changed();
     else void this.sendIntent(intent, false);
@@ -475,7 +494,7 @@ export class SupervisorCommandSession {
     const changed = this.options.unavailable(); if (changed) throw new Error(changed);
     const ref = `cmd-${crypto.randomUUID()}`;
     this.receipts.set(ref, { client_ref: ref, command, phase: "submitted", detail: "Command requested; harness execution is not confirmed yet.", output: "", interactive: false });
-    if (!this.options.send({ SupervisorCommand: { client_ref: ref, command, confirmed } })) {
+    if (!this.options.send({ SupervisorCommand: { client_ref: ref, command, confirmed, ...(command === "shell" ? { input: intent?.input } : {}) } })) {
       this.receipts.delete(ref); throw new Error("The command was not sent. Try again once connected.");
     }
     this.clearRefusals(command, false);

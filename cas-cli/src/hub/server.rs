@@ -5524,6 +5524,47 @@ mod upstream_unavailable_tests {
         assert!(rows.iter().any(|row| row["action"] == "supervisor_command_receipt" && row["outcome"] == "observed"));
     }
 
+    /// cas-4039: a `!` line is typed into the supervisor's pane, so the hub
+    /// itself refuses an unpaired device, one without pane:input and one without
+    /// the lease, and no audit row ever carries the line.
+    #[tokio::test]
+    async fn a_shell_line_needs_pairing_pane_input_and_a_lease_and_stays_out_of_the_audit_cas_4039() {
+        const LINE: &str = "cas hub pair --origin https://secret-4039.example";
+        let temp = crate::test_support::private_hub_tempdir();
+        let root = temp.path().join("hub");
+        let auth = AuthStore::open(&root, "shell-machine").unwrap();
+        let now = chrono::Utc::now();
+        let pair = |scopes: &[Scope]| {
+            let scopes: std::collections::BTreeSet<Scope> = scopes.iter().copied().collect();
+            let invitation = auth.mint_pairing("https://controller.example", scopes.clone(), now).unwrap();
+            let credential = auth.exchange_pairing(PairingExchange::test_fixture(
+                invitation.token, "shell-machine", "https://controller.example", scopes.clone(),
+            ), now).unwrap();
+            AuthContext {
+                device_id: credential.device_id, credential_id: credential.credential_id,
+                device_label: "phone".into(), operator_label: "Operator".into(),
+                controller_origin: "https://controller.example".into(), scopes, request_id: "shell-request".into(), preview: false,
+            }
+        };
+        let reader = pair(&[Scope::MessageSend, Scope::PaneRead]);
+        let writer = pair(&[Scope::PaneInput, Scope::PaneRead]);
+        let frame = serde_json::to_vec(&serde_json::json!({"SupervisorCommand": {"command": "shell", "input": LINE, "client_ref": "cmd-shell"}})).unwrap();
+        let connector = DaemonConnector::new(SessionMultiplexer::new(8), MachineEventBus::new(8));
+        for (cause, device) in [("unpaired", None), ("no pane:input", Some(reader)), ("no lease", Some(writer.clone()))] {
+            let trusted = device.map(|context| (auth.clone(), context));
+            let failure = handle_client_message(&connector, "shell-session", &trusted, &frame, &mut ReadAudit::default())
+                .await.expect_err("a refused device must not send a shell line");
+            assert!(!is_upstream_unavailable(&failure), "{cause} reached the daemon boundary: {failure:#}");
+        }
+        auth.acquire_lease(&writer, "shell-session", now).unwrap();
+        let allowed = handle_client_message(&connector, "shell-session", &Some((auth.clone(), writer)), &frame, &mut ReadAudit::default())
+            .await.unwrap_err();
+        assert!(is_upstream_unavailable(&allowed), "a leased pane:input device did not reach the connector: {allowed:#}");
+        let audit = std::fs::read_to_string(root.join("audit.jsonl")).unwrap();
+        assert!(audit.contains("supervisor_command_shell"), "{audit}");
+        assert!(!audit.contains("secret-4039") && !audit.contains("hub pair"), "the line reached the audit log: {audit}");
+    }
+
     /// Semantic sends need message:send alone, even without a pane lease.
     /// They reach the upstream boundary; raw terminal input remains refused.
     #[tokio::test]
