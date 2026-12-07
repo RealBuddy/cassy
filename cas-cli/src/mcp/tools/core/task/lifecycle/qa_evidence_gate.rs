@@ -188,8 +188,9 @@ pub(crate) fn check_batch_visual_evidence(
         .ok_or_else(|| format!("cannot measure the delivered commit time for {head}"))?;
     let base = base.and_then(|reference| resolve_branch_sha(repo, &format!("{reference}^{{commit}}")));
     crate::qa_evidence::batch_visual_evidence(dir, not_before, head, base.as_deref())
-        .and_then(|(mut reports, screenshots)| {
-            reports.extend(crate::qa_ledger::check_visual_capture(dir, task, &screenshots)?);
+        .and_then(|sweep| {
+            let mut reports = sweep.reports;
+            reports.extend(crate::qa_ledger::check_visual_capture(dir, task, &sweep.captures)?);
             Ok(reports)
         })
         .or_else(|problem| {
