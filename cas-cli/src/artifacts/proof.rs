@@ -1978,6 +1978,13 @@ mod tests {
 
         // The merge machine: `artifact action=fetch` for each id, nothing else.
         let owner = PeerReviewer::new(&server.uri(), parked.clone());
+        // A synced store keeps proof references as trusted notes only.
+        {
+            let owner_tasks = crate::store::open_task_store(&owner.root).unwrap();
+            for line in parked.notes.lines().filter(|line| line.starts_with(MARKER)) {
+                owner_tasks.append_trusted_note(&owner.task.id, line).unwrap();
+            }
+        }
         let owner_dir = owner.evidence_dir();
         assert_ne!(owner_dir, publisher.evidence_dir());
         env.set("CAS_ROOT", &owner.root);
