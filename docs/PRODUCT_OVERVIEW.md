@@ -1198,6 +1198,8 @@ Supervisor panes (Claude and Codex) get one wake line per routine message from a
 
 - **Routed builds keep the worker recipe** - A build task routed to a peer machine carries the requester's `cli`, `model`, `effort` or `lane` in its route brief and `BUILD_ROUTE` note. The receiving `spawn_workers` for that task uses exactly that recipe, filling omitted fields and refusing a conflicting one; a route without a recipe is unchanged.
 
+The daemon confirms the parked delivery's target branch is absent on origin before it recommends retargeting due to branch deletion.
+
 ### Factory build routing
 
 When a spawn reuses a peer build delivery, the reply includes its ID and age. If the task is still open and unassigned after 15 minutes, a new spawn retires the old route and checks capacity again, staffing locally when possible or sending a new peer ask.
@@ -1561,6 +1563,12 @@ The builtin `cas-commander-themes` skill teaches a supervisor the `theme` loop: 
 
 A supervisor or standard session restyles Commander through the deferred `theme` MCP tool: `read` returns the current theme, the last ten looks, the bounds and an example spec; `preview` solves a spec for contrast and returns four headless captures of the specimen page (desktop and phone, light and dark) with a contrast report; `set` accepts only a preview made in the last 30 minutes, a history entry or a shipped colourway, and records the author and intent (`requested` or `mood`); `revert` steps back one look. Worker sessions are refused (`role_refused`), and every refusal has a stable code. `cas theme read` and `cas theme revert` are the terminal escape for the same state.
 
+### Worker build slots
+
+A replacement worker can reuse its stopped predecessor’s build slot without removing the predecessor’s checkout. Cassy preserves build evidence and refuses handoff while the slot is still in use.
+
+- **Theme CSS and backdrops** — Commander's page is solid canvas. A theme spec may add `css` (up to 100,000 characters, refused with `css_loads_file` if it could load a file) and a `background_image` (a still PNG, JPEG or WebP of up to 16 MB, kept by the hub and served at `GET /v1/theme/image/{id}`). Only supervisors and interactive sessions can set one. Rails in the first cascade layer stop its animations under reduced motion, pace `still` and a hidden tab, and keep the needs-you card and the status colours. For such a theme `theme preview` also measures every line of text on the rendered specimen, with and without the CSS, and refuses with `render_unreadable` when a line falls below its floor; it can be set only from a captured preview. The `cas-commander-themes` skill carries a worked example (rose waves).
+
 ## Primary Journeys
 
 Factory merges combine disjoint journey registry entries by ID. Shared-file notices let workers proceed with separate overview, codemap and registry entries, and ask them to coordinate when edits touch the same entry.
@@ -1839,6 +1847,12 @@ New session in Commander is three steps under a rail: project, supervisor and wo
 Commander has one visual language across the project list, new session, a thread, Accounts and dialogs, in light and dark. Cards have no border, lists of facts are ruled, and a state is a word with a dot: needs-you is a square, an offline machine is a dashed ring, and no state draws a bar or an outline down a card's edge. Tags, counts, key hints and fields share one 6px corner; bubbles use the control and container corners; buttons and dots stay round. A contrast or forced-colours setting restores a border on cards. `hub-web/.stylelintrc.json` fails `npm test` on any left-edge accent bar, `backdrop-filter`, gradient, literal radius, literal colour, serif font or hand-typed shadow.
 
 A project card's blocked count covers the blocked tasks in the train the card draws, counted once when several supervisors report the same task. Blocked work parked outside that train stays in Tasks & progress and does not turn the card red.
+
+An unsent supervisor-pane draft holds worker and watchdog wakes. Once a held wake is two minutes old, the pane asks the operator to send or clear the draft and Commander raises a notice for the waiting update. Cassy retries the wake when the composer is ready and leaves the draft intact while it waits.
+
+When Cloud refuses an individual turn's payload, the ledger keeps the turn locally, logs the Cloud reason, and syncs later turns.
+
+- **Fixy tickets from MCP** — Agents can create a ticket in the mapped Fixy project, link it to a Cassy task immediately, and edit ticket fields. Edits use the same version check as the CLI and return `fixy_conflict` when the ticket has changed.
 
 ## Authoritative Sources
 

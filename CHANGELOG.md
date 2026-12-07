@@ -7,6 +7,34 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [4.80.0] - 2026-12-07
+
+### Fixed — Commander
+
+- **Unsent pane drafts show waiting work** — If an unsent supervisor draft holds a worker or watchdog wake, the pane shows a notice and Commander raises an alert once the wake is two minutes old. Cassy keeps the draft intact and retries after it clears.
+- **Image attachments show the picture** — Was: an image attachment was a 48 px thumbnail on a file card, and a failed load said only "Preview unavailable". Now: the image shows inline, scaled to the thread width, and opens full size on click. The file card is for other file types. A failed image keeps a placeholder that says why.
+
+### Fixed — Factory
+
+- **Replacement workers can reuse a stopped worker’s build slot** — A stale process-group record no longer blocks slot handoff when the operating system confirms the group is gone. Live slot use still blocks handoff.
+- **Live epic lanes no longer trigger retarget notices** — Cassy confirms the missing branch with origin before recommending that a supervisor retarget a parked delivery.
+
+### Changed — Commander
+
+- **Themes: a solid page, and a supervisor's own CSS backdrop** — Was: every theme showed two fixed bands behind the conversation, and a theme could only set tokens. Now: the page is solid, and a supervisor's theme can carry its own CSS and one still background image (gradients, shapes, slow waves). The CSS cannot load a file. It cannot move under reduced motion or pace still, and it cannot repaint the needs-you card or the status colours. `theme preview` measures every line of text on the rendered page and refuses a theme that leaves one unreadable (`render_unreadable`), naming the line.
+
+### Fixed — Cloud sync
+
+- **Turn sync continues after a payload refusal** — Cloud used to leave later turns waiting behind one invalid payload. Cassy now counts and logs the refusal and keeps syncing later turns.
+
+### Added — Fixy
+
+- **Create and edit Fixy tickets from MCP** — Creating a ticket can link it to a Cassy task in the same call, and edits refuse to overwrite a newer version.
+
+### Added — Commander
+
+- **Each supervisor row shows its account email** — Was: a supervisor row in the conversation list showed only its name, so two supervisors on different accounts looked alike until you opened them. Now: the logged-in account email sits in parentheses on a quiet line under the name, ellipsised when long, and a row without an account shows no line.
+
 ## [4.79.0] - 2026-12-06
 
 ### Fixed — Turn ledger
