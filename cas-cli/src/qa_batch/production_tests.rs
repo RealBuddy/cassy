@@ -58,17 +58,19 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     git(repo, &["config", "user.email", "fixture@example.test"]);
     git(repo, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
     std::fs::write(repo.join(".gitignore"), ".cas/\n").unwrap();
+    std::fs::create_dir_all(repo.join("hub-web/dist")).unwrap();
+    std::fs::write(repo.join("hub-web/dist/app.js"), "export const theme = 'rose';\n").unwrap();
     let failing_generator = crate::worktree::git::REGENERATE_ARTIFACTS_SCRIPT;
     std::fs::create_dir_all(repo.join(failing_generator).parent().unwrap()).unwrap();
     std::fs::write(repo.join(failing_generator), "#!/usr/bin/env bash\nexit 3\n").unwrap();
-    git(repo, &["add", ".gitignore", failing_generator]);
+    git(repo, &["add", ".gitignore", failing_generator, "hub-web/dist/app.js"]);
     git(repo, &["commit", "-qm", "base"]);
     git(repo, &["push", "-q", "origin", "main"]);
     let base = git(repo, &["rev-parse", "HEAD"]);
     git(repo, &["checkout", "-qb", "factory/worker"]);
-    std::fs::create_dir_all(repo.join("src")).unwrap();
-    std::fs::write(repo.join("src/index.html"), "<h1>Ranking</h1>\n").unwrap();
-    git(repo, &["add", "src/index.html"]);
+    std::fs::create_dir_all(repo.join("hub-web/src")).unwrap();
+    std::fs::write(repo.join("hub-web/src/index.html"), "<h1>Ranking</h1>\n").unwrap();
+    git(repo, &["add", "hub-web/src/index.html"]);
     git(repo, &["commit", "-qm", "feat(cas-rendered): ranking"]);
     let anchor = git(repo, &["rev-parse", "HEAD"]);
     git(repo, &["commit", "--allow-empty", "-qm", "refresh candidate"]);
@@ -157,12 +159,12 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         })
     };
     let pinned = format!("gh pr merge 7 --squash --match-head-commit {source}");
-    configure("[qa]\napi_paths=['src/index.html']\n");
+    configure("[qa]\napi_paths=['hub-web/src/index.html']\n");
     admit().unwrap();
     // cas-ab22: a delivery under a `!` exclusion is not rendered work.
-    configure("[qa]\nuser_facing_paths=['web/**', '!src/**']\n");
+    configure("[qa]\nuser_facing_paths=['web/**', '!hub-web/src/**']\n");
     admit().unwrap();
-    configure("[qa]\nuser_facing_paths=['**/*.html', '!src/**']\n");
+    configure("[qa]\nuser_facing_paths=['**/*.html', '!hub-web/src/**']\n");
     admit().unwrap();
     configure("[factory]\nepic_base_branch='staging'\n");
     admit().unwrap();
@@ -186,7 +188,7 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     let build = format!("walk_build={source}");
     assert!(production::walk_requirements(&root, &owner, &source).is_some_and(|walk| walk.split_ascii_whitespace().any(|field| field == build)));
     assert_eq!(production::walk_requirements(&root, &owner, &base), None);
-    configure("[qa]\nuser_facing_paths=['src/**']\n");
+    configure("[qa]\nuser_facing_paths=['hub-web/src/**']\n");
     refused();
     configure("[qa]\nuser_facing_paths=['web/**']\n");
     refused();
@@ -240,34 +242,41 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
     ] {
         assert_eq!(raw_merge("supervisor", "main", &base, &command).as_deref(), Some("PRODUCTION_RAW_MERGE_PIN_REQUIRED"), "{command}");
     }
-    let synthetic = git(repo, &["commit-tree", &candidate.tree, "-p", &base, "-p", &source,
-        "-m", &format!("{}fixture", crate::mcp::tools::core::workflow::premerge_verification::CANDIDATE_COMMIT_PREFIX)]);
+    let prepare = |candidate: &cas_store::ProductionCandidate| git(repo, &[
+        "commit-tree", &candidate.tree, "-p", &candidate.base_sha, "-p", &candidate.source_sha,
+        "-m", &format!("{}fixture", crate::mcp::tools::core::workflow::premerge_verification::CANDIDATE_COMMIT_PREFIX),
+    ]);
+    let synthetic = prepare(&candidate);
     let waiver_candidate = || production::candidate_for_waiver(&root, repo, &task, "main", &source);
     assert!(waiver_candidate().is_err(), "nothing prepared: the failing generator runs");
     git(repo, &["update-ref", "refs/cas/verification-candidates/prepared", &synthetic]);
     assert_eq!(waiver_candidate(), Ok(Some(candidate.clone())), "the prepared candidate is bound without regenerating");
     let walked = sweep(&synthetic);
-    receive(&synthetic, &synthetic, Some(&walked)).unwrap();
+    let receipt = receive(&synthetic, &synthetic, Some(&walked)).unwrap();
+    let assets = git(repo, &["rev-parse", &format!("{synthetic}:hub-web/dist")]);
+    assert_eq!(receipt.production_asset_hash.as_deref(), Some(assets.as_str()));
     production::admit(&root, repo, "main", &candidate, Some(&synthetic), None).unwrap();
     assert!(ensure_deferred_close(&root, &task, Some(&source), None).is_err());
     let set_main = |to: &str| for reference in ["refs/heads/main", "refs/remotes/origin/main"] {
         git(repo, &["update-ref", reference, to]);
     };
-    let admit_at = |base_sha: &str| production::admit(
-        &root, repo, "main", &cas_store::ProductionCandidate { base_sha: base_sha.into(), ..candidate.clone() }, None, None,
-    );
-    // cas-fda31: main moves after the walk. A change with no rendered path keeps the walk of
-    // the same source valid, at admission and when the clean merge lands on the moved base.
-    let advance = |file: &str| {
-        let (ignore, blob) = (git(repo, &["rev-parse", &format!("{base}:.gitignore")]), git(repo, &["hash-object", "-w", "unrelated.png"]));
-        let mut mktree = Command::new("git").arg("-C").arg(repo).arg("mktree")
-            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
-        std::io::Write::write_all(&mut mktree.stdin.take().unwrap(),
-            format!("100644 blob {ignore}\t.gitignore\n100644 blob {blob}\t{file}\n").as_bytes()).unwrap();
-        let tree = String::from_utf8(mktree.wait_with_output().unwrap().stdout).unwrap();
-        git(repo, &["commit-tree", tree.trim(), "-p", &base, "-m", "advance production"])
+    let admit_at = |base_sha: &str| {
+        let candidate = production::merge_tree_candidate(repo, base_sha, &source).unwrap();
+        let head = prepare(&candidate);
+        assert_ne!(head, synthetic);
+        production::admit(&root, repo, "main", &candidate, Some(&head), None)
     };
-    let moved = advance("engine.rs");
+    let advance = |parent: &str, file: &str| {
+        git(repo, &["checkout", "-q", "--detach", parent]);
+        std::fs::write(repo.join(file), "changed\n").unwrap();
+        git(repo, &["add", file]);
+        git(repo, &["commit", "-qm", "advance production"]);
+        let revision = git(repo, &["rev-parse", "HEAD"]);
+        git(repo, &["checkout", "-q", "factory/worker"]);
+        revision
+    };
+    // A new prepared candidate keeps the old walk when its source and rendered assets match.
+    let moved = advance(&base, "engine.rs");
     set_main(&moved);
     admit_at(&moved).unwrap();
     // cas-60c55: a candidate walked on the old base is still recorded once main has moved without
@@ -278,13 +287,23 @@ fn production_batch_requires_the_walked_candidate_and_carries_it_through_landing
         base_sha: moved.clone(), changed_paths: git(repo, &["diff", "--name-only", "--no-renames", &base, &moved]).lines().count(),
     }));
     assert_eq!(raw_merge("supervisor", "main", &moved, &pinned), None);
-    let merged = production::merge_tree_candidate(repo, &moved, &source).unwrap().tree;
-    let landing = git(repo, &["commit-tree", &merged, "-p", &moved, "-p", &source, "-m", "land onto the moved base"]);
+    git(repo, &["checkout", "-q", "main"]);
+    git(repo, &["merge", "--no-ff", "-m", "land onto the moved base", "factory/worker"]);
+    let landing = git(repo, &["rev-parse", "HEAD"]);
+    git(repo, &["checkout", "-q", "factory/worker"]);
     set_main(&landing);
     assert_eq!(production::integrated_candidate(&root, repo, "main", &carried), Some(landing));
+    // The main JS asset alone can change while the source paths and markup stay fixed.
+    let changed_asset = advance(&moved, "hub-web/dist/app.js");
+    set_main(&changed_asset);
+    let assets = git(repo, &["rev-parse", &format!("{changed_asset}:hub-web/dist")]);
+    let error = admit_at(&changed_asset).unwrap_err();
+    assert!(error.split_ascii_whitespace().any(|field| field == format!("walk_asset_hash={assets}")), "{error}");
+    assert_eq!(code(error), "PRODUCTION_BATCH_QA_REQUIRED");
+    assert_eq!(raw_merge("supervisor", "main", &changed_asset, &pinned).as_deref(), Some("PRODUCTION_BATCH_QA_REQUIRED"));
     // A rendered path changed under the walk: refused at admission and at recording, and each
     // refusal names it.
-    let restyled = advance("restyle.html");
+    let restyled = advance(&moved, "restyle.html");
     set_main(&restyled);
     let error = admit_at(&restyled).unwrap_err();
     assert!(error.split_ascii_whitespace().any(|field| field == "drifted_paths=restyle.html"), "{error}");

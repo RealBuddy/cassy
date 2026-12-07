@@ -53,6 +53,9 @@ pub struct QaBatchReceipt {
     pub staging_sha: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_candidate: Option<ProductionCandidate>,
+    /// Git subtree hash of the walked Commander's dist, or an empty string when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production_asset_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_carry: Option<ProductionCarry>,
     /// Only PASS tasks, each bound to its own delivery anchor.
@@ -400,6 +403,7 @@ mod tests {
             ledger_size_bytes: 4,
             staging_sha: "b".repeat(40),
             production_candidate: None,
+            production_asset_hash: None,
             production_carry: None,
             recorder_agent_id: "supervisor".into(),
             recorded_at: Utc::now().to_rfc3339(),
