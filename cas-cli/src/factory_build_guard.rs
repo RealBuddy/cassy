@@ -1361,7 +1361,7 @@ mod tests {
             used_percent: 91,
             high_watermark_percent: 89,
             low_watermark_percent: 80,
-            pressure: false,
+            pressure: true,
         }));
         let largest_first = (0..5)
             .map(|index| (PathBuf::from(format!("/data/reclaim-{index}")), (50 - index) * gib))
