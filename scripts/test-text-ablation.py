@@ -236,14 +236,33 @@ class IsolationTest(unittest.TestCase):
                                                "--worker-model", "worker", "--judge-model", "judge"]), 1)
                         load_task.assert_not_called()
 
-    def test_grade_launches_judge_under_seatbelt_from_a_neutral_home_and_cwd(self):
+    def test_grade_preserves_probe_copy_behavior_and_launches_a_neutral_seatbelt_judge(self):
         with tempfile.TemporaryDirectory() as scratch:
             out = (Path(scratch) / "condition-B-r17").resolve()
-            task = {"id": "fixture", "dir": out, "probes": [], "base_sha": BASE_SHA, "fix_sha": "b" * 40,
+            task_dir = out / "task"
+            task_dir.mkdir(parents=True)
+            (task_dir / "probe.py").write_text("""
+from pathlib import Path
+import unittest
+
+class CopyTest(unittest.TestCase):
+    def test_copy_follows_links(self):
+        alias = Path('alias.bin')
+        self.assertFalse(alias.is_symlink())
+        self.assertEqual(alias.read_bytes(), Path('payload.bin').read_bytes())
+
+unittest.main()
+""")
+            probe = {"id": "copy", "kind": "regression", "weight": 1,
+                     "overlay": {"probe.py": "probe.py"}, "cmd": ["python3", "probe.py"]}
+            task = {"id": "fixture", "dir": task_dir, "probes": [probe], "base_sha": BASE_SHA, "fix_sha": "b" * 40,
                     "prompt_text": "Fix the behavior", "rubric_data": {"criteria": [
                         {"id": "behavior", "points": 10, "description": "The fix works"}]}}
             run_dir = runner.run_dir_of(out, task["id"], "B", 17)
-            (run_dir / "tree").mkdir(parents=True)
+            tree = run_dir / "tree"
+            tree.mkdir(parents=True)
+            (tree / "payload.bin").write_bytes(b"\x01")
+            (tree / "alias.bin").symlink_to("payload.bin")
             (run_dir / "final.diff").write_text("+changed")
             (run_dir / "build.txt").write_text("exit 0")
             write_json(run_dir / "run.json", {"worker_model": "worker", "judge_model": "judge", "import_sha": "c" * 40})
@@ -253,9 +272,14 @@ class IsolationTest(unittest.TestCase):
             auth = out / "auth.json"
             auth.write_text("{}")
             link_auth = agents.link_codex_auth
+            real_run = subprocess.run
 
-            def model(argv, *, cwd, env, **options):
+            def launch(argv, *, cwd, env, **options):
                 self.assertEqual(argv[:2], [str(isolation.SEATBELT), "-p"])
+                if argv[3] == sys.executable:
+                    self.assertEqual(cwd, run_dir)
+                    scorer = argv if sys.platform == "darwin" else argv[3:]
+                    return real_run(scorer, cwd=cwd, env=env, **options)
                 self.assertEqual(argv[3:5], ["codex", "exec"])
                 self.assertEqual(Path(argv[argv.index("-C") + 1]), cwd)
                 self.assertFalse(cwd.is_relative_to(out))
@@ -271,9 +295,9 @@ class IsolationTest(unittest.TestCase):
 
             with patch.object(isolation, "binding", return_value=binding), \
                     patch.object(agents, "link_codex_auth", side_effect=lambda home: link_auth(home, auth)), \
-                    patch.object(agents.subprocess, "run", side_effect=model):
+                    patch.object(agents.subprocess, "run", side_effect=launch):
                 result = runner.grade_replicate(task, "B", 17, out)
-            self.assertEqual(result["score"], 4.0)
+            self.assertEqual(result["score"], 9.0)
             self.assertTrue((run_dir / "judge" / "last.txt").is_file())
 
 

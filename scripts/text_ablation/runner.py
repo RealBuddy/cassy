@@ -151,18 +151,13 @@ def grade_replicate(task: dict, cond: str, rep: int, out: Path, judge_model: str
     out = Path(out).resolve()
     isolation.require_preflight(out)
     run_dir = run_dir_of(out, task["id"], cond, rep)
+    if run_dir.resolve() != run_dir:
+        raise HarnessError(f"replicate path contains a symbolic link: {run_dir}")
     info = read_json(run_dir / "run.json")
     judge_model = judge_model or info["judge_model"]
     agents.require_distinct_models(info["worker_model"], judge_model)
     lock = read_json(out / "conds" / task["id"] / "lock.json")
-    probe_state = run_dir / "probe-agent"
-    probe_env = agents.isolated_env(probe_state)
-
-    def in_probes(argv, **options):
-        return isolation.run_command(argv, run_dir, writable=(run_dir / "probe-tree", probe_state),
-                                     env=probe_env, **options)
-
-    probes = score.run_probes(task, task["dir"], run_dir / "tree", run_dir, execute=in_probes)
+    probes = isolation.run_probes(task, run_dir)
     write_json(run_dir / "probes.json", probes)
     literals = blind_literals(task, run_dir, out, {**info, "judge_model": judge_model}, lock)
     judged = blind.packet(task["prompt_text"], task["rubric_data"], read_text(run_dir / "final.diff"),

@@ -23,25 +23,19 @@ def probe_passed(returncode: int, output: str) -> bool:
     return returncode == 0 and "Ran 1 test" in output
 
 
-def run_probes(task: dict, task_dir: Path, tree: Path, scratch: Path, *, execute=run) -> dict:
+def run_probes(task: dict, task_dir: Path, tree: Path, scratch: Path) -> dict:
     """Overlay the out-of-tree probes on a copy of the agent's final tree and run each one."""
     work = Path(scratch) / "probe-tree"
-    if tree.is_symlink():
-        raise HarnessError(f"probe source is a symbolic link: {tree}")
     if work.exists():
         shutil.rmtree(work)
-    shutil.copytree(tree, work, symlinks=True,
-                    ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__", "target"))
+    shutil.copytree(tree, work, ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__", "target"))
     results = []
     for probe in task["probes"]:
         for source, dest in probe["overlay"].items():
-            target = work / dest
-            if not target.resolve().is_relative_to(work.resolve()):
-                raise HarnessError(f"probe overlay escapes the probe tree: {dest}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(task_dir / source, target)
+            (work / dest).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(task_dir / source, work / dest)
         command = [sys.executable if part == "python3" else part for part in probe["cmd"]]
-        result = execute(command, cwd=work, check=False, timeout=PROBE_TIMEOUT)
+        result = run(command, cwd=work, check=False, timeout=PROBE_TIMEOUT)
         output = result.stdout + result.stderr
         results.append({"id": probe["id"], "kind": probe["kind"], "weight": probe["weight"],
                         "passed": probe_passed(result.returncode, output), "tail": output[-400:]})

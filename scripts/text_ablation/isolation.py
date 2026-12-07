@@ -55,6 +55,49 @@ def run_command(argv, root: Path, *, writable, check=True, **options) -> subproc
     return result
 
 
+def run_probes(task: dict, run_dir: Path) -> dict:
+    """Run the frozen scorer and its unchanged tree copy inside Seatbelt."""
+    from .agents import isolated_env
+
+    tree, work = run_dir / "tree", run_dir / "probe-tree"
+    if tree.is_symlink() or work.is_symlink():
+        raise HarnessError("probe source and output must be real directories")
+    task_dir = task["dir"].resolve()
+    probes = task["probes"]
+
+    with tempfile.TemporaryDirectory(prefix="probe-", dir=run_dir) as scratch:
+        stage = Path(scratch)
+        package, fixtures = stage / "text_ablation", stage / "fixtures"
+        package.mkdir()
+        for name in ("__init__.py", "common.py", "score.py"):
+            shutil.copyfile(Path(__file__).with_name(name), package / name)
+
+        for probe in probes:
+            for source, destination in probe["overlay"].items():
+                if not (work / destination).resolve().is_relative_to(work):
+                    raise HarnessError(f"probe overlay escapes the probe tree: {destination}")
+                original, staged = (task_dir / source).resolve(), (fixtures / source).resolve()
+                if not original.is_relative_to(task_dir) or not staged.is_relative_to(fixtures):
+                    raise HarnessError(f"probe input escapes the task directory: {source}")
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(original, staged)
+
+        evaluate = """
+import json, sys
+from pathlib import Path
+
+stage, tree, run_dir = map(Path, sys.argv[1:])
+sys.path.insert(0, str(stage))
+from text_ablation.score import run_probes
+
+print(json.dumps(run_probes({'probes': json.load(sys.stdin)}, stage / 'fixtures', tree, run_dir)))
+"""
+        state = stage / "agent"
+        result = run_command([sys.executable, "-I", "-B", "-c", evaluate, stage, tree, run_dir], run_dir,
+                             cwd=run_dir, env=isolated_env(state), input_text=json.dumps(probes), writable=(work, state))
+    return json.loads(result.stdout)
+
+
 def binding(out: Path) -> dict:
     if sys.platform != "darwin" or not SEATBELT.is_file():
         raise HarnessError("macOS Seatbelt is required to run or grade ablation replicates")
