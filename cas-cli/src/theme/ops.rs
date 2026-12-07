@@ -10,10 +10,11 @@ use chrono::{DateTime, Duration, Utc};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-use super::capture::{self, Capture, CapturesUnavailable};
+use super::capture::{self, Capture, CapturesUnavailable, Shots};
 use super::store::{Author, Intent, RevertTo, ThemeChoice, ThemeState, ThemeStore, mood_interval};
-use super::{ContrastReport, Refusal, RefusalCode, Role, SolvedTheme, ThemeSpec, colourways, contrast, default_colourway, solve};
+use super::{Background, ContrastReport, Refusal, RefusalCode, Role, SolvedTheme, ThemeSpec, colourways, contrast, css, default_colourway, solve};
 
 /// A preview is good for this long, then `set` wants a fresh one.
 pub fn preview_ttl() -> Duration {
@@ -57,15 +58,20 @@ pub struct Preview {
 
 impl Preview {
     /// The compact answer: the solved theme, what moved, the tightest pairs
-    /// and where the captures and the full report are.
+    /// and where the captures and the full report are. The theme's CSS is
+    /// the caller's own text, so only its length is said back.
     pub fn summary(&self) -> Value {
         let mut pairs: Vec<_> = self.report.pairs.iter().collect();
         pairs.sort_by(|a, b| (a.ratio - a.floor).total_cmp(&(b.ratio - b.floor)));
         let tightest: Vec<_> = pairs.into_iter().take(8).collect();
+        let mut theme = json!(self.theme);
+        if let Some(css) = &self.theme.css {
+            theme["css"] = json!(format!("{} characters, as sent", css.chars().count()));
+        }
         let mut summary = json!({
             "preview_id": self.preview_id,
             "valid_for_minutes": preview_ttl().num_minutes(),
-            "theme": self.theme,
+            "theme": theme,
             "contrast": {
                 "pairs_checked": self.report.pairs.len(),
                 "pairs_failed": self.report.pairs.iter().filter(|pair| !pair.pass).count(),
@@ -143,7 +149,9 @@ impl Themes {
     }
 
     /// Solves `spec`, photographs it, and records the preview that `set` will
-    /// accept for the next 30 minutes. Previews run one at a time per hub.
+    /// accept for the next 30 minutes. A theme whose own CSS or image leaves
+    /// text unreadable on the captured page is refused, naming the lines.
+    /// Previews run one at a time per hub.
     pub fn preview(&self, spec: Value, now: DateTime<Utc>) -> Result<Preview, Refusal> {
         self.preview_with(spec, now, capture::capture)
     }
@@ -152,22 +160,41 @@ impl Themes {
         &self,
         spec: Value,
         now: DateTime<Utc>,
-        shoot: impl FnOnce(&Path, &ThemeChoice) -> Result<Vec<Capture>, CapturesUnavailable>,
+        shoot: impl FnOnce(&Path, &ThemeChoice) -> Result<Shots, CapturesUnavailable>,
     ) -> Result<Preview, Refusal> {
         let spec: ThemeSpec = serde_json::from_value(spec).map_err(|error| out_of_bounds(format!("the theme spec is not valid: {error}")))?;
-        let solved = solve(&spec)?;
-        let choice = ThemeChoice::Custom(solved.theme.clone());
-        let preview_id = choice.id();
+        let mut solved = solve(&spec)?;
 
         let previews = self.previews();
         std::fs::create_dir_all(&previews).map_err(unwritable)?;
         let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(previews.join(".lock")).map_err(unwritable)?;
         lock.lock_exclusive().map_err(unwritable)?;
 
-        let captures = shoot(&previews, &choice);
+        if let Some(path) = &spec.background_image {
+            solved.theme.background = Some(self.keep_image(Path::new(path))?);
+        }
+        let choice = ThemeChoice::Custom(solved.theme.clone());
+        let preview_id = choice.id();
+
+        let shots = shoot(&previews, &choice);
         // A failed capture removes its folder; the report goes in after it,
         // so the folder is also the newest one when old previews are pruned.
         let folder = previews.join(&preview_id);
+        if let Ok(Shots { unreadable, .. }) = &shots
+            && !unreadable.is_empty()
+        {
+            // An earlier preview of the same theme, made without a browser,
+            // must not stay behind as something `set` would accept.
+            let _ = std::fs::remove_file(folder.join("report.json"));
+            return Err(Refusal {
+                pairs: unreadable.clone(),
+                ..Refusal::new(
+                    RefusalCode::RenderUnreadable,
+                    format!("the theme's css or image leaves text unreadable on the page; the captures are in {}", folder.display()),
+                )
+            });
+        }
+        let captures = shots.map(|shots| shots.captures);
         std::fs::create_dir_all(&folder).map_err(unwritable)?;
         let saved = SavedPreview { preview_id: preview_id.clone(), previewed_at: now, theme: solved.theme.clone(), report: solved.report.clone(), captured: captures.is_ok() };
         let temporary = tempfile::NamedTempFile::new_in(&folder).map_err(unwritable)?;
@@ -176,6 +203,7 @@ impl Themes {
         let report_path = folder.join("report.json");
         temporary.persist(&report_path).map_err(unwritable)?;
         capture::prune(&previews);
+        self.prune_images();
 
         Ok(Preview { preview_id, theme: solved.theme, report: solved.report, report_path, captures })
     }
@@ -242,7 +270,60 @@ impl Themes {
         if now - saved.previewed_at > preview_ttl() {
             return Err(Refusal::new(RefusalCode::PreviewExpired, format!("preview `{id}` is older than {} minutes; preview it again", preview_ttl().num_minutes())));
         }
+        if !saved.captured && matches!(&choice, ThemeChoice::Custom(theme) if theme.paints_freely()) {
+            return Err(Refusal::new(
+                RefusalCode::PreviewRequired,
+                format!("preview `{id}` has css or an image and was never captured, so nothing checked that its text reads; make captures available, then preview it again"),
+            ));
+        }
         Ok((choice, saved.captured))
+    }
+
+    /// Copies a background image into the hub under its content hash.
+    fn keep_image(&self, path: &Path) -> Result<Background, Refusal> {
+        let refused = |why: String| Refusal::new(RefusalCode::ImageRefused, format!("background_image {}: {why}", path.display()));
+        if !path.is_absolute() {
+            return Err(refused("give the image's absolute path on this machine".into()));
+        }
+        let size = std::fs::metadata(path).map_err(|error| refused(error.to_string()))?.len();
+        if size > css::MAX_IMAGE_BYTES {
+            return Err(refused(format!("{size} bytes is over the {} MB bound", css::MAX_IMAGE_BYTES / (1024 * 1024))));
+        }
+        let bytes = std::fs::read(path).map_err(|error| refused(error.to_string()))?;
+        let media_type = css::still_image(&bytes).map_err(|why| refused(format!("it is {why}; an image is a still PNG, JPEG or WebP")))?;
+        let id = format!("{:x}", Sha256::digest(&bytes))[..16].to_owned();
+        let kept = capture::image_path(&self.previews(), &id);
+        if !kept.is_file() {
+            std::fs::create_dir_all(kept.parent().expect("an image has a folder")).map_err(unwritable)?;
+            let temporary = tempfile::NamedTempFile::new_in(kept.parent().expect("an image has a folder")).map_err(unwritable)?;
+            std::fs::write(temporary.path(), &bytes).map_err(unwritable)?;
+            temporary.persist(&kept).map_err(unwritable)?;
+        }
+        Ok(Background { id, media_type: media_type.to_owned() })
+    }
+
+    /// Removes images that no applied theme and no kept preview shows.
+    fn prune_images(&self) {
+        let Ok(images) = std::fs::read_dir(capture::image_path(&self.previews(), "")) else { return };
+        let mut shown: Vec<String> = Vec::new();
+        let mut show = |theme: &SolvedTheme| shown.extend(theme.background.iter().map(|background| background.id.clone()));
+        if let Ok(state) = self.store.read() {
+            for applied in state.history.iter().chain(&state.current) {
+                if let ThemeChoice::Custom(theme) = &applied.choice {
+                    show(theme);
+                }
+            }
+        }
+        for preview in std::fs::read_dir(self.previews()).into_iter().flatten().flatten() {
+            if let Some(saved) = std::fs::read(preview.path().join("report.json")).ok().and_then(|bytes| serde_json::from_slice::<SavedPreview>(&bytes).ok()) {
+                show(&saved.theme);
+            }
+        }
+        for image in images.flatten() {
+            if !shown.iter().any(|id| image.file_name().to_str() == Some(id.as_str())) {
+                let _ = std::fs::remove_file(image.path());
+            }
+        }
     }
 
     fn hub_running(&self) -> bool {
@@ -277,12 +358,26 @@ fn describe(state: &ThemeState) -> Value {
     }
 }
 
+/// Two slow waves in the accent wash along the foot of the page. They move by
+/// `transform` alone, so a phone keeps them.
+const ROSE_WAVES: &str = r#".conversation-shell::before, .conversation-shell::after {
+  content: ""; position: fixed; z-index: -1; left: 0; bottom: 0;
+  width: 200%; height: 44%; pointer-events: none;
+  background: var(--bg-active);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 200' preserveAspectRatio='none'%3E%3Cpath d='M0 80C200 0 400 0 600 80S1000 160 1200 80V200H0Z'/%3E%3C/svg%3E") repeat-x bottom / 50% 100%;
+  opacity: 0.55;
+  animation: rose-drift 60s linear infinite;
+}
+.conversation-shell::after { height: 30%; opacity: 0.4; animation-duration: 90s; animation-direction: reverse; }
+@keyframes rose-drift { to { transform: translateX(-50%); } }
+"#;
+
 /// Where each role paints, the bounds a spec must keep, and the pairs the
 /// solver guarantees, so a spec can be written without guessing.
 fn vocabulary() -> Value {
     let role = |role: Role| match role {
         Role::Canvas => "the page (--bg-root)",
-        Role::Mark => "the two flat bands behind the page, and hovered rows (--bg-band, --bg-hover)",
+        Role::Mark => "hovered rows (--bg-hover)",
         Role::Surface => "panels, cards, dialogs, bubbles and the composer (--bg-panel)",
         Role::Sunken => "wells, fields and search (--bg-raised); the dark one is also the terminal colour",
         Role::Line => "hairline rules",
@@ -320,6 +415,21 @@ fn vocabulary() -> Value {
             "radius": {"container": "8 to 20", "control": "4 to 12", "tag": "2 to 8", "order": "container > control > tag"},
             "shadow": ["none", "soft", "standard", "firm"],
             "motion": {"pace": ["still", "brisk", "standard"], "easing": ["standard", "gentle"], "effects": ["crossfade"]},
+            "css": "optional, up to 100,000 characters, applied after Commander's own styles. It cannot load a file: no @import, image-set() or src(), no backslash escape outside a string, and url() only for #id or a data: image (a still PNG, JPEG, WebP or SVG)",
+            "background_image": "optional absolute path on this machine of a still PNG, JPEG or WebP of up to 16 MB; it needs css, which shows it as var(--theme-background-image)",
+        },
+        "css": {
+            "page": "The page is solid canvas. Draw a backdrop on .conversation-shell, or on its ::before and ::after as fixed layers with z-index: -1 and pointer-events: none. The tokens are custom properties on html: --bg-root, --bg-panel, --bg-raised, --bg-hover, --bg-active, --ink, --ink-mid, --color-action, --color-verdict. Scope a rule to one scheme with html[data-scheme=\"light\"] or html[data-scheme=\"dark\"].",
+            "selectors": [
+                {"selector": ".conversation-shell", "styles": "the whole app, behind every panel"},
+                {"selector": ".conversation-sidebar", "styles": "the conversation list column"},
+                {"selector": ".conversation-heading", "styles": "the conversation's header panel"},
+                {"selector": ".conversation-context", "styles": "the context rail"},
+                {"selector": ".thread", "styles": "the message column"},
+                {"selector": ".conversation-composer", "styles": "the composer panel"},
+            ],
+            "rails": "Commander keeps these whatever the css says: no animation or transition under reduced motion or when the theme's pace is still; animations pause while the tab is hidden; on a phone, keyframes that animate anything but transform and opacity are dropped; the open needs-you card and the status colours keep their own colours.",
+            "checked": "preview photographs the page with and without the css and measures every line of text; text the css leaves below its floor refuses the preview with render_unreadable, naming the lines. A theme with css or an image can only be set from a preview that was captured.",
         },
         "contrast": {
             "pairs": pairs,
@@ -334,6 +444,14 @@ fn vocabulary() -> Value {
             "shadow": "soft",
             "motion": {"pace": "standard", "easing": "gentle", "effects": ["crossfade"]},
         },
+        "example_with_css": {
+            "name": "Rose waves",
+            "seeds": {"canvas": "#F6E8EC", "accent": "#C2416B"},
+            "radius": {"container": 18, "control": 10, "tag": 6},
+            "shadow": "soft",
+            "motion": {"pace": "standard", "easing": "gentle", "effects": ["crossfade"]},
+            "css": ROSE_WAVES,
+        },
     })
 }
 
@@ -342,6 +460,7 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+    use crate::theme::{PairCheck, PairKind, Scheme};
 
     fn at(minute: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 6, 17, minute, 0).unwrap()
@@ -370,6 +489,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let themes = Themes::new(temp.path());
         let no_browser = |_: &Path, _: &ThemeChoice| Err(CapturesUnavailable { why: "no browser".into(), fix: "install one".into() });
+        let waves = || {
+            let mut spec = forest();
+            spec["css"] = json!(ROSE_WAVES);
+            spec
+        };
+        let looked = |unreadable: Vec<PairCheck>| move |_: &Path, _: &ThemeChoice| Ok::<_, CapturesUnavailable>(Shots { captures: Vec::new(), unreadable });
 
         assert_eq!(code(themes.set(agent("supervisor"), SetRequest { spec: true, ..requested("") }, at(0))), RefusalCode::PreviewRequired);
         assert_eq!(code(themes.set(agent("supervisor"), requested("0123456789abcdef"), at(0))), RefusalCode::PreviewRequired);
@@ -391,6 +516,48 @@ mod tests {
         assert_eq!(read["current"]["id"], preview.preview_id);
         assert_eq!(read["owner"], "operator");
         assert_eq!(read["history"][0]["name"], "Harbour");
+
+        // A theme with its own CSS is set only by a supervisor who was shown
+        // captures of it, and never while a line of its text does not read.
+        let unseen = themes.preview_with(waves(), at(32), no_browser).unwrap();
+        assert_eq!(code(themes.set(agent("supervisor"), requested(&unseen.preview_id), at(33))), RefusalCode::PreviewRequired);
+        let line = PairCheck { kind: PairKind::Contrast, fg: "p Gate run failed".into(), bg: "the page (phone, dark)".into(), scheme: Scheme::Dark, ratio: 1.67, floor: 4.5, pass: false };
+        let unreadable = themes.preview_with(waves(), at(34), looked(vec![line.clone()])).unwrap_err();
+        assert_eq!((unreadable.code, unreadable.pairs), (RefusalCode::RenderUnreadable, vec![line]));
+        assert_eq!(code(themes.set(agent("supervisor"), requested(&unseen.preview_id), at(35))), RefusalCode::PreviewRequired);
+        let seen = themes.preview_with(waves(), at(36), looked(Vec::new())).unwrap();
+        assert_eq!(seen.preview_id, unseen.preview_id);
+        assert_eq!(code(themes.set(agent("worker"), requested(&seen.preview_id), at(37))), RefusalCode::RoleRefused);
+        let set = themes.set(agent("supervisor"), requested(&seen.preview_id), at(37)).unwrap();
+        assert_eq!(set["seen_captures"], true);
+        assert_eq!(themes.read(at(37)).unwrap()["current"]["choice"]["custom"]["css"], ROSE_WAVES);
+    }
+
+    /// A background image is copied into the hub under its content hash, for
+    /// the hub to serve; one that moves, or that no CSS shows, is refused.
+    #[test]
+    fn a_still_background_image_is_kept_by_the_hub() {
+        let temp = tempfile::tempdir().unwrap();
+        let themes = Themes::new(&temp.path().join("hub"));
+        let looked = |_: &Path, _: &ThemeChoice| Ok::<_, CapturesUnavailable>(Shots { captures: Vec::new(), unreadable: Vec::new() });
+        let image = temp.path().join("dusk.jpg");
+        let with = |bytes: &[u8], shown: bool| {
+            std::fs::write(&image, bytes).unwrap();
+            let mut spec = forest();
+            spec["background_image"] = json!(image);
+            if shown {
+                spec["css"] = json!(".conversation-shell { background: var(--theme-background-image) center / cover no-repeat; }");
+            }
+            themes.preview_with(spec, at(0), looked)
+        };
+
+        let preview = with(b"\xff\xd8\xff\xe0 dusk", true).unwrap();
+        let background = preview.theme.background.expect("the image is part of the theme");
+        assert_eq!(background.media_type, "image/jpeg");
+        assert_eq!(std::fs::read(temp.path().join("hub/theme/images").join(&background.id)).unwrap(), b"\xff\xd8\xff\xe0 dusk");
+
+        assert_eq!(with(b"GIF89a", true).unwrap_err().code, RefusalCode::ImageRefused);
+        assert_eq!(with(b"\xff\xd8\xff\xe0 dusk", false).unwrap_err().code, RefusalCode::OutOfBounds);
     }
 
     /// A worker cannot revert either; the operator at a terminal can, and a

@@ -11,6 +11,8 @@ fn spec(canvas: &str, accent: &str) -> ThemeSpec {
         radius: Radius::default(),
         shadow: Shadow::default(),
         motion: Motion::default(),
+        css: None,
+        background_image: None,
     }
 }
 

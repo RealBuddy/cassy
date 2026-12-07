@@ -89,6 +89,9 @@ pub(super) fn solve_with(spec: &ThemeSpec, table: &ContrastTable) -> Result<Solv
             radius: spec.radius,
             shadow: spec.shadow,
             motion: spec.motion.clone(),
+            css: spec.css.clone(),
+            // The image is read and stored when the spec is previewed.
+            background: None,
         },
         report,
     })
@@ -112,6 +115,15 @@ fn validate(spec: &ThemeSpec) -> Result<SeedColours, Refusal> {
     let length = spec.name.chars().count();
     if !(1..=40).contains(&length) || spec.name.chars().any(char::is_control) {
         return Err(out_of_bounds("name must be 1 to 40 characters on one line".into()));
+    }
+    match (&spec.css, &spec.background_image) {
+        (Some(css), _) => super::css::check(css)?,
+        (None, Some(_)) => {
+            return Err(out_of_bounds(
+                "background_image needs css to show it, such as `.conversation-shell { background: var(--theme-background-image) center / cover no-repeat; }`".into(),
+            ));
+        }
+        (None, None) => {}
     }
     let hex = |field: &str, value: &str| {
         Hex::parse(value).ok_or_else(|| out_of_bounds(format!("{field} must be #RRGGBB, not `{value}`")))
