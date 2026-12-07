@@ -4029,7 +4029,9 @@ dialog .operator-inbox-bubble, dialog .operator-inbox-bubble p { color: inherit;
 }
 @media (max-width: 53rem), (max-height: 30rem) and (pointer: coarse) {
   :root .conversation-topline .btn { min-width: var(--rail-item-min); --btn-pad: var(--space-2); }
-  :root .conversation-more-menu .btn { width: 100%; justify-content: flex-start; padding: 0 var(--space-3); border-radius: var(--radius-control); --btn-tone: var(--color-transparent); }
+  /* A menu row is a labelled row whatever its header dress: an icon button's glyph size stays out. */
+  :root .conversation-more-menu .btn { width: 100%; justify-content: flex-start; padding: 0 var(--space-3); border-radius: var(--radius-control); font: var(--weight-medium) var(--fs-meta)/1.3 var(--font-ui); --btn-tone: var(--color-transparent); }
+  :root .conversation-more-menu .btn > svg { width: 16px; height: 16px; }
 }
 
 /* == Scrollbars ==

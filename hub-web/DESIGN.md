@@ -317,6 +317,7 @@ One system (`.btn`, `styles.css`; `src/button-system.brief.md`), ranked by fill 
 
 - Label: `--fs-meta` 600, one line. Shape: `--radius-pill`; a `.btn-row` is `--radius-control` and wraps. No press motion.
 - A surface rule places a button (grid area, stretch, fold to icon); it never sets its fill, edge, radius, height or type.
+- One exception: on a phone the header's ⋯ menu lays the header buttons out as rows, so its rule gives each the row shape (`--radius-control`, full width, `--fs-meta` 500, 16px icon), whatever the button's header dress.
 - ❌ Never an outlined pill at rest for a secondary action; never a second `.btn-primary` in one cluster; never a destructive button drawn by colour alone without its label or icon.
 - **Look control** (`theme-chip.ts`). An agent's look in the list header is one `--bg-panel` group: a disc of the look's `--color-action`, its name over "who · why" on two wrapping lines (opens Appearance, spoken as "Theme: …"), and a quiet icon button, Revert, when there is a look to go back to. Nothing in it ellipsises.
 
