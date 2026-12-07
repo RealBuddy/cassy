@@ -721,14 +721,28 @@ fn idle_factory_ready_work_state(
     data: &DirectorData,
     supervisor_name: &str,
 ) -> Option<SupervisorActionableState> {
-    let no_workers = data.agents.iter().all(|agent| agent.name == supervisor_name);
+    if data.agents.iter().any(|agent| agent.name != supervisor_name) {
+        return None;
+    }
+    let normalize = crate::ui::factory::daemon::runtime::ci_watch::normalize_external_target_branch;
+    let mut epic_lanes = HashMap::new();
+    for epic in &data.epic_tasks {
+        // A summary can fall back to an epic's integration base when it has
+        // no lane. Only consider branches designated as epic lanes here.
+        if let Some(lane) = epic.branch.as_deref().map(normalize).filter(|lane| lane.starts_with("epic/")) {
+            let terminal = matches!(epic.status, TaskStatus::Closed | TaskStatus::Cancelled);
+            let retired = epic_lanes.entry(lane).or_insert(true);
+            *retired &= terminal;
+        }
+    }
     let ready_work = data.ready_tasks.iter().any(|task| {
         task.status == TaskStatus::Open
             && task.task_type != cas_types::TaskType::Gate
             && task.assignee.is_none()
             && !data.start_gated_task_ids.contains(&task.id)
+            && !task.branch.as_deref().map(normalize).is_some_and(|lane| epic_lanes.get(lane) == Some(&true))
     });
-    (no_workers && ready_work).then_some(SupervisorActionableState::IdleFactoryReadyWork)
+    ready_work.then_some(SupervisorActionableState::IdleFactoryReadyWork)
 }
 
 /// The focused epic's own exit steps, in priority order: its parked

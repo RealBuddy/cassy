@@ -316,6 +316,10 @@ pub(crate) fn split_message_intent(body: &str) -> (Option<PeerMessageKind>, &str
 
 /// Render the envelope line.
 pub fn render_envelope(envelope: &PeerEnvelope) -> String {
+    render_envelope_with_ref(envelope, None)
+}
+
+fn render_envelope_with_ref(envelope: &PeerEnvelope, send_ref: Option<&str>) -> String {
     let mut line = format!("{ENVELOPE_TAG}v=\"1\"");
     let mut attribute = |key: &str, value: &str| {
         line.push_str(&format!(" {key}=\"{}\"", escape(value)));
@@ -330,6 +334,9 @@ pub fn render_envelope(envelope: &PeerEnvelope) -> String {
     attribute("repo", &envelope.repo);
     if let Some(reply) = &envelope.in_reply_to {
         attribute("in_reply_to", reply);
+    }
+    if let Some(reference) = send_ref {
+        attribute("outbox_ref", reference);
     }
     if let Some(kind) = envelope.kind {
         attribute("kind", kind.as_str());
@@ -370,6 +377,10 @@ pub(crate) fn unescape(value: &str) -> String {
 
 /// Parse the envelope from the first line of `prompt`, and only there.
 pub fn parse_envelope(prompt: &str) -> Option<PeerEnvelope> {
+    parse_envelope_with_ref(prompt).map(|(envelope, _)| envelope)
+}
+
+fn parse_envelope_with_ref(prompt: &str) -> Option<(PeerEnvelope, Option<String>)> {
     let line = prompt.lines().next()?;
     let mut rest = line.strip_prefix(ENVELOPE_TAG)?.strip_suffix("/>")?;
     let mut attributes = std::collections::HashMap::new();
@@ -385,7 +396,8 @@ pub fn parse_envelope(prompt: &str) -> Option<PeerEnvelope> {
     }
     (attributes.get("v")?.as_str() == "1").then_some(())?;
     let mut take = |key: &str| attributes.remove(key).filter(|value| !value.is_empty());
-    Some(PeerEnvelope {
+    let send_ref = take("outbox_ref").filter(|reference| outbox::valid_ref(reference));
+    Some((PeerEnvelope {
         id: take("id")?,
         sender_name: take("from")?,
         sender_agent_id: take("from_agent")?,
@@ -401,7 +413,7 @@ pub fn parse_envelope(prompt: &str) -> Option<PeerEnvelope> {
             Some("user") => PeerScope::User,
             _ => PeerScope::Project,
         },
-    })
+    }, send_ref))
 }
 
 /// The local prompt for a claimed message: envelope, a readable header and
@@ -440,7 +452,8 @@ pub fn render_prompt(message: &ClaimedPeerMessage) -> String {
     } else {
         PeerMessageKind::Ask
     }));
-    let envelope = render_envelope(&PeerEnvelope {
+    let (_, send_ref, _) = outbox::summary_parts(message.summary.as_deref().unwrap_or_default());
+    let envelope = render_envelope_with_ref(&PeerEnvelope {
         id: message.id.clone(),
         sender_name: message.sender_name.clone(),
         sender_agent_id: message.sender_agent_id.clone(),
@@ -450,7 +463,7 @@ pub fn render_prompt(message: &ClaimedPeerMessage) -> String {
         in_reply_to: message.in_reply_to.clone(),
         kind,
         scope: message.scope,
-    });
+    }, send_ref);
     let reply_to = message
         .in_reply_to
         .as_deref()
@@ -1494,10 +1507,10 @@ fn deliver_claimed_with_history(
             "peer {}@{}: {}",
             message.sender_name,
             machine_of(message),
-            message
-                .summary
-                .clone()
+            message.summary.as_deref()
+                .map(|summary| outbox::summary_parts(summary).0)
                 .filter(|summary| !summary.trim().is_empty())
+                .map(str::to_owned)
                 .unwrap_or_else(|| message.body.chars().take(60).collect())
         );
         let typed_prompt = train_parks::prompt(message);
@@ -1749,7 +1762,7 @@ pub fn reply_to_peer_row(
     if row.origin != Some(QueueOrigin::Daemon) {
         return Ok(None);
     }
-    let Some(envelope) = parse_envelope(&row.prompt) else {
+    let Some((envelope, send_ref)) = parse_envelope_with_ref(&row.prompt) else {
         return Ok(None);
     };
     if !row.target.eq_ignore_ascii_case(sender_name) {
@@ -1782,12 +1795,13 @@ pub fn reply_to_peer_row(
             format!("{}@{}", envelope.sender_name, envelope.machine),
         ),
     };
+    let summary = outbox::reply_summary(summary, send_ref.as_deref());
     let receipt = send_scoped(
         cas_root,
         sender_agent_id,
         &recipient_id,
         body,
-        summary,
+        summary.as_deref(),
         Some(&envelope.id),
         &to,
         envelope.scope,

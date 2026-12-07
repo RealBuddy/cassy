@@ -134,10 +134,6 @@ impl PeerMailboxRuntime {
     }
 
     fn tick_inner(&self) -> DeliveryReport {
-        // The project outbox survives changes of supervisor/session. Its row
-        // leases prevent other factory daemons from retrying the same send.
-        // An outbound error must not prevent this daemon claiming inbound mail.
-        let outbox_error = outbox::tick(&self.cas_dir, &self.factory_session).err();
         let run = || -> Result<DeliveryReport, String> {
             let config = crate::cloud::CloudConfig::load_from_cas_dir(&self.cas_dir)
                 .map_err(|error| format!("could not load cloud config: {error}"))?;
@@ -206,6 +202,7 @@ impl PeerMailboxRuntime {
                             tracing::info!(message = %message.id, ?recorded, "epic split recorded")
                         }
                     }
+                    outbox::record_reply(&cas_dir, message)?;
                     Ok(PeerAckOutcome::Delivered)
                 },
             );
@@ -216,7 +213,9 @@ impl PeerMailboxRuntime {
             errors: vec![error],
             ..Default::default()
         });
-        if let Some(error) = outbox_error {
+        // Admit linked replies before taking any due outbox lease. Outbound
+        // retries still run when the independent inbound claim fails.
+        if let Err(error) = outbox::tick(&self.cas_dir, &self.factory_session) {
             report.errors.push(format!("peer outbox: {error}"));
         }
         if let Err(error) = crate::cloud::epic_split::reconcile(

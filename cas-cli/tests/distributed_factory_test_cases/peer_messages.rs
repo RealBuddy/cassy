@@ -665,6 +665,61 @@ impl Respond for AcceptThenFail {
 }
 
 #[tokio::test]
+async fn linked_peer_reply_stops_only_its_due_retry_cas_1230() {
+    let (server, registry, mailbox) = fake_cloud_with_mailbox().await;
+    let send = Send(registry, mailbox);
+    let accepted = Mutex::new(std::collections::HashSet::new());
+    Mock::given(method("POST"))
+        .and(path("/api/peer-messages"))
+        .respond_with(move |request: &Request| {
+            let receipt = send.respond(request);
+            let payload: Value = serde_json::from_slice(&request.body).unwrap();
+            let key = payload["dedupe_key"].as_str().unwrap();
+            if payload["sender_agent_id"] == "a" && accepted.lock().unwrap().insert(key.to_owned()) {
+                ResponseTemplate::new(503)
+            } else {
+                receipt
+            }
+        })
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let endpoint = server.uri();
+    tokio::task::spawn_blocking(move || {
+        let alpha = TestMachine::new("machine-alpha");
+        let beta = TestMachine::new("machine-beta");
+        seed_project(&alpha, &endpoint, "github.com/acme/widgets");
+        seed_project(&beta, &endpoint, "github.com/acme/widgets");
+        supervisor(&alpha, "a");
+        supervisor(&beta, "b");
+        let peers = peers_of(&alpha.cas_dir, "a");
+        for body in ["Please approve the train", "Please inspect the lane"] {
+            assert!(send_to_peer(&alpha.cas_dir, "a", &peers[0], body, Some(body), None).is_err());
+        }
+        assert_eq!(tick(&beta.cas_dir, "b").delivered, 2);
+        let rows = inbox(&beta.cas_dir);
+        let original = rows.iter().find(|row| parse_envelope(&row.prompt).unwrap().id == "pm_1").unwrap();
+        let queue = open_prompt_queue_store(&beta.cas_dir).unwrap();
+        assert!(reply_to_peer_row(&beta.cas_dir, queue.as_ref(), original.id, "b", "sup-b",
+            "Ready to proceed", Some("Train approved"), None).unwrap().is_some());
+
+        let conn = rusqlite::Connection::open(alpha.cas_dir.join("cas.db")).unwrap();
+        assert_eq!(conn.execute(
+            "UPDATE peer_message_outbox SET next_attempt_at=0 WHERE state='retrying' AND cloud_id IS NULL", [],
+        ).unwrap(), 2);
+        let received = tick(&alpha.cas_dir, "a");
+        assert!(received.errors.is_empty(), "{received:?}");
+        assert_eq!(received.delivered, 1);
+        let state = |row_id: i64| conn.query_row(
+            "SELECT state,cloud_id,attempts FROM peer_message_outbox WHERE id=?1", [row_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, u32>(2)?)),
+        ).unwrap();
+        assert_eq!(state(1), ("sent".into(), "pm_1".into(), 1));
+        assert_eq!(state(2), ("sent".into(), "pm_2".into(), 2));
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn cas_13c7_automatic_retry_keeps_logical_send_key_and_identical_sends_distinct() {
     use cas::cloud::peer_mailbox::{PeerMailboxRuntime, outbox_status_text};
     let (server, registry, mailbox) = fake_cloud_with_mailbox().await;

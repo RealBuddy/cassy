@@ -266,11 +266,14 @@ async fn untyped_peer_mail_wakes_idle_supervisor_prowl_rows_cas_7dd1d() {
 
 /// cas-73f7: also with this sender pair's hourly wake cap already spent, as on
 /// prowl at 9:24 AM ET Nov 5; the cap holds status chatter, never these.
-async fn action_wakes(kind: &str) {
+async fn action_wakes(kind: &str, wakes: bool) {
     let _env = crate::test_env_guard::TestEnvGuard::temp_home();
     let (_root, mut daemon) = peer_fixture().await;
     let mut message = peer_message("pm-action", false);
-    message.body = format!("<cas-peer-intent kind=\"{kind}\"/>\nPlease coordinate.");
+    let blocker = kind == "blocker";
+    message.body = crate::cloud::peer_mailbox::attach_message_intent(
+        "Please coordinate.", (!blocker).then_some(kind), blocker,
+    ).unwrap();
     let report = import(&daemon, vec![message]);
     age_imported(&daemon);
     let queue = crate::store::open_prompt_queue_store(daemon.app.cas_dir()).unwrap();
@@ -290,8 +293,8 @@ async fn action_wakes(kind: &str) {
         .unwrap()
         .unwrap();
     assert_eq!(
-        delivery.wake_attempt,
-        cas_store::WakeAttempt::Fired,
+        delivery.wake_attempt == cas_store::WakeAttempt::Fired,
+        wakes,
         "{delivery:?}"
     );
 }
@@ -349,13 +352,13 @@ async fn declined_peer_ask_wakes_after_the_turn_ends_on_a_repainting_pane_cas_73
 
 #[tokio::test(flavor = "current_thread")]
 async fn peer_ask_real_queue_wakes_cas_1f25() {
-    action_wakes("ask").await;
+    action_wakes("ask", true).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn peer_blocker_real_queue_wakes_cas_1f25() {
-    for kind in ["blocker", "secret"] {
-        action_wakes(kind).await;
+    for (kind, wakes) in [("blocker", true), ("ready", true), ("secret", true), ("status", false)] {
+        action_wakes(kind, wakes).await;
     }
 }
 

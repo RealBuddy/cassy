@@ -8,6 +8,48 @@ const BUILD_ROUTE_SEND_ATTEMPTS: u32 = 3;
 const STALE_BUILD_ROUTE: &str = "build route unstaffed past its lifetime";
 /// GH #1731 §4: an accepted send still undelivered this long alerts its sender.
 const DELIVERY_ALERT_SECS: i64 = 120;
+const SEND_REF: &str = "<cas-peer-send-ref ";
+const REPLY_REF: &str = "<cas-peer-reply-ref ";
+const CLOUD_SUMMARY_MAX_UNITS: usize = 500;
+
+pub(super) fn valid_ref(reference: &str) -> bool {
+    reference.len() == 64 && reference.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn split_summary_ref<'a>(summary: &'a str, tag: &str) -> (&'a str, Option<&'a str>) {
+    if let Some((text, line)) = summary.rsplit_once('\n')
+        && let Some(reference) = line.strip_prefix(tag).and_then(|line| line.strip_suffix("/>"))
+        && valid_ref(reference)
+    {
+        return (text, Some(reference));
+    }
+    (summary, None)
+}
+
+// The Cloud returns its own id only after sending. A reply can arrive before
+// that receipt, so echo the original outbox key in the existing summary field.
+// Keep the visible preview and body intact, including on older servers.
+pub(super) fn summary_parts(summary: &str) -> (&str, Option<&str>, Option<&str>) {
+    let (summary, send_ref) = split_summary_ref(summary, SEND_REF);
+    let (summary, reply_ref) = split_summary_ref(summary, REPLY_REF);
+    (summary, send_ref, reply_ref)
+}
+
+fn attach_summary_ref(summary: &mut Option<String>, tag: &str, reference: &str) {
+    let text = summary.as_deref().unwrap_or_default();
+    let suffix = format!("\n{tag}{reference}/>");
+    if text.encode_utf16().count() + suffix.len() <= CLOUD_SUMMARY_MAX_UNITS {
+        *summary = Some(format!("{text}{suffix}"));
+    }
+}
+
+pub(super) fn reply_summary(summary: Option<&str>, send_ref: Option<&str>) -> Option<String> {
+    let mut summary = summary.map(str::to_owned);
+    if let Some(reference) = send_ref {
+        attach_summary_ref(&mut summary, REPLY_REF, reference);
+    }
+    summary
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PeerSendError {
@@ -125,6 +167,22 @@ fn connection(root: &Path) -> anyhow::Result<Connection> {
     Ok(conn)
 }
 
+pub(super) fn record_reply(root: &Path, reply: &ClaimedPeerMessage) -> Result<(), String> {
+    let Some(parent) = reply.in_reply_to.as_deref() else { return Ok(()) };
+    let (_, _, reference) = summary_parts(reply.summary.as_deref().unwrap_or_default());
+    let scope = if reply.scope.is_project() { "project" } else { "user" };
+    connection(root).and_then(|conn| {
+        conn.execute("UPDATE peer_message_outbox SET state='sent',cloud_id=?1,last_error=NULL,notice_sent=1
+            WHERE state IN ('pending','retrying') AND attempts>0 AND sender_agent_id=?2 AND json_valid(payload)
+            AND json_extract(payload,'$.recipient_agent_id')=?3
+            AND COALESCE(json_extract(payload,'$.scope'),'project')=?5
+            AND (cloud_id=?1 OR (cloud_id IS NULL AND json_extract(payload,'$.dedupe_key') LIKE 'peer:%'
+              AND substr(json_extract(payload,'$.dedupe_key'),-64)=?4))",
+            params![parent, reply.recipient_agent_id, reply.sender_agent_id, reference, scope])?;
+        Ok(())
+    }).map_err(|error| error.to_string())
+}
+
 pub(super) fn enqueue_and_send(
     root: &Path,
     message: PeerSend,
@@ -206,11 +264,14 @@ fn enqueue(
         let identity =
             serde_json::to_vec(&(&message.sender_agent_id, &message.recipient_agent_id, id))?;
         if message.dedupe_key.is_empty() {
+            let reference = format!("{:x}", Sha256::digest(identity));
             message.dedupe_key = format!(
-                "peer:{}:{:x}",
+                "peer:{}:{reference}",
                 message.sender_agent_id.chars().take(64).collect::<String>(),
-                Sha256::digest(identity)
             );
+            if sender.role == AgentRole::Supervisor {
+                attach_summary_ref(&mut message.summary, SEND_REF, &reference);
+            }
         }
         let mut payload = serde_json::to_value(&message)?;
         if replacement {
