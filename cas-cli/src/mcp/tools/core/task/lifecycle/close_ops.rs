@@ -20,6 +20,7 @@ mod gate_allocations;
 mod snapshot_approval;
 mod rule_references;
 mod added_comments;
+mod added_sleeps;
 mod dead_code;
 pub(crate) use super::qa_dispatch::freshest_target_ref;
 mod epic_verdict_cache;
@@ -8404,6 +8405,10 @@ impl CasCore {
                 Err(message) => gate_refusals.push(crate::gates::tag("G-169", message)),
             }
             if let Some(note) = added_comments::at_park(&evidence_repo, &resolved_parent_branch, rule_head.as_deref()) {
+                close_notes.record(&mut task, &note);
+                registry_upkeep_notices.push(note);
+            }
+            if let Some(note) = added_sleeps::at_park(&evidence_repo, &resolved_parent_branch, rule_head.as_deref()) {
                 close_notes.record(&mut task, &note);
                 registry_upkeep_notices.push(note);
             }
