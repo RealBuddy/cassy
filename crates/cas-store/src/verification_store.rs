@@ -1494,10 +1494,8 @@ fn create_verification_dispatch_bound_in_transaction(
             reviewed_proof,
         ],
     )?;
-    if matches!(
-        boundary.receipt().map_err(StoreError::Parse)?,
-        cas_types::VerificationReceipt::DeliveryCycle(_)
-    ) {
+    // Partial legacy boundaries still need to be persisted for timeout recovery.
+    if matches!(boundary.receipt(), Ok(cas_types::VerificationReceipt::DeliveryCycle(_))) {
         record_delivery_reason_with_conn(
             conn, task_id, &DeliveryReason::VerifierQueued, Some(&dispatch.id),
             requester_agent_id, requested_at,
@@ -1670,10 +1668,9 @@ fn finish_verification_dispatch_with_conn(
             "verification dispatch resolution raced".to_string(),
         ));
     }
-    if matches!(
-        dispatch.receipt().map_err(StoreError::Parse)?,
-        cas_types::VerificationReceipt::DeliveryCycle(_)
-    ) && latest_for_dispatch(conn, &dispatch)?.is_some_and(|current| current.id == dispatch.id) {
+    if matches!(dispatch.receipt(), Ok(cas_types::VerificationReceipt::DeliveryCycle(_)))
+        && latest_for_dispatch(conn, &dispatch)?.is_some_and(|current| current.id == dispatch.id)
+    {
         let reason = if terminal {
             match latest_dispatch_status(conn, dispatch_id)? {
                 Some(VerificationStatus::Approved | VerificationStatus::Skipped) => {
@@ -3911,7 +3908,10 @@ fn record_verifier_running(
     verifier_agent_id: &str,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    if !matches!(dispatch.receipt().map_err(StoreError::Parse)?, cas_types::VerificationReceipt::None) {
+    if matches!(
+        dispatch.receipt(),
+        Ok(cas_types::VerificationReceipt::DeliveryCycle(_) | cas_types::VerificationReceipt::TransactionReceipt { .. })
+    ) {
         record_delivery_reason_with_conn(
             conn, &dispatch.task_id, &DeliveryReason::VerifierRunning, Some(&dispatch.id),
             verifier_agent_id, now,

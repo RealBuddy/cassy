@@ -593,7 +593,7 @@ async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
             cas_types::VerificationDispatchState::Invalidated);
         assert!(cas_store::get_verification_for_dispatch(&f.cas_dir(), &advisory.id).unwrap().is_none());
     }
-    if claimed.is_none() {
+    let verifier = if claimed.is_none() {
         assert!(matches!(dispatch.receipt().unwrap(), cas_types::VerificationReceipt::DeliveryCycle(_)));
         let child = Agent::new_sub_agent(
             "timeline-verifier".into(), "task-verifier".into(), dispatch.owner_agent_id.clone(),
@@ -601,12 +601,18 @@ async fn automatic_close_resolves_task_owned_evidence_cas_31cd() {
         cas_store::issue_and_bind_server_verifier_handoff(
             &f.cas_dir(), ID, &dispatch.id, "timeline-review", &child,
         ).unwrap();
-    }
+        let verifier = CasCore::with_daemon(f.cas_dir(), None, None);
+        verifier.set_agent_id_for_testing(child.id);
+        Some(CasService::new(verifier, None))
+    } else {
+        None
+    };
 
-    f.supervisor.verification(Parameters(serde_json::from_value(serde_json::json!({
+    let approval = verifier.as_ref().unwrap_or(&f.supervisor).verification(Parameters(serde_json::from_value(serde_json::json!({
         "action": "add", "task_id": ID, "dispatch_id": dispatch.id,
         "status": "approved", "summary": "gear turns", "confidence": 1.0,
     })).unwrap())).await.expect("approve the candidate before merge");
+    assert_ne!(approval.is_error, Some(true), "{approval:?}");
 
     git(repo, &["merge", "-q", "--no-ff", LANE, "-m", "merge lane"]);
     git(repo, &["push", "-q", "origin", "main"]);
