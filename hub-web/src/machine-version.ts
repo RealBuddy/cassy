@@ -13,6 +13,11 @@ function parsed(version: string | undefined) {
   return parts.every(Number.isSafeInteger) ? { parts, prerelease: Boolean(match[4]) } : undefined;
 }
 
+export function stableReleaseVersion(version: string | undefined): string | undefined {
+  const release = parsed(version);
+  return release && !release.prerelease ? release.parts.join(".") : undefined;
+}
+
 /** Only a real, stable published release can suggest an upgrade. */
 export function isNewerRelease(current: string | undefined, latest: string | undefined): boolean {
   const installed = parsed(current), release = parsed(latest);

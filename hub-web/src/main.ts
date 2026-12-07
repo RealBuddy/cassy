@@ -18,6 +18,7 @@ import { CAUSE_COPY } from "./connection-diagnostics";
 import { withRequestDeadline } from "./request-deadline";
 import { escapeHtml, projectTitle } from "./cloud-brand";
 import { cassyLoaded, cassyLoadedBadge, LatestRelease, RELEASE_CHECK_INTERVAL, supervisorBuildNotice, supervisorBuildWarning } from "./machine-version";
+import { ReleaseFirework } from "./release-firework";
 import { setHtml, trustedHtml } from "./html";
 import { CANT_REACH_RETRYING, machineFooterMarkup, orderPairedMachines, pairedMachinesDialogMarkup, renderPairedMachines, type PairedMachineRow } from "./paired-machines";
 import { pendingSessionLabel, reconcileCatalog, sessionReachable, sessionRunning, sessionStopped, visibleCatalog } from "./worker-visibility";
@@ -376,6 +377,7 @@ let conversationRows: ConversationRow[] = [];
 let conversationSearchQuery = "";
 const conversationList = new ProjectNavigation();
 const latestRelease = new LatestRelease();
+const releaseFirework = new ReleaseFirework();
 const pendingSubmissions = new Set<string>();
 /** cas-400a2 (GH #2321): the end of each thread's line of Sends; a Send made while one is held waits its turn. */
 const submissionTurns = new Map<string, Promise<void>>();
@@ -890,6 +892,7 @@ async function boot(): Promise<void> {
   restoreTarget = restoredMachineId && lastSelection?.session ? lastSelection : undefined;
   showCachedCatalogs();
   render();
+  if (new URLSearchParams(location.search).get("celebrate") === "1") releaseFirework.play();
   for (const machine of machines.values()) ensureConnection(machine);
   // An invitation that arrived in the URL is the whole reason this page was
   // opened. Rendering the same empty state behind it leaves the operator
@@ -1113,7 +1116,11 @@ function createConnection(machine: StoredMachine): HubConnectionSupervisor {
         }
       }
     },
-    onMachineInfo: (info) => { machineInfo.set(machine.id, info); render(); },
+    onMachineInfo: (info) => {
+      releaseFirework.observe(machine.id, info?.version);
+      machineInfo.set(machine.id, info);
+      render();
+    },
     onSessions: (listed, freshnessThresholdSecs, stopped) => {
       const previous = new Map((sessions.get(machine.id) ?? []).map(item => [item.name, item]));
       const ttl = freshnessThresholdSecs !== undefined && Number.isFinite(freshnessThresholdSecs) && freshnessThresholdSecs > 0 ? freshnessThresholdSecs * 1000 : Infinity;
