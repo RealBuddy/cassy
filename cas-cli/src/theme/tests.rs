@@ -46,8 +46,6 @@ fn infeasible_spec_is_refused_naming_the_pair() {
     assert!(refusal.pairs.iter().any(|pair| pair.fg == "ink" && pair.bg == "canvas" && !pair.pass), "{refusal:?}");
 }
 
-/// The lowest contrast the action colour reaches on any field it is read on,
-/// measured from the emitted hexes rather than the solver's own report.
 fn lowest_action_ratio(theme: &SolvedTheme) -> f64 {
     let luminance = |scheme: &std::collections::BTreeMap<Role, String>, role: Role| Hex::parse(&scheme[&role]).unwrap().luminance();
     [&theme.light, &theme.dark]
@@ -59,8 +57,6 @@ fn lowest_action_ratio(theme: &SolvedTheme) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
-/// Selected tabs, badges and links are text in the action colour, so the solver
-/// holds it at the 4.5:1 text floor on every field, not the 3:1 mark floor.
 #[test]
 fn action_colour_is_held_at_the_text_floor() {
     for (canvas, accent) in [("#F6E8EC", "#C2416B"), ("#14201A", "#5FBF8A"), ("#F4F5F7", "#3B5BDB"), ("#2A1630", "#C77DFF")] {
@@ -68,16 +64,14 @@ fn action_colour_is_held_at_the_text_floor() {
         assert!(lowest >= 4.5, "{canvas} {accent}: {lowest:.2}");
     }
 
-    // Negative control: with the 3:1 floor the action pairs had before, the same
-    // rose theme solves but its action colour reads under 4.5:1.
     let mut table = contrast::shipped().clone();
     for scheme in [&mut table.light, &mut table.dark] {
         for pair in scheme.pairs.iter_mut().filter(|pair| pair.fg.name() == "action") {
             pair.floor = 3.0;
         }
     }
-    let loose = solver::solve_with(&spec("#F6E8EC", "#C2416B"), &table).expect("solvable");
-    let lowest = lowest_action_ratio(&loose.theme);
+    let at_mark_floor = solver::solve_with(&spec("#F6E8EC", "#C2416B"), &table).expect("solvable");
+    let lowest = lowest_action_ratio(&at_mark_floor.theme);
     assert!(lowest < 4.5, "{lowest:.2}");
 }
 

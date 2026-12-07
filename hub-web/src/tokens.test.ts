@@ -112,7 +112,6 @@ it("refuses an action colour that reads under 4.5:1 on a field, because tabs, ba
   const dir = mkdtempSync(join(tmpdir(), "commander-tokens-"));
   try {
     const source = strata();
-    // 3.55:1 on the weakest graphite dark field: it clears the 3:1 mark floor an action colour once had.
     source.colourway.graphite.dark.action.$value = "#867BBF";
     const input = join(dir, "strata.json");
     const output = join(dir, "tokens.css");
