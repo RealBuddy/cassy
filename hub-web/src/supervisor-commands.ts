@@ -323,14 +323,14 @@ function canCloseUnconfirmedUsage(receipt: CommandReceipt): boolean {
 export function commandReceiptNode(receipt: CommandReceipt, step?: (key: CommandKey) => void, dismiss?: () => void): HTMLElement {
   const row = document.createElement("article"); row.className = "supervisor-command-receipt"; row.dataset.phase = receipt.phase;
   if (!receipt.interactive && !receipt.output && !canCloseUnconfirmedUsage(receipt)) row.classList.add("command-status");
-  const title = document.createElement("strong"); title.textContent = `/${receipt.command} · ${{ queued: "Queued", submitted: "Requested", observed: "Observed", refused: "Not sent", unconfirmed: "Unconfirmed", cancelled: "Cancelled" }[receipt.phase]}`;
+  const title = document.createElement("strong"); title.textContent = `${receipt.command === "shell" ? "! command" : `/${receipt.command}`} · ${{ queued: "Queued", submitted: "Requested", observed: "Observed", refused: "Not sent", unconfirmed: "Unconfirmed", cancelled: "Cancelled" }[receipt.phase]}`;
   const detail = document.createElement("p"); detail.textContent = receipt.detail;
   row.append(title, detail);
   if (receipt.command === "mcp" && (receipt.phase === "queued" || receipt.phase === "submitted")) title.prepend(reloadWaitNode(row.ownerDocument));
   if (receipt.output) {
     const details = document.createElement("details"); const summary = document.createElement("summary"); summary.textContent = "Harness output";
     const output = document.createElement("pre"); output.textContent = receipt.output;
-    details.append(summary, output); row.append(details);
+    details.open = receipt.command === "shell"; details.append(summary, output); row.append(details);
   }
   if ((receipt.interactive || canCloseUnconfirmedUsage(receipt)) && step) {
     const actions = receipt.command === "model" ? ["previous", "next", "select", "cancel"] as const : ["cancel"] as const;
@@ -391,16 +391,18 @@ const COMMAND_OUTCOME_WINDOW_MS = 95_000;
 // Finish can outlast the short confirmation window. Keep read-only recovery
 // within the daemon's ten-minute receipt retention; never resubmit the command.
 const FINISH_OUTCOME_WINDOW_MS = 10 * 60_000;
+/** Finish and a `!` line can outlast the short window; their daemon still observes them. */
+function outlastsWindow(command: SupervisorCommand): boolean { return command === "finish" || command === "shell"; }
 function awaitsCommandOutcome(receipt: CommandReceipt): boolean {
   return receipt.phase === "queued" || receipt.phase === "submitted"
-    || receipt.command === "finish" && receipt.phase === "unconfirmed";
+    || outlastsWindow(receipt.command) && receipt.phase === "unconfirmed";
 }
 /** The daemon's prefix on an error it answers a supervisor command with (`CommanderControl::error_prefix`). */
 export const COMMAND_ERROR_PREFIX = "supervisor command failed:";
 /** A finished command needs no card: its one-line outcome clears itself (cas-95ea).
- * Usage stays, because its card carries the harness readout the operator asked for. */
+ * Usage and a `!` line stay, because their card carries the output the operator asked for. */
 function settlesToToast(receipt: CommandReceipt): boolean {
-  return receipt.phase === "observed" && !receipt.interactive && receipt.command !== "usage";
+  return receipt.phase === "observed" && !receipt.interactive && receipt.command !== "usage" && receipt.command !== "shell";
 }
 /** One conversation owns its mutations and polls only for their outcomes. */
 export class SupervisorCommandSession {
@@ -625,7 +627,7 @@ export class SupervisorCommandSession {
       if ((cancelling || receipt.phase !== "queued") && elapsed > COMMAND_OUTCOME_WINDOW_MS) {
         if (cancelling) { this.reject(ref, "Cancellation was not confirmed; reading the command outcome."); return; }
         if (receipt.phase !== "unconfirmed") this.reject(ref, "Harness execution was not observed. Check Raw output before running another command.");
-        if (receipt.command !== "finish" || elapsed > FINISH_OUTCOME_WINDOW_MS) { this.stopPoll(ref); return; }
+        if (!outlastsWindow(receipt.command) || elapsed > FINISH_OUTCOME_WINDOW_MS) { this.stopPoll(ref); return; }
       }
       this.options.send({ SupervisorCommandStatus: { client_ref: ref } });
       this.polls.set(ref, setTimeout(read, receipt.phase === "unconfirmed" ? 5_000 : 1_000));
