@@ -440,7 +440,8 @@ fn validate_walk(
         candidate: Some((candidate, repo.to_path_buf())),
         carry: None,
         journeys: std::collections::BTreeMap::from([("journey-a".to_owned(), 2)]),
-    }.validate(head, &body, &ledger_dir.join("LEDGER.md"), &report).map(drop)
+        template_journeys: Default::default(),
+    }.validate(&repo.join(".cas"), head, &body, &ledger_dir.join("LEDGER.md"), &report).map(drop)
 }
 
 /// cas-c706: the walk matrix and one served candidate are what a batch receipt requires.

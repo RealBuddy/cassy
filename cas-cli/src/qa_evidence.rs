@@ -1225,6 +1225,8 @@ struct VisualQaScreenshot {
     state: Option<String>,
     #[serde(default)]
     sha256: String,
+    #[serde(default, rename = "templateBuild")]
+    template_build: Option<serde_json::Value>,
     #[serde(default)]
     scheme: Option<String>,
     /// The runner's `{name, width, height}`; read leniently, since only the matrix check needs it.
@@ -1249,9 +1251,42 @@ fn is_sha256(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn check_visual_build(run: &VisualQaRun, report: &Path, revision: &str) -> Result<(), String> {
+fn check_template_builds(run: &VisualQaRun, report: &Path, revision: &str, repo: &Path, registry_path: &str) -> Result<(), String> {
+    if run.screenshots.iter().any(|shot| shot.template_build.is_some()) {
+        let route = |url: &str| url::Url::parse(url).map(|url| url.path().to_owned())
+            .unwrap_or_else(|_| url.split(['?', '#']).next().unwrap_or(url).to_owned());
+        let templates = git(repo, &["show", &format!("{revision}:{registry_path}")])
+            .and_then(|text| crate::qa_registry::parse(&text).ok())
+            .map(|registry| registry.journeys.into_iter()
+                .filter(|journey| journey.status == "live" && matches!(journey.kind.as_deref(), Some("email" | "notification")))
+                .filter_map(|journey| journey.entry.map(|entry| route(&entry.url)))
+                .collect::<Vec<_>>()).unwrap_or_default();
+        for shot in &run.screenshots {
+            let Some(binding) = &shot.template_build else { continue };
+            let path = route(&shot.url);
+            if !templates.contains(&path) || binding.get("path").and_then(|value| value.as_str()) != Some(path.as_str()) {
+                return Err(format!("BATCH_TEMPLATE_SCOPE_MISMATCH {}: {}", report.display(), shot.url));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_batch_template_scope(dir: &Path, revision: &str, repo: &Path, registry_path: &str) -> Result<(), String> {
+    let Ok(dir) = dir.canonicalize() else { return Ok(()) };
+    let Ok(report) = resolve_bundle_file(&dir, "visual_qa_json", BATCH_VISUAL_REPORT) else { return Ok(()) };
+    let Ok(run) = read_visual_qa_run(&report, "Batch template scope") else { return Ok(()) };
+    check_template_builds(&run, &report, revision, repo, registry_path)
+}
+
+fn check_visual_build(run: &VisualQaRun, report: &Path, revision: &str, repo: &Path, registry_path: &str) -> Result<(), String> {
     if run.strict != Some(true) {
         return Err(format!("{} was not recorded with --strict", report.display()));
+    }
+    check_template_builds(run, report, revision, repo, registry_path)?;
+    if run.build.is_none() && !run.screenshots.is_empty()
+        && run.screenshots.iter().all(|shot| shot.template_build.is_some()) {
+        return Ok(());
     }
     if !run.build.as_ref().is_some_and(|build| {
         build.revision == revision
@@ -1282,6 +1317,7 @@ pub(crate) struct BatchSweep {
     /// The origins the runner opened and the build it read from them. Two sweeps of one
     /// served candidate carry equal values.
     pub served: String,
+    pub template_only: bool,
 }
 
 /// Where a batch walk's sweep report sits, relative to its ledger.
@@ -1324,13 +1360,15 @@ pub(crate) fn batch_visual_evidence(
     not_before: i64,
     head: &str,
     base: Option<&str>,
+    repo: &Path,
+    registry_path: &str,
 ) -> Result<BatchSweep, String> {
     let dir = dir.canonicalize().map_err(|error| error.to_string())?;
     let report = resolve_bundle_file(&dir, "visual_qa_json", BATCH_VISUAL_REPORT)
         .map_err(|refusal| refusal.problem)?;
     let claim = "Batch visual QA";
     let run = read_visual_qa_run(&report, claim)?;
-    check_visual_build(&run, &report, head)?;
+    check_visual_build(&run, &report, head, repo, registry_path)?;
     let targets = check_run_provenance(&run, &report, claim, Some((not_before, head)), None)?;
     let mut reports = vec![report.clone()];
     if let Err(pass_error) = check_passing_visual_qa(&run, &report, claim) {
@@ -1341,7 +1379,7 @@ pub(crate) fn batch_visual_evidence(
             return Err("the scoped baseline must be a separate run of the base build".into());
         }
         let base_run = read_visual_qa_run(&baseline, claim)?;
-        check_visual_build(&base_run, &baseline, base)?;
+        check_visual_build(&base_run, &baseline, base, repo, registry_path)?;
         let base_targets = check_run_provenance(&base_run, &baseline, claim, None, None)?;
         compare_visual_qa_runs(&run, &base_run, &report, &baseline, &targets, &base_targets, claim)?;
         reports.push(baseline);
@@ -1349,6 +1387,7 @@ pub(crate) fn batch_visual_evidence(
     let sweep_dir = report.parent().ok_or("visual report has no parent directory")?;
     let origins: std::collections::BTreeSet<String> = targets.iter().filter_map(|target| url_origin(target)).collect();
     let served = format!("{origins:?} {:?}", run.build);
+    let template_only = !run.screenshots.is_empty() && run.screenshots.iter().all(|shot| shot.template_build.is_some());
     let captures = run.screenshots.into_iter().filter_map(|shot| {
         let page = url::Url::parse(&shot.url).ok()?;
         let origin = url_origin(&shot.url)?;
@@ -1374,7 +1413,7 @@ pub(crate) fn batch_visual_evidence(
             viewport: size("width").zip(size("height")),
         })
     }).collect();
-    Ok(BatchSweep { reports, captures, served })
+    Ok(BatchSweep { reports, captures, served, template_only })
 }
 
 #[derive(Debug, Deserialize)]
