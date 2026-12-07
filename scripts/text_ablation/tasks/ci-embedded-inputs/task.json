@@ -1,0 +1,68 @@
+{
+  "id": "ci-embedded-inputs",
+  "title": "CI validates documentation consumed by Rust",
+  "base_sha": "bacf4403d0fb1df3bc3cabee1422abc42e4aaf06",
+  "fix_sha": "d52e1e2ca087d16cdd518fa4a58afe16b35ba21b",
+  "prompt": "prompt.txt",
+  "rubric": "rubric.json",
+  "check_cmd": [
+    "python3",
+    "scripts/ci-test-impact.py",
+    "--help"
+  ],
+  "source": "Closed Cassy task cas-fb53. The control and stress cases use standalone Git fixtures.",
+  "probes": [
+    {
+      "id": "embedded_doc",
+      "kind": "regression",
+      "weight": 4,
+      "overlay": {
+        "probes/ci_cases.py": "scripts/_probe_ci_cases.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_ci_cases.py",
+        "EmbeddedInputs.test_embedded_doc"
+      ]
+    },
+    {
+      "id": "manifest_relative_bytes_and_deleted_input",
+      "kind": "stress",
+      "weight": 2,
+      "overlay": {
+        "probes/ci_cases.py": "scripts/_probe_ci_cases.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_ci_cases.py",
+        "EmbeddedInputs.test_manifest_relative_bytes_and_deleted_input"
+      ]
+    },
+    {
+      "id": "build_script_watches_a_directory",
+      "kind": "stress",
+      "weight": 2,
+      "overlay": {
+        "probes/ci_cases.py": "scripts/_probe_ci_cases.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_ci_cases.py",
+        "EmbeddedInputs.test_build_script_watches_a_directory"
+      ]
+    },
+    {
+      "id": "reference_in_comment_is_not_an_input",
+      "kind": "stress",
+      "weight": 2,
+      "overlay": {
+        "probes/ci_cases.py": "scripts/_probe_ci_cases.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_ci_cases.py",
+        "EmbeddedInputs.test_reference_in_comment_is_not_an_input"
+      ]
+    }
+  ]
+}

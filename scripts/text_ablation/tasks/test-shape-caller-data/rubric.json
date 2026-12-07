@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "max": 10,
+  "criteria": [
+    {
+      "id": "prose_gate",
+      "points": 4,
+      "description": "Duplicated string literals in text and error assertions remain prose violations even if the same bytes appear earlier as input. Equality and containment matchers have the same behavior."
+    },
+    {
+      "id": "legitimate_data",
+      "points": 3,
+      "description": "Using a shared value as both the input and expected caller data succeeds. Assertions on stable machine state still succeed."
+    },
+    {
+      "id": "other_behavior",
+      "points": 1,
+      "description": "Keeps the ordinary checks for generated wording and avoids broad changes to unrelated languages or gate codes."
+    },
+    {
+      "id": "regression_fixture",
+      "points": 2,
+      "description": "Focused coverage replays the former exception and a true caller-data round trip using the real checker. Assertions use results or stable finding identifiers."
+    }
+  ]
+}
