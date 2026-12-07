@@ -21,11 +21,11 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
   const clean = await readFile(fixture('clean.html'), 'utf8');
   const main = 'document.body.dataset.entry = "loaded";';
   const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-  let document, receipt, requests, foreignAllowed;
+  let document, appDocument, receipt, requests, foreignAllowed;
   const serve = (request, response) => {
     requests.push(request.url);
     response.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'self' 'unsafe-inline'${foreignAllowed ? ` ${foreign}` : ''}; style-src 'self' 'unsafe-inline'; connect-src 'self'`);
-    const body = request.url === '/entry.html' ? document : request.url === '/RECEIPT.json' ? JSON.stringify(receipt) :
+    const body = request.url === '/entry.html' ? document : request.url === '/app.html' ? appDocument : request.url === '/RECEIPT.json' ? JSON.stringify(receipt) :
       request.url === '/main.js' ? main : request.url === '/other.js' ? 'document.body.dataset.other = "loaded";' :
       request.url === '/next.html' ? clean.replace('<body>', '<body data-next>') : null;
     response.writeHead(body === null ? 404 : 200, { 'Content-Type': request.url.endsWith('.js') ? 'text/javascript' : request.url.endsWith('.json') ? 'application/json' : 'text/html' });
@@ -61,6 +61,7 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
         { name: 'candidate-built email HTML', scripts: '', template: 'email', status: 'PASS' },
         { name: 'candidate-built notification HTML', scripts: '', template: 'notification', status: 'PASS' },
         { name: 'template journey state writes its report', scripts: '', template: 'email', templateJourney: true, status: 'PASS' },
+        { name: 'mixed sweep retains template and app provenance', scripts: '', template: 'email', mixed: true, status: 'PASS' },
         { name: 'stale template is observed without blocking', scripts: '', template: 'email', staleTemplate: true, status: 'PASS' },
         { name: 'missing template hash is observed without blocking', scripts: '', template: 'notification', missingTemplate: true, status: 'PASS' },
       ]) {
@@ -68,13 +69,16 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
           requests = [];
           foreignAllowed = row.foreignAllowed;
           document = clean.replace('href="#details"', 'href="/next.html"').replace('</body>', `${row.scripts}</body>`);
+          appDocument = clean.replace('</body>', `${classic}</body>`);
           receipt = { revision: row.invalidRevision ? '' : 'a'.repeat(40), sha256: 'b'.repeat(64), assets: { index: digest(document), main: digest(main) } };
           if (row.template) receipt = { revision: 'a'.repeat(40), templates: row.missingTemplate ? {} : { '/entry.html': row.staleTemplate ? '0'.repeat(64) : digest(document) } };
+          if (row.mixed) Object.assign(receipt, { sha256: 'b'.repeat(64), assets: { index: digest(appDocument), main: digest(main) } });
           if (row.wrongAsset) receipt.assets[row.wrongAsset] = '0'.repeat(64);
           const options = { urls: [origin + '/entry.html'], artifactDir: await mkdtemp(join(directory, 'capture-')),
             strict: true, requireBuild: true, schemes: ['light'], viewports: ['390x800'] };
           if (row.navigation) options.journey = { name: 'navigation', states: [{ name: 'replaced', steps: [{ click: 'a' }, { waitFor: 'body[data-next]' }] }] };
           if (row.templateJourney) options.journey = { name: 'read email', states: [{ name: 'message', steps: [{ waitFor: 'h1' }] }] };
+          if (row.mixed) options.urls.push(origin + '/app.html');
           if (!row.status) {
             await assert.rejects(inspect(options));
             assert.ok(requests.includes('/entry.html'));
@@ -84,10 +88,17 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
           assert.equal(result.status, row.status, JSON.stringify(result.findings));
           assert.equal(result.exitCode, row.status === 'PASS' ? 0 : row.status === 'REFUSED' ? 2 : 1);
           if (row.template) {
-            assert.equal(result.build, undefined, 'static HTML has no fabricated entry module binding');
-            assert.equal(requests.includes('/main.js'), false);
-            assert.equal(result.screenshots.length, row.templateJourney ? 2 : 1);
+            if (row.mixed) {
+              assert.deepEqual(result.build, { revision: receipt.revision, sha256: receipt.sha256, assets: receipt.assets });
+              assert.deepEqual(result.observedAssets, receipt.assets);
+            } else assert.equal(result.build, undefined, 'static HTML has no fabricated entry module binding');
+            assert.equal(requests.includes('/main.js'), Boolean(row.mixed));
+            assert.equal(result.screenshots.length, row.templateJourney || row.mixed ? 2 : 1);
             for (const shot of result.screenshots) {
+              if (shot.url.endsWith('/app.html')) {
+                assert.equal(shot.templateBuild, undefined);
+                continue;
+              }
               assert.deepEqual(shot.templateBuild, { revision: receipt.revision, path: '/entry.html',
                 expected: receipt.templates['/entry.html'] ?? null, observed: digest(document) });
               assert.match(shot.sha256, /^[a-f0-9]{64}$/);

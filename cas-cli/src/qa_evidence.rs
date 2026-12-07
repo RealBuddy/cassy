@@ -1246,11 +1246,8 @@ fn is_sha256(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn check_visual_build(run: &VisualQaRun, report: &Path, revision: &str, repo: &Path, registry_path: &str) -> Result<(), String> {
-    if run.strict != Some(true) {
-        return Err(format!("{} was not recorded with --strict", report.display()));
-    }
-    if run.build.is_none() {
+fn check_template_builds(run: &VisualQaRun, report: &Path, revision: &str, repo: &Path, registry_path: &str) -> Result<(), String> {
+    if run.screenshots.iter().any(|shot| shot.template_build.is_some()) {
         let route = |url: &str| url::Url::parse(url).map(|url| url.path().to_owned()).unwrap_or_else(|_| url.to_owned());
         let templates = git(repo, &["show", &format!("{revision}:{registry_path}")])
             .and_then(|text| crate::qa_registry::parse(&text).ok())
@@ -1258,13 +1255,36 @@ fn check_visual_build(run: &VisualQaRun, report: &Path, revision: &str, repo: &P
                 .filter(|journey| journey.status == "live" && matches!(journey.kind.as_deref(), Some("email" | "notification")))
                 .filter_map(|journey| journey.entry.map(|entry| route(&entry.url)))
                 .collect::<Vec<_>>()).unwrap_or_default();
-        if !run.screenshots.is_empty() && run.screenshots.iter().all(|shot| {
+        for shot in &run.screenshots {
+            let Some(binding) = &shot.template_build else { continue };
             let path = route(&shot.url);
-            templates.contains(&path) && shot.template_build.as_ref()
-                .and_then(|binding| binding.get("path")).and_then(|value| value.as_str()) == Some(path.as_str())
-        }) {
-            return Ok(());
+            if !templates.contains(&path) || binding.get("path").and_then(|value| value.as_str()) != Some(path.as_str()) {
+                return Err(format!("BATCH_TEMPLATE_SCOPE_MISMATCH {}: {}", report.display(), shot.url));
+            }
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_batch_template_scope(dir: &Path, revision: &str, repo: &Path, registry_path: &str) -> Result<(), String> {
+    if !dir.join(BATCH_VISUAL_REPORT).try_exists().map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let dir = dir.canonicalize().map_err(|error| error.to_string())?;
+    let report = resolve_bundle_file(&dir, "visual_qa_json", BATCH_VISUAL_REPORT)
+        .map_err(|refusal| refusal.problem)?;
+    let run = read_visual_qa_run(&report, "Batch template scope")?;
+    check_template_builds(&run, &report, revision, repo, registry_path)
+}
+
+fn check_visual_build(run: &VisualQaRun, report: &Path, revision: &str, repo: &Path, registry_path: &str) -> Result<(), String> {
+    if run.strict != Some(true) {
+        return Err(format!("{} was not recorded with --strict", report.display()));
+    }
+    check_template_builds(run, report, revision, repo, registry_path)?;
+    if run.build.is_none() && !run.screenshots.is_empty()
+        && run.screenshots.iter().all(|shot| shot.template_build.is_some()) {
+        return Ok(());
     }
     if !run.build.as_ref().is_some_and(|build| {
         build.revision == revision

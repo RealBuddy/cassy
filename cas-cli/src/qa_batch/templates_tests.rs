@@ -33,7 +33,7 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
             include_str!("../../../scripts/journeys-for-diff.py"),
         );
         let mut registry = format!(
-            "version: 1\nupdated: '2026-12-07'\nselection: {selection}\nkinds: [email, notification]\nsurfaces: ['templates/**']\ninvariants:\n  READ: {{statement: Read message, check: Visible message}}\njourneys:\n"
+            "version: 1\nupdated: '2026-12-07'\nselection: {selection}\nkinds: [email, notification, web]\nsurfaces: ['templates/**']\ninvariants:\n  READ: {{statement: Read message, check: Visible message}}\njourneys:\n"
         );
         let mut catalog = "## templates\n".to_owned();
         let entries = [
@@ -58,6 +58,8 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
             registry.push_str(&format!("  - id: {id}\n    status: live\n    kind: {kind}\n    entry: {{url: '{url}', trigger: Read message}}\n    steps: [Read]\n    owners: ['{source}']\n    invariants: [READ]\n"));
             catalog.push_str(&format!("\n### {id} · Read {kind} ({locale})\n\n- **Entry:** `{url}`\n- **Touches:** `{source}`\n"));
         }
+        write("web/app.js", "app");
+        registry.push_str("  - id: APP-J1\n    status: live\n    kind: web\n    entry: {url: /app, trigger: Open app}\n    steps: [Read]\n    owners: ['web/app.js']\n    invariants: [READ]\n  - id: DARK-J1\n    status: dark\n    status_reason: Not launched\n    kind: email\n    entry: {url: /dark, trigger: Read email}\n    steps: [Read]\n    owners: ['web/app.js']\n    invariants: [READ]\n");
         write("docs/qa/journeys.yaml", &registry);
         write("docs/qa/journeys.md", &catalog);
         git(repo, &["add", "."]);
@@ -196,20 +198,86 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
                 cas_store::QA_BATCH_RECEIPT_SCHEMA,
             )
         };
-        let mut unregistered = run.clone();
-        unregistered["screenshots"][0]["url"] = "http://127.0.0.1:3000/app".into();
-        unregistered["screenshots"][0]["templateBuild"]["path"] = "/app".into();
-        write("visual-qa/visual-qa.json", &unregistered.to_string());
-        assert!(receive().is_err(),
-            "{selection}: template metadata cannot exempt an unregistered application route");
+        let mut app_shot = run["screenshots"][0].clone();
+        app_shot.as_object_mut().unwrap().remove("templateBuild");
+        app_shot["url"] = "http://127.0.0.1:3000/app".into();
+        app_shot["path"] = "APP.png".into();
+        std::fs::write(repo.join("visual-qa/APP.png"), png).unwrap();
+        let mut app = run.clone();
+        app["screenshots"] = serde_json::json!([app_shot.clone()]);
+        app["urls"] = serde_json::json!(["http://127.0.0.1:3000/app"]);
+        app["build"] = serde_json::json!({"revision":head,"sha256":"b".repeat(64),
+            "assets":{"index":"c".repeat(64),"main":"d".repeat(64)}});
+        app["observedAssets"] = app["build"]["assets"].clone();
+        let mut mixed = app.clone();
+        mixed["screenshots"] = run["screenshots"].clone();
+        mixed["screenshots"].as_array_mut().unwrap().push(app_shot);
+        mixed["urls"] = run["urls"].clone();
+        mixed["urls"].as_array_mut().unwrap().push("http://127.0.0.1:3000/app".into());
+        let attack = |source: &Value, url: &str, binding: Value| {
+            let mut changed = source.clone();
+            changed["screenshots"][0]["url"] = url.into();
+            changed["screenshots"][0]["templateBuild"] = binding;
+            changed
+        };
+        let undeclared = |source: &Value| attack(source, "http://127.0.0.1:3000/undeclared",
+            serde_json::json!({"path":"/undeclared"}));
+        let mismatch = |source: &Value| attack(source, "http://127.0.0.1:3000/templates/email/en.html",
+            serde_json::json!({"path":"/different"}));
+        let mut missing_app_build = app.clone();
+        missing_app_build.as_object_mut().unwrap().remove("build");
+        let mut stale_app_build = mixed.clone();
+        stale_app_build["build"]["revision"] = "0".repeat(40).into();
+        let mut wrong_assets = mixed.clone();
+        wrong_assets["observedAssets"]["main"] = "0".repeat(64).into();
+        for (case, variant, accepted, scope_valid) in [
+            ("template-only", run.clone(), true, true),
+            ("app-only", app, true, true),
+            ("mixed", mixed.clone(), true, true),
+            ("template-only undeclared", undeclared(&run), false, false),
+            ("mixed undeclared", undeclared(&mixed), false, false),
+            ("mixed app claims template", attack(&mixed, "http://127.0.0.1:3000/app", serde_json::json!({"path":"/app"})), false, false),
+            ("mixed dark template", attack(&mixed, "http://127.0.0.1:3000/dark", serde_json::json!({"path":"/dark"})), false, false),
+            ("template-only path mismatch", mismatch(&run), false, false),
+            ("mixed path mismatch", mismatch(&mixed), false, false),
+            ("mixed malformed metadata", attack(&mixed, "http://127.0.0.1:3000/templates/email/en.html", true.into()), false, false),
+            ("app-only missing build", missing_app_build, false, true),
+            ("mixed stale app build", stale_app_build.clone(), false, true),
+            ("mixed wrong app assets", wrong_assets, false, true),
+        ] {
+            write("visual-qa/visual-qa.json", &variant.to_string());
+            let result = crate::qa_evidence::batch_visual_evidence(repo,
+                crate::qa_evidence::committer_time(repo, &head).unwrap(), &head, None,
+                repo, "docs/qa/journeys.yaml");
+            assert_eq!(result.is_ok(), accepted, "{selection}: {case}");
+            assert_eq!(crate::qa_evidence::check_batch_template_scope(repo, &head, repo,
+                "docs/qa/journeys.yaml").is_ok(), scope_valid, "{selection}: {case}: standalone scope");
+        }
+        let image_context = crate::artifacts::PublishContext {
+            store: &artifacts,
+            roots: crate::artifacts::paths::PublishRoots::new(&root, &repo.join("artifacts"), &task.id),
+            task_id: task.id.clone(),
+            cloud: None,
+        };
+        let image = crate::artifacts::publish(&image_context, &repo.join("visual-qa/APP.png")).unwrap().artifact;
+        let mut image_task = task.clone();
+        image_task.notes = format!("{head} {}", image.id);
+        write("visual-qa/visual-qa.json", &stale_app_build.to_string());
+        assert!(crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::check_batch_visual_evidence(
+            &root, &image_task, repo, repo, &head, None).is_ok(), "{selection}: tip-bound image alternative");
+        write("visual-qa/visual-qa.json", &undeclared(&mixed).to_string());
+        assert!(crate::mcp::tools::core::task::lifecycle::qa_evidence_gate::check_batch_visual_evidence(
+            &root, &image_task, repo, repo, &head, None).is_err(), "{selection}: image alternative retains template scope");
+        assert!(receive().is_err(), "{selection}: mixed undeclared");
+        let connection = rusqlite::Connection::open(root.join("cas.db")).unwrap();
+        let observations = || connection.query_row("SELECT count(*) FROM quality_events WHERE task_id='cas-template' AND local_note LIKE 'allowed:%'", [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(observations(), 0, "{selection}: rejected receipt");
         write("visual-qa/visual-qa.json", &run.to_string());
         let receipt = receive().unwrap();
         cas_store::record_qa_batch_receipt(&root, &receipt).unwrap();
         receive().unwrap();
-        let connection = rusqlite::Connection::open(root.join("cas.db")).unwrap();
-        let count: i64 = connection.query_row("SELECT count(*) FROM quality_events WHERE task_id='cas-template' AND local_note LIKE 'allowed:%'", [], |row| row.get(0)).unwrap();
         assert_eq!(
-            count, 2,
+            observations(), 2,
             "{selection}: one missing combination and one stale render"
         );
 
