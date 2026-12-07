@@ -445,6 +445,12 @@ impl Config {
                         "Invalid integer value for factory.worker_memory_high_gib: {value}"
                     )))?;
             }
+            "factory.tool_output_tokens" => {
+                self.factory.get_or_insert_with(FactoryConfig::default).tool_output_tokens =
+                    value.parse().map_err(|_| MemError::Parse(format!(
+                        "Invalid integer value for factory.tool_output_tokens: {value}"
+                    )))?;
+            }
             "factory.render_max_fps" | "factory.render_unfocused_fps" => {
                 let fps: u32 = value
                     .parse()

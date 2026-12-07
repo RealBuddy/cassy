@@ -271,6 +271,10 @@ impl Config {
                 factory.worker_memory_high_gib.to_string(),
             ),
             (
+                "factory.tool_output_tokens".to_string(),
+                factory.tool_output_tokens.to_string(),
+            ),
+            (
                 "factory.render_max_fps".to_string(),
                 factory.render_max_fps.to_string(),
             ),

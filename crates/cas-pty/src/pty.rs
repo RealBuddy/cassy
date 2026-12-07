@@ -1390,6 +1390,10 @@ impl PtyConfig {
         // workers only. The supervisor keeps feature-flag evaluation (Remote
         // Control) and the auto-updater (security patches).
         push_worker_quiet_network_env(&mut env, role);
+        if let Some(tokens) = tool_output_tokens() {
+            let chars = tokens.saturating_mul(TOOL_OUTPUT_CHARS_PER_TOKEN);
+            env.push(("BASH_MAX_OUTPUT_LENGTH".to_string(), chars.to_string()));
+        }
 
         // Enable native Agent Teams for inter-agent messaging
         if teams.is_some() {
@@ -1599,6 +1603,10 @@ impl PtyConfig {
         // died. A factory pane never updates its harness, for either role.
         args.push("-c".to_string());
         args.push("check_for_update_on_startup=false".to_string());
+        if let Some(tokens) = tool_output_tokens() {
+            args.push("-c".to_string());
+            args.push(format!("tool_output_token_limit={tokens}"));
+        }
         if role == "worker" {
             // Factory workers have no human at the pane. Keep the Default-mode
             // request_user_input feature off even if the account enables it.
@@ -2362,6 +2370,25 @@ fn push_worker_quiet_network_env(env: &mut Vec<(String, String)>, role: &str) {
         "1".to_string(),
     ));
     env.push(("DISABLE_AUTOUPDATER".to_string(), "1".to_string()));
+}
+
+/// Shell/exec output cap for a factory pane, in tokens. `cas` exports it from
+/// the `factory.tool_output_tokens` config key (default 4000) before it builds
+/// any pane; a value already in the shell wins.
+pub const TOOL_OUTPUT_TOKENS_ENV: &str = "CAS_FACTORY_TOOL_OUTPUT_TOKENS";
+
+/// Claude's `BASH_MAX_OUTPUT_LENGTH` counts characters, Codex's limit tokens.
+const TOOL_OUTPUT_CHARS_PER_TOKEN: u32 = 4;
+
+/// The cap both harness launches share: `None` (harness default) when the
+/// variable is unset, 0 or not a number.
+fn tool_output_tokens() -> Option<u32> {
+    std::env::var(TOOL_OUTPUT_TOKENS_ENV)
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|tokens| *tokens > 0)
 }
 
 /// If `CAS_FACTORY_NICE_WORKER=1` is set in the supervisor's env and
@@ -6194,6 +6221,59 @@ echo SMOKE_DONE
             !config.args.contains(&"--settings".to_string()),
             "no settings_path → argv must omit --settings"
         );
+    }
+
+    // cas-b143: one shell/exec output cap for the Claude and Codex launches.
+    mod cas_b143_tool_output_cap {
+        use crate::pty::*;
+        use crate::test_env_guard::TestEnvGuard;
+
+        fn launches(role: &str) -> (PtyConfig, PtyConfig) {
+            let cwd = || PathBuf::from("/tmp");
+            (
+                PtyConfig::claude("p", role, cwd(), None, None, None, None, None, None),
+                PtyConfig::codex("p", role, cwd(), None, None, None, None, None, None),
+            )
+        }
+
+        fn claude_cap(config: &PtyConfig) -> Option<&str> {
+            let (_, value) = config
+                .env
+                .iter()
+                .find(|(key, _)| key == "BASH_MAX_OUTPUT_LENGTH")?;
+            Some(value)
+        }
+
+        fn codex_cap(config: &PtyConfig) -> Option<&str> {
+            let flag = config
+                .args
+                .windows(2)
+                .find(|pair| pair[0] == "-c" && pair[1].starts_with("tool_output_token_limit="))?;
+            flag[1].strip_prefix("tool_output_token_limit=")
+        }
+
+        #[test]
+        fn one_key_caps_both_harnesses_for_both_roles() {
+            let mut env = TestEnvGuard::new();
+            env.set(TOOL_OUTPUT_TOKENS_ENV, "4000");
+            for role in ["worker", "supervisor"] {
+                let (claude, codex) = launches(role);
+                // Claude counts characters, Codex tokens.
+                assert_eq!(claude_cap(&claude), Some("16000"), "{role}");
+                assert_eq!(codex_cap(&codex), Some("4000"), "{role}");
+            }
+        }
+
+        #[test]
+        fn zero_leaves_both_harnesses_uncapped() {
+            let mut env = TestEnvGuard::new();
+            env.set(TOOL_OUTPUT_TOKENS_ENV, "0");
+            for role in ["worker", "supervisor"] {
+                let (claude, codex) = launches(role);
+                assert_eq!(claude_cap(&claude), None, "{role}");
+                assert_eq!(codex_cap(&codex), None, "{role}");
+            }
+        }
     }
 
     // cas-0bf4: resource-contention mitigation tests.

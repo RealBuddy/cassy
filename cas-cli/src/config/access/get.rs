@@ -196,6 +196,7 @@ impl Config {
             "factory.build_guard.max_memory_pressure_percent" => Some(format!("{:?}", factory.build_guard.max_memory_pressure_percent)),
             "factory.build_guard.min_available_memory_gib" => Some(factory.build_guard.min_available_memory_gib.to_string()),
             "factory.worker_memory_high_gib" => Some(factory.worker_memory_high_gib.to_string()),
+            "factory.tool_output_tokens" => Some(factory.tool_output_tokens.to_string()),
             "factory.render_max_fps" => Some(factory.render_max_fps.to_string()),
             "factory.render_unfocused_fps" => Some(factory.render_unfocused_fps.to_string()),
             "factory.warn_stale_assignment" => Some(factory.warn_stale_assignment.to_string()),

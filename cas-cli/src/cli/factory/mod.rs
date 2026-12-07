@@ -135,6 +135,15 @@ pub(crate) fn resource_contention_env(
     if !is_set("CAS_FACTORY_NICE_WORKER") && factory.nice_cargo {
         pairs.push(("CAS_FACTORY_NICE_WORKER", "1".to_string()));
     }
+    // Shell/exec output cap for every Claude and Codex pane; cas-pty reads it
+    // when it builds each launch. 0 exports nothing, so the harness keeps its
+    // own default.
+    if !is_set(cas_pty::TOOL_OUTPUT_TOKENS_ENV) && factory.tool_output_tokens > 0 {
+        pairs.push((
+            cas_pty::TOOL_OUTPUT_TOKENS_ENV,
+            factory.tool_output_tokens.to_string(),
+        ));
+    }
     pairs
 }
 
@@ -3023,7 +3032,14 @@ mod tests {
         };
         let exported = resource_contention_env(&factory, |_| false);
         let names: Vec<_> = exported.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["CAS_FACTORY_CARGO_BUILD_JOBS", "CAS_FACTORY_NICE_WORKER"]);
+        assert_eq!(
+            names,
+            [
+                "CAS_FACTORY_CARGO_BUILD_JOBS",
+                "CAS_FACTORY_NICE_WORKER",
+                "CAS_FACTORY_TOOL_OUTPUT_TOKENS",
+            ]
+        );
         // Shell overrides win and are not re-exported.
         assert!(resource_contention_env(&factory, |_| true).is_empty());
 
@@ -3046,6 +3062,22 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// The shell/exec output cap reaches cas-pty through one exported variable:
+    /// 4000 tokens by default, nothing at 0 so each harness keeps its own cap.
+    #[test]
+    fn tool_output_cap_is_exported_from_the_config_key_and_absent_at_zero() {
+        let cap = |factory: &crate::config::FactoryConfig| {
+            resource_contention_env(factory, |_| false)
+                .into_iter()
+                .find(|(name, _)| *name == cas_pty::TOOL_OUTPUT_TOKENS_ENV)
+                .map(|(_, value)| value)
+        };
+        let mut factory = crate::config::FactoryConfig::default();
+        assert_eq!(cap(&factory).as_deref(), Some("4000"));
+        factory.tool_output_tokens = 0;
+        assert_eq!(cap(&factory), None);
     }
 
     #[test]
