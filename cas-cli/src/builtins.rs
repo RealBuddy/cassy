@@ -331,6 +331,7 @@ pub const BUILTIN_SKILLS: &[BuiltinFile] = &[
             "builtins/skills/cas-memory-management/references/response-shapes.md"
         ),
     },
+    BuiltinFile { path: "skills/cas-memory-audit/SKILL.md", content: include_str!("builtins/skills/cas-memory-audit/SKILL.md") },
     BuiltinFile {
         path: "skills/cas-search/SKILL.md",
         content: include_str!("builtins/skills/cas-search.md"),
@@ -1253,6 +1254,7 @@ pub const CODEX_BUILTIN_SKILLS: &[BuiltinFile] = &[
             "builtins/skills/cas-memory-management/references/response-shapes.md"
         ),
     },
+    BuiltinFile { path: "skills/cas-memory-audit/SKILL.md", content: include_str!("builtins/skills/cas-memory-audit/SKILL.md") },
     BuiltinFile {
         path: "skills/cas-search/SKILL.md",
         content: include_str!("builtins/skills/cas-search.md"),
@@ -2375,6 +2377,7 @@ pub const GROK_BUILTIN_SKILLS: &[BuiltinFile] = &[
             "builtins/skills/cas-memory-management/references/response-shapes.md"
         ),
     },
+    BuiltinFile { path: "skills/cas-memory-audit/SKILL.md", content: include_str!("builtins/skills/cas-memory-audit/SKILL.md") },
     // cas-cc8c: required-capability parity — a Grok factory session must resolve
     // the search and brainstorm/ideation capabilities from its OWN catalog, not
     // by implicitly inheriting `~/.claude` (which the factory can no longer rely
