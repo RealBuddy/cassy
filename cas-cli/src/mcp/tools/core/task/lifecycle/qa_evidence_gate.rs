@@ -267,6 +267,7 @@ pub(crate) fn ledger_preflight(
     );
     let dir = task_qa_artifacts_dir(cas_root, &paths.base, task);
     let ledger = dir.join("LEDGER.md");
+    crate::artifacts::proof::restore_cited_evidence(cas_root, task, &ledger);
     // Batch proof is owned by the existing shared-receipt gate, not an
     // individual ledger. Uncovered existing ledgers still need a format check.
     if !ledger.exists()

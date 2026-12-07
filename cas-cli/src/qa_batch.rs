@@ -975,6 +975,7 @@ pub(crate) fn prepare_receipt(
             .map_err(|e| e.to_string())?
             .get(&artifact.task_id)
             .map_err(|e| e.to_string())?;
+        crate::artifacts::proof::restore_cited_evidence(root, &owner, &ledger);
         let report = crate::cli::qa_ledger::check(&ledger, Some(&owner));
         if !report.ok {
             return Err(format!("ledger fails `cas qa ledger check`:\n{}", report.refusal()));
