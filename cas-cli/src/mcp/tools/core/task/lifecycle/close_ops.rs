@@ -25935,7 +25935,9 @@ fn delivery_line_range_uncached(
             reason: "delivery commit or target ref is not safe to pass to Git".to_string(),
         });
     }
-    let Some(mut identity) = DeliveryIdentity::for_content(repo_path, delivery_commit, target_ref, base) else {
+    let boundary = base.map_or(crate::delivery_identity::ContentBoundary::Delivery,
+        |base| crate::delivery_identity::ContentBoundary::Recorded(base.to_string()));
+    let Some(mut identity) = DeliveryIdentity::for_content(repo_path, delivery_commit, target_ref, &boundary) else {
         return Err(DeliveryContentPresence::Unknown {
             reason: format!("could not measure delivery `{delivery_commit}` against `{target_ref}`"),
         });

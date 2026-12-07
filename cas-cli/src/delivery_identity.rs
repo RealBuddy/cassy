@@ -15,6 +15,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[derive(Clone, Hash, PartialEq, Eq)]
+pub(crate) enum ContentBoundary {
+    Delivery,
+    Recorded(String),
+    AttributedCommit,
+}
+
 #[derive(Clone)]
 pub struct DeliveryIdentity {
     /// Where the delivery's own change starts.
@@ -45,15 +52,19 @@ impl DeliveryIdentity {
     /// Content gates use the same source boundary as review gates. A task's
     /// attributed first-parent range is already bounded by its caller and must
     /// retain that boundary, including when later task commits replaced it.
-    pub(crate) fn for_content(repo: &Path, source: &str, target: &str, attributed_base: Option<&str>) -> Option<Self> {
+    pub(crate) fn for_content(repo: &Path, source: &str, target: &str, boundary: &ContentBoundary) -> Option<Self> {
         let source = git(repo, &["rev-parse", "--verify", &format!("{source}^{{commit}}")])?;
         let target = git(repo, &["rev-parse", "--verify", &format!("{target}^{{commit}}")])?;
-        match attributed_base {
-            Some(base) => {
+        match boundary {
+            ContentBoundary::Recorded(base) => {
                 let base = git(repo, &["rev-parse", "--verify", &format!("{base}^{{commit}}")])?;
                 Self::from_base(repo, &source, &target, base)
             }
-            None => {
+            ContentBoundary::AttributedCommit => {
+                let base = git(repo, &["rev-parse", "--verify", &format!("{source}^1")])?;
+                Self::from_base(repo, &source, &target, base)
+            }
+            ContentBoundary::Delivery => {
                 let identity = Self::measure(repo, &source, &target, None)?;
                 if !identity.paths.is_empty()
                     || git(repo, &["rev-parse", "--verify", &format!("{source}^2")]).is_some()
@@ -152,6 +163,22 @@ fn line_counts(text: &str) -> HashMap<&str, usize> {
         *counts.entry(line).or_insert(0) += 1;
     }
     counts
+}
+
+/// A positive line-ownership proof cannot retain content while losing a
+/// delivered mode change. Path removal remains the ownership walk's decision.
+pub(crate) fn mode_effect_stands(repo: &Path, parent: &str, delivery: &str, target: &str, path: &str) -> Result<bool, String> {
+    let diff = run(repo, &["diff", "--raw", "--no-renames", "-z", parent, delivery, "--", path])?;
+    if !diff.status.success() { return Err("Git could not measure delivered modes".into()); }
+    if diff.stdout.is_empty() { return Ok(true); }
+    let raw = String::from_utf8_lossy(&diff.stdout);
+    let mut fields = raw.split('\0').next().unwrap_or_default().split_whitespace();
+    let (Some(before), Some(delivered)) = (fields.next(), fields.next()) else {
+        return Err("Git returned an unreadable delivered mode change".into());
+    };
+    if before.trim_start_matches(':') == delivered || delivered == "000000" { return Ok(true); }
+    let delivered = u32::from_str_radix(delivered, 8).map_err(|error| error.to_string())?;
+    Ok(tree_entry(repo, target, path)?.is_none_or(|(mode, _)| mode == delivered))
 }
 
 /// Whether what `delivery` changed in `path` since `parent` still stands in `target`. The
