@@ -48,10 +48,14 @@
   inset: -2px auto auto -5px;
   width: 10px;
   height: 4px;
-  background: var(--spark-color);
+  background: var(--color-action);
   animation: release-firework-burst 1500ms var(--firework-launch) both;
 }
 
+.release-firework-spark:nth-child(6n + 3) { background: var(--firework-gold); }
+.release-firework-spark:nth-child(6n + 4) { background: var(--firework-coral); }
+.release-firework-spark:nth-child(6n + 5) { background: var(--firework-cyan); }
+.release-firework-spark:nth-child(6n + 6) { background: var(--state-ok); }
 .release-firework-spark:nth-child(3n) { width: 5px; }
 
 @keyframes release-firework-rise {

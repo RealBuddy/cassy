@@ -2,7 +2,6 @@ import { isNewerRelease, stableReleaseVersion } from "./machine-version";
 import "./release-firework.css";
 
 const STORAGE_PREFIX = "commander.release-firework";
-const COLORS = ["var(--color-action)", "var(--firework-gold)", "var(--firework-coral)", "var(--firework-cyan)", "var(--state-ok)", "var(--color-action)"];
 const SPREAD = [1.12, 0.65, 0.92, 0.51, 1, 0.76, 0.86];
 const SPARK_COUNT = 32;
 
@@ -59,7 +58,6 @@ export class ReleaseFirework {
       const spark = document.createElement("span");
       spark.className = "release-firework-spark";
       spark.style.setProperty("--spark-turn", `${index * 360 / SPARK_COUNT}deg`);
-      spark.style.setProperty("--spark-color", COLORS[index % COLORS.length]!);
       spark.style.setProperty("--spark-distance", String(SPREAD[index % SPREAD.length]));
       origin.append(spark);
     }
