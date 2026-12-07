@@ -1,6 +1,7 @@
 //! Validation shared by batch recording and close. No process or polling work.
 pub(crate) mod release_close;
 pub(crate) mod production;
+mod templates;
 #[cfg(test)]
 pub(crate) mod production_tests;
 use crate::mcp::tools::core::task::lifecycle::close_ops::{
@@ -1053,6 +1054,7 @@ pub(crate) fn prepare_receipt(
         }
         if batch_report.is_some() {
             walk.cover(root, &repo, &task, &anchor, &staging)?;
+            templates::observe(root, &repo, &task, &anchor, &target, &staging, &ledger);
         }
         heads.insert(id.clone(), anchor);
     }

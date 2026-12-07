@@ -24,19 +24,29 @@ pub(super) fn rendered_journeys(
     root: &Path, repo: &Path, task: &Task, anchor: &str, target: &str, assembled: &str,
 ) -> Result<Option<Vec<String>>, String> {
     let qa = Config::load(root).map_err(|error| error.to_string())?.qa();
-    let history = crate::store::open_agent_store(root).map_err(|error| error.to_string())?
-        .get_lease_history(&task.id, None)
-        .map_err(|error| error.to_string())?;
-    let window = resolve_task_commit_receipt_window(task.created_at, &history, task_commit_identity(task, Some(anchor.into())));
-    let paths = match task_attribution::qa_paths(repo, target, &window, Some(anchor)) {
-        Some(paths) => paths,
-        None => crate::qa_evidence::content_paths(repo, &format!("{anchor}^1"), anchor)?,
-    };
+    let paths = delivery_paths(root, repo, task, anchor, target)?;
     if !crate::qa_pass::owes_visual_evidence(task, &qa, &paths) {
         return Ok(None);
     }
     let rendered_paths = crate::qa_pass::rendered_surface_paths(&qa, &paths);
-    crate::qa_evidence::journeys::journeys_for_paths_at(repo, assembled, &rendered_paths).map(Some)
+    let changes = rendered_paths.iter().map(crate::qa_impact::Change::modified).collect::<Vec<_>>();
+    crate::qa_impact::analyze(repo, &qa, &changes, None, Some(assembled))
+        .map(|impact| Some(impact.journeys.into_iter().filter(|journey| journey.status == "live")
+            .map(|journey| journey.id).collect()))
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn delivery_paths(
+    root: &Path, repo: &Path, task: &Task, anchor: &str, target: &str,
+) -> Result<Vec<String>, String> {
+    let history = crate::store::open_agent_store(root).map_err(|error| error.to_string())?
+        .get_lease_history(&task.id, None)
+        .map_err(|error| error.to_string())?;
+    let window = resolve_task_commit_receipt_window(task.created_at, &history, task_commit_identity(task, Some(anchor.into())));
+    Ok(match task_attribution::qa_paths(repo, target, &window, Some(anchor)) {
+        Some(paths) => paths,
+        None => crate::qa_evidence::content_paths(repo, &format!("{anchor}^1"), anchor)?,
+    })
 }
 
 fn recording_candidate(
@@ -115,6 +125,7 @@ pub(crate) struct Walk {
     candidate: Option<(ProductionCandidate, PathBuf)>,
     carry: Option<ProductionCarry>,
     journeys: Vec<String>,
+    template_journeys: BTreeSet<String>,
 }
 
 pub(super) struct ValidatedWalk {
@@ -132,6 +143,11 @@ impl Walk {
         self.candidate = Some((candidate, repo.to_path_buf()));
         self.carry = carry;
         self.journeys.extend(journeys);
+        let qa = Config::load(root).map_err(|error| error.to_string())?.qa();
+        let target = branch(root, repo).ok_or("no production branch")?;
+        let paths = delivery_paths(root, repo, task, anchor, &target)?;
+        self.template_journeys.extend(super::templates::selected(repo, &qa, &paths, head)?
+            .into_iter().map(|journey| journey.id));
         Ok(())
     }
 
@@ -158,7 +174,10 @@ impl Walk {
                 }))
         };
         let passed: Vec<_> = report.rows.iter().filter(captured).map(|row| row.id.as_str()).collect();
-        if passed.is_empty() || self.journeys.iter().any(|journey| !passed.contains(&journey.as_str())) {
+        // Template completeness is counted by templates::observe. It cannot add
+        // a new blocking review requirement beyond the existing R2 verdict.
+        if passed.is_empty() || self.journeys.iter().any(|journey|
+            !self.template_journeys.contains(journey) && !passed.contains(&journey.as_str())) {
             return Err(refused("each affected rendered journey needs a PASS row citing a capture from this candidate's browser run".into()));
         }
         Ok(Some(ValidatedWalk { candidate, asset_hash, carry: self.carry }))

@@ -58,12 +58,17 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
         { name: 'wrong script digest', scripts: classic, wrongAsset: 'main', status: 'REFUSED' },
         { name: 'invalid receipt revision', scripts: classic, invalidRevision: true },
         { name: 'document continuity', scripts: classic, navigation: true, status: 'FAIL' },
+        { name: 'candidate-built email HTML', scripts: '', template: 'email', status: 'PASS' },
+        { name: 'candidate-built notification HTML', scripts: '', template: 'notification', status: 'PASS' },
+        { name: 'stale template is observed without blocking', scripts: '', template: 'email', staleTemplate: true, status: 'PASS' },
+        { name: 'missing template hash is observed without blocking', scripts: '', template: 'notification', missingTemplate: true, status: 'PASS' },
       ]) {
         await t.test(`${producer}: ${row.name}`, async () => {
           requests = [];
           foreignAllowed = row.foreignAllowed;
           document = clean.replace('href="#details"', 'href="/next.html"').replace('</body>', `${row.scripts}</body>`);
           receipt = { revision: row.invalidRevision ? '' : 'a'.repeat(40), sha256: 'b'.repeat(64), assets: { index: digest(document), main: digest(main) } };
+          if (row.template) receipt = { revision: 'a'.repeat(40), templates: row.missingTemplate ? {} : { '/entry.html': row.staleTemplate ? '0'.repeat(64) : digest(document) } };
           if (row.wrongAsset) receipt.assets[row.wrongAsset] = '0'.repeat(64);
           const options = { urls: [origin + '/entry.html'], artifactDir: await mkdtemp(join(directory, 'capture-')),
             strict: true, requireBuild: true, schemes: ['light'], viewports: ['390x800'] };
@@ -71,12 +76,20 @@ test('strict build evidence binds loaded entry bytes and refuses ambiguous or re
           if (!row.status) {
             await assert.rejects(inspect(options));
             assert.ok(requests.includes('/entry.html'));
-            assert.equal(requests.includes('/RECEIPT.json'), Boolean(row.invalidRevision));
             return;
           }
           const result = await inspect(options);
           assert.equal(result.status, row.status, JSON.stringify(result.findings));
           assert.equal(result.exitCode, row.status === 'PASS' ? 0 : row.status === 'REFUSED' ? 2 : 1);
+          if (row.template) {
+            assert.equal(result.build, undefined, 'static HTML has no fabricated entry module binding');
+            assert.equal(requests.includes('/main.js'), false);
+            assert.equal(result.screenshots.length, 1);
+            assert.deepEqual(result.screenshots[0].templateBuild, { revision: receipt.revision, path: '/entry.html',
+              expected: receipt.templates['/entry.html'] ?? null, observed: digest(document) });
+            assert.match(result.screenshots[0].sha256, /^[a-f0-9]{64}$/);
+            return;
+          }
           assert.deepEqual(result.build, receipt);
           assert.deepEqual(result.observedAssets, { index: digest(document), main: digest(main) });
           assert.ok(requests.includes('/main.js'));

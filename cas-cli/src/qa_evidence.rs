@@ -1225,6 +1225,8 @@ struct VisualQaScreenshot {
     state: Option<String>,
     #[serde(default)]
     sha256: String,
+    #[serde(default, rename = "templateBuild")]
+    template_build: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1247,6 +1249,13 @@ fn is_sha256(hash: &str) -> bool {
 fn check_visual_build(run: &VisualQaRun, report: &Path, revision: &str) -> Result<(), String> {
     if run.strict != Some(true) {
         return Err(format!("{} was not recorded with --strict", report.display()));
+    }
+    // Static templates have no entry module. Their candidate output hashes are
+    // observed separately by batch template QA; missing/stale renders are advice.
+    if run.build.is_none() && !run.screenshots.is_empty()
+        && run.screenshots.iter().all(|shot| shot.template_build.is_some())
+    {
+        return Ok(());
     }
     if !run.build.as_ref().is_some_and(|build| {
         build.revision == revision
