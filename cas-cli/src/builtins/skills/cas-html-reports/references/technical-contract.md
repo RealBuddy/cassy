@@ -9,8 +9,7 @@ Contents: 1 One file · 2 JavaScript · 3 Semantic HTML · 4 Theme and design la
 ## 1. One file, zero dependencies
 
 - **Exactly one `.html` file.** No sibling CSS, JS, font, or image files.
-- **No network at render time.** No CDN links, no web fonts, no remote images, no analytics, no
-  `fetch()`. Open it offline; it must be complete.
+- **No network at render time.** No `fetch()`.
 - **No frameworks, no build step.** No React, no Tailwind CDN, no bundler, no template engine that has
   to run before a human can read it. Hand-written HTML and CSS.
 - **Fonts**: system font stack only.
@@ -19,7 +18,7 @@ Contents: 1 One file · 2 JavaScript · 3 Semantic HTML · 4 Theme and design la
   arbitrary size.
 - **Before/after pairs** are the place a screenshot earns its bytes. In a Was → Now section, a
   change with a complete pair in its delivery's `qa/pairs/pairs.json`
-  ([layout](../../cas-qa-craft/references/evidence-bundle.md#beforeafter-pairs)) embeds both JPG
+  ([layout](../../cas-qa-craft/references/evidence-bundle.md)) embeds both JPG
   copies as data URIs in one `<figure>`: visible Before and After labels, Before first, alt text
   saying what each shows, and a caption naming each side's commit or origin and capture time. A
   change with one side or none gets no image.
@@ -50,7 +49,7 @@ Contents: 1 One file · 2 JavaScript · 3 Semantic HTML · 4 Theme and design la
 - Tabular data uses `<table>` with `<thead>`, `<th scope="col">` / `<th scope="row">`, and a `<caption>`.
   Never a grid of `<div>`s for data.
 - Landmarks: `<header>`, `<main>`, `<section>`, `<footer>`. A skip link when the report is long.
-- Contrast ≥ 4.5:1 for body text and ≥ 3:1 for graphical objects, in **both** light and dark rendering.
+- Contrast ≥ 3:1 for graphical objects, in **both** light and dark rendering.
 - Visible focus outlines. Never `outline: none` without a replacement.
 - **Never encode meaning by color alone.** Pair color with a label, a pattern, an icon shape, or a sign.
 - Every chart carries: a `<title>` (or `aria-label`) inside the SVG, `role="img"`, a one-sentence text
@@ -59,13 +58,6 @@ Contents: 1 One file · 2 JavaScript · 3 Semantic HTML · 4 Theme and design la
 
 ## 4. Theme and design language
 
-- **The palette is the target project's `DESIGN.md`**, resolved by
-  [DESIGN.md first](../../design-spec/references/design-md-first.md). A project created through
-  `design-spec` inherits the Petrastella language (rationale in `petrastella-design-language.md`):
-  warm stone paper, a sandstone hero surface, serif display for the verdict and title, body sans,
-  tabular mono for numbers, and semantic color roles. The neutral white-label palette is a brand
-  choice a `DESIGN.md` records, never a fallback; a brief that uses it names the brand reason in
-  its *omitted* field.
 - **Colors are semantic roles, declared once in `:root`** by the token names — `bg`, `surface`,
   `surface-hero`, `line`, `line-strong`, `ink`, `ink-muted`, `verdict`, `verdict-soft`, `evidence`,
   `action`, `good`, `warning`, `danger` — and referenced everywhere; no rule carries a hex value the
@@ -112,10 +104,6 @@ Every number in the report must be traceable without asking you.
 - Rounding is stated when it matters; do not present a rounded number and a precise one in the same
   column.
 
-For reports containing journal entries, run the [accounting-entry validator](accounting-entries.md)
-before writing HTML. Its exact-cent balance and saved-account/source checks are part of rendering,
-not client-side JavaScript. Reconcile revised amounts against the saved prior edition.
-
 ## 7. Copyability
 
 - Tables are real tables so a reader can select and paste into a spreadsheet.
@@ -136,21 +124,7 @@ not client-side JavaScript. Reconcile revised amounts against the saved prior ed
 Each of these has been observed to make a report worse; none are stylistic preferences.
 
 - **HTML for a two-paragraph answer.** Ceremony around nothing. Markdown was sufficient.
-- **A CDN link "just for the chart library."** It breaks offline, and it breaks the day the CDN changes.
-- **A screenshot of a table.** Not copyable, not searchable, not accessible, unreadable when printed.
-- **JS-only content.** Content that vanishes with JS disabled did not survive the reader's browser.
-- **Decorative dashboards.** Gradients, glass effects, animated counters, hero images, and gauges that
-  encode one number in 400 pixels. Ink that carries no data is noise.
-- **A KPI row as the hero.** Five numbers in five boxes summarize the document; they do not show the
-  argument. The hero is the figure the concept brief names.
 - **Safe sameness.** A report whose only design decision was "match the last one" has no hero, no
   move, and nothing a reader remembers. Consistency is the constraint on the argument, not the argument.
-- **Two absolute bars where a variance was the point.** Make the reader subtract and they will misread it.
-- **Color-only status.** Red/green with no label fails for a colorblind reader and for a printout.
-- **Rotating metrics between editions.** A recurring report whose KPI set changes cannot be trended.
-- **Truncated axes and dual axes.** Both manufacture conclusions the data does not support.
-- **Numbers with no source.** An untraceable number is an unverifiable claim.
-- **Conclusion at the bottom.** The reader who stops after the first screen — most of them — got nothing.
 - **Internal jargon in an external deliverable.** Ticket IDs, agent names, and process narration are
   a hygiene failure, not a detail.
-- **HTML edited by hand after generation.** Now the two files disagree and the markdown quietly lost.

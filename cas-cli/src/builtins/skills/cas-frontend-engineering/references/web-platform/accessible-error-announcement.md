@@ -2,13 +2,6 @@
 
 Adapted by Cassy from Modern Web Guidance v1.0.3. See [NOTICE](NOTICE.md).
 
-## Contents
-
-- [The Problem](#the-problem)
-- [The Solution](#the-solution)
-- [Implementation Guide](#implementation-guide)
-- [Fallbacking & Browser Support](#fallbacking--browser-support)
-
 ## The Problem
 
 Standard HTML5 validation provides visual feedback (via `:invalid` or `:user-invalid`), but it doesn't automatically synchronize with accessibility attributes like `aria-invalid`.
@@ -73,14 +66,6 @@ input:user-invalid {
 ```
 
 ### 3. JavaScript
-
-Since there is no "UserInvalidChanged" event, hook into standard form events to check the state.
-
-Native `:user-invalid` does not automatically sync with ARIA attributes. Add the following JavaScript to keep `aria-invalid` in sync with the visual state:
-
-- Set `aria-invalid="false"` until `:user-invalid` matches, rather than leaving it unset. Firefox and Safari expose an empty `required` field as invalid from page load, and Chromium doesn't expose an empty `required` field as invalid after interaction unless `aria-invalid="true"` is set.
-- Link each field to its error message by setting the field's `data-error` attribute to the error message's `id` (`data-error="email-error"` for `<div id="email-error">`), and let the script list that `id` in `aria-describedby` only while the field is invalid. Don't reference the error from `aria-describedby` in the markup: the error element is always in the page, and text that `aria-describedby` references is announced even when it's hidden.
-- Announce an error that appears when the user leaves or changes a field through one polite live region for the page, a moment later so it doesn't talk over the next field. Don't make each error message a live region: a live region that is shown, rather than changed, isn't announced reliably. After a failed submit, move focus to the first invalid field so that its error is announced instead.
 
 ```javascript
 const linkError = (el, shown) => {
@@ -157,22 +142,6 @@ document.addEventListener('invalid', (e) => {
 document.addEventListener('reset', (e) => {
   setTimeout(() => [...e.target.elements].forEach((el) => syncAria(el)));
 }, true);
-```
-
-Hide the live region with the `.visually-hidden` utility:
-
-```css
-.visually-hidden:where(:not(:focus-within, :active)) {
-  position: absolute !important;
-  clip-path: inset(50%) !important;
-  overflow: hidden !important;
-  width: 1px !important;
-  height: 1px !important;
-  margin: -1px !important;
-  padding: 0 !important;
-  border: 0 !important;
-  white-space: nowrap !important;
-}
 ```
 
 ## Fallbacking & Browser Support

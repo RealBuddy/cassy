@@ -5,10 +5,6 @@ metadata:
 
 # Post-Ideation Workflow
 
-Read this file **after** Phase 2 ideation agents return and the orchestrator has merged and deduped their outputs into a master candidate list. Do not load before Phase 2 completes — loading early anchors critique thinking during generation and kills diversity.
-
----
-
 ## Phase 3: Adversarial Filtering
 
 Review every candidate idea critically. **The orchestrator performs this filtering directly — do not dispatch sub-agents for critique.** The whole point of this phase is that one adversarial reader applies a consistent bar, not that five polite sub-agents each keep their favorites.
@@ -61,7 +57,7 @@ Show only the survivors, in this structured form:
 
 Then include a **brief rejection summary** so the user can see what was considered and cut:
 
-```
+```text
 Rejected (12 ideas):
 - "Rewrite CLI in Go" — too expensive, no grounding
 - "Add plugin system" — duplicates stronger idea #3
@@ -74,6 +70,7 @@ Keep the presentation concise. The durable artifact holds the full record.
 Allow brief follow-up questions and lightweight clarification before writing the artifact.
 
 **Do not write the ideation doc yet unless:**
+
 - The user indicates the candidate set is good enough to preserve
 - The user asks to refine and continue in a way that should be recorded
 - The workflow is about to hand off to `cas-brainstorm` or session end
@@ -83,23 +80,22 @@ Allow brief follow-up questions and lightweight clarification before writing the
 Write the ideation artifact **after** the candidate set has been reviewed enough to preserve.
 
 **Always write or update the artifact before:**
+
 - Handing off to `cas-brainstorm`
 - Ending the session
 
 ### Steps
 
 1. Ensure `docs/ideation/` exists:
+
    ```bash
    mkdir -p docs/ideation
    ```
+
 2. Choose the file path:
    - `docs/ideation/YYYY-MM-DD-<kebab-topic>-ideation.md` when a focus exists
    - `docs/ideation/YYYY-MM-DD-open-ideation.md` when ideation is open-ended
 3. Write or update the ideation document using the template below.
-4. Also store a Cassy memory so future sessions can find it:
-   ```
-   memory action=remember title="Ideation: <topic>" content="Doc: <path>. Top survivors: <short list>. Run on <date>." tags=ideation,<topic>
-   ```
 
 ### Artifact template
 
@@ -180,6 +176,7 @@ Route refinement by intent:
 - `dig deeper on idea #N` → expand only that idea's description, rationale, and downsides
 
 After each refinement:
+
 - Update the ideation document before any handoff or session end
 - Append a session log entry
 
@@ -189,17 +186,3 @@ After each refinement:
 - Do not create a git branch
 - Do not commit or push
 - The user can return later; the memory stored in Phase 5 will let future sessions find it
-
-## Quality Bar
-
-Before finishing, check:
-
-- [ ] Every idea is grounded in the actual repo (cites a file, module, memory, or observed friction)
-- [ ] The full candidate list was generated **before** filtering
-- [ ] The many → critique → survivors mechanism was preserved (no cutting during generation)
-- [ ] Sub-agents improved diversity without replacing the core workflow
-- [ ] **Every rejected idea has a reason** — no silent cuts
-- [ ] Survivors are materially better than a naive "give me ideas" list
-- [ ] The artifact was written before any handoff or session end
-- [ ] Acting on an idea routes to `cas-brainstorm`, not directly to planning or execution
-- [ ] File paths in the artifact are repo-relative, never absolute

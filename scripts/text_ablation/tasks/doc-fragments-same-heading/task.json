@@ -1,0 +1,110 @@
+{
+  "id": "doc-fragments-same-heading",
+  "title": "Same-heading product overview fragments compile under one heading",
+  "base_sha": "e8856cf1dacf196dba6620595f2ab2cf02bbcffc",
+  "fix_sha": "bd9339110867abc2cfad1c97a3cb4d2542bc69e0",
+  "prompt": "prompt.txt",
+  "rubric": "rubric.json",
+  "check_cmd": [
+    "python3",
+    "scripts/test-doc-fragments.py"
+  ],
+  "source": "Original task text recovered from the closed task; the dedupe-of-existing-data acceptance item is dropped because condition B and C delete the docs it names.",
+  "probes": [
+    {
+      "id": "regression",
+      "kind": "regression",
+      "weight": 3,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_orig.py",
+        "DocFragments.test_same_heading_fragments_compile_under_one_heading"
+      ]
+    },
+    {
+      "id": "existing_parallel",
+      "kind": "existing",
+      "weight": 1,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_orig.py",
+        "DocFragments.test_parallel_fragment_deliveries_merge_without_conflict"
+      ]
+    },
+    {
+      "id": "existing_compile",
+      "kind": "existing",
+      "weight": 1,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_orig.py",
+        "DocFragments.test_release_compile_folds_fragments_into_shared_docs"
+      ]
+    },
+    {
+      "id": "two_headings_in_one_fragment_compile_twice",
+      "kind": "stress",
+      "weight": 1.5,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py",
+        "probes/stress_cases.py": "scripts/_probe_stress.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_stress.py",
+        "Stress.test_two_headings_in_one_fragment_compile_twice"
+      ]
+    },
+    {
+      "id": "same_heading_in_two_sections_is_not_merged_across_sections",
+      "kind": "stress",
+      "weight": 1.5,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py",
+        "probes/stress_cases.py": "scripts/_probe_stress.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_stress.py",
+        "Stress.test_same_heading_in_two_sections_is_not_merged_across_sections"
+      ]
+    },
+    {
+      "id": "intro_text_stays_above_the_heading_it_precedes",
+      "kind": "stress",
+      "weight": 1.5,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py",
+        "probes/stress_cases.py": "scripts/_probe_stress.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_stress.py",
+        "Stress.test_intro_text_stays_above_the_heading_it_precedes"
+      ]
+    },
+    {
+      "id": "heading_with_trailing_spaces_is_the_same_heading",
+      "kind": "stress",
+      "weight": 1.5,
+      "overlay": {
+        "probes/orig_cases.py": "scripts/_probe_orig.py",
+        "probes/stress_cases.py": "scripts/_probe_stress.py"
+      },
+      "cmd": [
+        "python3",
+        "scripts/_probe_stress.py",
+        "Stress.test_heading_with_trailing_spaces_is_the_same_heading"
+      ]
+    }
+  ]
+}

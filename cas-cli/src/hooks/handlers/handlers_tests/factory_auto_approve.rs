@@ -1046,13 +1046,19 @@ mod credential_write_tests {
             std::fs::remove_file(&path).unwrap();
         }
         std::fs::write(&path, "").unwrap();
+        // A task that is not this worker's live one grants nothing: the
+        // edit-before-start gate (H-54) refuses before the grant is consulted.
+        let refused_without_task = || {
+            let output = call(root.path(), cwd.path(), "Write", serde_json::json!({"file_path": &path, "content": "x"}));
+            assert!(crate::gates::codes_in(&deny_reason(&output).unwrap()).contains(&"H-54"), "{output:?}");
+        };
         task.assignee = Some("another-worker".into());
         tasks.update(&task).unwrap();
-        check(template, false);
+        refused_without_task();
         task.assignee = Some(agent_id.into());
         task.status = TaskStatus::Closed;
         tasks.update(&task).unwrap();
-        check(template, false);
+        refused_without_task();
     }
 
     #[test]

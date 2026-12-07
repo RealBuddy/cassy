@@ -28,9 +28,7 @@ Visible line: at most 300 characters; a `<url|label>` link counts as its label.
 ## Transport ownership and worker handoff
 
 **Use only the Violet hub/bot.** Read through `violet.violet_read` and post
-through `violet.violet_post`. Never write through Claude.ai Slack, the Claude
-Slack connector, the Codex Slack app, or a personal connector, including during
-a hub outage. The builtin
+through `violet.violet_post`. The builtin
 [violet](../cas-cli/src/builtins/skills/violet/SKILL.md) owns channel
 resolution, authenticated `tools/list`, bounded `violet_read` dedupe, ordered
 thread posting with one-second pacing, `## POSTED` receipts and env-only
@@ -45,19 +43,19 @@ measured failure. Never mark `POSTED` without returned message IDs and permalink
 
 ## Runtime releases: two top-level posts
 
-After a release is pushed + tagged, post to **#cas-internal** (`C0B44GUKDK2`). Always **two distinct top-level posts** (not threaded replies) — one per audience:
+After a release is pushed + tagged, post to **#cas-internal** (pass the name `cas-internal`; Violet rejects the channel ID). Always **two distinct top-level posts** (not threaded replies) — one per audience:
 
 1. **User-perspective post**
 2. **Dev-perspective post**
 
 ### Protected-main landing publishes the release
 
-`main` is protected by required checks and the merge queue. The release rides
+`main` requires the `Fast Validation` check. The release rides
 in the epic PR (cas-f95b): run `scripts/release.sh` on the epic branch (a
 hotfix branch from `main` uses `scripts/release.sh --hotfix`). It commits the
 version bump, the CHANGELOG section and this release-note draft to the branch,
-opens the PR to `main` and enables auto-merge, so one tree passes one queue
-cycle. Never push the bump to `main` directly, never push a release tag by
+opens the PR to `main` and enables auto-merge, so one tree passes one
+required check. Never push the bump to `main` directly, never push a release tag by
 hand, and never open a separate release PR.
 
 When the version change lands, `release.yml` adopts the archives the queue
@@ -70,10 +68,9 @@ then do the receipt and announcement steps below start.
 
 ### Published assets before announcement
 
-The release object becoming visible is not publication proof: GitHub can expose
-it while one asset is still uploading. Do not upload a local `dist/local-audit/`
-archive or copy a digest from it into an announcement. A local audit says that
-the tagged source compiled; it says nothing about the bytes users download.
+Do not upload a local `dist/local-audit/` archive or copy a digest from it into
+an announcement. A local audit says that the tagged source compiled; it says
+nothing about the bytes users download.
 
 Start every runtime draft from
 [`docs/release-notes/runtime-release-template.md`](release-notes/runtime-release-template.md).
@@ -142,8 +139,10 @@ must state the measured time and whether it exceeded the recorded budget.
    re-hashes the local PDF and checks every remote evidence field agrees with
    the local artifact; local checks alone do not prove uploaded-file integrity.
    Preserve partial receipts and stop on failure; never retry an uncertain write.
-   Publication completion requires all message, installation, published-asset
-   and verified report receipts. A missing receipt keeps completion pending.
+   Publication completion (`scripts/release-completion.py`) checks published
+   bytes, clean install and host and main coverage; announcement receipts are
+   not its inputs. Mark the release announced only with every message and
+   verified report receipt.
 
 If the release workflow fails after the version lands, fix the cause on
 `main` and run `gh workflow run release.yml -f dry_run=false`; it refuses to
@@ -204,10 +203,10 @@ the merge action after fetching the PR landing so Cassy can reconcile delivery.
   - **No Cassy-internal agent actions.** Do not narrate supervisor/worker/factory/director orchestration, task lifecycle bookkeeping, who-closed-what, epics, etc.
   - **No ticket numbers.** No `cas-xxxx`, no epic IDs. Describe the change, not the tracking artifact.
   - Lead with the before→after punch; keep it tight.
-  - The release train adds the Dev reply's measured `Publication timing` bullet
-    from `release-latency.receipt` after publication. Use that receipt's measured
-    seconds and budget result; omit the obsolete intervention and green-to-pipeline
-    trailer, whose values the train does not collect.
+  - After publication the release train writes the Dev reply's `Publication timing`
+    bullet and a `Release effort` bullet on both replies from
+    `release-latency.receipt`: measured seconds, budget result and manual
+    interventions. Leave them to the train; it replaces any earlier copy.
 
 ### User thread first: plain language
 
@@ -228,11 +227,6 @@ Slack mrkdwn only:
 - Use `*bold*`, `_italic_`, backtick code, and `•` bullets on their own lines.
 - Put a blank line between bullet groups. Do not use `**`, lines beginning with
   `#`, markdown tables, or `[label](url)` links; use bare URLs or `<url|label>`.
-- A top-level message is exactly two lines. Line 1 is
-  `*Live on production — User — Cassy vX.Y.Z*` (or `Staging` / `Dev`). Line 2
-  is a Was → Now punch within the word limit above.
-- No line may exceed the visible-character limit above: the Violet hub refuses the whole post as `long_line`, and
-  announcement lint refuses it first.
 - A reply has one bullet per shipped change, with no item cap. Each bullet
   starts `• *Short label* —`, contains Was → Now, stays within two lines, and
   is separated from the next bullet by a blank line. A bullet too long for one
@@ -257,11 +251,6 @@ publish one thread in **#cas-internal** (`C0B44GUKDK2`):
 
 1. **One top-level parent** — summarize the cross-harness sweep and lead with why
    the changes matter to Cassy users and maintainers.
-2. **Exactly three logical threaded replies**, in this order (Violet may split
-   each body into several messages under the same parent):
-   1. **Grok**
-   2. **Claude**
-   3. **Codex**
 
 The parent and replies must use impact-first prose. Each harness reply names the
 version or version range reviewed, the notable Cassy touchpoints, the resulting Cassy
@@ -301,7 +290,7 @@ license inventing a permalink.
 `announce.receipt` retains `*_ID` and `*_PERMALINK` and adds JSON arrays
 `USER_TOP_LEVEL_PART_IDS`, `USER_REPLY_PART_IDS`, `DEV_TOP_LEVEL_PART_IDS` and
 `DEV_REPLY_PART_IDS`. An unsplit message has a one-element list containing its
-returned ID. Each generated `## POSTED` row includes `message_id=…`,
+returned ID. Each `## POSTED` row you write includes `message_id=…`,
 `part_ids=[…]` and the returned permalink. The same ordered-list requirement
 applies to diary replies recorded manually.
 
@@ -309,9 +298,8 @@ applies to diary replies recorded manually.
 `PDF_MESSAGE_PERMALINK`, separate from `PDF_FILE_ID` and `PDF_FILE_PERMALINK`.
 The message permalink must open the upload message in its Slack thread and
 retain the exact URL returned by the upload response, including thread context.
-The report is incomplete without its upload message identity. The receipts
-stage refreshes `## POSTED` from the saved receipts, adding the PDF upload's
-message ID, message permalink and file ID after report delivery. Report uploads
+The report is incomplete without its upload message identity. After report delivery, add the PDF upload's message ID, message permalink and
+file ID to `## POSTED`. Report uploads
 and links are separate from the four announcement bodies.
 
 Preserve incomplete receipts and reconcile missing IDs through a bounded
@@ -329,7 +317,7 @@ compatibility snapshot. Neither includes factory plumbing or ticket IDs.
 
 ### Runtime release
 
-- [ ] Version/changelog commit landed on `main` through the epic PR's merge queue with required checks green (no admin bypass)
+- [ ] Version/changelog commit landed on `main` through the epic PR with `Fast Validation` green
 - [ ] After every release-train version bump, regenerate `Cargo.lock` and verify `cargo metadata --locked` before tagging.
 - [ ] `release.yml` created the annotated tag on the `main` landing (never push a release tag by hand)
 - [ ] Workflow-created release has both Linux x86_64 and macOS ARM64 assets;
@@ -359,9 +347,8 @@ compatibility snapshot. Neither includes factory plumbing or ticket IDs.
 ### Harness-diary update
 
 - [ ] One top-level parent in `C0B44GUKDK2` explains the cross-harness impact
-- [ ] Exactly three logical replies, ordered Grok → Claude → Codex; all split part IDs recorded
 - [ ] Each reply includes version range, Cassy touchpoints, verdict/action, and source gaps
-- [ ] Parent and replies contain zero ticket IDs and zero factory narration
+- [ ] Parent and replies contain zero factory narration
 - [ ] Draft has a `## POSTED` receipt with Eastern 12-hour posting time,
   channel, every returned permalink and all split part IDs
 - [ ] If runtime code also shipped, complete the runtime-release checklist too

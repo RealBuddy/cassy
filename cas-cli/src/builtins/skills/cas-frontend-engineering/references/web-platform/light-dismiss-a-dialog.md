@@ -2,22 +2,7 @@
 
 Adapted by Cassy from Modern Web Guidance v1.0.3. See [NOTICE](NOTICE.md).
 
-Modern modal dialogs often support "light-dismiss," allowing users to close a dialog by clicking or tapping the backdrop (the area outside the dialog). The `closedby` attribute provides a declarative way to enable this behavior without custom JavaScript.
-
-## Implementation
-
-To enable light-dismiss:
-
-1. Add `closedby="any"` to the `<dialog>` element.
-2. Open the dialog using `dialog.showModal()`.
-
-### Attribute Values
-
-- `any`: Enables light-dismiss (clicking the backdrop), "close requests" (the `Esc` key), and developer mechanisms (e.g., `dialog.close()`).
-- `closerequest`: Enables "close requests" and developer mechanisms only. This is the default for modal dialogs.
-- `none`: Only developer mechanisms can close the dialog.
-
-### Styling the Backdrop
+## Styling the Backdrop
 
 When a dialog is opened as a modal using `showModal()`, the browser generates a `::backdrop` pseudo-element. This backdrop covers the entire viewport and sits directly behind the dialog.
 
@@ -58,27 +43,3 @@ Ensure that there aren't components in the modal dialog that themselves use the 
 Browser support for <dialog closedby>: Limited availability.
 Supported by: Chrome 134 (Mar 2025), Edge 134 (Mar 2025), and Firefox 141 (Jul 2025).
 Unsupported in: Safari.
-
-For browsers that do not yet support `closedby`, you **must** implement a fallback for light-dismiss by checking if a click occurred outside the dialog content's boundaries using the following script:
-
-```javascript
-const dialog = document.querySelector('dialog');
-
-if (!('closedBy' in HTMLDialogElement.prototype)) {
-  dialog.addEventListener('click', (event) => {
-    if (event.target !== dialog) return;
-
-    const rect = dialog.getBoundingClientRect();
-    const isDialogContent = (
-      rect.top <= event.clientY &&
-      event.clientY <= rect.top + rect.height &&
-      rect.left <= event.clientX &&
-      event.clientX <= rect.left + rect.width
-    );
-
-    if (isDialogContent) return;
-
-    dialog.close();
-  });
-}
-```

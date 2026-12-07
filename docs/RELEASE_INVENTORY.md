@@ -31,9 +31,7 @@ Per-round local ledger paths cannot substitute for portable artifact references.
 
 Declare report proof explicitly in the draft's `CAS_RELEASE_INPUTS` JSON under
 `no_code_members`. The audit adds those task IDs to `included_task_ids` and
-carries the typed proof lists through `cas release track --inputs` to publication.
-Tracking refuses missing or mismatched report bindings before marking the train
-cut. Artifact owner/project, hash, size and revocation are checked; the proof head need not equal the release review commit;
+carries the typed proof lists to publication. Artifact owner/project, hash, size and revocation are checked; the proof head need not equal the release review commit;
 a report reference does not supply QA or review approval. Existing receipts without
 this optional map remain readable. Promotion accepts the same audited JSON with
 `cas release promoted --pr <N> --inputs <audit.json>`; its `checked_sha` must name

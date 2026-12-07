@@ -66,9 +66,9 @@ Cassy stores agent-facing knowledge in seven distinct surfaces. They are not tie
 
 | Surface | What it holds | Stored where | Written by | Read back by |
 |---------|---------------|--------------|------------|--------------|
-| **Entries** (memories) | Free-form learnings, preferences, observations, opinions. Belief-typed (`Fact` / `Opinion` / `Hypothesis`) with a confidence score. | `entries` table in `.cas/cas.db` | `memory` MCP tool, `cas add`, extraction from sessions | `search` MCP tool, SessionStart injection via `hooks/scorer.rs` |
-| **Rules** | Normative constraints ("always…", "never…") with optional path globs and auto-approve grants. | `rules` table; proven rules also synced to `.claude/rules/cas/` | `rule` MCP tool, `cas rule` | Claude Code reads the synced markdown directly; also BM25-searchable |
-| **Skills** | Procedural playbooks — a `SKILL.md` body plus references. | `skills` table; synced to `.claude/skills/`. Builtins ship from `cas-cli/src/builtins/skills/` in three harness flavors (claude / codex / grok). | `skill` MCP tool, `cas skill`, builtin sync on `cas init` | The harness loads them as Agent Skills; also BM25-searchable |
+| **Entries** (memories) | Free-form learnings, preferences, observations, opinions. Belief-typed (`Fact` / `Opinion` / `Hypothesis`) with a confidence score. | `entries` table in `.cas/cas.db` | `memory` MCP tool, extraction from sessions | `search` MCP tool, SessionStart injection via `hooks/scorer.rs` |
+| **Rules** | Normative constraints ("always…", "never…") with optional path globs and auto-approve grants. | `rules` table; proven rules also synced to `.claude/rules/cas/` | `rule` MCP tool | Claude Code reads the synced markdown directly; also BM25-searchable |
+| **Skills** | Procedural playbooks — a `SKILL.md` body plus references. | `skills` table; synced to `.claude/skills/`. Builtins ship from `cas-cli/src/builtins/skills/` in three harness flavors (claude / codex / grok). | `skill` MCP tool, builtin sync on `cas init` | The harness loads them as Agent Skills; also BM25-searchable |
 | **Entities** | Extracted proper nouns (person, project, technology, file, concept, …) and their mentions — the join layer between prose and code. | `entities`, `entity_mentions`, `relationships` | `search action=entity_extract`, background extraction | `search action=entity_list` / `entity_show` |
 | **Code index** | Symbols and files parsed by tree-sitter, plus code↔memory links. | `code_symbols`, `code_files`, `code_relationships`, `code_memory_links` | Daemon code-index cycle (60s), `cas index` | `search action=code_search` / `code_show` / `grep` |
 | **Knowledge pages** | The distilled project wiki: LLM-written prose about *this repo*, with source provenance and a user-sovereignty lock. | Index rows in `knowledge_pages` + `knowledge_sources`; **bodies are markdown files on disk** under `.cas/knowledge/<type>/<title>.md` | `cas knowledge build` (distillation), `knowledge action=write` (hand-authored, always `locked=1`) | `knowledge` MCP tool (`search`/`read`/`list`), `cas knowledge search\|read` |
@@ -89,10 +89,7 @@ edits with the legacy fields. Identical title/body duplicates still dedupe.
 Alias folding itself belongs to Cloud (tracked in petra-stella-cloud#163), which
 must preserve distinct rows before they reach the client.
 
-Two properties of the knowledge surface are load-bearing and easy to get wrong:
-
-- **Bodies never enter SQLite.** `knowledge_pages_fts` is a *contentless* FTS5 table (`content=''`, `contentless_delete=1`) over title + snippet + body: the inverted index lives in the DB, the prose only ever lives on disk. That is what makes the pages greppable with ordinary tools and keeps the database small.
-- **`locked` is a one-way promise to the user.** `commit_ingest` never sets or clears `locked` and its upsert is guarded by `WHERE knowledge_pages.locked = 0`, so distillation can neither overwrite a locked page nor lock one the user didn't. `set_locked` is the only way the bit moves; the `knowledge action=write` MCP handler goes unlock → write → lock precisely because that guard is real.
+**`locked` is a one-way promise to the user.** `set_locked` is the only way the bit moves; the `knowledge action=write` MCP handler goes unlock → write → lock.
 
 `.claude/CODEMAP.md` and `docs/PRODUCT_OVERVIEW.md` are **views over this surface, not a parallel one**: both are ordinary distillable sources, so the `codemap` and `project-overview` skills query `cas knowledge search` before regenerating and run `cas knowledge build` after writing, which turns each doc into a page plus a source-ledger entry.
 

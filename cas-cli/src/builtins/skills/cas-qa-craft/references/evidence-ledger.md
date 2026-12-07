@@ -1,22 +1,9 @@
 # Evidence ledger
 
-`cas qa ledger init --task <id>` preserves existing evidence and scaffolds schema 2:
-no-code exclusions, live journeys unexercised. Keep its eight columns and counts.
-In schema 2, graded runtime expectations cite `path:line`; PASS observations begin
-`visible:`, `terminal:` or `http:` with captured output. Database read-back only
-corroborates. Uncited expectations are spec questions. Legacy schema 1 stays valid.
-`cas qa ledger check <path> --task <id>` is the parser close and the verifier
-share; a structural PASS never proves the visible outcome.
-
 Name the build revision, scope, surface and budget, and label evidence by how it
 was obtained: source reading and fixtures do not prove the real build. Telemetry
 findings cite saved sweep stdout and include all six parsed fields in the observed
 result.
-
-Independent channel/viewport surfaces run as separate walk-kit jobs, each with its
-own ledger, browser profile and test persona. The kit's `record()` stamps
-`progress_at` on every result; factory status flags a QA ledger whose progress
-stops for `factory.stall_threshold_secs`.
 
 ## Binary sources
 
@@ -24,23 +11,8 @@ A `real-build` row that drives a compiled binary needs a binary of the build
 revision, and the header names it: path, `--version` output and SHA-256. Three
 sources qualify:
 
-- an exact-revision build by someone the project's build policy allows to
-  compile; in a factory that is the factory daemon, supervisor or operator. In
-  the Cassy source repository a worker or QA walker calls `factory
-  action=candidate_request task_id=<own-task> revision=<full-sha>`; the revision
-  must be reachable from HEAD of its own checkout, and a newer request replaces
-  a queued one. The daemon runs `cas qa candidate build` and messages the path,
-  version, revision, SHA-256 and log, or the exact error. Each build lives at
-  `<artifacts_root>/<project-key>/<task-id>/candidates/<revision>/` with
-  `VERSION.txt`, `SHA256SUMS` and `RECEIPT.json` beside the binary, and a later
-  build leaves it alone, so cite that path. `cas qa candidate path --task
-  <task-id>` prints the newest build's path;
 - a CI release archive whose recorded commit or tree equals the revision;
 - the installed release, once the revision is published and `--version` names it.
-
-When the build guard refuses you a compile, request a candidate and leave the
-binary cells `NOT EXERCISED: <reason>` until it arrives. An installed release
-whose version names another revision proves nothing about this one.
 
 ## Candidate fixture isolation
 
@@ -56,7 +28,7 @@ overrides.
 
 ## Sections after the rows
 
-Fill these from the constants grep and terminal-state dump in the skill's step 6:
+Fill these from the constants grep and terminal-state dump in the skill's step 5:
 
 ```markdown
 ## Constants vs expectation

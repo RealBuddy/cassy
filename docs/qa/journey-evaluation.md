@@ -47,12 +47,10 @@ For the Commander hub, the suite is `hub-web/e2e/journeys/`. It runs as the
 `journeys` project of the single `hub-web/playwright.config.ts`, with
 the locked latest-stable `@playwright/test`; authoring policy lives in `cas-playwright-tests`.
 
-- **One real-clock smoke per journey**, titled with the catalog id
-  (`HUB-J4 reply by typing`). Each stage is a `test.step`. Independent protocol
-  scenarios with controlled deadlines may run as separate tests with the same
-  catalog-id prefix (HUB-J12). The smoke owns the receipt directory; the verified
-  Playwright report and each scenario's trace prove the additional cases. A smoke
-  receipt alone is not proof of those cases.
+- **One real-clock smoke per journey.** Independent protocol scenarios with
+  controlled deadlines may run as separate tests with the same catalog-id prefix
+  (HUB-J12). The verified Playwright report and each scenario's trace prove the
+  additional cases. A smoke receipt alone is not proof of those cases.
 - **What it drives.** The production bundle (`hub-web/dist`), served at
   `/commander/` the way `cas hub` embeds it. At the network boundary, a hub
   protocol double serves the machine's HTTP and WebSocket API
@@ -111,9 +109,6 @@ journey. DOM owners only add coverage to files with an import or Touches owner;
 an unmapped source still selects the whole surface, even if it queries known
 UI. Dynamic selectors do not supply inferred owners; existing composition
 fallbacks remain in effect.
-
-A release that changes a user-facing surface must carry a journey evaluation
-of exactly the UI it ships.
 
 1. **Run.** Before the cut, the supervisor runs
    `scripts/journey-eval.sh <artifact-dir> --full --workers=4` on the release candidate, which is
@@ -195,7 +190,7 @@ noticeable, 3 blocking.
 
 - The protocol double is not a hub. Pairing with a real relay, voice capture
   from a real microphone, and live daemon delivery are covered by their
-  existing real-build proofs (`docs/design/hub-web/pairing-verification.md`),
+  existing real-build proofs,
   not by the suite. The catalog marks each journey that has such a gap.
 - The evaluator judges the experience from receipts. It does not replace a
   human walking the product. It makes sure an agent with fresh eyes walked it

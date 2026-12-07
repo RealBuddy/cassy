@@ -909,7 +909,9 @@ pub fn validate_bundle(ctx: &EvidenceContext<'_>) -> Result<BundleReceipt, Evide
                     path.display(),
                     short(ctx.delivered_head)
                 ),
-                rerun,
+                format!(
+                    "{rerun}; when only documentation or ledger files changed since the run, set executed_head_sha in bundle.json to the commit that was run"
+                ),
             ));
         }
     }
@@ -1019,7 +1021,10 @@ pub fn validate_bundle(ctx: &EvidenceContext<'_>) -> Result<BundleReceipt, Evide
                 format!(
                     "missing polish proof: visual_qa_status is {other:?} (\"pass\", or \"scoped\" with a base-build run, closes without a supervisor override)"
                 ),
-                producing_command("visual_qa_stdout", &bundle_dir),
+                format!(
+                    "{}; if the script is unavailable, ask the supervisor with a blocker=true message for a supervisor_override",
+                    producing_command("visual_qa_stdout", &bundle_dir)
+                ),
             ));
         }
     }
@@ -2147,7 +2152,14 @@ fn check_no_secrets(
     bundle_dir: &Path,
     listed: &[(String, PathBuf)],
 ) -> Result<(), EvidenceRefusal> {
-    let fix = "re-record without credentials: saved storage-state files and real cookie/authorization values of 8 or more characters are refused; redact each entire value to exactly REDACTED, [REDACTED], <redacted>, ***, or empty before listing the trace; JWT, bearer and API tokens remain refused".to_string();
+    let scrub = if listed.iter().any(|(key, _)| key == "trace") {
+        format!("; {}", producing_command("trace", bundle_dir))
+    } else {
+        String::new()
+    };
+    let fix = format!(
+        "re-record without credentials: saved storage-state files and real cookie/authorization values of 8 or more characters are refused; redact each entire value to exactly REDACTED, [REDACTED], <redacted>, ***, or empty before listing the trace; JWT, bearer and API tokens remain refused{scrub}"
+    );
     if let Ok(entries) = std::fs::read_dir(bundle_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
@@ -2481,7 +2493,12 @@ pub(crate) fn validate_api_evidence(ctx: &EvidenceContext<'_>) -> Result<PathBuf
         .ok_or_else(|| refuse("API transcript has no HTTP origin"))?;
     if !is_local_origin(&origin) {
         if !deployed_origins::allows(ctx.deployed_origins, &origin) {
-            return Err(refuse("API origin is not in qa.deployed_origins"));
+            return Err(EvidenceRefusal::new(
+                "API origin is not in qa.deployed_origins",
+                format!(
+                    "{fix}; or have a supervisor add the deployment with `cas config set qa.deployed_origins <origin>[,<origin>]`"
+                ),
+            ));
         }
         let sha = field("deployed_sha:").unwrap_or_default();
         if !is_full_sha(sha)

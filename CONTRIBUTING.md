@@ -37,13 +37,11 @@ See the [README](README.md) for full build instructions.
 ## Visual QA for user-visible HTML
 
 Run the headless visual gate before merging an HTML report, Commander surface, or other user-visible
-HTML artifact. It renders light and dark schemes at desktop and phone widths, writes JSON/Markdown
-findings and full-page screenshots to `docs/factory/data/visual-qa/`, and exits non-zero with
-`--strict` when a finding remains:
+HTML artifact:
 
 ```bash
 node scripts/visual-qa.mjs \
-  --strict --artifact-dir docs/factory/data/visual-qa \
+  --strict \
   docs/factory/2026-09-06-model-lane-rubric-review.html \
   hub-web/dist/index.html
 ```
@@ -56,13 +54,9 @@ the allowlisted count visible for review.
 
 CI job names are not free text. `docs/branch-protection/main-ruleset.json` lists required
 status checks for `main` by their exact job `name:`: the outer job in
-`.github/workflows/full-validation.yml` for merge-queue and release-train runs, and the
+`.github/workflows/full-validation.yml` for merge-queue runs, and the
 `fast-validation` job in `.github/workflows/ci.yml` for other events. GitHub matches required
 checks by name string.
-
-If you rename a required CI job, update that JSON in the same commit. A required check whose
-name no longer exists is never reported, so it never passes and every affected branch stays
-unmergeable until the name is fixed.
 
 Currently required: `Fast Validation`. There is no `macOS Check` job (cas-4d76);
 Release Prebuild retains pre-publish macOS proof.

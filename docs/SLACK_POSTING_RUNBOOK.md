@@ -2,8 +2,7 @@
 
 `docs/RELEASE_SLACK_RUBRIC.md` owns content and thread shape. Use only the
 Violet hub/bot for Slack reads and writes: `violet.violet_read` and
-`violet.violet_post`. Never write through Claude.ai Slack, the Claude Slack
-connector, the Codex Slack app, or a personal connector, including during an outage. A supervisor handoff uses the same hub.
+`violet.violet_post`. A supervisor handoff uses the same hub.
 
 **Target:** `#cas-internal` (`C0B44GUKDK2`); pass the name `cas-internal`.
 Never use a production post as a transport probe. During an operational embargo,
@@ -45,9 +44,9 @@ HTTP output. Record statuses, tool names and redacted failures only.
 2. If an earlier run died, deduplicate through the bounded read before retrying.
    Preserve every partial receipt; never retry an uncertain earlier write or
    invent a `dry_run` field.
-3. Post User top-level → capture `message.message_id` as `user_thread_id` →
-   User reply with `reply_to=user_thread_id` → Dev top-level → capture
-   `message.message_id` as `dev_thread_id` → Dev reply with
+3. Post User top-level → capture its first `message.part_ids` entry as
+   `user_thread_id` → User reply with `reply_to=user_thread_id` → Dev top-level →
+   capture its first `message.part_ids` entry as `dev_thread_id` → Dev reply with
    `reply_to=dev_thread_id`. Space same-channel writes at least one second.
    A reply's own ID is never its parent. Diary-only updates retain their
    separate parent + Grok, Claude, Codex replies in that order.
@@ -144,7 +143,7 @@ must never be used as current posting authorization.
 
 | Transport | Measured state on 2026-08-27 | Decision |
 | --- | --- | --- |
-| Claude `claude.ai Slack` MCP on the approved `pippenz@gmail.com` profile (`~/.claude-alt`) | `claude auth status --json` passed the exact account gate and `claude mcp list` reported the Slack server connected. A normal noninteractive read was permission-blocked, while the explicit one-shot mode completed a read and a smoke DM write; receipt: `D076VR4ATTK`, ts `1787836424.011069`, <https://petra-stella.slack.com/archives/D076VR4ATTK/p1787836424011069>. | **Canonical route.** |
+| Claude `claude.ai Slack` MCP on the approved `pippenz@gmail.com` profile (`~/.claude-alt`) | `claude auth status --json` passed the exact account gate and `claude mcp list` reported the Slack server connected. A normal noninteractive read was permission-blocked, while the explicit one-shot mode completed a read and a smoke DM write; receipt: `D076VR4ATTK`, ts `1787836424.011069`, <https://petra-stella.slack.com/archives/D076VR4ATTK/p1787836424011069>. | Superseded: `slack.transport=violet` denies it. |
 | Codex `codex_apps` Slack plugin | A bounded `codex exec` probe called `list_mcp_resources(server="codex_apps")` and returned no Slack resource, plugin name, or callable Slack tools. | Not available to default Codex workers; do not spend a turn searching for it. |
 | CAS Slack bridge (`cas-bridge-router`) | The router was inactive/not installed; `/etc/cas-bridge/config.json`, `/etc/cas-bridge/router.env`, its systemd unit, and `/opt/cas-bridge` were absent. | Not a configured route. |
 

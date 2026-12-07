@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# gate[C-42 ci]: Lane guard for the generated overview and codemap (doc-fragments.py lane-guard)
 """Per-task doc fragments: lint them in the lane, compile them at release prep.
 
 Deliveries never edit the shared generated docs (cas-4b33). They add:
@@ -6,9 +7,9 @@ Deliveries never edit the shared generated docs (cas-4b33). They add:
 - `docs/qa/bug-families/<slug>.yaml`: one journey bug family; the file stem is
   its key in the registry's `bug_families` map.
 - `docs/product-overview.d/<task>.md`: `## <Section>` headings that already
-  exist in `docs/PRODUCT_OVERVIEW.md`, each followed by the text to append to
-  that section. A `### <Subheading>` the section already has takes the text
-  under it instead of repeating the heading.
+  exist in `docs/PRODUCT_OVERVIEW.md`, each followed by the delivery's note for
+  that section. The note expires at release: `compile` deletes it and never
+  appends it, so the overview stays a hand-kept product map.
 
 `needs-upkeep --base <ref>` prints `yes` when the diff from <ref> touches a
 registry input or a registry `surfaces` path (or the registry declares no
@@ -19,15 +20,22 @@ validator, and `no` otherwise.
 registry parses, journey ids are unique, bug families are well formed with
 unique keys across the inline map and the fragment files, their journey and
 invariant references resolve, and every overview fragment names existing
-sections. `compile` runs `check`, folds every fragment into its shared file,
-deletes the fragments and verifies the result; `scripts/release.sh` runs it
-once while preparing a release.
+sections. `compile` runs `check`, folds every bug family into the registry,
+deletes both kinds of fragment and verifies the result; `scripts/release.sh`
+runs it once while preparing a release.
+
+`lane-guard --base <ref>` fails (C-42) when a commit on a `factory/` lane since
+<ref> edits `docs/PRODUCT_OVERVIEW.md` or `.claude/CODEMAP.md`: those files are
+regenerated at release prep, and a lane describes its change in an overview
+fragment instead. Merge commits and the history they bring in are not the
+lane's own edits, so only its first-parent, non-merge commits count.
 
 Exit 0 when clean or compiled, 1 on problems, 2 on usage errors.
 """
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -39,6 +47,7 @@ REGISTRY = "docs/qa/journeys.yaml"
 FAMILIES = "docs/qa/bug-families"
 OVERVIEW = "docs/PRODUCT_OVERVIEW.md"
 OVERVIEW_FRAGMENTS = "docs/product-overview.d"
+GENERATED = (OVERVIEW, ".claude/CODEMAP.md")
 LIST_FIELDS = ("tasks", "fixed_by", "journeys", "invariants")
 
 
@@ -223,42 +232,8 @@ def compile_families(root: Path) -> int:
     return len(files)
 
 
-def split_subsections(body: list[str]) -> list[tuple[str | None, list[str]]]:
-    """[(### heading or None, text)]: text before the first ### heading has none."""
-    chunks: list[tuple[str | None, list[str]]] = [(None, [])]
-    for line in body:
-        if line.startswith("### "):
-            chunks.append((line[4:].strip(), []))
-        else:
-            chunks[-1][1].append(line)
-    return [(sub, trim(text)) for sub, text in chunks if sub or trim(text)]
-
-
 def compile_overview(root: Path) -> int:
     files = overview_files(root)
-    if not files:
-        return 0
-    path = root / OVERVIEW
-    lines = path.read_text().split("\n")
-    for fragment in files:
-        for heading, body in parse_overview_fragment(fragment.read_text()) or []:
-            for sub, text in split_subsections(body):
-                start = next(i for i, line in enumerate(lines) if line.startswith("## ") and line[3:].strip() == heading)
-                end = next((i for i in range(start + 1, len(lines))
-                            if lines[i].startswith(("# ", "## ", "<!-- cas:"))), len(lines))
-                # A ### heading the section already has takes the text under it, so it is never repeated.
-                known = next((i for i in range(start + 1, end)
-                              if sub and lines[i].startswith("### ") and lines[i][4:].strip() == sub), None)
-                if known is not None:
-                    start, end = known, next((i for i in range(known + 1, end) if lines[i].startswith("### ")), end)
-                elif sub:
-                    text = [f"### {sub}", *([""] + text if text else [])]
-                if not text:
-                    continue
-                while end > start + 1 and not lines[end - 1].strip():
-                    end -= 1
-                lines[end:end] = ["", *text] + ([""] if end < len(lines) and lines[end].strip() else [])
-    path.write_text("\n".join(lines))
     for fragment in files:
         fragment.unlink()
     return len(files)
@@ -298,6 +273,31 @@ def needs_upkeep(root: Path, base: str) -> bool:
     return any(pattern.match(path) for path in changed for pattern in patterns)
 
 
+def lane_guard(root: Path, base: str, branch: str) -> Problems:
+    """Problems for each lane commit since `base` that edits a generated doc."""
+    problems = Problems()
+    if not branch.startswith("factory/"):
+        return problems
+
+    def git_lines(*args: str) -> list[str]:
+        return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.split()
+
+    for sha in git_lines("rev-list", "--first-parent", "--no-merges", f"{base}..HEAD"):
+        for path in git_lines("diff-tree", "--no-commit-id", "--name-only", "-r", sha):
+            if path in GENERATED:
+                problems.add(path, "lane_edit", f"commit {sha[:10]} on {branch} edits a file release prep regenerates",
+                             f"drop the edit and describe the change in {OVERVIEW_FRAGMENTS}/<task>.md")
+    return problems
+
+
+def current_branch(root: Path) -> str:
+    named = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME")
+    if named:
+        return named
+    head = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=root, capture_output=True, text=True)
+    return head.stdout.strip()
+
+
 def report(problems: Problems) -> None:
     for subject, code, message, fix in problems:
         print(f"ERROR {subject} [{code}]: {message}")
@@ -306,15 +306,26 @@ def report(problems: Problems) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("check", "compile", "needs-upkeep"))
+    parser.add_argument("command", choices=("check", "compile", "needs-upkeep", "lane-guard"))
     parser.add_argument("--root", type=Path, default=Path("."))
-    parser.add_argument("--base", help="needs-upkeep: diff base")
+    parser.add_argument("--base", help="needs-upkeep, lane-guard: diff base")
+    parser.add_argument("--branch", help="lane-guard: the lane's branch (default: the CI or checked-out branch)")
     args = parser.parse_args(argv)
     root = args.root.resolve()
     if args.command == "needs-upkeep":
         if not args.base:
             parser.error("needs-upkeep requires --base")
         print("yes" if needs_upkeep(root, args.base) else "no")
+        return 0
+    if args.command == "lane-guard":
+        if not args.base:
+            parser.error("lane-guard requires --base")
+        problems = lane_guard(root, args.base, args.branch or current_branch(root))
+        if problems:
+            report(problems)
+            print("[C-42]", file=sys.stderr)
+            return 1
+        print("doc-fragments: lane-guard PASS")
         return 0
     problems = check(root)
     if problems:
@@ -325,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     families = compile_families(root)
     overview = compile_overview(root)
-    print(f"doc-fragments: compiled {families} bug family and {overview} overview fragment(s)")
+    print(f"doc-fragments: compiled {families} bug family, expired {overview} overview fragment(s)")
     return 0
 
 

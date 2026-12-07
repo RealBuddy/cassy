@@ -2,14 +2,6 @@
 
 Pay for reasoning only where reasoning is the bottleneck. You own each worker's `cli`, `model` and `effort`: tier each task at breakdown, spawn the mix the backlog needs, and escalate deliberately. This file is the one copy of the lane matrix.
 
-Pass `lane=<light|standard|taste|heavy>` (preferred) or a complete explicit `cli=`/`model=`/`effort=` recipe. Fallbacks fire only in lane mode; an explicit recipe runs as written or fails.
-
-## Registry route table
-
-The table is generated from the embedded `cas-factory` registry; change policy in the registry, not here.
-
-November 26, 2026 operator ruling: heavy uses Claude Opus 5.5 at `xhigh`; taste stays on Claude Fable 5.2 at `high`. Explicit recipes accept their model's supported effort levels, not modes such as Ultracode or Instant.
-
 <!-- BEGIN GENERATED ROUTE TABLE: cas-factory lane registry -->
 | Lane | Recipe | Provider | CLI | Model | Effort | Status | Fallback | Notes |
 |---|---|---|---|---|---|---|---|---|
@@ -53,8 +45,6 @@ Why: Oct 24 to Nov 24, 183 of 563 spawns were Opus 5.5 high, and about 20% of th
 3. **Escalate on failure or judgment:** after repeated rejection, move deliberately to a lane with the needed capability. Judge the output, not the price: use cheap lanes for drafts and pay for what ships.
 4. **De-escalate the tail:** shut down only workers on a heavier lane than the remaining work needs; let the light lane sweep the tail.
 
-Explicit spawn parameters beat `.cas/config.toml` `[factory.defaults]` and `[[factory.workers]]` for that spawn only. Omitted controls resolve through factory configuration, then `[llm.worker]` (or `[llm]`), then the harness stock fallback; the receipt names each field's source.
-
 ```text
 # Codex stock fallback
 factory action=spawn_workers count=1 isolate=true cli=codex model=gpt-6.1-sol effort=high
@@ -63,12 +53,6 @@ factory action=spawn_workers count=1 isolate=true cli=claude model=opus effort=h
 ```
 
 ### OpenCode lane (route-specific conformance)
-
-Read this only when spawning with `cli=opencode`. Each route needs its own passing receipt and is never a fallback for another:
-
-- `cli=opencode model=qwencloud/qwen3.8-max effort=low|medium|xhigh`: the hosted QwenCloud Token Plan; needs `QWENCLOUD_TOKEN_PLAN_API_KEY`.
-- `cli=opencode model=alibaba/qwen3.8-max effort=low|medium|xhigh`: DashScope pay-as-you-go (`alibaba-cn/...` for the mainland endpoint); needs `DASHSCOPE_API_KEY`.
-- `cli=opencode model=local/<model>`: the operator's local server.
 
 Keep Token Plan fan-out within the operator's declared tier (Lite 1–2, Standard 3–4, Pro 6–8 agents). Never persist keys in generated files or receipts. The receipted route:
 

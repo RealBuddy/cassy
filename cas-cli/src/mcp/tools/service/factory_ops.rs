@@ -3141,13 +3141,13 @@ impl CasService {
                         return Err(Self::error(
                             ErrorCode::INVALID_REQUEST,
                             format!(
-                                "task {task_id} is already assigned to live worker '{assignee}'; \\
+                                "task {task_id} is already assigned to live worker '{assignee}'; \
                                  refusing to spawn another worker for it"
                             ),
                         ));
                     }
                     stale_assignee_notice = format!(
-                        "\nStale assignee '{assignee}' was detected; its task binding will be \\
+                        "\nStale assignee '{assignee}' was detected; its task binding will be \
                          force-released with reset semantics before pre-assignment."
                     );
                     true
@@ -3754,11 +3754,7 @@ impl CasService {
                 })?;
         }
         let delivery_mode_notice = requested_delivery_mode
-            .map(|mode| {
-                format!(
-                    "\nDelivery mode: {mode} (workers commit locally; supervisor merges their factory branches)"
-                )
-            })
+            .map(|mode| format!("\nDelivery mode: {mode}"))
             .unwrap_or_default();
         // Legacy rows carry requester selectors in their own columns. New
         // multi-worker rows persist the provider-correct selectors on every

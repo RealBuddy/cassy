@@ -25,9 +25,6 @@ note. Never commit an API key or a provider response containing credentials.
 - Use WebP or AVIF for web photography and large scenes after review; retain
   the approved PNG master when practical. Use JPEG only where the consumer
   requires it.
-- Logos and icons are raster in this wired path. Ask for a simple, flat master
-  suitable for manual vectorization; manually create SVG/ICO derivatives from
-  the approved mark when production requires them.
 - Use 1200x630 for OG/social cards (generate with `--aspect 16:9`, then crop).
   Keep copy inside a safe area and check the rendered spelling at actual
   share-card size.

@@ -29,52 +29,6 @@ the other scores. They are the defects that recur on our surfaces; taste does no
   horizontal scroll — craft 0.
 - Content lost with JavaScript disabled on an undeclared page, or in print — accessibility 0.
 
-The receipt for this class is the visual-QA run. The script ships with this skill; run it from
-the project root, with Playwright available:
-
-```bash
-npm exec --yes --package=playwright -- node <skills-dir>/cas-ui-craft/scripts/visual-qa.mjs \
-  --strict --artifact-dir <artifacts_root>/<project-key>/<task-id>/visual-qa <artifact-or-url>
-```
-
-Both resting and journey captures wait for rendered images to decode after
-print/screen changes. `--ready-timeout-ms` also bounds that image wait (default
-5000ms). An image that rejects decoding or exceeds the bound is an
-`image-not-decoded` finding with its selector and alt label; visual allowlists
-cannot suppress it, so a blank capture never receives PASS.
-
-It renders the page headless at 1280×800 and 390×800 in light and dark (add
-`--viewport 390x844` for the phone fold), checks every text node's contrast and every box for
-clipping, overlap, and phone-width overflow, and prints PASS or the failing nodes. Paste the PASS
-line into the critique table's craft evidence. A mergeable public surface needs the `--strict`
-PASS receipt (`visual-qa.md`, JSON, and screenshots) under `--artifact-dir`. If the production
-report is committed, commit only its small `visual-qa.md` beside it, never JSON or screenshots.
-Review every allowlist entry for its finding type, selector, and specific reason.
-
-A JavaScript application may declare its reviewed requirement once in the page's
-head: `<meta name="visual-qa:requires-javascript" content="A specific reason the application requires JavaScript">`.
-The inspector reads it automatically and records `requiresJavaScript: true` and
-the reason in its JSON and Markdown reports. This exempts only the JS-disabled
-comparison; print, contrast and layout checks still apply. An empty or duplicate
-declaration fails strict QA. Keep the application's explanatory `noscript` text;
-it is the intended fallback, rather than a missing application screen. Reports
-and other undeclared pages retain their JS-disabled content requirement.
-
-A resting page can pass while the states a user reaches do not. For a surface with a submit, a
-request, or a connection to lose, add `--journey <file>.json`. Each declared state loads the
-page, answers or holds its routed requests (`status` and `json`, `hold`, `abort`), goes
-`offline` if the state sets it, and runs its steps (`fill`, `click`, `press`, `waitFor`, and
-`expect` with `focused`/`text`). The script then inspects the page the steps reached, the same
-way it inspects a resting page. It writes a screenshot and a trace for each state, scheme, and
-viewport. A step that fails, or an expectation it does not meet, fails a strict run. See the
-header comment in `visual-qa.mjs` and the example `scripts/visual-qa-fixtures/journey-start.json`
-in the Cassy source repo (it does not ship with this skill).
-
-**Fallback, stated once:** where Playwright or Chromium cannot run, make the same four checks by
-eye on the renders in Procedure step 1, in both schemes, and write "visual-QA unavailable:
-<reason>; checked by hand" in the craft evidence. A factory close gate that demands the receipt
-still needs a supervisor override for that.
-
 ## Dimensions and anchors
 
 | Dimension | 1 | 3 | 5 |

@@ -12,7 +12,7 @@ markers and link brackets are normalized for Markdown lint.
 
 The shipped step 0 now runs `cas factory preflight`. The cas-src manual check was:
 
-Step 0. **Binary freshness check.** Before anything else — confirm the running `cas serve` binary matches HEAD of this repo. A stale binary may impose legacy global verification blocks instead of the current exact-task close gate. See [preflight.md](../cas-supervisor/references/preflight.md) for the full command; the 10-second version:
+Step 0. **Binary freshness check.** Before anything else — confirm the running `cas serve` binary matches HEAD of this repo. A stale binary may impose legacy global verification blocks instead of the current exact-task close gate. See [preflight.md](../../cas-cli/src/builtins/skills/cas-supervisor/references/preflight.md) for the full command; the 10-second version:
 
    ```text
    # cas --version format: cas 2.27.0 (9b52e17-dirty 2026-07-16)
@@ -28,7 +28,7 @@ Step 0. **Binary freshness check.** Before anything else — confirm the running
 
 ## From `cas-supervisor/references/workflow.md` — resuming an epic
 
-Step 1. **Check for binary/source drift** — fixes merged to main since last session don't take effect until rebuild. Run `~/.cargo/bin/cargo build --release` if Cassy source changed, then restart `cas serve`. If a "fixed" bug reappears, this is the first thing to check.
+Step 1. **Check for binary/source drift** — fixes merged to main since last session don't take effect until rebuild. Run `~/.cargo/bin/cargo build --release` if Cassy source changed, then ask the operator to reconnect `cas serve` through the harness's MCP control (never restart it from an active MCP session). If a "fixed" bug reappears, this is the first thing to check.
 
 ## From `cas-supervisor/references/workflow.md` — worker build cache
 
@@ -64,7 +64,7 @@ Phase 4's full final-tree gate for cross-task integration is the merge queue run
 
 **Recovery (binary is current — exemption should apply):**
 
-1. Rebuild Cassy: `~/.cargo/bin/cargo build --release` and restart the `cas serve` process
+1. Rebuild Cassy: `~/.cargo/bin/cargo build --release` and ask the operator to reconnect `cas serve` through the harness's MCP control (never restart it from an active MCP session)
 2. Respawn workers — they will pick up the new binary
 
 ## From `cas-supervisor/references/epic-driving.md` — release train and authoring rules
@@ -72,7 +72,7 @@ Phase 4's full final-tree gate for cross-task integration is the merge queue run
 - Reject any child whose `WorkTarget` resolves to trunk; repair its target before spawning (GH #625).
 - At session start, process `awaiting_merge` before open work; re-evaluate externally parked merges and install a durable wake signal when no event can wake them (GH #624).
 - Carry the version bump, CHANGELOG section, and release-notes draft as the epic branch’s final commit; land them through its single integration PR before tagging for one tree, one queue cycle; reserve `release/vX-prepare` for multi-PR batch releases (version lives in the tree; the merge queue revalidates every tree).
-- Own the release cut; land it through `release/<version>`, whose push starts Release Prebuild. Tag as soon as it lands, because the tag workflow waits for an in-flight prebuild of the same tree.
+- Own the release cut; land it through the `release/v<version>` branch prepared by `scripts/release.sh`; Release Prebuild starts when that PR enters the merge queue (`merge_group`) and on push to `main`, not on a push to the release branch. Tag as soon as it lands, because the tag workflow waits for an in-flight prebuild of the same tree.
 - Keep this reference under the 2 KB operator budget; split new guidance into a separate reference file and link it when this compact playbook would grow.
 - Mirror this skill/reference change into Claude, Codex, and Grok builtin trees; run flavor-drift and sync tests.
 
@@ -83,9 +83,7 @@ This combined-tip check addresses the regressions found in
 
 ## For `cas-supervisor/references/epic-flow-walk.md` and `cas-qa-craft` — exact-tip binaries
 
-Workers, independent QA reviewers and flow-walk agents cannot compile `cas`:
-the worker hook refuses Rust builds (cas-4cbb). In cas-src, a `real-build` row
-that drives the binary cites one of these sources:
+In cas-src, a `real-build` row that drives the binary cites one of these sources:
 
 - **Supervisor candidate, before merge.** Build the exact SHA with `cargo build
   --profile release-fast` in a detached checkout under

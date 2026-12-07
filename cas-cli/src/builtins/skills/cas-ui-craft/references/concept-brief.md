@@ -1,8 +1,5 @@
 # Concept brief
 
-Write the brief before the first line of markup and commit it beside the artifact as
-`<artifact-basename>.brief.md`. It is the design decision, recorded once; the critique appends to it.
-
 ## Template
 
 ```markdown

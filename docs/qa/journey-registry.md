@@ -278,8 +278,7 @@ UTC date.
 
 ## Example
 
-This shape preserves gabber-style owner maps, groups and bug families. Adapt its
-paths and spec to tracked files in your project before running `--check`.
+This shape preserves gabber-style owner maps, groups and bug families.
 
 ```yaml
 version: 1
@@ -316,8 +315,7 @@ journeys:
 
 cas-src's existing Markdown catalog and selector remain available to their
 current callers. Registry validation does not convert that catalog. The planned
-impact command prefers YAML, then the legacy catalog, then CODEMAP fallback;
-see [the adaptive QA brief](../design/adaptive-qa.brief.md).
+impact command prefers YAML, then the legacy catalog, then CODEMAP fallback.
 
 ## Bootstrap and status
 
@@ -421,6 +419,5 @@ group or ignore match; `strict` also checks modified files). The header
 `enforce` policy applies as before: `observe` reports without failing and
 `off` skips. On registry or bug-family changes the row also runs
 `python3 scripts/doc-fragments.py check`.
-A bug fix that touches a live journey should still add a family file naming
-its task. See [documentation upkeep](docs-upkeep.md) for how release prep
+See [documentation upkeep](docs-upkeep.md) for how release prep
 compiles the family files into this registry.
