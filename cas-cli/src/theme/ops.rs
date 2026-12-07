@@ -74,6 +74,9 @@ impl Preview {
         if let Some(css) = &self.theme.css {
             theme["css"] = json!(format!("{} characters, as sent", css.chars().count()));
         }
+        if let Some(scene) = &self.theme.scene {
+            theme["scene"] = json!(format!("{} bytes, as sent", scene.len()));
+        }
         let mut summary = json!({
             "preview_id": self.preview_id,
             "valid_for_minutes": preview_ttl().num_minutes(),
@@ -263,6 +266,7 @@ impl Themes {
             motion: theme.motion,
             css: theme.css,
             background_image: None,
+            scene: theme.scene,
         })
     }
 
