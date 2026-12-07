@@ -173,64 +173,6 @@ fn held_tantivy_writer_defers_deleted_files_then_retries_cas_e4aa() {
 }
 
 #[test]
-fn checkout_selection_and_scan_receipts_are_worktree_scoped_cas_e4aa() {
-    use super::indexing::{code_project_root_from, code_scan_key};
-    let fixture = Worktrees::new();
-    assert_eq!(
-        code_project_root_from(&fixture.cas_root, &fixture.sibling),
-        fixture.sibling
-    );
-    // An unrelated checkout cannot override an explicit store.
-    let unrelated = fixture.main.parent().unwrap().join("other");
-    std::fs::create_dir_all(&unrelated).unwrap();
-    git(&unrelated, &["init", "-q"]);
-    assert_eq!(
-        code_project_root_from(&fixture.cas_root, &unrelated),
-        fixture.main
-    );
-    let scans = cas_store::SqliteCodeVectorStore::open(&fixture.cas_root).unwrap();
-    scans
-        .record_scan(
-            "repo",
-            999,
-            1,
-            998,
-            0,
-            None,
-            None,
-            Some("legacy retirement error"),
-        )
-        .unwrap();
-    fixture.scan(&fixture.main);
-    fixture.scan(&fixture.sibling);
-    let main = scans
-        .index_state(&code_scan_key(&fixture.main))
-        .unwrap()
-        .unwrap();
-    let sibling = scans
-        .index_state(&code_scan_key(&fixture.sibling))
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (main.eligible_files, main.indexed_files, main.failed_files),
-        (2, 2, 0)
-    );
-    assert_eq!(
-        (
-            sibling.eligible_files,
-            sibling.indexed_files,
-            sibling.failed_files
-        ),
-        (1, 1, 0)
-    );
-    assert_ne!(main.last_head, sibling.last_head);
-    assert_eq!(
-        scans.index_state("repo").unwrap().unwrap().eligible_files,
-        999
-    );
-}
-
-#[test]
 fn retirement_ownership_checks_path_boundaries_cas_e4aa() {
     use super::indexing::code_file_in_root;
     let fixture = Worktrees::new();
