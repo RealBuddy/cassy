@@ -19,8 +19,10 @@ import { renderConversationFixture } from "./conversations";
  *
  * `check=ink|ground` is the pair the rendered contrast check compares
  * (cas-cli/src/theme/render.rs): both close the dialog, whose scrim would dim
- * what is measured; `ground` also hides every glyph and lists where the text
- * was in `data-theme-probes`.
+ * what is measured, wait for the page to stop moving and list where the text
+ * is in `data-theme-probes`; `ground` then hides every glyph. `look=plain`
+ * leaves the theme's CSS and image off: the same theme as the solver left it,
+ * which is what the check holds the CSS against.
  */
 export async function renderThemeSpecimen(app: HTMLElement, search = window.location.search): Promise<void> {
   const params = new URLSearchParams(search);
@@ -33,8 +35,9 @@ export async function renderThemeSpecimen(app: HTMLElement, search = window.loca
     try {
       const served = await (await fetch("preview-theme.json", { cache: "no-store" })).json();
       applyTheme(root, parseSolvedTheme(served));
-      if (typeof served.css === "string") paintThemeCss({ css: served.css, still: served.motion?.pace === "still" });
-      if (served.background) paintThemeBackground(new URL("preview-background", window.location.href).href);
+      const plain = params.get("look") === "plain";
+      if (!plain && typeof served.css === "string") paintThemeCss({ css: served.css, still: served.motion?.pace === "still" });
+      if (!plain && served.background) paintThemeBackground(new URL("preview-background", window.location.href).href);
     } catch (error) {
       app.textContent = `Theme refused: ${error instanceof Error ? error.message : String(error)}`;
       root.dataset.themeSpecimen = "refused";
@@ -50,25 +53,45 @@ export async function renderThemeSpecimen(app: HTMLElement, search = window.loca
   if (check) {
     dialog?.close();
     await document.fonts.ready;
-    if (check === "ground") {
-      root.dataset.themeProbes = textProbes(app);
-      root.dataset.themeInk = "hidden";
-    }
+    root.dataset.themeProbes = await settledProbes(app);
+    if (check === "ground") root.dataset.themeInk = "hidden";
   }
   root.dataset.themeSpecimen = "ready";
 }
 
 /**
+ * The thread pins itself to its newest message a frame or two after it renders,
+ * which moves every line. The capture's listener answers `preview-settle` after
+ * a tenth of a second, and the browser's virtual clock waits for a request, so
+ * each round lets real frames pass; the probes are the first two rounds that agree.
+ */
+async function settledProbes(app: HTMLElement): Promise<string> {
+  let probes = textProbes(app);
+  for (let rounds = 0; rounds < 20; rounds++) {
+    await fetch("preview-settle", { cache: "no-store" }).catch(() => undefined);
+    const next = textProbes(app);
+    if (next === probes) break;
+    probes = next;
+  }
+  return probes;
+}
+
+/**
  * Where the text is: the viewport size, then one `left top width height floor
- * label` per visible line of text, `|` between them. The floor is WCAG's 4.5,
- * or 3 for large text. Disabled controls are exempt, as WCAG exempts them, and
+ * node label` per visible line of text, `|` between them. The floor is WCAG's
+ * 4.5, or 3 for large text; `node` counts the page's text nodes in order, so a
+ * line can be found again in a capture laid out differently. Disabled controls are exempt, as WCAG exempts them, and
  * a line something else covers is not measured.
  */
 function textProbes(app: HTMLElement): string {
+  // The space left hanging where a line wraps has a box of its own, a few pixels wide and empty.
+  const MIN_PROBE_WIDTH = 8;
   const probes = [`${window.innerWidth} ${window.innerHeight}`];
   const walker = document.createTreeWalker(app, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
+  let index = -1;
   for (let node = walker.nextNode(); node && probes.length <= 400; node = walker.nextNode()) {
+    index++;
     const text = node.nodeValue ?? "", parent = node.parentElement;
     if (!parent || !/[\p{L}\p{N}]{2}/u.test(text) || parent.closest(":disabled, [aria-disabled='true'], [inert]")) continue;
     if (!parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
@@ -79,8 +102,8 @@ function textProbes(app: HTMLElement): string {
     for (const rect of range.getClientRects()) {
       const left = Math.max(0, Math.floor(rect.left)), top = Math.max(0, Math.floor(rect.top));
       const width = Math.min(window.innerWidth, Math.ceil(rect.right)) - left, height = Math.min(window.innerHeight, Math.ceil(rect.bottom)) - top;
-      if (width < 4 || height < 4 || document.elementFromPoint(left + width / 2, top + height / 2) !== parent) continue;
-      probes.push(`${left} ${top} ${width} ${height} ${floor} ${label}`);
+      if (width < MIN_PROBE_WIDTH || height < 4 || document.elementFromPoint(left + width / 2, top + height / 2) !== parent) continue;
+      probes.push(`${left} ${top} ${width} ${height} ${floor} ${index} ${label}`);
     }
   }
   return probes.join("|");
