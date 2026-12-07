@@ -5,6 +5,7 @@ use crate::theme::ops::Themes;
 use crate::theme::store::{Author, Intent, RevertTo, ThemeChoice, ThemeState, ThemeStore};
 use crate::theme::{Refusal, RefusalCode, Role, Scheme, solve};
 use base64::Engine as _;
+use serde_json::json;
 
 /// A manual change from Commander: exactly one field.
 #[derive(Deserialize)]
@@ -119,7 +120,7 @@ pub(super) async fn library_choice<R: SessionReadModel>(
         Ok(store) => store,
         Err(response) => return response,
     };
-    let result = tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || -> Result<_, Refusal> {
         let library = ThemeLibrary::for_user()?;
         let themes = Themes::new(store.dir().parent().expect("theme directory has a hub root"));
         let now = chrono::Utc::now();

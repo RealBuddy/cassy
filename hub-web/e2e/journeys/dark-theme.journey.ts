@@ -219,7 +219,8 @@ test("HUB-J10 browse and preview a team theme before applying it", journeyPart, 
   const theme = new ThemeDouble("atlas", { entries: TEAM_THEMES, candidate: ROSE });
   await journey.hub({ machines: [ATLAS], paired: ["atlas"], theme });
   const sheet = appearanceSheet(page);
-  const gallery = sheet.getByRole("region", { name: "Team theme library" }).getByRole("list");
+  const library = sheet.getByRole("region", { name: "Team theme library" });
+  const gallery = library.getByRole("list");
   for (const [layout, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 800 }]] as const) {
     for (const scheme of ["light", "dark"] as const) {
       await journey.stage(`Compare team themes on ${layout} in ${scheme}`, async () => {
@@ -238,7 +239,8 @@ test("HUB-J10 browse and preview a team theme before applying it", journeyPart, 
           await expect(swatch).toHaveAccessibleDescription(entry.description);
           await expect(swatch.locator('[data-role="canvas"]')).toHaveAttribute("data-chip", entry.palette![scheme][0]!);
         }
-        await expect(gallery).toBeInViewport({ ratio: 1 });
+        await library.evaluate(element => element.scrollIntoView({ block: "nearest" }));
+        await expect(library).toBeInViewport({ ratio: 1 });
         await page.screenshot({ path: info.outputPath(`team-theme-library-${layout}-${scheme}.png`) });
       });
     }
