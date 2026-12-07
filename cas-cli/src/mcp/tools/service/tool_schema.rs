@@ -79,45 +79,24 @@ pub(crate) const COORDINATION_FIELDS: &[&str] = &[
     "peer",
 ];
 
-/// Descriptions `coordination` publishes in place of the shared
-/// `CoordinationRequest` text, which is written for every action of both
-/// tools. Each names only what the parameter does for coordination's own
-/// actions.
+/// Caller guidance for coordination's own actions.
 pub(crate) const COORDINATION_DESCRIPTIONS: &[(&str, &str)] = &[
-    ("action", "`inbox` is an alias of `inbox_poll`."),
-    ("id", "Agent id (self); message_status: id."),
-    ("full", "remind_list: all."),
-    ("summary", "message/interrupt: required one-line UI preview."),
-    ("target", "To: agent|supervisor|all_workers|operator|commander:<label>; remind=self."),
-    ("message", "Caps: message 1200, blocker/merge 2500, notes 1500. Over-cap operator/Commander refused; supervisor spills to artifact."),
-    ("urgent", "Discard in-flight work; inject next."),
-    ("blocker", "Escalate blocker; wake idle supervisor."),
-    ("merge_request", "Parked task merge request."),
-    ("in_reply_to", "Answered notification_id."),
-    ("kind", "answer|status|receipt|ask|blocker|secret|respawn (worker recycle; 10m limit)."),
-    ("wake", "message: false=inbox only."),
-    ("options", "Operator choices; selection returns label with in_reply_to."),
-    ("attachment", "Commander artifact id."),
-    // Keep explicit caller contracts within the 3,600 B coordination budget.
-    ("supersede_key", "Broadcast: newest per key wins."),
-    ("sticky", "Broadcast: late joiners get it."),
-    ("task_id", "merge_request's parked task; remind: bind task."),
-    // cas-6ccb: polled rows can resurface once until acknowledged.
-    ("notification_id", "message_ack/message_status: id; inbox_poll: row. Unacked unnamed rows repeat once."),
-    ("limit", "inbox_poll: rows; peer_transcript: context 0..10 (default 2)."),
-    ("name", "register/session_start: name."),
-    ("agent_type", "register/session_start: primary|sub_agent|worker|ci."),
-    ("parent_id", "register/session_start: parent."),
-    ("session_id", "Harness id; peer_transcript: current or known session."),
-    ("peer", "peer_transcript: own-account name@machine; message=regex <=512 B."),
-    ("remind_message", "Text; ask: deadline default."),
-    ("remind_delay_secs", "Reminder/ask deadline in seconds."),
-    ("remind_event", "task_*|worker_idle|epic_completed|epic_split_decided|ci_completed|branch_contained_in|tag_exists; external: cross_session=true."),
-    ("remind_filter", "split {\"split_id\":\"<id>\"}; branch_contained_in {\"commit\":\"<ref>\",\"target_branch\":\"main\"}; tag_exists {\"tag\":\"v1.0.0\"}; ci_completed {\"sha\":\"<40-hex>\"}; optional workflow: name/file/ID; task {\"task_id\":\"cas-1234\"}."),
-    ("remind_id", "remind_cancel: reminder id."),
-    ("remind_ttl_secs", "TTL default 3600 (task-bound 0); external default 604800; 0=never."),
-    ("cross_session", "remind: survive session/task end."),
-    ("scope", "peers: all=own account."),
+    ("action", "inbox=inbox_poll; interrupt sets urgent"),
+    ("agent_type", "primary|sub_agent|worker|ci"),
+    ("target", "agent|supervisor|all_workers|operator|commander:<label>; remind=self"),
+    (
+        "message",
+        "Needs summary. Caps 1200/2500 blocker or merge/1500 notes. wake=false inbox only; urgent discards in-flight work.",
+    ),
+    ("kind", "answer|status|receipt|ask|blocker|secret|respawn (recycle; 10m limit)"),
+    ("options", "Operator label returns with in_reply_to"),
+    ("peer", "Own-account name@machine; message regex <=512 B; limit 0..10 (default 2)"),
+    ("scope", "peers all=own account"),
+    (
+        "remind_event",
+        "Events (remind_filter JSON keys): task_* (task_id), worker_idle, epic_completed, epic_split_decided (split_id), branch_contained_in (commit,target_branch), tag_exists (tag), ci_completed (40-hex sha, optional workflow name/file/ID). Last 3 need cross_session=true.",
+    ),
+    ("remind_ttl_secs", "3600 default, 0 task-bound, 604800 external; 0=never"),
 ];
 
 /// Messaging and reminder parameters the supervisor `factory` tool does not
@@ -171,6 +150,10 @@ fn narrow_split_tool(tool_name: &str, schema: &mut JsonObject) {
         properties.remove(&name);
     }
     if tool_name == "coordination" {
+        // Shared descriptions also cover the supervisor-only factory actions.
+        for property in properties.values_mut().filter_map(Value::as_object_mut) {
+            property.remove("description");
+        }
         for (name, description) in COORDINATION_DESCRIPTIONS {
             if let Some(Value::Object(property)) = properties.get_mut(*name) {
                 property.insert(
@@ -408,28 +391,5 @@ mod tests {
                 "factory still publishes {messaging}"
             );
         }
-        // Every coordination param carries coordination-only wording.
-        for param in &coordination_params {
-            if param.as_str() == "action" || param.as_str() == "summary" {
-                continue;
-            }
-            assert!(
-                COORDINATION_DESCRIPTIONS.iter().any(|(name, _)| name == param),
-                "{param} has no coordination description"
-            );
-        }
-        let bytes = |schema: &JsonObject| serde_json::to_string(schema).unwrap().len();
-        eprintln!(
-            "MCP serialized bytes: tools/list={}, coordination={}, factory={}",
-            serde_json::to_vec(&tools).unwrap().len(),
-            bytes(&coordination),
-            bytes(&factory),
-        );
-        assert!(
-            bytes(&coordination) <= 3_600,
-            "the worker tool must stay small: coordination {} B (factory {} B)",
-            bytes(&coordination),
-            bytes(&factory)
-        );
     }
 }

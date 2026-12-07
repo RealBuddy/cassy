@@ -38,114 +38,91 @@ where
 /// Unified memory operations request
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct MemoryRequest {
-    /// Action to perform
-    #[schemars(
-        schema_with = "crate::actions::memory_action_schema",
-        description = "Operation. set_tier moves an entry between working, cold and archive; opinion_* reinforce, weaken or contradict an opinion with `content` as the evidence."
-    )]
+    #[schemars(schema_with = "crate::actions::memory_action_schema")]
     pub action: String,
 
-    /// Entry ID (for get, update, delete, archive, unarchive, helpful, harmful, set_tier, opinion_*)
-    #[schemars(description = "Entry ID for operations that target a specific entry")]
+    // Entry ID (for get, update, delete, archive, unarchive, helpful, harmful, set_tier, opinion_*)
     #[serde(default)]
     pub id: Option<String>,
 
     /// Content (for remember, update, opinion_*)
-    #[schemars(description = "Content for remember or update, or evidence for opinion operations")]
+    #[schemars(description = "Opinion evidence.")]
     #[serde(default)]
     pub content: Option<String>,
 
     /// Entry type (for remember): learning, preference, context, observation, handoff
     #[schemars(
         schema_with = "crate::actions::memory_entry_type_schema",
-        description = "Entry type for remember (default learning). handoff stores a session handoff: it supersedes the previous current handoff for your role and is injected at session start. Unknown values are rejected."
+        description = "learning default. handoff replaces role handoff and loads at startup."
     )]
     #[serde(default)]
     pub entry_type: Option<String>,
 
     /// Tags (comma-separated). For `list`, entries must contain every
     /// requested tag (case-insensitive AND).
-    #[schemars(
-        description = "Comma-separated tags; for list, entries must contain every requested tag (case-insensitive AND)"
-    )]
+    #[schemars(description = "CSV. list AND, case-insensitive")]
     #[serde(default)]
     pub tags: Option<String>,
 
-    /// Title (for remember)
-    #[schemars(description = "Optional title for the entry")]
+    // Title (for remember)
     #[serde(default)]
     pub title: Option<String>,
 
     /// Importance score (0.0-1.0)
-    #[schemars(description = "Importance score from 0.0 to 1.0")]
+    #[schemars(description = "0..1")]
     #[serde(default)]
     pub importance: Option<f32>,
 
     /// Memory tier (for set_tier/list): working, cold, archive
-    #[schemars(description = "Memory tier for set_tier or list: 'working', 'cold', 'archive'")]
+    #[schemars(description = "working|cold|archive")]
     #[serde(default)]
     pub tier: Option<String>,
 
-    /// Limit for list/recent
-    #[schemars(description = "Maximum items to return")]
+    // Limit for list/recent
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub limit: Option<usize>,
 
     /// Scope filter
-    #[schemars(description = "Scope: 'global', 'project', or 'all'")]
+    #[schemars(description = "global|project|all")]
     #[serde(default)]
     pub scope: Option<String>,
 
-    /// Team ID filter (for list/recent - filters to team-shared entries)
-    #[schemars(description = "Team ID to filter entries shared with a specific team")]
+    // Team ID filter (for list/recent - filters to team-shared entries)
     #[serde(default)]
     pub team_id: Option<String>,
 
     /// Skip pre-insert overlap detection (bulk imports / tests only).
-    #[schemars(
-        description = "Skip overlap detection on remember (bulk imports / tests only — defaults to false)"
-    )]
+    #[schemars(description = "Imports/tests only.")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub bypass_overlap: Option<bool>,
 
     /// Overlap handling mode for `remember`. `interactive` is the default;
     /// `autofix` explicitly opts in to atomically merging a high-overlap save.
-    #[schemars(
-        description = "Overlap handling mode: 'interactive' (default) | 'autofix' (atomic high-overlap merge)"
-    )]
+    #[schemars(description = "interactive default. autofix atomically merges high overlap.")]
     #[serde(default)]
     pub mode: Option<String>,
 
     /// Optimistic-concurrency timestamp for an `autofix` merge. When set,
     /// the existing overlapping memory must still have this RFC3339 update
     /// timestamp or the merge returns a conflict without changing it.
-    #[schemars(
-        description = "For remember mode=autofix: RFC3339 updated timestamp expected on the existing memory; stale values return a conflict"
-    )]
+    #[schemars(description = "autofix RFC3339 update time. Stale conflicts.")]
     #[serde(default)]
     pub expected_updated_at: Option<String>,
 
     /// Sort field (for list)
-    #[schemars(description = "Sort by: 'created', 'updated', 'importance', 'title'")]
+    #[schemars(description = "created|updated|importance|title. asc|desc (default)")]
     #[serde(default)]
     pub sort: Option<String>,
 
-    /// Sort order (for list)
-    #[schemars(description = "Sort order: 'asc' or 'desc' (default: desc)")]
+    // Sort order (for list)
     #[serde(default)]
     pub sort_order: Option<String>,
 
-    /// Valid from (RFC3339 timestamp for temporal validity)
-    #[schemars(
-        description = "When this fact becomes valid (RFC3339 format, e.g., 2025-01-01T00:00:00Z)"
-    )]
+    // Valid from (RFC3339 timestamp for temporal validity)
     #[serde(default)]
     pub valid_from: Option<String>,
 
-    /// Valid until (RFC3339 timestamp for temporal validity)
-    #[schemars(
-        description = "When this fact expires (RFC3339 format, e.g., 2025-12-31T23:59:59Z)"
-    )]
+    // Valid until (RFC3339 timestamp for temporal validity)
     #[serde(default)]
     pub valid_until: Option<String>,
 
@@ -156,9 +133,7 @@ pub struct MemoryRequest {
     /// opt out for a one-off private note.
     ///
     /// Ignored when `team_id` is set explicitly.
-    #[schemars(
-        description = "Set true to keep the note personal (skip team auto-promote) even in a team-linked project"
-    )]
+    #[schemars(description = "Skip team auto-share unless team_id set")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub personal: Option<bool>,
 }
@@ -170,139 +145,110 @@ pub struct TaskRequest {
     /// Action to perform
     #[schemars(
         schema_with = "crate::actions::task_action_schema",
-        description = "Operation. `get` is an alias of `show`. Use `start` for normal work; `claim` is manual lease control; `reset` revives a task orphaned by a dead session (force-releases the lease, clears the assignee, sets status=open)."
+        description = "get=show. start for work; claim manual lease (600s default); reset drops dead lease and assignee, reopens."
     )]
     pub action: String,
 
-    /// Task ID (for most operations except create, list, ready, blocked, available, mine)
-    #[schemars(description = "Task ID for operations targeting a specific task")]
+    // Task ID (for most operations except create, list, ready, blocked, available, mine)
     #[serde(default)]
     pub id: Option<String>,
 
     /// Update: replace the assignee's pending task queue in this order.
     #[serde(default)]
+    #[schemars(description = "update queue in order; expected_generation is revision.")]
     pub task_ids: Option<Vec<String>>,
 
-    /// Worker queue revision precondition for update with task_ids.
+    // Worker queue revision precondition for update with task_ids.
     #[serde(default, deserialize_with = "deser::option_u64")]
     pub expected_generation: Option<u64>,
 
     /// Brief start is the default; false explicitly includes sibling/epic context.
-    #[schemars(
-        description = "For start: bounded own-task response by default; false includes sibling/epic context"
-    )]
+    #[schemars(description = "start default true; false/full adds epic/siblings.")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub brief: Option<bool>,
 
-    /// Explicit complete read; start accepts this as brief=false.
-    #[schemars(
-        description = "For show/get/notes: complete text. For start: sibling/epic context."
-    )]
+    // Explicit complete read; start accepts this as brief=false.
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub full: Option<bool>,
 
-    /// Byte cursor into the complete show/notes text.
-    #[schemars(
-        description = "For show/get/notes: UTF-8 byte offset; follow next="
-    )]
+    // Byte cursor into the complete show/notes text.
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub offset: Option<usize>,
 
-    /// Newest page of the complete show/notes text.
-    #[schemars(description = "For show/get/notes: newest page (last limit bytes)")]
+    // Newest page of the complete show/notes text.
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub tail: Option<bool>,
 
-    /// Title (for create)
-    #[schemars(description = "Task title for create")]
+    // Title (for create)
     #[serde(default)]
     pub title: Option<String>,
 
     /// Explicit target canonical project ID for cross-project proposal actions.
-    #[schemars(
-        description = "Explicit canonical project ID. On create, presence selects the cross-project proposal path; never inferred from cwd."
-    )]
+    #[schemars(description = "Canonical target ID selects Cloud proposal on create.")]
     #[serde(default)]
     pub project: Option<String>,
 
     /// Canonical owning project identity for a local task update. Unlike
     /// `project`, this does not select a cross-project proposal; it is an
     /// explicit supervisor-authorized origin reassignment.
-    #[schemars(
-        description = "For update: canonical origin project identity; only a live registered supervisor may reassign it"
-    )]
+    #[schemars(description = "Canonical owner ID; live supervisor update.")]
     #[serde(default)]
     pub origin_project: Option<String>,
 
-    /// Cloud proposal ID for accept/reject.
-    #[schemars(description = "Cloud proposal ID for proposal_accept or proposal_reject")]
+    // Cloud proposal ID for accept/reject.
     #[serde(default)]
     pub proposal_id: Option<String>,
 
     /// Optional local origin task blocked by the proposed target task.
-    #[schemars(
-        description = "For cross-project create: local origin task ID that remains blocked until the accepted target task closes"
-    )]
+    #[schemars(description = "Local task blocked until proposed task closes.")]
     #[serde(default)]
     pub blocks_origin_task_id: Option<String>,
 
     /// Explicit identity for one cross-project create attempt.
-    #[schemars(
-        description = "For cross-project create: explicit idempotency identity for one logical attempt. Reuse it only when retrying an ambiguous result; use a new value for a later identical create."
-    )]
+    #[schemars(description = "Create proposal key. Reuse only for ambiguous retry.")]
     #[serde(default)]
     pub proposal_attempt_id: Option<String>,
 
     /// Where this follow-up came from, when it came from a review finding.
     #[schemars(
-        description = "Source finding of a follow-up: verification:<id>, qa:<id> or review:<who>; needs repro and affected. none: not a finding."
+        description = "verification:<id>|qa:<id>|review:<who> needs repro and affected; none otherwise."
     )]
     #[serde(default)]
     pub finding_origin: Option<String>,
 
-    /// Reproduction of a finding-derived follow-up.
-    #[schemars(description = "Finding: steps or command, plus the wrong output")]
+    // Reproduction of a finding-derived follow-up.
     #[serde(default)]
     pub repro: Option<String>,
 
-    /// Who a finding-derived follow-up affects.
-    #[schemars(description = "Finding: who acts on it today")]
+    // Who a finding-derived follow-up affects.
     #[serde(default)]
     pub affected: Option<String>,
 
-    /// Description (for create)
-    #[schemars(description = "Task description")]
+    // Description (for create)
     #[serde(default)]
     pub description: Option<String>,
 
     /// Priority 0-4 (for create, update). Accepts numeric (0-4), numeric
     /// string ("0"-"4"), or named alias (critical, high, medium, low, backlog).
-    #[schemars(
-        description = "Priority: 0=Critical, 1=High, 2=Medium (default), 3=Low, 4=Backlog. \
-                       Accepts numeric (0-4) or named alias (critical/high/medium/low/backlog)."
-    )]
+    #[schemars(description = "0 critical, 1 high, 2 medium (default), 3 low, 4 backlog.")]
     #[serde(default, deserialize_with = "deser::option_priority")]
     pub priority: Option<u8>,
 
     /// Task type (for create): task, bug, feature, epic, chore, spike, gate
-    #[schemars(
-        description = "Task type: 'task', 'bug', 'feature', 'epic', 'chore', 'spike', 'gate'"
-    )]
+    #[schemars(description = "task|bug|feature|epic|chore|spike|gate")]
     #[serde(default)]
     pub task_type: Option<String>,
 
     /// Optional, advisory delivery risk declaration (for create/update).
     #[schemars(
-        description = "Comma-separated delivery risks: blast-radius, platform, concurrency, or none. Optional and advisory. platform does not pick a host: start the title with \"macOS:\" or \"Linux:\" to pin the task to that platform. proof_targets may describe the intended test scope."
+        description = "Advisory CSV blast-radius|platform|concurrency|none. Host pin: macOS: or Linux: title."
     )]
     #[serde(default)]
     pub risk: Option<String>,
 
     /// Optional recorded-only reversibility declaration; no merge policy reads it.
     #[serde(default)]
-    #[schemars(
-        description = "Recorded only: one-way or two-way; pass an empty string on update to clear. Does not affect merge policy."
-    )]
+    #[schemars(description = "Recorded one-way|two-way; empty clears.")]
     pub door: Option<String>,
 
     // Exact dispatch under review; ordinary workers cannot accept this task.
@@ -311,24 +257,19 @@ pub struct TaskRequest {
     pub review_dispatch_id: Option<String>,
 
     /// Test modules/targets required by blast-radius close proof.
-    #[schemars(
-        description = "JSON array, JSON-array string, or comma-separated test modules or targets required to cover the task's complete delivery diff"
-    )]
+    #[schemars(description = "Diff test targets: array, JSON-array string or CSV.")]
     #[serde(default, deserialize_with = "deserialize_proof_targets")]
     #[schemars(with = "Option<ProofTargetsParameter>")]
     pub proof_targets: Option<String>,
 
-    /// Labels (comma-separated)
-    #[schemars(description = "Comma-separated labels")]
+    // Labels (comma-separated)
     #[serde(default)]
     pub labels: Option<String>,
 
     /// Notes (for create, update, notes, and close). For `action=notes`,
     /// omission reads only the task's notes; presence appends the supplied
     /// value. `summary` is accepted as a compatibility alias for close notes.
-    #[schemars(
-        description = "Notes content. For action=notes: omit to read only the task's notes; supply to append. For action=close, summary is accepted as an alias."
-    )]
+    #[schemars(description = "notes omitted=read, set=append; close alias summary.")]
     #[serde(default, alias = "summary")]
     pub notes: Option<String>,
 
@@ -336,30 +277,26 @@ pub struct TaskRequest {
     /// validated and applied atomically by the task store; null removes a
     /// field. Prose notes remain the human/audit surface.
     #[schemars(
-        description = "For update: JSON merge patch for structured execution state (phase, receipts, files_touched, decisions, next_step); null deletes a field. blocked_hold is managed by status transitions; only null may be supplied to clear it"
+        description = "update merge patch: phase/receipts/files_touched/decisions/next_step; null deletes. blocked_hold null only."
     )]
     #[serde(default)]
     pub state_patch: Option<serde_json::Value>,
 
     /// For update: supervisor-only pinned batch receipt; empty clears staging.
-    #[schemars(
-        description = "For update: registered-supervisor-only integration batch ref@SHA containing the parked delivery; empty clears staging. Ordinary close recognizes an exact batch squash on the target."
-    )]
+    #[schemars(description = "Supervisor batch ref@SHA for parked delivery; empty clears.")]
     #[serde(default)]
     pub merged_into: Option<String>,
 
     /// Note type (for notes action): progress, blocker, decision, discovery, question
     #[schemars(
-        description = "Note type: 'progress', 'blocker', 'decision', 'discovery', 'question', 'platform_proof', 'loaded_proof'"
+        description = "progress|blocker|decision|discovery|question|platform_proof|loaded_proof."
     )]
     #[serde(default)]
     pub note_type: Option<String>,
 
     /// Reason for close, cancel, request_changes, or a split takeover assignment. Close succeeds only once
     /// verification passes; the close response says what to do otherwise.
-    #[schemars(
-        description = "Reason for close, cancel, request_changes or split takeover. Close succeeds only after verification passes."
-    )]
+    #[schemars(description = "Required for supervisor recovery, cancel and rebind.")]
     #[serde(default)]
     pub reason: Option<String>,
 
@@ -369,16 +306,13 @@ pub struct TaskRequest {
 
     /// Explicit per-attempt declaration for a helper with no Git delivery.
     #[schemars(
-        description = "close: declare no delivery; needs a reason, a registered caller and proof of no delivery, task commits or unmerged lane work. Skips delivery gates only; verification still applies; excludes other close receipts."
+        description = "close: registered caller + reason; no receipts, delivery, commits or unmerged work. Verification applies."
     )]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub no_delivery: Option<bool>,
 
-    /// Portable task/commit/PR pointer for `action=cancel` when another result
-    /// superseded this task.
-    #[schemars(
-        description = "Optional portable task, commit, or PR pointer that superseded cancelled work"
-    )]
+    // Portable task/commit/PR pointer for `action=cancel` when another result
+    // superseded this task.
     #[serde(default)]
     pub superseded_by: Option<String>,
 
@@ -389,7 +323,7 @@ pub struct TaskRequest {
     /// provide a non-empty close reason; the accepted decision is logged on
     /// the task.
     #[schemars(
-        description = "Supervisor override: close gates, or update assignee on a peer's split child (one start authorization). Live registered supervisor and a reason; supersession needs reviewed-drop: (see refusal)."
+        description = "Live supervisor + reason: close or split reassignment (one start). Supersession: reviewed-drop reason per refusal."
     )]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub supervisor_override: Option<bool>,
@@ -399,26 +333,18 @@ pub struct TaskRequest {
     /// A narrative string, not a boolean: the value IS the audit record of what
     /// was inspected before waiving the gate, and it is stored next to the
     /// gate's own measurements. Only honored for a live registered supervisor.
-    #[schemars(
-        description = "Epic close stranded-branch override: describe evidence that every lane is stale. Live registered supervisor only."
-    )]
+    #[schemars(description = "Live supervisor epic close: evidence all lanes stale.")]
     #[serde(default)]
     pub stranded_branch_override: Option<String>,
 
     /// Successful docs/artifact delivery deliberately retained outside integration.
     #[schemars(
-        description = "Supervisor-only evidence close: needs evidence_only_artifact_path, evidence_only_reference and a reason. The delivery may hold only regular docs/artifacts files. Excludes negative_result and completion/external verification receipts."
+        description = "Supervisor docs/artifact close. Both unmerged close modes need reason, file under task artifacts root and PR URL or branch:factory/name. Excludes negative_result and completion/external receipts."
     )]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub evidence_only: Option<bool>,
-    #[schemars(
-        description = "Existing durable evidence beneath configured [factory] artifacts_root/<project-key>/<task-id>/; required with evidence_only=true."
-    )]
     #[serde(default)]
     pub evidence_only_artifact_path: Option<String>,
-    #[schemars(
-        description = "Portable PR URL or branch:factory/name audit reference for intentionally unmerged evidence; required with evidence_only=true."
-    )]
     #[serde(default)]
     pub evidence_only_reference: Option<String>,
 
@@ -430,24 +356,18 @@ pub struct TaskRequest {
     /// below plus a non-empty close `reason`. Ordinary closes that omit this
     /// flag retain the merge-state gate unchanged.
     #[schemars(
-        description = "Supervisor-only close of a measured negative result whose delivery stays unmerged: needs negative_result_artifact_path, negative_result_reference and a reason."
+        description = "Supervisor measured-result close; absolute evidence path."
     )]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub negative_result: Option<bool>,
 
-    /// Existing durable evidence beneath the task's configured artifacts
-    /// directory, required when `negative_result=true`.
-    #[schemars(
-        description = "Absolute path to existing durable measurement evidence under configured [factory] artifacts_root/<task-id>/. Required with negative_result=true."
-    )]
+    // Existing durable evidence beneath the task's configured artifacts
+    // directory, required when `negative_result=true`.
     #[serde(default)]
     pub negative_result_artifact_path: Option<String>,
 
-    /// Audit reference to the closed-unmerged PR or experimental branch,
-    /// required when `negative_result=true`.
-    #[schemars(
-        description = "Unmerged negative-result PR URL or branch:factory/name audit pointer; required with negative_result=true."
-    )]
+    // Audit reference to the closed-unmerged PR or experimental branch,
+    // required when `negative_result=true`.
     #[serde(default)]
     pub negative_result_reference: Option<String>,
 
@@ -459,9 +379,7 @@ pub struct TaskRequest {
     /// entry reports `hits == 0`, a warning note is appended rather than
     /// letting the close proceed silently. Ordinary code tasks and tasks
     /// that omit this field are entirely unaffected.
-    #[schemars(
-        description = "JSON array of a Spike task's search steps, e.g. [{\"command\": \"grep -c foo file\", \"hits\": 3}]. Optional; on a Spike close any entry with hits=0 becomes a warning note, not a silent pass."
-    )]
+    #[schemars(description = "Spike close JSON array of {command,hits}; hits=0 warns.")]
     #[serde(default)]
     pub search_manifest: Option<String>,
 
@@ -474,7 +392,7 @@ pub struct TaskRequest {
     /// effect on the current target. It is only needed
     /// when no commit-time factory anchor was captured.
     #[schemars(
-        description = "Task commit SHA or unambiguous prefix for merged work lacking a factory anchor. recover_delivery: live supervisor + reason, restores integrated task identity before independent batch QA; preserves close/review gates. Stores full ID; checks non-empty diff, target ancestry and preserved or explicitly evolved tree effect."
+        description = "SHA or unique prefix for merged work without anchor. recover_delivery: live supervisor + reason before QA."
     )]
     #[serde(default)]
     pub commit_receipt: Option<String>,
@@ -482,7 +400,7 @@ pub struct TaskRequest {
     /// Serialized immutable worker-delivery receipt. This is an additive,
     /// opt-in transactional handoff; omitting it preserves legacy close.
     #[schemars(
-        description = "Serialized WorkerCompletionReceiptInput JSON. CAS revalidates worker, task, repository, branch, tips, proof reference and optional artifact_path (under [factory] artifacts_root/<task-id>/) before persisting an immutable delivery. Omit for the legacy close."
+        description = "WorkerCompletionReceiptInput JSON; artifact_path under task artifacts root."
     )]
     #[serde(default)]
     pub completion_receipt: Option<String>,
@@ -495,196 +413,156 @@ pub struct TaskRequest {
     /// supervisor may present this receipt, and close revalidates its exact
     /// task, epic, factory session, gate, terminal verdict, and evidence.
     #[schemars(
-        description = "Receipt ID from verification action=external_verify. On close a live registered supervisor may present a passing receipt for this exact task, epic and factory session as zero-commit delivery evidence; other gates still apply."
+        description = "Live supervisor zero-commit close: passing external_verify ID for exact task/epic/session."
     )]
     #[serde(default)]
     pub external_verification_receipt: Option<String>,
 
-    /// Operator recovery decision ID for a contained historical delivery.
-    #[schemars(
-        description = "close: operator recovery-decision ID."
-    )]
+    // Operator recovery decision ID for a contained historical delivery.
     #[serde(default)]
     pub operator_decision: Option<String>,
 
-    /// Include dependencies (for show)
-    #[schemars(description = "Include dependency information")]
+    // Include dependencies (for show)
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub with_deps: Option<bool>,
 
     /// Blocked by task IDs (for create)
-    #[schemars(description = "Comma-separated task IDs that block this task")]
+    #[schemars(description = "CSV task IDs; labels are also CSV.")]
     #[serde(default)]
     pub blocked_by: Option<String>,
 
     /// Target task ID (for dep_add, dep_remove). `blocked_by` is accepted as
     /// a compatibility alias on those actions.
-    #[schemars(
-        description = "Target task ID for dependency operations; blocked_by is accepted as an alias for dep_add and dep_remove"
-    )]
+    #[schemars(description = "dep_add/dep_remove target; alias blocked_by.")]
     #[serde(default)]
     pub to_id: Option<String>,
 
     /// Dependency type: blocks, requires_start, related, parent, discovered, extracted
     #[schemars(
-        description = "Dependency type: 'blocks' (default; close-gates and warns on start), 'requires_start' (hard start gate), 'related', 'parent', 'discovered', or 'extracted'. Unsupported types are rejected."
+        description = "blocks (default: gates close, warns at start)|requires_start (gates start)|related|parent|discovered|extracted"
     )]
     #[serde(default)]
     pub dep_type: Option<String>,
 
-    /// Lease duration in seconds (for claim)
-    #[schemars(description = "Lease duration in seconds (default: 600)")]
+    // Lease duration in seconds (for claim)
     #[serde(default, deserialize_with = "deser::option_i64")]
     pub duration_secs: Option<i64>,
 
-    /// Target agent ID (for transfer)
-    #[schemars(description = "Target agent ID for transfer")]
+    // Target agent ID (for transfer)
     #[serde(default)]
     pub to_agent: Option<String>,
 
     /// Copy inherited task work to the receiver's own per-task branch.
-    #[schemars(
-        description = "transfer: fast-forward clean registered receiver to delivery tip on factory/<receiver>-<task>; rebind anchor. Refuses dirty/divergent/foreign repos; keeps original branch."
-    )]
+    #[schemars(description = "transfer clean registered receiver, fast-forward and rebind anchor.")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub adopt_branch: Option<bool>,
 
     /// Existing replacement delivery branch approved by the task's supervisor.
-    #[schemars(
-        description = "rebind_branch: assignee's checked-out branch. Live registered supervisor + non-empty reason required; audits old tip; no Git/assignment/target changes."
-    )]
+    #[schemars(description = "rebind_branch: assignee checkout; live supervisor.")]
     #[serde(default)]
     pub branch: Option<String>,
 
     /// Item limit for lists, byte budget for show/notes pages.
     #[schemars(
-        description = "Max list items; for show/get/notes: page bytes (4..1600, default 1600)"
+        description = "List count; show/notes: 4..1600 UTF-8 bytes (default 1600), offset=next, tail=last page, full=all."
     )]
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub limit: Option<usize>,
 
     /// Include rows whose origin belongs to another project. Task list
     /// surfaces hide foreign replicas by default.
-    #[schemars(
-        description = "For list, ready, blocked, and available: include foreign-origin task rows (default: false)"
-    )]
+    #[schemars(description = "list/ready/blocked/available; default false.")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub include_foreign: Option<bool>,
 
     /// Scope filter
-    #[schemars(description = "Scope: 'global', 'project', or 'all'")]
+    #[schemars(description = "global|project|all.")]
     #[serde(default)]
     pub scope: Option<String>,
 
-    /// Design notes (for create, update)
-    #[schemars(description = "Design notes or technical approach")]
+    // Design notes (for create, update)
     #[serde(default)]
     pub design: Option<String>,
 
-    /// Acceptance criteria (for create, update)
-    #[schemars(description = "Acceptance criteria for task completion")]
+    // Acceptance criteria (for create, update)
     #[serde(default)]
     pub acceptance_criteria: Option<String>,
 
-    /// Demo statement (for create, update) - what can be demonstrated when task is complete
-    #[schemars(
-        description = "What can be demonstrated when this task is complete (e.g., 'Type a query, results filter live')"
-    )]
+    // Demo statement (for create, update) - what can be demonstrated when task is complete
     #[serde(default)]
     pub demo_statement: Option<String>,
 
     /// Execution note (for create, update, and no-code close) - methodology used to execute this task
     #[schemars(
-        description = "Execution methodology: test-first, characterization-first, additive-only, value-only or no-code. value-only refuses added, deleted, copied or renamed files at close. no-code marks an operations/artifact task needing a portable external_ref, saved at close; close accepts it only when the stored methodology is empty or no-code. Empty string clears it on update."
+        description = "test-first|characterization-first|additive-only|value-only|no-code. value-only bars add/delete/copy/rename. no-code close needs portable external_ref and stored no-code or unset. Empty clears."
     )]
     #[serde(default)]
     pub execution_note: Option<String>,
 
     /// Supervisor-only proof-scope correction for `action=update`.
     #[schemars(
-        description = "Update only, supervisor, one kind per call: fix target_repo/target_branch after MERGE REQUIRED, strictly widen proof_targets, correct a mistaken risk on a merged or close-ready delivery, or correct execution_note (\"\" clears it; also for task-only investigation proofs; no-code needs a portable external_ref). Works in AwaitingMerge, InProgress and Blocked; merged deliveries stay immutable. On no-code, target_repo=\"\" clears a stale code anchor. Needs a reason; invalidates the stale proof cycle, logs a decision and reopens (not review-failed)."
+        description = "Supervisor update + reason; one correction in AwaitingMerge/InProgress/Blocked: retarget, widen proofs, fix merged/close-ready risk or execution_note. Empty target_repo clears no-code anchor. Resets proof; reopens."
     )]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub proof_scope_fix: Option<bool>,
 
-    /// External reference (for create, update)
-    #[schemars(description = "External reference (URL, ticket ID, etc.)")]
+    // External reference (for create, update)
     #[serde(default)]
     pub external_ref: Option<String>,
 
-    /// Assignee (for create, update)
-    #[schemars(description = "Assignee identifier (agent ID or name)")]
+    // Assignee (for create, update)
     #[serde(default)]
     pub assignee: Option<String>,
 
     /// Status (for list: filter; for update: set new status)
-    #[schemars(
-        description = "Filter by status (for list) or set new status (for update): 'open', 'in_progress', 'closed', 'blocked'"
-    )]
+    #[schemars(description = "list/update: open|in_progress|closed|blocked.")]
     #[serde(default)]
     pub status: Option<String>,
 
     /// Epic ID (for create, update) - adds ParentChild dependency to link task to an epic
-    #[schemars(
-        description = "Epic task ID to associate this task with (creates ParentChild dependency)"
-    )]
+    #[schemars(description = "ParentChild task ID.")]
     #[serde(default)]
     pub epic: Option<String>,
 
     /// Sort field (for list, ready, blocked, available)
     #[schemars(
-        description = "Sort by: 'created', 'updated', 'priority', 'title'. Honoured by list, ready, blocked and available; ready/blocked/available default to priority when unset."
+        description = "created|updated|priority|title; ready/blocked/available default priority; asc priority, desc dates."
     )]
     #[serde(default)]
     pub sort: Option<String>,
 
-    /// Sort order (for list, ready, blocked, available)
-    #[schemars(
-        description = "Sort order: 'asc' or 'desc' (default: desc for dates, asc for priority)"
-    )]
+    // Sort order (for list, ready, blocked, available)
     #[serde(default)]
     pub sort_order: Option<String>,
 
-    /// Epic verification owner (for update on epics)
-    #[schemars(
-        description = "Agent ID responsible for epic verification (supervisor in factory mode)"
-    )]
+    // Epic verification owner (for update on epics)
     #[serde(default)]
     pub epic_verification_owner: Option<String>,
 
     /// Execution depth (for create, update). EPIC cas-1255 speed mode.
-    #[schemars(
-        description = "Execution depth: 'deep' (default, full rigor) or 'light' (fast, feel-driven pass). Omit to leave unchanged (update) or default to deep (create)."
-    )]
+    #[schemars(description = "deep (create default)|light; omit to preserve.")]
     #[serde(default)]
     pub depth: Option<String>,
 
     /// Factory branch delivery route (for create/update). `push_branch` is
     /// the normal remote-branch flow; `local_merge` keeps worker branches
     /// local for supervisor integration.
-    #[schemars(
-        description = "Factory delivery mode: 'push_branch' (default) or 'local_merge' (supervisor merges the local worker branch)"
-    )]
+    #[schemars(description = "push_branch (default)|local_merge by supervisor.")]
     #[serde(default)]
     pub delivery_mode: Option<String>,
 
     /// Explicit acknowledgement of a planning-race or duplicate-task warning on create.
-    #[schemars(
-        description = "For action=create, confirm creation after CAS reports a recent competing epic plan or a high-similarity open task."
-    )]
+    #[schemars(description = "create after competing plan or duplicate warning.")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub confirm_warning: Option<bool>,
 
-    /// Explicit repository containing this task's code changes.
-    #[schemars(
-        description = "Repository path containing this task's code changes (create/update). With update proof_scope_fix=true on an already-no-code parked task, pass an empty string to clear a stale code anchor."
-    )]
+    // Explicit repository containing this task's code changes.
     #[serde(default)]
     pub target_repo: Option<String>,
 
     /// Expected integration branch in the target repository.
     #[schemars(
-        description = "Expected integration branch (create/update). When target_repo is omitted, update preserves an existing repository binding or defaults a targetless task to the current project repository."
+        description = "Integration branch; omitted target_repo keeps binding or current repo."
     )]
     #[serde(default)]
     pub target_branch: Option<String>,
@@ -699,9 +577,7 @@ pub struct TaskRequest {
     /// On `action=start`, `force=true` starts a task whose Cassy Cloud claim
     /// a peer session of this repository holds on another machine. The start
     /// refusal names that override, so the schema text stays short.
-    #[schemars(
-        description = "Reset even when the assignee has a fresh heartbeat, logging an audit note; otherwise warn and abort."
-    )]
+    #[schemars(description = "reset despite fresh heartbeat; audited.")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub force: Option<bool>,
 }

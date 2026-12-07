@@ -8,239 +8,195 @@ pub struct SearchContextRequest {
     /// Action to perform
     #[schemars(
         schema_with = "crate::actions::search_action_schema",
-        description = "Operation: search (BM25 full-text); 'history' (search indexed git commits by text/path/time; each response has an index_status block on freshness and gaps); retrieval_metrics (offline retrieval outcomes; optional strict session_id filter); skill_impact, alias impact_report (skill surface and session-outcome impact); code_search and code_show (indexed code symbols)."
+        description = "BM25 search. history reports index gaps. impact_report=skill_impact."
     )]
     pub action: String,
 
-    /// Search query (for search)
-    #[schemars(description = "Search query")]
+    // Search query (for search)
     #[serde(default)]
     pub query: Option<String>,
 
     /// Opt into a versioned structured search response with provenance.
     /// Omit for the legacy text response. Currently only version 1 is supported.
-    #[schemars(description = "Structured provenance response version for search (currently: 1)")]
+    #[schemars(description = "1: structured search with feedback IDs.")]
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub provenance_version: Option<usize>,
 
-    /// Retrieval query identity returned by a provenance search.
-    #[schemars(description = "Query ID returned by a provenance search")]
+    // Retrieval query identity returned by a provenance search.
     #[serde(default)]
     pub query_id: Option<String>,
 
-    /// Retrieval result identity receiving an explicit outcome.
-    #[schemars(description = "Result ID from the identified provenance search")]
+    // Retrieval result identity receiving an explicit outcome.
     #[serde(default)]
     pub result_id: Option<String>,
 
     /// Explicit retrieval outcome. `ignored` means observed non-use;
     /// `unresolved` means no use/non-use evidence was available.
     #[schemars(
-        description = "Outcome: 'used', 'helpful', 'ignored' (observed non-use), 'corrected', 'harmful', or 'unresolved' (no evidence)"
+        description = "used|helpful|ignored (observed non-use)|corrected|harmful|unresolved (no evidence)"
     )]
     #[serde(default)]
     pub outcome: Option<String>,
 
-    /// Actor recording explicit retrieval feedback. Stored only as a hash.
-    #[schemars(description = "Actor identity for feedback attribution (stored as a hash)")]
+    // Actor recording explicit retrieval feedback. Stored only as a hash.
     #[serde(default)]
     pub actor_id: Option<String>,
 
     /// Optional opaque ID of the correcting entry/rule/task/code record.
-    #[schemars(description = "Opaque correction record ID (required for corrected outcomes)")]
+    #[schemars(description = "Record ID required for corrected.")]
     #[serde(default)]
     pub correction_ref: Option<String>,
 
     /// Document type filter: entry, task, rule, skill, spec, artifact, code_symbol, code_file
-    #[schemars(
-        description = "Filter by type: entry, task, rule, skill, spec, artifact, code_symbol, code_file"
-    )]
+    #[schemars(description = "entry|task|rule|skill|spec|artifact|code_symbol|code_file")]
     #[serde(default)]
     pub doc_type: Option<String>,
 
-    /// Task ID (for context with task focus)
-    #[schemars(description = "Task ID for focused context")]
+    // Task ID (for context with task focus)
     #[serde(default)]
     pub task_id: Option<String>,
 
-    /// Max tokens for context
-    #[schemars(description = "Maximum tokens for context")]
+    // Max tokens for context
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub max_tokens: Option<usize>,
 
-    /// Include related memories
-    #[schemars(description = "Include related memories")]
+    // Include related memories
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub include_memories: Option<bool>,
 
-    /// Observation content (for observe)
-    #[schemars(description = "Content of the observation")]
+    // Observation content (for observe)
     #[serde(default)]
     pub content: Option<String>,
 
     /// Observation type: general, decision, bugfix, feature, refactor, discovery
-    #[schemars(
-        description = "Observation type: 'general', 'decision', 'bugfix', 'feature', 'refactor', 'discovery'"
-    )]
+    #[schemars(description = "general|decision|bugfix|feature|refactor|discovery")]
     #[serde(default)]
     pub observation_type: Option<String>,
 
-    /// Source tool (for observe)
-    #[schemars(description = "Tool that made the observation")]
+    // Source tool (for observe)
     #[serde(default)]
     pub source_tool: Option<String>,
 
-    /// Entity ID (for entity_show)
-    #[schemars(description = "Entity ID")]
+    // Entity ID (for entity_show)
     #[serde(default)]
     pub id: Option<String>,
 
     /// Entity type filter: person, project, technology, file, concept, organization, domain
-    #[schemars(
-        description = "Entity type: 'person', 'project', 'technology', 'file', 'concept', 'organization', 'domain'"
-    )]
+    #[schemars(description = "person|project|technology|file|concept|organization|domain")]
     #[serde(default)]
     pub entity_type: Option<String>,
 
     /// Tags filter
-    #[schemars(description = "Comma-separated tags")]
+    #[schemars(description = "CSV.")]
     #[serde(default)]
     pub tags: Option<String>,
 
     /// Scope filter
-    #[schemars(description = "Scope: 'global', 'project', or 'all'")]
+    #[schemars(description = "global|project|all")]
     #[serde(default)]
     pub scope: Option<String>,
 
-    /// Limit for list/search
-    #[schemars(description = "Maximum items to return")]
+    // Limit for list/search
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub limit: Option<usize>,
 
     /// Sort field (for search)
-    #[schemars(description = "Sort by: 'relevance' (default), 'created', 'updated'")]
+    #[schemars(description = "relevance default|created|updated; asc|desc default desc.")]
     #[serde(default)]
     pub sort: Option<String>,
 
-    /// Sort order (for search)
-    #[schemars(description = "Sort order: 'asc' or 'desc' (default: desc)")]
+    // Sort order (for search)
     #[serde(default)]
     pub sort_order: Option<String>,
 
     // ========== Code Search Fields ==========
     /// Symbol kind filter (for code_search): function, struct, trait, enum, impl, method, const, type, module
-    #[schemars(
-        description = "Filter by symbol kind: 'function', 'struct', 'trait', 'enum', 'impl', 'method', 'const', 'type', 'module'"
-    )]
+    #[schemars(description = "function|struct|trait|enum|impl|method|const|type|module")]
     #[serde(default)]
     pub kind: Option<String>,
 
     /// Language filter (for code_search): rust, typescript, python, go
-    #[schemars(description = "Filter by language: 'rust', 'typescript', 'python', 'go'")]
+    #[schemars(description = "rust|typescript|python|go")]
     #[serde(default)]
     pub language: Option<String>,
 
-    /// Include source code in results (for code_search/code_show)
-    #[schemars(description = "Include source code in results")]
+    // Include source code in results (for code_search/code_show)
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub include_source: Option<bool>,
 
-    /// Regex pattern for grep search
-    #[schemars(description = "Regex pattern for grep action")]
+    // Regex pattern for grep search
     #[serde(default)]
     pub pattern: Option<String>,
 
-    /// File glob pattern for grep (e.g., "*.rs", "src/**/*.ts")
-    #[schemars(description = "File glob pattern to filter files (e.g., '*.rs', 'src/**/*.ts')")]
+    // File glob pattern for grep (e.g., "*.rs", "src/**/*.ts")
     #[serde(default)]
     pub glob: Option<String>,
 
-    /// Lines of context before match (for grep)
-    #[schemars(description = "Lines of context before each match (grep -B)")]
+    // Lines of context before match (for grep)
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub before_context: Option<usize>,
 
-    /// Lines of context after match (for grep)
-    #[schemars(description = "Lines of context after each match (grep -A)")]
+    // Lines of context after match (for grep)
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub after_context: Option<usize>,
 
-    /// Case insensitive search (for grep)
-    #[schemars(description = "Case insensitive search")]
+    // Case insensitive search (for grep)
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub case_insensitive: Option<bool>,
 
     // ========== Blame Fields ==========
     /// File path for blame action (can include :line or :start-end)
-    #[schemars(description = "File path to blame (optionally with :line or :start-end)")]
+    #[schemars(description = "blame: path[:line or :start-end].")]
     #[serde(default)]
     pub file_path: Option<String>,
 
-    /// Start line for blame range
-    #[schemars(description = "Start line number for blame range")]
+    // Start line for blame range
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub line_start: Option<usize>,
 
-    /// End line for blame range
-    #[schemars(description = "End line number for blame range")]
+    // End line for blame range
     #[serde(default, deserialize_with = "deser::option_usize")]
     pub line_end: Option<usize>,
 
-    /// Filter to only AI-generated lines (for blame)
-    #[schemars(description = "Show only AI-generated lines")]
+    // Filter to only AI-generated lines (for blame)
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub ai_only: Option<bool>,
 
-    /// Include full prompts in blame output
-    #[schemars(description = "Include full prompts in blame output")]
+    // Include full prompts in blame output
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub include_prompts: Option<bool>,
 
     /// Canonical agent session ID filter for retrieval_metrics; hashed before comparison.
-    #[schemars(
-        description = "Strictly filter retrieval_metrics by one canonical agent session ID/CAS_SESSION_ID (hashed before comparison); factory-session labels and agent names are diagnosed but never widened"
-    )]
+    #[schemars(description = "retrieval_metrics: exact CAS_SESSION_ID (hashed).")]
     #[serde(default)]
     pub session_id: Option<String>,
 
     // ========== Code-History Fields (action=history) ==========
-    /// Path filter for history search
-    #[schemars(
-        description = "Only commits touching paths containing this substring (for history)"
-    )]
+    // Path filter for history search
     #[serde(default)]
     pub path: Option<String>,
 
     /// Symbol filter for history search
-    #[schemars(
-        description = "Only commits touching this exact qualified symbol (for history). Incompletely mapped commits are returned with their explicit mapping verdict rather than silently treated as non-matches."
-    )]
+    #[schemars(description = "history: exact qualified symbol.")]
     #[serde(default)]
     pub symbol: Option<String>,
 
     /// Lower time bound for history search
-    #[schemars(
-        description = "Lower bound for history search: relative (14d, 2w, 6h, 45m), a date (2026-08-01), or RFC3339"
-    )]
+    #[schemars(description = "since/until: 2w/14d/6h/45m, date or RFC3339.")]
     #[serde(default)]
     pub since: Option<String>,
 
-    /// Upper time bound for history search
-    #[schemars(description = "Upper bound for history search, same formats as 'since'")]
+    // Upper time bound for history search
     #[serde(default)]
     pub until: Option<String>,
 
     /// Include merge commits in history results
-    #[schemars(
-        description = "Include merge commits in history results (excluded by default: their message is 'Merge branch x')"
-    )]
+    #[schemars(description = "history default false.")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub include_merges: Option<bool>,
 
     /// Request provenance on history results
-    #[schemars(
-        description = "Resolve which task/session produced each commit, with each edge's link method and confidence. Coverage is partial and measured (see index_status); a commit with no edge comes back with a stated reason, not dropped."
-    )]
+    #[schemars(description = "History task/session attribution.")]
     #[serde(default, deserialize_with = "deser::option_bool")]
     pub include_provenance: Option<bool>,
 }
