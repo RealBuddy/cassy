@@ -19,18 +19,14 @@ function installPreview(document: Document): Promise<void> {
 const CHUNK_FAILED = "The preview didn't load. It tries again when the connection is back.";
 /** A failed image keeps its reserved box and says why inside it (GH #1729). */
 const BROKEN_IMAGE = '<svg class="rich-broken-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M3 16l5-5 3 3"/><path d="M21 4l-6 6 3 3-5 5"/><circle cx="8.5" cy="8.5" r="1.3"/></svg>';
+const INLINE_IMAGE_MIME = /^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/;
 
-/**
- * Reserve media's final viewport before any lazy code, URL or bytes arrive.
- * A raster image is the image itself, scaled into its 16:9 box and enlarged on
- * click; the file card stays for every other type (GH #1729). `explain` words a
- * machine's refusal where the machine's label and reach are known.
- */
+/** Reserve media's final viewport before any lazy code, URL or bytes arrive. */
 export function inlineAttachment(sheet: HTMLElement, file: ArtifactRef, fetchView: () => Promise<ArtifactViewResult | undefined>, options: { machineId?: string; available?: () => boolean; gallery?: readonly ArtifactRef[]; fetchImage?: (file: ArtifactRef) => Promise<ArtifactViewResult | undefined>; explain?: (refusal: Extract<ArtifactViewResult, { ok: false }>) => string } = {}): HTMLElement {
   const mime = file.mime.split(";")[0]!.trim().toLowerCase();
-  if (!/^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm|ogg)|audio\/(mpeg|mp4|ogg|wav|webm)|application\/pdf)$/.test(mime)) return sheet;
+  const image = INLINE_IMAGE_MIME.test(mime);
+  if (!image && !/^(video\/(mp4|webm|ogg)|audio\/(mpeg|mp4|ogg|wav|webm)|application\/pdf)$/.test(mime)) return sheet;
   const document = sheet.ownerDocument;
-  const image = mime.startsWith("image/");
   const note = document.createElement("span"); note.className = "preview-note"; note.setAttribute("role", "status"); note.setAttribute("aria-label", "Preview status");
   let viewerUnavailable = false, previewReason = "";
   const updateNote = () => {
@@ -52,7 +48,7 @@ export function inlineAttachment(sheet: HTMLElement, file: ArtifactRef, fetchVie
     const click = event as MouseEvent;
     if (event.defaultPrevented || click.button !== 0 || click.metaKey || click.ctrlKey || click.shiftKey || click.altKey) return;
     event.preventDefault();
-    const files = options.fetchImage ? (options.gallery ?? [file]).filter(entry => /^image\/(png|jpeg|gif|webp|avif)$/.test(entry.mime.split(";")[0]!.trim().toLowerCase())) : [file];
+    const files = options.fetchImage ? (options.gallery ?? [file]).filter(entry => INLINE_IMAGE_MIME.test(entry.mime.split(";")[0]!.trim().toLowerCase())) : [file];
     void import("./image-viewer").then(({ openImageViewer }) => {
       if (!sheet.isConnected) return;
       openImageViewer(sheet, files.map(entry => ({ file: entry, fetchView: () => entry.artifact_id === file.artifact_id ? fetchView() : options.fetchImage!(entry) })), Math.max(0, files.findIndex(entry => entry.artifact_id === file.artifact_id)));
