@@ -4340,6 +4340,14 @@ impl CasCore {
         if (selected.parked_recovery || id != recorded_anchor) && source_worktree_live {
             return Ok(None);
         }
+        // Without a declared target only a branch known solely from origin is
+        // remote-only; a local ref keeps the local path and its QA gate.
+        if task.deliverables.work_target.is_none()
+            && (source_worktree_live
+                || manager.git().resolve_commit(&format!("refs/heads/{branch}")).is_some())
+        {
+            return Ok(None);
+        }
         let refuse = |detail: String| McpError {
             code: ErrorCode::INVALID_PARAMS,
             message: Cow::from(format!(
