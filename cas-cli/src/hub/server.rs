@@ -78,6 +78,8 @@ pub struct HubState<R: SessionReadModel> {
     artifact_cloud_client: Option<crate::artifacts::cloud::ArtifactUploadClient>,
     /// Visual reply page tickets (cas-3aff).
     pages: super::visual_pages::PageTickets,
+    /// Theme scene tickets, apart from `pages` so one can't open the other.
+    scenes: super::visual_pages::PageTickets,
     #[cfg(test)]
     artifact_stream_clock: Option<Arc<dyn Fn() -> Instant + Send + Sync>>,
 }
@@ -106,6 +108,7 @@ impl<R: SessionReadModel> HubState<R> {
             #[cfg(test)]
             artifact_cloud_client: None,
             pages: super::visual_pages::PageTickets::default(),
+            scenes: super::visual_pages::PageTickets::default(),
             #[cfg(test)]
             artifact_stream_clock: None,
         }
@@ -221,6 +224,8 @@ pub fn router<R: SessionReadModel>(state: HubState<R>) -> Router {
         .route("/v1/theme", get(theme_routes::read::<R>).put(theme_routes::write::<R>).options(preflight::<R>))
         .route("/v1/theme/revert", post(theme_routes::revert::<R>).options(preflight::<R>))
         .route("/v1/theme/image/{id}", get(theme_routes::image::<R>).options(preflight::<R>))
+        .route("/v1/theme/scene/{id}", post(theme_routes::scene_ticket::<R>).options(preflight::<R>))
+        .route("/v1/scenes/{ticket}/{id}", get(theme_routes::scene::<R>))
         .route(
             "/v1/launch/profiles",
             get(launch_profiles::<R>).options(preflight::<R>),

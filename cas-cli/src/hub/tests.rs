@@ -6118,6 +6118,67 @@ async fn composer_upload_is_authenticated_bounded_and_idempotent() {
     assert_eq!(app.oneshot(old_ticket.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::NOT_FOUND);
 }
 
+/// cas-0625: a theme's scene opens only through a DPoP-minted ticket, runs
+/// script in a sandbox that grants nothing else, is framed by the minting
+/// origin alone, and closes when the minting device is revoked.
+#[tokio::test]
+async fn theme_scene_is_ticketed_and_served_in_a_script_only_sandbox() {
+    use crate::theme::store::{Author, Intent, ThemeChoice, ThemeStore};
+    let f = ops_fixture([Scope::MachineRead].into_iter().collect());
+    let spec: crate::theme::ThemeSpec = serde_json::from_value(serde_json::json!({
+        "name": "Gusts", "seeds": {"canvas": "#E4EBF1", "accent": "#2F6A9A"},
+        "scene": "<!doctype html><title>scene</title>",
+    })).unwrap();
+    let theme = crate::theme::solve(&spec).unwrap().theme;
+    let id = ThemeChoice::Custom(theme.clone()).id();
+    let store = ThemeStore::new(&f.hub_root);
+    store.set(ThemeChoice::Custom(theme), Author::operator(), Intent::Manual, chrono::Utc::now()).unwrap();
+    // The scene's theme is now history, not current; a colourway has no scene.
+    store.set(ThemeChoice::Colourway("moss".into()), Author::operator(), Intent::Manual, chrono::Utc::now()).unwrap();
+    let colourway = ThemeChoice::Colourway("moss".into()).id();
+    let get = |path: String| f.app.clone().oneshot(Request::get(path).body(Body::empty()).unwrap());
+
+    let unsigned = f.app.clone().oneshot(Request::post(format!("/v1/theme/scene/{id}"))
+        .header("origin", "https://controller.example").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED, "minting needs DPoP");
+    for refused in [colourway.as_str(), "0000000000000000"] {
+        let (status, _) = f.call("POST", &format!("/v1/theme/scene/{refused}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{refused} has no scene");
+    }
+    let (status, minted) = f.call("POST", &format!("/v1/theme/scene/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let url = minted["url"].as_str().unwrap().to_owned();
+    assert!(url.starts_with("/v1/scenes/") && url.ends_with(&format!("/{id}")) && url.len() > "/v1/scenes/".len() + 40, "{url}");
+
+    let response = get(url.clone()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers().clone();
+    assert_eq!(
+        headers["content-security-policy"],
+        "sandbox allow-scripts; script-src 'unsafe-inline'; default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors https://controller.example"
+    );
+    assert_eq!(headers.get_all("content-security-policy").iter().count(), 1);
+    assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(headers["referrer-policy"], "no-referrer");
+    assert!(headers["cache-control"].to_str().unwrap().contains("no-store"));
+    assert!(!headers.contains_key("x-frame-options"), "frame-ancestors replaces DENY for the minting origin");
+    assert!(!headers.contains_key("access-control-allow-origin"), "no origin may read a scene by script");
+    assert_eq!(to_bytes(response.into_body(), usize::MAX).await.unwrap(), b"<!doctype html><title>scene</title>".as_slice());
+
+    // The ticket opens that scene alone, and no visual-reply page.
+    let ticket_root = url.strip_suffix(&id).unwrap().to_owned();
+    for path in [format!("{ticket_root}0000000000000000"), format!("{ticket_root}{colourway}"), url.replace("/v1/scenes/", "/v1/pages/"), format!("/v1/scenes/not-a-ticket/{id}")] {
+        let response = get(path.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(response.headers()["x-frame-options"], "DENY", "{path}");
+    }
+
+    // Revoking the minting device closes the scene it opened.
+    f.auth.revoke_device(&f.device_id, chrono::Utc::now()).unwrap();
+    assert_eq!(get(url).await.unwrap().status(), StatusCode::NOT_FOUND);
+}
+
 /// cas-3aff: a visual reply page opens only through a DPoP-minted ticket for
 /// committed HTML in the session's thread, under a sandbox policy framed by the
 /// minting origin alone, and serves only the page and passive sibling assets
