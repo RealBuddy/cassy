@@ -17,7 +17,11 @@ export class ReleaseFirework {
       const previous = stableReleaseVersion(this.read(machineKey));
       if (previous && !isNewerRelease(previous, version)) return;
       this.remember(machineKey, version);
-      if (!previous) return;
+      if (!previous) {
+        const introducedKey = `${STORAGE_PREFIX}.introduced`;
+        if (this.read(introducedKey)) return;
+        this.remember(introducedKey, "1");
+      }
 
       const versionKey = `${STORAGE_PREFIX}.version.${version}`;
       if (this.read(versionKey)) return;

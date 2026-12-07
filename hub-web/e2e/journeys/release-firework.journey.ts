@@ -4,8 +4,8 @@ import { test, expect, journeyPart } from "./journey";
 import { SUPERVISOR, ThemeDouble } from "./theme-double";
 import { ATLAS, STUDIO } from "./world";
 
-test("HUB-J3 a paired machine upgrade celebrates once per release across reloads", journeyPart, async ({ page, journey }) => {
-  const versions = { atlas: "3.87.0", studio: "3.87.0" };
+test("HUB-J3 the first visit and later releases each celebrate once", journeyPart, async ({ page, journey }) => {
+  const versions = { atlas: "3.87.0", studio: "3.86.0" };
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await journey.hub({ machines: [ATLAS, STUDIO], paired: [ATLAS.id, STUDIO.id], versions });
   await page.addInitScript(() => {
@@ -43,26 +43,27 @@ test("HUB-J3 a paired machine upgrade celebrates once per release across reloads
   await openMachines();
   await readVersion("atlas");
   await readVersion("studio");
-  expect(await seen()).toBe(0);
-
-  await upgrade("atlas", "3.88.0");
   expect(await seen()).toBe(1);
   await expect(page.getByTestId("release-firework")).toHaveCount(0);
 
   await page.reload();
   await openMachines();
   await readVersion("atlas");
-  expect(await seen()).toBe(0);
-  await upgrade("studio", "3.88.0");
+  await readVersion("studio");
   expect(await seen()).toBe(0);
 
-  await upgrade("studio", "3.89.0");
+  await upgrade("atlas", "3.88.0");
   expect(await seen()).toBe(1);
+  await upgrade("studio", "3.88.0");
+  expect(await seen()).toBe(1);
+
+  await upgrade("studio", "3.89.0");
+  expect(await seen()).toBe(2);
   await expect(page.getByTestId("release-firework")).toHaveCount(0);
 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await upgrade("atlas", "3.90.0");
-  expect(await seen()).toBe(1);
+  expect(await seen()).toBe(2);
 });
 
 test("HUB-J3 the firework demo follows the active theme on desktop and phone", journeyPart, async ({ page, journey }, testInfo) => {

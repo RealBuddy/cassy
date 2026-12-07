@@ -118,7 +118,7 @@ conversation shows the terminal canvas or sits on a bare panel for more than
 - Rows read project first, then machine, so two machines never look alike; the generated codename is tertiary.
 - New replies and questions waiting for me are visible on the row without opening it.
 - A visible search field finds a conversation by project, machine or supervisor; the palette does too, from anywhere.
-- A paired hub's upgrade plays a theme-coloured firework once per version across reloads. Reduced motion skips it. Needs-you cards remain clickable throughout.
+- The first stable version Commander sees on a paired hub plays a theme-coloured firework. Newer versions celebrate once per version across reloads. Reduced motion skips the animation. Needs-you cards remain clickable throughout.
 
 #### Edge paths
 
