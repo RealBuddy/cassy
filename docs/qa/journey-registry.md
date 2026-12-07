@@ -69,7 +69,7 @@ regardless of status. Ignore filters affect impact selection, not schema checks.
 ### Bug family files
 
 Add each new bug family in `bug-families/<slug>.yaml` beside the registry
-(by default `docs/qa/bug-families/`). Parallel fixes then add different files
+(create that subdirectory in the project). Parallel fixes then add different files
 and merge without editing a shared map. The filename stem is the family key;
 the file contains the family itself:
 
