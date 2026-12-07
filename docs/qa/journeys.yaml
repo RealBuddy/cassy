@@ -3482,6 +3482,19 @@ bug_families:
     tasks: [cas-5d04]
     invariants: [CLI-RELEASE-INSTALLED-RECONCILER]
     journeys: [CLI-RELEASE]
+  cloud-turn-payload-refusal:
+    title: A refused Cloud turn payload leaves later turns waiting to sync
+    tasks: [cas-af42]
+    journeys: [FACTORY-SUPERVISE]
+  kept-predecessor-slot:
+    title: A stale process-group record strands a kept predecessor’s build slot
+    tasks: [cas-10cd]
+    journeys: [FACTORY-SPAWN]
+  supervisor-draft-wake-hold:
+    title: Unsent supervisor drafts can hide worker and watchdog wakes
+    tasks: [cas-0be2]
+    journeys: [HUB-J5]
+    invariants: [HUB-J5-DRAFT-HOLD]
 ignore:
 - hub-web/dist/**
 - hub-web/src/**/*.test.ts

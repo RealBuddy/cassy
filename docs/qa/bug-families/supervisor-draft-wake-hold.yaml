@@ -1,4 +1,0 @@
-title: Unsent supervisor drafts can hide worker and watchdog wakes
-tasks: [cas-0be2]
-journeys: [HUB-J5]
-invariants: [HUB-J5-DRAFT-HOLD]
