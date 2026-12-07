@@ -134,9 +134,9 @@ fn requirements(head: &str, assets: Option<&str>, journeys: Option<&BTreeMap<Str
 /// and `cas qa ledger check` both build and validate it here, so they refuse the same ledgers.
 #[derive(Default)]
 pub(crate) struct Walk {
-    candidate: Option<(ProductionCandidate, PathBuf)>,
-    carry: Option<ProductionCarry>,
-    journeys: BTreeMap<String, usize>,
+    pub(super) candidate: Option<(ProductionCandidate, PathBuf)>,
+    pub(super) carry: Option<ProductionCarry>,
+    pub(super) journeys: BTreeMap<String, usize>,
 }
 
 pub(super) struct ValidatedWalk {
