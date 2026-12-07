@@ -6,16 +6,17 @@ use base64::Engine as _;
 use chrono::Utc;
 use serde_json::{Value, json};
 
+use crate::cloud::peers::machine_label_for;
 use crate::mcp::tools::service::imports::*;
+use crate::theme::library::{LibraryTheme, ThemeLibrary};
 use crate::theme::ops::{Preview, SetRequest, Themes};
 use crate::theme::store::Author;
 use crate::theme::{Refusal, RefusalCode};
 
-/// Runs `work` against this user's hub on the blocking pool.
 async fn blocking<T: Send + 'static>(
-    work: impl FnOnce(Themes) -> Result<T, Refusal> + Send + 'static,
+    work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
 ) -> Result<Result<T, Refusal>, McpError> {
-    tokio::task::spawn_blocking(move || Themes::for_user().and_then(work))
+    tokio::task::spawn_blocking(work)
         .await
         .map_err(|error| CasService::error(ErrorCode::INTERNAL_ERROR, format!("the theme task failed: {error}")))
 }
@@ -44,7 +45,7 @@ fn answered(outcome: Result<Value, Refusal>) -> CallToolResult {
 }
 
 /// The preview as the agent sees it: the summary, then each capture as an image.
-fn previewed(preview: Preview) -> CallToolResult {
+fn previewed(preview: Preview, library: Option<LibraryTheme>) -> CallToolResult {
     let mut summary = preview.summary();
     let mut images = Vec::new();
     if let Ok(captures) = &preview.captures {
@@ -68,10 +69,15 @@ fn previewed(preview: Preview) -> CallToolResult {
     if !images.is_empty() {
         summary["images"] = json!("the captures follow as images, in the order of `captures`");
     }
+    let mut structured = json!({"preview_id": preview.preview_id, "theme": preview.theme, "report": preview.report});
+    if let Some(entry) = library {
+        structured["library"] = json!(entry);
+        summary["library"] = structured["library"].clone();
+    }
     let mut content = vec![ContentBlock::text(pretty(&summary))];
     content.extend(images);
     let mut result = CallToolResult::success(content);
-    result.structured_content = Some(json!({"preview_id": preview.preview_id, "theme": preview.theme, "report": preview.report}));
+    result.structured_content = Some(structured);
     result
 }
 
@@ -97,7 +103,7 @@ impl CasService {
     }
 
     pub(super) async fn theme_read(&self) -> Result<CallToolResult, McpError> {
-        Ok(answered(blocking(|themes| themes.read(Utc::now())).await?))
+        Ok(answered(blocking(|| Themes::for_user()?.read(Utc::now())).await?))
     }
 
     pub(super) async fn theme_preview(&self, req: ThemeRequest) -> Result<CallToolResult, McpError> {
@@ -109,8 +115,8 @@ impl CasService {
                 return Ok(refused(&missing));
             }
         };
-        Ok(match blocking(move |themes| themes.preview(spec, Utc::now())).await? {
-            Ok(preview) => previewed(preview),
+        Ok(match blocking(move || Themes::for_user()?.preview(spec, Utc::now())).await? {
+            Ok(preview) => previewed(preview, None),
             Err(refusal) => refused(&refusal),
         })
     }
@@ -124,11 +130,56 @@ impl CasService {
             colourway: req.colourway,
             intent: req.intent,
         };
-        Ok(answered(blocking(move |themes| themes.set(author, request, Utc::now())).await?))
+        Ok(answered(blocking(move || Themes::for_user()?.set(author, request, Utc::now())).await?))
     }
 
     pub(super) async fn theme_revert(&self, req: ThemeRequest) -> Result<CallToolResult, McpError> {
         let author = self.theme_caller()?;
-        Ok(answered(blocking(move |themes| themes.revert(author, req.to.as_deref(), Utc::now())).await?))
+        Ok(answered(blocking(move || Themes::for_user()?.revert(author, req.to.as_deref(), Utc::now())).await?))
+    }
+
+    pub(super) async fn theme_save(&self, req: ThemeRequest) -> Result<CallToolResult, McpError> {
+        if req.spec.is_some() {
+            return Ok(refused(&Refusal::new(RefusalCode::PreviewRequired, "preview the spec, then save its preview_id")));
+        }
+        let root = self.inner.cas_root.clone();
+        Ok(answered(blocking(move || {
+            let library = ThemeLibrary::for_project(&root)?;
+            let spec = Themes::for_user()?.library_spec(req.preview_id.as_deref())?;
+            let entry = library.save(spec, req.name.as_deref(), req.description.as_deref(), &machine_label_for(&root))?;
+            Ok(json!({"theme": entry}))
+        }).await?))
+    }
+
+    pub(super) async fn theme_list(&self) -> Result<CallToolResult, McpError> {
+        let root = self.inner.cas_root.clone();
+        Ok(answered(blocking(move || {
+            Ok(json!({"themes": ThemeLibrary::for_project(&root)?.list()?}))
+        }).await?))
+    }
+
+    pub(super) async fn theme_apply_from_library(&self, req: ThemeRequest) -> Result<CallToolResult, McpError> {
+        if req.spec.is_some() {
+            return Ok(refused(&Refusal::new(RefusalCode::PreviewRequired, "preview the library theme by name, then apply using its local preview_id")));
+        }
+        let Some(name) = req.name else {
+            return Ok(refused(&Refusal::new(RefusalCode::OutOfBounds, "give the library theme's name")));
+        };
+        let root = self.inner.cas_root.clone();
+        if let Some(preview_id) = req.preview_id {
+            let author = self.theme_caller()?;
+            return Ok(answered(blocking(move || {
+                let entry = ThemeLibrary::for_project(&root)?.get(&name)?;
+                Themes::for_user()?.set_from_library(author, entry.spec, preview_id, req.intent, Utc::now())
+            }).await?));
+        }
+        Ok(match blocking(move || {
+            let entry = ThemeLibrary::for_project(&root)?.get(&name)?;
+            let preview = Themes::for_user()?.preview_library(entry.spec, Utc::now())?;
+            Ok((preview, entry.metadata))
+        }).await? {
+            Ok((preview, entry)) => previewed(preview, Some(entry)),
+            Err(refusal) => refused(&refusal),
+        })
     }
 }

@@ -13,6 +13,7 @@ pub mod capture;
 mod color;
 mod contrast;
 pub(crate) mod css;
+pub(crate) mod library;
 pub mod ops;
 mod render;
 mod solver;
@@ -320,6 +321,12 @@ pub enum RefusalCode {
     /// Text on the captured page reads worse than its floor because of the
     /// theme's CSS or image; `pairs` names the lines.
     RenderUnreadable,
+    /// Cloud could not complete a team theme library request.
+    LibraryUnavailable,
+    /// No theme with this name in the team's library.
+    LibraryNotFound,
+    /// Cloud refused the library spec's size.
+    LibrarySpecTooLarge,
 }
 
 /// Why nothing was solved or saved.

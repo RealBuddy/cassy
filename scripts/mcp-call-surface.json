@@ -675,16 +675,21 @@
     },
     "theme": {
       "actions": [
+        "apply_from_library",
+        "list",
         "preview",
         "read",
         "revert",
+        "save",
         "set"
       ],
       "fields": [
         "action",
         "colourway",
+        "description",
         "history_id",
         "intent",
+        "name",
         "preview_id",
         "spec",
         "to"

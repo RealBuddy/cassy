@@ -73,9 +73,13 @@ A **theme spec** is what an agent or the Appearance sheet sends. A **solved them
 | `preview` | a theme spec | `preview_id` (content hash), the solved theme, the contrast report, and `captures`: four PNGs (desktop 1280×800 and phone 390×844, light and dark). These come back as MCP image blocks plus file paths. If no headless browser is available, `captures_unavailable` explains why and how to fix it, and the report still comes back. |
 | `set` | exactly one of `preview_id` (from the last 30 minutes), `history_id` or `colourway`; plus `intent` = `requested` or `mood` | `revision`, `applied` (hubs written, and browsers connected to this hub), and a revert hint. A raw spec is refused (`preview_required`): the agent has to look first. |
 | `revert` | `to` = `previous` (default) or `default` | `revision`, plus what is now current |
+| `save` | optional `preview_id` to save a local preview, otherwise the current custom theme. Optional `name` and `description` | The active team's Cloud entry with its name, description, author, machine and timestamps. Saving the same name replaces the entry's spec and metadata. |
+| `list` | none | The active team's Cloud entries, ordered by name, with the description and other metadata for each entry. |
+| `apply_from_library` | `name` to preview. After viewing the captures, call again with `name`, `preview_id` and `intent`. | The first call returns the local preview and library metadata. The second applies through `set` when the current library spec still solves to the matching local preview. |
 
 - **Roles.** Any session can call `read` and `preview`. Supervisors and interactive sessions can call `set` and `revert`. Factory workers get `role_refused`.
 - **Author.** The author is the caller's agent name and role, taken from the MCP session, never from input. Commander shows it.
+- **Library.** Cloud records the authenticated user and the saving machine. The library requires Cloud login and a project linked to a team. Cloud checks team membership for each operation. A library spec may use CSS data images within the 64 KiB JSON limit. A machine-local `background_image` path cannot travel with it.
 - **Refusal codes:** `preview_required`, `preview_expired`, `contrast_unsolvable`, `accent_reserved_hue`, `out_of_bounds`, `css_loads_file`, `image_refused`, `render_unreadable` (with the lines as `pairs`), `role_refused`, `mood_themes_off`, `operator_holds_theme`, `mood_rate_limited` (with `retry_at`), and `hub_state_unwritable`.
 
 ### Mood themes: the supervisor's own path
