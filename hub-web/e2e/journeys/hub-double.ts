@@ -7,6 +7,7 @@
 // src/pairing-relay.ts. Evidence label: "real-bundle, protocol-double".
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
 import { runtime } from "./hub-double-runtime";
+import { journeyStamp } from "./clock";
 import { assertHubWire } from "./hub-wire";
 import type { ThemeDouble } from "./theme-double";
 export const LATEST_RELEASE_URL = "https://api.github.com/repos/Richards-LLC/cassy/releases/latest";
@@ -323,6 +324,8 @@ export class HubDouble {
   readonly deliveredRefusals: string[] = [];
   /** POST /v1/sessions/<s>/write-grants calls, in order, with what the double answered (cas-ab04). */
   readonly writeGrants: Array<{ machine: string; session: string; body: Record<string, unknown>; status: number }> = [];
+  /** POST /v1/operator/pairings calls, in order, with what the double answered (cas-b5c8). */
+  readonly operatorPairings: Array<{ machine: string; body: Record<string, unknown>; status: number }> = [];
   /** POST /v1/sessions/<s>/secrets/<id> calls, in order, with what the double answered (cas-1996). */
   readonly secrets: Array<{ machine: string; session: string; notification_id: number; body: Record<string, unknown>; status: number }> = [];
   /** POST /v1/sessions/<s>/operations calls, in order, with what the double answered (cas-a474). */
@@ -671,6 +674,41 @@ export class HubDouble {
     if (!(path.startsWith("/") || path.startsWith("~/"))) return answer(400, { error: "invalid_write_grant", detail: `write root \`${path}\` must be an absolute path (or start with ~/)` });
     const resolved = path.startsWith("~/") ? `/home/operator/${path.slice(2)}` : path;
     return answer(200, { grant: { task, path: resolved, modes: String(body.mode ?? "create+edit").split("+"), reason: body.reason, granted_by: "commander-device:journey-device" } });
+  }
+
+  /**
+   * cas-b5c8: the hub's operator pairing route. pane:input, the read-only scopes
+   * and a valid origin are required; the answer carries the link and its QR for
+   * this device only. The QR here is a stand-in with the real shape (finder
+   * squares and noise); the Rust hub tests own the encoding.
+   */
+  private async operatorPairing(route: Route, machineId: string): Promise<void> {
+    const body = route.request().postDataJSON() as { origin?: string; scopes?: string[] };
+    const answer = async (status: number, json: Record<string, unknown>) => {
+      this.operatorPairings.push({ machine: machineId, body: body as Record<string, unknown>, status });
+      this.observed();
+      await route.fulfill({ status, json, headers: { "cache-control": "no-store" } });
+    };
+    if (!this.scopesFor(machineId).includes("pane-input")) return answer(403, { error: "scope_denied", required_scope: "pane:input" });
+    if ([...(body.scopes ?? [])].sort().join() !== ["machine-read", "pane-read", "session-read"].join()) return answer(400, { error: "scope_not_allowed", detail: "Commander can only create a read-only pairing link" });
+    const origin = String(body.origin ?? "").trim().replace(/\/+$/, "");
+    if (!/^https?:\/\/[^/\s]+$/.test(origin)) return answer(400, { error: "invalid_origin", detail: "Enter the address the other device opens Commander at, such as https://machine.tailnet.ts.net" });
+    const size = 29;
+    const finder = (x: number, y: number) => {
+      const near = (cx: number, cy: number) => x >= cx && x < cx + 7 && y >= cy && y < cy + 7;
+      for (const [cx, cy] of [[0, 0], [size - 7, 0], [0, size - 7]] as const) {
+        if (near(cx, cy)) { const dx = x - cx, dy = y - cy, ring = Math.max(Math.abs(dx - 3), Math.abs(dy - 3)); return ring !== 2; }
+        if (x >= cx - 1 && x < cx + 8 && y >= cy - 1 && y < cy + 8) return false;
+      }
+      return undefined;
+    };
+    let modules = "";
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) modules += (finder(x, y) ?? (((x * 7 + y * 13 + x * y) % 5) < 2)) ? "1" : "0";
+    const expiresAt = journeyStamp(10 * 60_000);
+    return answer(200, {
+      url: `${origin}/commander/#pair=journey-token-${this.operatorPairings.length + 1}&hub=https%3A%2F%2F${machineId}.test&machine=${machineId}`,
+      expires_at: expiresAt, scopes: ["machine-read", "session-read", "pane-read"], origin, qr: { size, modules },
+    });
   }
 
   /**
@@ -1139,7 +1177,7 @@ export class HubDouble {
     if (path === "/v1/machine") {
       this.machineProbes.set(machineId, (this.machineProbes.get(machineId) ?? 0) + 1);
       this.observed();
-      const capabilities = ["session_index", "daemon_attach", "machine_events", ...(this.options.commands?.length ? ["supervisor_commands"] : []), ...(this.options.multiplex ? ["machine_multiplex_v2"] : [])];
+      const capabilities = ["session_index", "daemon_attach", "machine_events", "operator_pairing", ...(this.options.commands?.length ? ["supervisor_commands"] : []), ...(this.options.multiplex ? ["machine_multiplex_v2"] : [])];
       const defaultCli = this.options.launch?.[machineId]?.defaultCli;
       return route.fulfill({ json: { schema_version: 1, version: this.options.versions?.[machineId] ?? "journey-double", ...(this.options.installedVersions?.[machineId] ? { installed_version: this.options.installedVersions[machineId] } : {}), capabilities, ...(defaultCli ? { default_supervisor_cli: defaultCli } : {}) } });
     }
@@ -1341,6 +1379,7 @@ export class HubDouble {
       return route.fulfill({ json: { tasks_in_progress: [{ id: "task-journey", title: "Journey suite", status: "in_progress" }], tasks_ready: [], agents: [] } });
     }
     if (path.endsWith("/operations") && method === "POST") return this.operation(route, machineId, decodeURIComponent(path.split("/")[3] ?? ""));
+    if (path === "/v1/operator/pairings" && method === "POST") return this.operatorPairing(route, machineId);
     if (path.endsWith("/write-grants") && method === "POST") return this.writeGrant(route, machineId, decodeURIComponent(path.split("/")[3] ?? ""));
     const secretRoute = /^\/v1\/sessions\/([^/]+)\/secrets\/(\d+)$/.exec(path);
     if (secretRoute && method === "POST") return this.answerSecret(route, machineId, decodeURIComponent(secretRoute[1]!), Number(secretRoute[2]));
