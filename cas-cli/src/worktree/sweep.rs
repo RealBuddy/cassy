@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Result;
+use cas_types::Agent;
 use tracing::{debug, warn};
 
 use crate::worktree::{
@@ -41,6 +42,11 @@ pub struct SweepOptions {
 /// What the sweep decided to do with a single worktree.
 #[derive(Debug, Clone)]
 pub enum Disposition {
+    /// A supervision-live agent owns this worktree → skipped, whatever its
+    /// git state and whatever flags were set (cas-0716).
+    SkippedLive {
+        worker: String,
+    },
     /// Clean + merged → removed.
     Removed,
     /// Dirty; `--salvage-dirty` was set → salvage patch written then removed.
@@ -80,7 +86,8 @@ impl Disposition {
     pub fn is_skip(&self) -> bool {
         matches!(
             self,
-            Disposition::SkippedDirty { .. }
+            Disposition::SkippedLive { .. }
+                | Disposition::SkippedDirty { .. }
                 | Disposition::SkippedUnmerged { .. }
                 | Disposition::SkippedDirtyUnmerged { .. }
                 | Disposition::SkippedExternalSymlinks { .. }
@@ -169,6 +176,17 @@ pub fn sweep_one_repo(repo_root: &Path, opts: SweepOptions) -> RepoSweepReport {
         return report;
     }
 
+    // Unknown liveness must not turn into "nobody is using it".
+    let agents = match registered_agents(repo_root) {
+        Ok(agents) => agents,
+        Err(error) => {
+            report.repo_error = Some(format!(
+                "agent registry unreadable; no worktrees classified: {error}"
+            ));
+            return report;
+        }
+    };
+
     // An origin fetch failure must not turn stale tracking refs into a verdict.
     let has_origin = Command::new("git")
         .args(["remote", "get-url", "origin"])
@@ -234,7 +252,14 @@ pub fn sweep_one_repo(repo_root: &Path, opts: SweepOptions) -> RepoSweepReport {
         }
         any_worktrees = true;
 
-        let rec = sweep_one_worktree(repo_root, &path, opts, &commit);
+        let rec = match live_owner(&agents, &path) {
+            Some(worker) => WorktreeSweepRecord {
+                worktree_path: path,
+                disposition: Disposition::SkippedLive { worker },
+                bytes_reclaimed: 0,
+            },
+            None => sweep_one_worktree(repo_root, &path, opts, &commit),
+        };
         report.worktrees.push(rec);
     }
 
@@ -284,6 +309,35 @@ pub fn sweep_all_known(opts: SweepOptions) -> Result<SweepAllReport> {
         report.repos.push(sweep_one_repo(&repo.path, opts));
     }
     Ok(report)
+}
+
+/// Every agent row of the repo; all factory sessions share `<repo>/.cas`.
+pub(crate) fn registered_agents(repo_root: &Path) -> Result<Vec<Agent>> {
+    Ok(crate::store::open_agent_store(&repo_root.join(".cas"))?.list(None)?)
+}
+
+/// The agent that keeps `worktree_path` in use, if any (cas-0716). Liveness is
+/// the `worker_status` authority (`agent_liveness`): a fresh heartbeat, or the
+/// registered process still running (libproc fingerprint on macOS, `/proc` on
+/// Linux). A row owns the checkout by worker name or recorded `clone_path`.
+pub(crate) fn live_owner(agents: &[Agent], worktree_path: &Path) -> Option<String> {
+    let name = worktree_path.file_name().and_then(|n| n.to_str());
+    let canonical = worktree_path.canonicalize().ok();
+    agents
+        .iter()
+        .find(|agent| {
+            let owns = Some(agent.name.as_str()) == name
+                || agent.metadata.get("clone_path").is_some_and(|recorded| {
+                    // macOS records /var where Git reports /private/var.
+                    Path::new(recorded) == worktree_path
+                        || canonical.as_ref().is_some_and(|c| {
+                            Path::new(recorded).canonicalize().ok().as_ref() == Some(c)
+                        })
+                });
+            owns && crate::mcp::tools::service::agent_liveness::evaluate_supervision_liveness(agent)
+                .is_live()
+        })
+        .map(|agent| agent.name.clone())
 }
 
 // ---------- internals ----------

@@ -132,6 +132,32 @@ fn preserves_old_worktree_linked_from_primary_node_modules() {
     });
 }
 
+/// cas-0716: directory age is not liveness. An aged worktree whose worker is
+/// live survives the unattended sweep, while its retired neighbour (the
+/// negative control) is reclaimed.
+#[test]
+fn preserves_old_worktree_of_a_live_worker_cas_0716() {
+    TestEnvGuard::run_with_temp_home(|home| {
+        ensure_host_schema().unwrap();
+        let repo = bootstrap_repo(home, "repo");
+        let age = Duration::from_secs(48 * 3600);
+        let live = add_worktree_aged(&repo, "live-worker", age);
+        let retired = add_worktree_aged(&repo, "retired-worker", age);
+        let mut worker = cas_types::Agent::new("id-live".into(), "live-worker".into());
+        worker.role = cas_types::AgentRole::Worker;
+        crate::store::open_agent_store(&repo.join(".cas"))
+            .unwrap()
+            .register(&worker)
+            .unwrap();
+        register(&repo);
+
+        let s = run_forced(&ttl_zero()).unwrap();
+        assert_eq!((s.live_preserved, s.reclaimed), (1, 1));
+        assert!(live.exists(), "a live worker's worktree must survive");
+        assert!(!retired.exists());
+    });
+}
+
 #[test]
 fn salvages_old_dirty_worktree() {
     TestEnvGuard::run_with_temp_home(|home| {

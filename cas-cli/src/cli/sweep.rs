@@ -138,6 +138,7 @@ fn print_repo(report: &RepoSweepReport, _opts: SweepOptions) {
 fn badge(d: &Disposition) -> &'static str {
     match d {
         Disposition::Removed => "[removed]       ",
+        Disposition::SkippedLive { .. } => "[skip: live]    ",
         Disposition::SalvagedAndRemoved { .. } => "[salvaged+rm]   ",
         Disposition::SkippedDirty { .. } => "[skip: dirty]   ",
         Disposition::SkippedUnmerged { .. } => "[skip: unmerged]",
@@ -151,6 +152,9 @@ fn badge(d: &Disposition) -> &'static str {
 
 fn detail(d: &Disposition) -> Option<String> {
     match d {
+        Disposition::SkippedLive { worker } => Some(format!(
+            "{worker} is live; sweep never touches a live worker's worktree"
+        )),
         Disposition::SalvagedAndRemoved { patch_path } => {
             Some(format!("patch: {}", patch_path.display()))
         }

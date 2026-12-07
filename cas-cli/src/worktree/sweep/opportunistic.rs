@@ -26,11 +26,13 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
+use cas_types::Agent;
 use tracing::{debug, info, warn};
 
 use crate::config::WorktreesConfig;
 use crate::store::known_repos::host_cas_dir;
 use crate::worktree::discovery::list_tracked_repos;
+use crate::worktree::sweep::{live_owner, registered_agents};
 use crate::worktree::{ExternalSymlink, salvage, scan_project_node_modules_symlinks_into};
 
 /// Disposition for a single worktree encountered by the opportunistic
@@ -47,6 +49,9 @@ pub enum OpportunisticOutcome {
         patch_path: PathBuf,
         bytes_freed: u64,
     },
+    /// A supervision-live agent owns the worktree — preserved however old its
+    /// directory is (cas-0716).
+    LiveOwner { worker: String },
     /// Path was a symlink — refused.
     RefusedSymlink,
     /// A primary-checkout JavaScript dependency link resolves into this
@@ -70,6 +75,7 @@ pub struct SweepSummary {
     pub reclaimed: usize,
     pub salvaged: usize,
     pub young_preserved: usize,
+    pub live_preserved: usize,
     pub errors: usize,
     pub bytes_freed: u64,
     pub per_repo: Vec<RepoOutcome>,
@@ -81,6 +87,7 @@ impl SweepSummary {
         for (_, outcome) in &repo.entries {
             match outcome {
                 OpportunisticOutcome::Young { .. } => self.young_preserved += 1,
+                OpportunisticOutcome::LiveOwner { .. } => self.live_preserved += 1,
                 OpportunisticOutcome::Reclaimed { bytes_freed } => {
                     self.reclaimed += 1;
                     self.bytes_freed = self.bytes_freed.saturating_add(*bytes_freed);
@@ -234,10 +241,25 @@ fn sweep_repo(repo_root: &Path, config: &WorktreesConfig) -> RepoOutcome {
         );
     }
 
+    // Unknown liveness must not turn into "nobody is using it".
+    let agents = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        match registered_agents(repo_root) {
+            Ok(agents) => agents,
+            Err(error) => {
+                out.repo_error = Some(format!(
+                    "agent registry unreadable; no worktrees reclaimed: {error}"
+                ));
+                return out;
+            }
+        }
+    };
+
     let mut touched_any = false;
     for path in candidates {
         touched_any = true;
-        let outcome = match classify_and_act(repo_root, &path, ttl) {
+        let outcome = match classify_and_act(repo_root, &path, ttl, &agents) {
             Ok(o) => o,
             Err(e) => OpportunisticOutcome::Error {
                 reason: e.to_string(),
@@ -276,6 +298,7 @@ fn classify_and_act(
     repo_root: &Path,
     worktree_path: &Path,
     ttl: Duration,
+    agents: &[Agent],
 ) -> std::io::Result<OpportunisticOutcome> {
     let md = fs::symlink_metadata(worktree_path)?;
     if md.file_type().is_symlink() {
@@ -290,6 +313,9 @@ fn classify_and_act(
         });
     }
 
+    if let Some(worker) = live_owner(agents, worktree_path) {
+        return Ok(OpportunisticOutcome::LiveOwner { worker });
+    }
     crate::ui::factory::server_registry::ensure_worktree_unused_by_shared_servers(
         &repo_root.join(".cas"),
         worktree_path,
@@ -413,7 +439,7 @@ fn dir_size(path: &Path) -> u64 {
 
 fn summarize(s: &SweepSummary, config: &WorktreesConfig) -> String {
     format!(
-        "{ts} opportunistic-sweep ttl={ttl}h debounce={dbn}s repos={repos} reclaimed={rec} salvaged={sal} young={young} errors={err} bytes={bytes}",
+        "{ts} opportunistic-sweep ttl={ttl}h debounce={dbn}s repos={repos} reclaimed={rec} salvaged={sal} young={young} live={live} errors={err} bytes={bytes}",
         ts = chrono::Utc::now().to_rfc3339(),
         ttl = config.abandon_ttl_hours,
         dbn = config.global_sweep_debounce_secs,
@@ -421,6 +447,7 @@ fn summarize(s: &SweepSummary, config: &WorktreesConfig) -> String {
         rec = s.reclaimed,
         sal = s.salvaged,
         young = s.young_preserved,
+        live = s.live_preserved,
         err = s.errors,
         bytes = s.bytes_freed,
     )

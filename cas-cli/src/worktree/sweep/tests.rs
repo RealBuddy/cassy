@@ -8,9 +8,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use cas_types::{Agent, AgentRole, AgentStatus};
 use tempfile::TempDir;
 
-use crate::worktree::sweep::{Disposition, SweepOptions, sweep_one_repo};
+use crate::worktree::sweep::{Disposition, RepoSweepReport, SweepOptions, sweep_one_repo};
 
 fn git(dir: &Path, args: &[&str]) -> std::process::Output {
     Command::new("git")
@@ -478,4 +479,94 @@ fn non_worktree_subdir_is_ignored() {
     let report = sweep_one_repo(&repo, SweepOptions::default());
     assert_eq!(report.worktrees.len(), 0);
     assert!(plain.exists());
+}
+
+/// cas-0716: a clean worktree with no commits is "merged" by git alone, so
+/// the sweep listed freshly spawned live workers. Liveness is the
+/// `worker_status` authority and wins over git state and `--salvage-dirty`.
+/// The process-only row is shaped like a macOS registration (pid plus a
+/// metadata fingerprint, no `pid_starttime` column) and proven by the host's
+/// real probe: libproc on macOS, `/proc` on Linux.
+#[test]
+fn sweep_never_touches_a_live_workers_worktree_cas_0716() {
+    let temp = TempDir::new().unwrap();
+    let repo = bootstrap_repo(&temp);
+    let fresh = add_worktree(&repo, "fresh-heartbeat");
+    let process_only = add_worktree(&repo, "process-only");
+    let retired = add_worktree(&repo, "retired");
+
+    let worker = |name: &str, status: AgentStatus, heartbeat_age_secs: i64| {
+        let mut agent = Agent::new(format!("id-{name}"), name.to_string());
+        agent.role = AgentRole::Worker;
+        agent.status = status;
+        agent.last_heartbeat = chrono::Utc::now() - chrono::Duration::seconds(heartbeat_age_secs);
+        agent
+    };
+    let mut harness = worker("process-only", AgentStatus::Active, 3600);
+    let own_pid = std::process::id();
+    harness.pid = Some(own_pid);
+    harness.metadata.insert(
+        crate::mcp::daemon::PID_STARTTIME_KEY.to_string(),
+        crate::mcp::daemon::read_pid_starttime(own_pid)
+            .expect("own start time is readable")
+            .to_string(),
+    );
+    let agents = crate::store::open_agent_store(&repo.join(".cas")).unwrap();
+    agents
+        .register(&worker("fresh-heartbeat", AgentStatus::Active, 1))
+        .unwrap();
+    agents.register(&harness).unwrap();
+    agents
+        .register(&worker("retired", AgentStatus::Shutdown, 3600))
+        .unwrap();
+
+    let disposition = |report: &RepoSweepReport, name: &str| {
+        report
+            .worktrees
+            .iter()
+            .find(|w| w.worktree_path.ends_with(name))
+            .unwrap_or_else(|| panic!("no record for {name}"))
+            .disposition
+            .clone()
+    };
+
+    let preview = sweep_one_repo(
+        &repo,
+        SweepOptions {
+            dry_run: true,
+            salvage_dirty: true,
+        },
+    );
+    assert!(matches!(
+        disposition(&preview, "fresh-heartbeat"),
+        Disposition::SkippedLive { .. }
+    ));
+    assert!(matches!(
+        disposition(&preview, "process-only"),
+        Disposition::SkippedLive { .. }
+    ));
+    // Negative control: same git state, retired owner.
+    assert!(matches!(
+        disposition(&preview, "retired"),
+        Disposition::WouldRemove
+    ));
+
+    // Forced run over a live worker's uncommitted work.
+    fs::write(fresh.join("wip.txt"), "uncommitted\n").unwrap();
+    let forced = sweep_one_repo(
+        &repo,
+        SweepOptions {
+            dry_run: false,
+            salvage_dirty: true,
+        },
+    );
+    assert!(matches!(
+        disposition(&forced, "fresh-heartbeat"),
+        Disposition::SkippedLive { .. }
+    ));
+    assert!(fresh.join("wip.txt").exists() && process_only.exists());
+    assert!(
+        !retired.exists(),
+        "the retired worker's checkout is reclaimed"
+    );
 }
