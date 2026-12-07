@@ -176,7 +176,7 @@ fn sweep_refuses_worktree_with_primary_node_modules_link_into_it() {
 }
 
 #[test]
-fn sweep_dirty_worktree_skips_without_flag() {
+fn sweep_dirty_worktree_is_never_removed() {
     let temp = TempDir::new().unwrap();
     let repo = bootstrap_repo(&temp);
     let wt = add_worktree(&repo, "worker2");
@@ -194,30 +194,6 @@ fn sweep_dirty_worktree_skips_without_flag() {
         report.worktrees[0].disposition,
     );
     assert!(wt.exists(), "dirty worktree must NOT be removed");
-}
-
-#[test]
-fn sweep_dirty_worktree_salvages_and_removes_with_flag() {
-    let temp = TempDir::new().unwrap();
-    let repo = bootstrap_repo(&temp);
-    let wt = add_worktree(&repo, "worker3");
-    fs::write(wt.join("dirty.txt"), "wip\n").unwrap();
-
-    let opts = SweepOptions {
-        dry_run: false,
-        salvage_dirty: true,
-    };
-    let report = sweep_one_repo(&repo, opts);
-
-    assert_eq!(report.worktrees.len(), 1);
-    match &report.worktrees[0].disposition {
-        Disposition::SalvagedAndRemoved { patch_path } => {
-            assert!(patch_path.exists(), "salvage patch must be on disk");
-            assert!(patch_path.starts_with(repo.join(".cas/salvage")));
-        }
-        other => panic!("expected SalvagedAndRemoved, got {other:?}"),
-    }
-    assert!(!wt.exists(), "worktree dir must be removed");
 }
 
 #[test]
@@ -241,7 +217,7 @@ fn sweep_unmerged_worktree_is_skipped() {
 }
 
 #[test]
-fn sweep_dirty_and_unmerged_is_skipped_even_with_salvage_flag() {
+fn sweep_dirty_and_unmerged_is_skipped() {
     let temp = TempDir::new().unwrap();
     let repo = bootstrap_repo(&temp);
     let wt = add_worktree(&repo, "worker5");
@@ -251,11 +227,7 @@ fn sweep_dirty_and_unmerged_is_skipped_even_with_salvage_flag() {
     git_ok(&wt, &["commit", "-q", "-m", "feature commit"]);
     fs::write(wt.join("dirty.txt"), "extra wip\n").unwrap();
 
-    let opts = SweepOptions {
-        dry_run: false,
-        salvage_dirty: true, // must not override unmerged guard
-    };
-    let report = sweep_one_repo(&repo, opts);
+    let report = sweep_one_repo(&repo, SweepOptions::default());
     match &report.worktrees[0].disposition {
         Disposition::SkippedDirtyUnmerged {
             modified_files,
@@ -277,24 +249,10 @@ fn dry_run_makes_no_filesystem_changes() {
     let dirty = add_worktree(&repo, "dirty");
     fs::write(dirty.join("x.txt"), "wip\n").unwrap();
 
-    let opts = SweepOptions {
-        dry_run: true,
-        salvage_dirty: true,
-    };
-    let report = sweep_one_repo(&repo, opts);
+    let report = sweep_one_repo(&repo, SweepOptions { dry_run: true });
 
     assert!(clean.exists(), "dry run must not remove clean worktree");
     assert!(dirty.exists(), "dry run must not remove dirty worktree");
-    assert!(
-        !repo.join(".cas/salvage").exists()
-            || repo
-                .join(".cas/salvage")
-                .read_dir()
-                .unwrap()
-                .next()
-                .is_none(),
-        "dry run must not write a salvage patch"
-    );
     assert!(!report.prune_ran, "dry run must not invoke git prune");
     let kinds: Vec<_> = report
         .worktrees
@@ -481,12 +439,6 @@ fn non_worktree_subdir_is_ignored() {
     assert!(plain.exists());
 }
 
-/// cas-0716: a clean worktree with no commits is "merged" by git alone, so
-/// the sweep listed freshly spawned live workers. Liveness is the
-/// `worker_status` authority and wins over git state and `--salvage-dirty`.
-/// The process-only row is shaped like a macOS registration (pid plus a
-/// metadata fingerprint, no `pid_starttime` column) and proven by the host's
-/// real probe: libproc on macOS, `/proc` on Linux.
 #[test]
 fn sweep_never_touches_a_live_workers_worktree_cas_0716() {
     let temp = TempDir::new().unwrap();
@@ -530,13 +482,7 @@ fn sweep_never_touches_a_live_workers_worktree_cas_0716() {
             .clone()
     };
 
-    let preview = sweep_one_repo(
-        &repo,
-        SweepOptions {
-            dry_run: true,
-            salvage_dirty: true,
-        },
-    );
+    let preview = sweep_one_repo(&repo, SweepOptions { dry_run: true });
     assert!(matches!(
         disposition(&preview, "fresh-heartbeat"),
         Disposition::SkippedLive { .. }
@@ -545,23 +491,15 @@ fn sweep_never_touches_a_live_workers_worktree_cas_0716() {
         disposition(&preview, "process-only"),
         Disposition::SkippedLive { .. }
     ));
-    // Negative control: same git state, retired owner.
     assert!(matches!(
         disposition(&preview, "retired"),
         Disposition::WouldRemove
     ));
 
-    // Forced run over a live worker's uncommitted work.
     fs::write(fresh.join("wip.txt"), "uncommitted\n").unwrap();
-    let forced = sweep_one_repo(
-        &repo,
-        SweepOptions {
-            dry_run: false,
-            salvage_dirty: true,
-        },
-    );
+    let wet = sweep_one_repo(&repo, SweepOptions::default());
     assert!(matches!(
-        disposition(&forced, "fresh-heartbeat"),
+        disposition(&wet, "fresh-heartbeat"),
         Disposition::SkippedLive { .. }
     ));
     assert!(fresh.join("wip.txt").exists() && process_only.exists());

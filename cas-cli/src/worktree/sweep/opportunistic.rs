@@ -7,12 +7,10 @@
 //! `worktrees.global_sweep_debounce_secs` (default 3600s).
 //!
 //! **Semantics differ from `cas worktree sweep` (Unit 4).** Unit 4 is
-//! user-invoked and uses merge status as the "safe to remove" signal.
-//! This module runs unattended and uses **TTL-based reclaim** — a worktree
-//! directory whose mtime is older than `worktrees.abandon_ttl_hours` is
-//! considered abandoned regardless of merge status. Dirty worktrees are
-//! captured with [`crate::worktree::salvage::salvage`] before removal so
-//! no WIP is lost.
+//! user-invoked and judges every worktree by git state. This module runs
+//! unattended and only considers a worktree whose directory mtime is older
+//! than `worktrees.abandon_ttl_hours`; even then a worktree owned by a live
+//! agent, with uncommitted changes or with commits not yet merged is kept.
 //!
 //! Only `<repo>/.cas/worktrees/*` and (when
 //! `worktrees.sweep_claude_agent_dirs`) `<repo>/.claude/worktrees/agent-*`
@@ -32,8 +30,10 @@ use tracing::{debug, info, warn};
 use crate::config::WorktreesConfig;
 use crate::store::known_repos::host_cas_dir;
 use crate::worktree::discovery::list_tracked_repos;
-use crate::worktree::sweep::{live_owner, registered_agents};
-use crate::worktree::{ExternalSymlink, salvage, scan_project_node_modules_symlinks_into};
+use crate::worktree::sweep::{
+    live_owner, registered_agents, resolve_parent_branch, unmerged_count,
+};
+use crate::worktree::{ExternalSymlink, scan_project_node_modules_symlinks_into};
 
 /// Disposition for a single worktree encountered by the opportunistic
 /// sweep. Narrower than `sweep::Disposition` because the TTL path has
@@ -42,16 +42,14 @@ use crate::worktree::{ExternalSymlink, salvage, scan_project_node_modules_symlin
 pub enum OpportunisticOutcome {
     /// Directory age below TTL — preserved.
     Young { age_secs: u64 },
-    /// Directory age above TTL, clean → removed.
+    /// Directory age above TTL, clean and merged → removed.
     Reclaimed { bytes_freed: u64 },
-    /// Directory age above TTL, dirty → salvaged + removed.
-    Salvaged {
-        patch_path: PathBuf,
-        bytes_freed: u64,
-    },
-    /// A supervision-live agent owns the worktree — preserved however old its
-    /// directory is (cas-0716).
+    /// A live agent owns the worktree — preserved however old its directory is.
     LiveOwner { worker: String },
+    /// Uncommitted changes — preserved.
+    Dirty,
+    /// Commits not yet merged to the parent branch — preserved.
+    Unmerged { unmerged_commits: usize },
     /// Path was a symlink — refused.
     RefusedSymlink,
     /// A primary-checkout JavaScript dependency link resolves into this
@@ -73,9 +71,9 @@ pub struct RepoOutcome {
 pub struct SweepSummary {
     pub repos_visited: usize,
     pub reclaimed: usize,
-    pub salvaged: usize,
     pub young_preserved: usize,
-    pub live_preserved: usize,
+    /// Old worktrees kept because they are live, dirty or unmerged.
+    pub preserved: usize,
     pub errors: usize,
     pub bytes_freed: u64,
     pub per_repo: Vec<RepoOutcome>,
@@ -87,13 +85,11 @@ impl SweepSummary {
         for (_, outcome) in &repo.entries {
             match outcome {
                 OpportunisticOutcome::Young { .. } => self.young_preserved += 1,
-                OpportunisticOutcome::LiveOwner { .. } => self.live_preserved += 1,
+                OpportunisticOutcome::LiveOwner { .. }
+                | OpportunisticOutcome::Dirty
+                | OpportunisticOutcome::Unmerged { .. } => self.preserved += 1,
                 OpportunisticOutcome::Reclaimed { bytes_freed } => {
                     self.reclaimed += 1;
-                    self.bytes_freed = self.bytes_freed.saturating_add(*bytes_freed);
-                }
-                OpportunisticOutcome::Salvaged { bytes_freed, .. } => {
-                    self.salvaged += 1;
                     self.bytes_freed = self.bytes_freed.saturating_add(*bytes_freed);
                 }
                 OpportunisticOutcome::RefusedSymlink
@@ -138,7 +134,7 @@ pub fn run_if_due(config: &WorktreesConfig) -> Result<Option<SweepSummary>> {
     info!(
         repos = summary.repos_visited,
         reclaimed = summary.reclaimed,
-        salvaged = summary.salvaged,
+        preserved = summary.preserved,
         "opportunistic sweep complete",
     );
     Ok(Some(summary))
@@ -241,7 +237,6 @@ fn sweep_repo(repo_root: &Path, config: &WorktreesConfig) -> RepoOutcome {
         );
     }
 
-    // Unknown liveness must not turn into "nobody is using it".
     let agents = if candidates.is_empty() {
         Vec::new()
     } else {
@@ -325,35 +320,22 @@ fn classify_and_act(
         return Ok(OpportunisticOutcome::InboundSymlinksBlocked { links });
     }
 
-    let dirty = has_uncommitted_changes(worktree_path)?;
-    let bytes = dir_size(worktree_path);
-    let worker = worktree_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("unknown");
-
-    if dirty {
-        match salvage::salvage(worktree_path, repo_root, worker) {
-            Ok(Some(outcome)) => {
-                remove_worktree(repo_root, worktree_path)?;
-                Ok(OpportunisticOutcome::Salvaged {
-                    patch_path: outcome.patch_path,
-                    bytes_freed: bytes,
-                })
-            }
-            Ok(None) => {
-                // Raced clean between status and salvage — proceed with plain remove.
-                remove_worktree(repo_root, worktree_path)?;
-                Ok(OpportunisticOutcome::Reclaimed { bytes_freed: bytes })
-            }
-            Err(e) => Ok(OpportunisticOutcome::Error {
-                reason: format!("salvage failed: {e}"),
-            }),
-        }
-    } else {
-        remove_worktree(repo_root, worktree_path)?;
-        Ok(OpportunisticOutcome::Reclaimed { bytes_freed: bytes })
+    if has_uncommitted_changes(worktree_path)? {
+        return Ok(OpportunisticOutcome::Dirty);
     }
+    let Some(parent) = resolve_parent_branch(repo_root) else {
+        return Ok(OpportunisticOutcome::Error {
+            reason: "cannot resolve comparison ref; worktree kept".into(),
+        });
+    };
+    let unmerged_commits = unmerged_count(worktree_path, &parent)?;
+    if unmerged_commits > 0 {
+        return Ok(OpportunisticOutcome::Unmerged { unmerged_commits });
+    }
+
+    let bytes = dir_size(worktree_path);
+    remove_worktree(repo_root, worktree_path)?;
+    Ok(OpportunisticOutcome::Reclaimed { bytes_freed: bytes })
 }
 
 fn has_uncommitted_changes(worktree_path: &Path) -> std::io::Result<bool> {
@@ -362,7 +344,6 @@ fn has_uncommitted_changes(worktree_path: &Path) -> std::io::Result<bool> {
         .current_dir(worktree_path)
         .output()?;
     if !out.status.success() {
-        // Non-git directory or corrupt worktree — treat as "needs salvage".
         return Ok(true);
     }
     Ok(!out.stdout.is_empty())
@@ -439,15 +420,14 @@ fn dir_size(path: &Path) -> u64 {
 
 fn summarize(s: &SweepSummary, config: &WorktreesConfig) -> String {
     format!(
-        "{ts} opportunistic-sweep ttl={ttl}h debounce={dbn}s repos={repos} reclaimed={rec} salvaged={sal} young={young} live={live} errors={err} bytes={bytes}",
+        "{ts} opportunistic-sweep ttl={ttl}h debounce={dbn}s repos={repos} reclaimed={rec} young={young} preserved={kept} errors={err} bytes={bytes}",
         ts = chrono::Utc::now().to_rfc3339(),
         ttl = config.abandon_ttl_hours,
         dbn = config.global_sweep_debounce_secs,
         repos = s.repos_visited,
         rec = s.reclaimed,
-        sal = s.salvaged,
         young = s.young_preserved,
-        live = s.live_preserved,
+        kept = s.preserved,
         err = s.errors,
         bytes = s.bytes_freed,
     )

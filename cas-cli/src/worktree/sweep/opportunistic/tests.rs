@@ -91,7 +91,6 @@ fn reclaims_old_clean_worktree() {
 
         let s = run_forced(&ttl_zero()).unwrap();
         assert_eq!(s.reclaimed, 1);
-        assert_eq!(s.salvaged, 0);
         assert_eq!(s.young_preserved, 0);
         assert!(!wt.exists(), "clean old worktree must be removed");
     });
@@ -132,9 +131,6 @@ fn preserves_old_worktree_linked_from_primary_node_modules() {
     });
 }
 
-/// cas-0716: directory age is not liveness. An aged worktree whose worker is
-/// live survives the unattended sweep, while its retired neighbour (the
-/// negative control) is reclaimed.
 #[test]
 fn preserves_old_worktree_of_a_live_worker_cas_0716() {
     TestEnvGuard::run_with_temp_home(|home| {
@@ -152,35 +148,31 @@ fn preserves_old_worktree_of_a_live_worker_cas_0716() {
         register(&repo);
 
         let s = run_forced(&ttl_zero()).unwrap();
-        assert_eq!((s.live_preserved, s.reclaimed), (1, 1));
+        assert_eq!((s.preserved, s.reclaimed), (1, 1));
         assert!(live.exists(), "a live worker's worktree must survive");
         assert!(!retired.exists());
     });
 }
 
 #[test]
-fn salvages_old_dirty_worktree() {
+fn preserves_old_dirty_and_unmerged_worktrees() {
     TestEnvGuard::run_with_temp_home(|home| {
         ensure_host_schema().unwrap();
         let repo = bootstrap_repo(home, "repo");
-        let wt = add_worktree_aged(&repo, "old-dirty", Duration::from_secs(48 * 3600));
-        fs::write(wt.join("wip.txt"), "uncommitted work\n").unwrap();
+        let age = Duration::from_secs(48 * 3600);
+        let dirty = add_worktree_aged(&repo, "old-dirty", age);
+        fs::write(dirty.join("wip.txt"), "uncommitted work\n").unwrap();
+        let unmerged = add_worktree_aged(&repo, "old-unmerged", age);
+        fs::write(unmerged.join("feature.txt"), "committed work\n").unwrap();
+        git_ok(&unmerged, &["add", "."]);
+        git_ok(&unmerged, &["commit", "-q", "-m", "feature"]);
         register(&repo);
 
         let s = run_forced(&ttl_zero()).unwrap();
-        assert_eq!(s.salvaged, 1);
-        assert_eq!(s.reclaimed, 0);
-        assert!(
-            !wt.exists(),
-            "dirty old worktree must be removed after salvage"
-        );
-        let salvage_dir = repo.join(".cas/salvage");
-        let patches: Vec<_> = fs::read_dir(&salvage_dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        assert_eq!(patches.len(), 1, "salvage patch must be on disk");
-        assert!(patches[0].extension().and_then(|s| s.to_str()) == Some("patch"));
+        assert_eq!((s.preserved, s.reclaimed), (2, 0));
+        assert!(dirty.join("wip.txt").exists());
+        assert!(unmerged.join("feature.txt").exists());
+        assert!(!repo.join(".cas/salvage").exists());
     });
 }
 
@@ -198,7 +190,7 @@ fn preserves_young_worktree() {
         };
         let s = run_forced(&config).unwrap();
         assert_eq!(s.young_preserved, 1);
-        assert_eq!(s.reclaimed + s.salvaged, 0);
+        assert_eq!(s.reclaimed, 0);
         assert!(wt.exists());
     });
 }
@@ -231,7 +223,7 @@ fn claude_agent_dirs_feature_flag_respected() {
             ..ttl_zero()
         };
         let s = run_forced(&off).unwrap();
-        assert_eq!(s.reclaimed + s.salvaged, 0);
+        assert_eq!(s.reclaimed, 0);
         assert!(agent_dir.exists(), "feature flag off preserves agent dir");
 
         // Flag on → agent dir reclaimed.
@@ -254,7 +246,7 @@ fn non_agent_prefix_in_claude_dir_is_ignored() {
         register(&repo);
 
         let s = run_forced(&ttl_zero()).unwrap();
-        assert_eq!(s.reclaimed + s.salvaged, 0);
+        assert_eq!(s.reclaimed, 0);
         assert!(random.exists(), "non-agent-* dir must not be swept");
     });
 }

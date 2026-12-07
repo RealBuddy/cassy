@@ -31,7 +31,6 @@ pub mod external_symlinks;
 pub mod git;
 mod manager;
 pub(crate) mod retained;
-pub mod salvage;
 pub mod sweep;
 pub mod target_lock;
 
@@ -47,7 +46,6 @@ pub use manager::{
     WorktreeConfig, WorktreeManager, WorktreeResult, node_modules_setup_instruction,
     provision_worker_project_config, remove_worker_worktree_io, symlink_project_config,
 };
-pub use salvage::{SalvageError, SalvageOutcome, SkipReason, salvage};
 
 /// The daemon's gate before attempting worktree removal at worker shutdown.
 /// The manager then checks dirt and inbound symlinks before deleting.

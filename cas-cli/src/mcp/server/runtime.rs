@@ -199,8 +199,8 @@ pub(super) async fn prepare_service(cas_root: std::path::PathBuf) -> anyhow::Res
             match crate::worktree::sweep::opportunistic::run_if_due(&wt_cfg) {
                 Ok(Some(summary)) => {
                     eprintln!(
-                        "[Cassy] opportunistic sweep: visited {} repo(s), reclaimed {}, salvaged {}",
-                        summary.repos_visited, summary.reclaimed, summary.salvaged,
+                        "[Cassy] opportunistic sweep: visited {} repo(s), reclaimed {}, preserved {}",
+                        summary.repos_visited, summary.reclaimed, summary.preserved,
                     );
                 }
                 Ok(None) => {}

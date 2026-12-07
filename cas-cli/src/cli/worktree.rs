@@ -10,8 +10,8 @@ use crate::cli::sweep::{SweepArgs, execute_sweep};
 
 #[derive(Subcommand, Clone, Debug)]
 pub enum WorktreeCommands {
-    /// Reclaim factory worker worktree directories that are clean+merged
-    /// (and optionally salvage dirty ones via `--salvage-dirty`).
+    /// Reclaim factory worker worktree directories that are clean, merged and
+    /// not owned by a live agent.
     Sweep(SweepArgs),
     /// Write a review body with a change tree, before/after evidence and recorded risk/door.
     PrBody(PrBodyArgs),
