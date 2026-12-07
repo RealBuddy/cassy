@@ -1250,8 +1250,6 @@ fn check_visual_build(run: &VisualQaRun, report: &Path, revision: &str) -> Resul
     if run.strict != Some(true) {
         return Err(format!("{} was not recorded with --strict", report.display()));
     }
-    // Static templates have no entry module. Their candidate output hashes are
-    // observed separately by batch template QA; missing/stale renders are advice.
     if run.build.is_none() && !run.screenshots.is_empty()
         && run.screenshots.iter().all(|shot| shot.template_build.is_some())
     {

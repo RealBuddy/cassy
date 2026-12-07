@@ -1,5 +1,3 @@
-//! Email and notification renders join the normal sweep and R2 frame review.
-//! Missing combinations and stale output are counted observations, not gates.
 use crate::qa_impact::{Change, JourneyImpact};
 use cas_store::{CheckOutcome, CheckStage, NewQualityEvent, QualityPayload};
 use cas_types::Task;

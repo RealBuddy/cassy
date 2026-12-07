@@ -143,7 +143,6 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
         for (id, kind, locale, source) in entries {
             let path = format!("/templates/{kind}/{locale}.html");
             for scheme in ["light", "dark"] {
-                // Missing email stress-locale dark combination is advisory.
                 if id == "EMAIL-J2" && scheme == "dark" {
                     continue;
                 }
@@ -208,7 +207,6 @@ fn template_only_batch_receipt_counts_missing_and_stale_renders_in_both_registry
             "{selection}: one missing combination and one stale render"
         );
 
-        // A valid batch receipt cannot replace R2 or override its rejection.
         let cycle = cas_store::delivery_cycles(&root, &task.id)
             .unwrap()
             .pop()

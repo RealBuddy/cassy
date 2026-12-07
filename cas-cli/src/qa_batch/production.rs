@@ -174,8 +174,6 @@ impl Walk {
                 }))
         };
         let passed: Vec<_> = report.rows.iter().filter(captured).map(|row| row.id.as_str()).collect();
-        // Template completeness is counted by templates::observe. It cannot add
-        // a new blocking review requirement beyond the existing R2 verdict.
         if passed.is_empty() || self.journeys.iter().any(|journey|
             !self.template_journeys.contains(journey) && !passed.contains(&journey.as_str())) {
             return Err(refused("each affected rendered journey needs a PASS row citing a capture from this candidate's browser run".into()));
