@@ -21,9 +21,7 @@ export interface SolvedTheme {
   radius: { container: number; control: number; tag: number };
   shadow: Shadow;
   motion: { pace: Pace; easing: Easing; effects: string[] };
-  /** The theme's own CSS, checked by the hub; painted by theme-css.ts. */
   css?: string;
-  /** A background image the hub serves at /v1/theme/image/{id}; CSS reads it as var(--theme-background-image). */
   background?: { id: string; media_type: string };
 }
 export type Choice = { colourway: Colourway } | { custom: SolvedTheme };
@@ -136,7 +134,6 @@ export interface ThemeHost {
   /** Machines this browser can reach right now. */
   hubs(): string[];
   read(hub: string): Promise<unknown>;
-  /** A theme's background image, from the machine that holds the theme. */
   image(hub: string, id: string): Promise<Blob>;
   write(hub: string, body: Record<string, unknown>): Promise<unknown>;
   revert(hub: string, to: "previous" | "default"): Promise<unknown>;
@@ -306,7 +303,6 @@ export class ThemeController {
     setCustomTheme(themeProperties(applied.choice.custom), crossfade, css === undefined ? undefined : { css, still: motion.pace === "still" });
     const hub = this.leader()?.hub;
     if (!background || !hub) return;
-    // The image arrives after the colours; a look that changed meanwhile keeps its own.
     void this.host.image(hub, background.id).then(image => { if (this.painted === key) paintThemeBackground(URL.createObjectURL(image)); }, () => undefined);
   }
 

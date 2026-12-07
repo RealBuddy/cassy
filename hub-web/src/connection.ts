@@ -876,7 +876,6 @@ export class HubConnectionSupervisor {
     return this.request("GET", "/v1/theme", undefined, signal);
   }
 
-  /** A theme's background image, up to 16 MB (cas-cli/src/hub/theme_routes.rs). */
   themeImage(id: string): Promise<Blob> {
     return withRequestDeadline(async signal => {
       const path = `/v1/theme/image/${encodeURIComponent(id)}`;

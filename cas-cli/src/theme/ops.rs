@@ -183,8 +183,6 @@ impl Themes {
         if let Ok(Shots { unreadable, .. }) = &shots
             && !unreadable.is_empty()
         {
-            // An earlier preview of the same theme, made without a browser,
-            // must not stay behind as something `set` would accept.
             let _ = std::fs::remove_file(folder.join("report.json"));
             return Err(Refusal {
                 pairs: unreadable.clone(),
@@ -279,7 +277,6 @@ impl Themes {
         Ok((choice, saved.captured))
     }
 
-    /// Copies a background image into the hub under its content hash.
     fn keep_image(&self, path: &Path) -> Result<Background, Refusal> {
         let refused = |why: String| Refusal::new(RefusalCode::ImageRefused, format!("background_image {}: {why}", path.display()));
         if !path.is_absolute() {
@@ -302,7 +299,6 @@ impl Themes {
         Ok(Background { id, media_type: media_type.to_owned() })
     }
 
-    /// Removes images that no applied theme and no kept preview shows.
     fn prune_images(&self) {
         let Ok(images) = std::fs::read_dir(capture::image_path(&self.previews(), "")) else { return };
         let mut shown: Vec<String> = Vec::new();
@@ -358,8 +354,6 @@ fn describe(state: &ThemeState) -> Value {
     }
 }
 
-/// Two slow waves in the accent wash along the foot of the page. They move by
-/// `transform` alone, so a phone keeps them.
 const ROSE_WAVES: &str = r#".conversation-shell::before, .conversation-shell::after {
   content: ""; position: fixed; z-index: -1; left: 0; bottom: 0;
   width: 200%; height: 44%; pointer-events: none;
@@ -517,8 +511,6 @@ mod tests {
         assert_eq!(read["owner"], "operator");
         assert_eq!(read["history"][0]["name"], "Harbour");
 
-        // A theme with its own CSS is set only by a supervisor who was shown
-        // captures of it, and never while a line of its text does not read.
         let unseen = themes.preview_with(waves(), at(32), no_browser).unwrap();
         assert_eq!(code(themes.set(agent("supervisor"), requested(&unseen.preview_id), at(33))), RefusalCode::PreviewRequired);
         let line = PairCheck { kind: PairKind::Contrast, fg: "p Gate run failed".into(), bg: "the page (phone, dark)".into(), scheme: Scheme::Dark, ratio: 1.67, floor: 4.5, pass: false };
@@ -533,8 +525,6 @@ mod tests {
         assert_eq!(themes.read(at(37)).unwrap()["current"]["choice"]["custom"]["css"], ROSE_WAVES);
     }
 
-    /// A background image is copied into the hub under its content hash, for
-    /// the hub to serve; one that moves, or that no CSS shows, is refused.
     #[test]
     fn a_still_background_image_is_kept_by_the_hub() {
         let temp = tempfile::tempdir().unwrap();

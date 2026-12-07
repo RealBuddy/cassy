@@ -285,7 +285,6 @@ test("HUB-J10 reduced motion zeroes every duration, an agent theme's too (cas-6a
   });
 });
 
-// A backdrop that drifts, and a rule that tries to repaint the open needs-you card.
 const DRIFT = `.conversation-shell::before { content: ""; position: fixed; z-index: -1; inset: 0; pointer-events: none; background: var(--bg-active); animation: journey-drift 60s linear infinite; }
 @keyframes journey-drift { to { transform: translateX(-50%); } }
 .obj.t-a :is(.obj-body, .obj-foot) { background: rgb(1, 2, 3) !important; }`;

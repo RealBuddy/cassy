@@ -16,13 +16,6 @@ import { renderConversationFixture } from "./conversations";
  * theme-apply before any property is written. A bad theme paints nothing: the
  * page says so and the capture fails loudly instead of showing Slate as if it
  * were the theme.
- *
- * `check=ink|ground` is the pair the rendered contrast check compares
- * (cas-cli/src/theme/render.rs): both close the dialog, whose scrim would dim
- * what is measured, wait for the page to stop moving and list where the text
- * is in `data-theme-probes`; `ground` then hides every glyph. `look=plain`
- * leaves the theme's CSS and image off: the same theme as the solver left it,
- * which is what the check holds the CSS against.
  */
 export async function renderThemeSpecimen(app: HTMLElement, search = window.location.search): Promise<void> {
   const params = new URLSearchParams(search);
@@ -76,13 +69,6 @@ async function settledProbes(app: HTMLElement): Promise<string> {
   return probes;
 }
 
-/**
- * Where the text is: the viewport size, then one `left top width height floor
- * node label` per visible line of text, `|` between them. The floor is WCAG's
- * 4.5, or 3 for large text; `node` counts the page's text nodes in order, so a
- * line can be found again in a capture laid out differently. Disabled controls are exempt, as WCAG exempts them, and
- * a line something else covers is not measured.
- */
 function textProbes(app: HTMLElement): string {
   // The space left hanging where a line wraps has a box of its own, a few pixels wide and empty.
   const MIN_PROBE_WIDTH = 8;

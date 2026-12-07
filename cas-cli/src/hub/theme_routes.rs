@@ -1,7 +1,3 @@
-//! `GET`/`PUT /v1/theme`, `POST /v1/theme/revert` and
-//! `GET /v1/theme/image/{id}`: the operator's own cosmetic preference, so a
-//! read-level scope. State lives in [`crate::theme::store`]; every change is
-//! announced as `ThemeChanged`.
 use super::*;
 use crate::theme::store::{Author, Intent, RevertTo, ThemeChoice, ThemeState, ThemeStore};
 use crate::theme::{Refusal, RefusalCode};
@@ -78,8 +74,6 @@ pub(super) async fn read<R: SessionReadModel>(
     }
 }
 
-/// A theme's background image, as `theme preview` kept it under its content
-/// hash. The id names the bytes, so a browser may keep them for good.
 pub(super) async fn image<R: SessionReadModel>(
     State(state): State<HubState<R>>,
     Path(id): Path<String>,

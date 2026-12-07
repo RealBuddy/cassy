@@ -90,7 +90,6 @@ pub(super) fn solve_with(spec: &ThemeSpec, table: &ContrastTable) -> Result<Solv
             shadow: spec.shadow,
             motion: spec.motion.clone(),
             css: spec.css.clone(),
-            // The image is read and stored when the spec is previewed.
             background: None,
         },
         report,

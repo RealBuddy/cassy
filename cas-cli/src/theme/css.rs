@@ -1,22 +1,8 @@
-//! What a theme's own CSS and images may not do (docs/design/hub-web/agent-themes.md §4).
-//!
-//! The CSS is free, as in T3 Code, with T3's one refusal: it may not load a
-//! file. So no `@import`, no `image-set()` or `src()`, and a `url()` only for
-//! `#id` or a `data:` image. An image, in the CSS or as the theme's background,
-//! must also be still: Commander's motion rails stop CSS animation, and an
-//! image that animates itself would move under reduced motion all the same.
-//!
-//! [`check`] reads the CSS left to right as a browser tokenizes it. A backslash
-//! outside a string is refused, because an escape can spell `url` or `@import`
-//! where this reader would not see it.
-
 use base64::Engine as _;
 
 use super::{Refusal, RefusalCode};
 
-/// T3 Code's bound on a theme's CSS, in characters.
 pub(super) const MAX_CSS_CHARS: usize = 100_000;
-/// T3 Code's bound on a background image.
 pub(super) const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 
 const SVG_MOVES_OR_LOADS: [&str; 7] = ["animat", "<set", "keyframes", "transition", "<image", "<feimage", "<foreignobject"];
@@ -38,7 +24,6 @@ fn is_newline(byte: u8) -> bool {
     matches!(byte, b'\n' | b'\x0c' | b'\r')
 }
 
-/// Refuses CSS that is too long or that could load a file.
 pub(super) fn check(css: &str) -> Result<(), Refusal> {
     if css.chars().count() > MAX_CSS_CHARS {
         return Err(Refusal::new(RefusalCode::OutOfBounds, format!("css holds at most {MAX_CSS_CHARS} characters")));
@@ -94,8 +79,6 @@ fn string_end(bytes: &[u8], open: usize) -> (usize, bool) {
     (bytes.len(), false)
 }
 
-/// Judges the address of the `url(` whose body starts at `body`, and returns
-/// where reading goes on. `name` is where the function's name starts.
 fn url_end(css: &str, name: usize, body: usize) -> Result<usize, Refusal> {
     let bytes = css.as_bytes();
     let start = body + bytes[body..].iter().take_while(|byte| is_space(**byte)).count();
@@ -127,7 +110,6 @@ fn url_end(css: &str, name: usize, body: usize) -> Result<usize, Refusal> {
     Ok(end)
 }
 
-/// A `data:` address without its scheme: `<media type>[;base64],<payload>`.
 fn data_image(address: &str) -> Result<(), Refusal> {
     let Some((head, payload)) = address.split_once(',') else {
         return Err(image("a data: address in the css has no payload"));
@@ -157,7 +139,6 @@ fn data_image(address: &str) -> Result<(), Refusal> {
     }
 }
 
-/// The media type of a still PNG, JPEG or WebP, or what is wrong with it.
 pub(crate) fn still_image(bytes: &[u8]) -> Result<&'static str, &'static str> {
     if let Some(mut chunks) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") {
         // Each chunk is a length, a four-letter type, the data and a CRC. An
@@ -194,8 +175,6 @@ mod tests {
         check(css).err().map(|refusal| refusal.code)
     }
 
-    /// T3 Code's rule: free CSS that cannot load a file. Each refused line
-    /// would fetch something in a browser; each accepted one only looks like it.
     #[test]
     fn css_that_could_load_a_file_is_refused() {
         let png = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(PNG));
@@ -223,8 +202,6 @@ mod tests {
         assert_eq!(code(&"a".repeat(MAX_CSS_CHARS + 1)), Some(RefusalCode::OutOfBounds));
     }
 
-    /// The motion rails stop CSS animation only, so an image that moves by
-    /// itself is refused wherever a theme could bring one in.
     #[test]
     fn images_that_move_are_refused() {
         let animated_png = [&PNG[..33], b"\0\0\0\x08acTL".as_slice(), &PNG[33..]].concat();

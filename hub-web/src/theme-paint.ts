@@ -56,7 +56,6 @@ function ruleStyle(): CSSStyleDeclaration {
   return (rule = sheet.cssRules[0] as CSSStyleRule).style;
 }
 
-/** Paint a custom theme and its CSS, or clear both with undefined. Returns whether one is active. */
 export function paintCustom(properties: ThemeProperties | undefined, cache = true, look?: ThemeLook): boolean {
   const checked = checkedProperties(properties);
   if (checked || written.length) {

@@ -1,10 +1,6 @@
 @import "./tokens.css";
 @import "./fonts.css";
 
-/* Motion rails for a theme's CSS (agent-themes.md §4), in the same first-layer
- * position as the colour rails in tokens.css: reduced motion and pace "still"
- * hold every animation and transition, and a hidden tab pauses them. The last
- * rule hides ink for the preview's ground capture. */
 @layer {
   @media (prefers-reduced-motion: reduce) {
     html[data-theme-css], html[data-theme-css] *, html[data-theme-css]::before, html[data-theme-css]::after, html[data-theme-css] *::before, html[data-theme-css] *::after { animation: none !important; transition: none !important; }

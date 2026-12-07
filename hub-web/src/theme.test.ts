@@ -82,7 +82,6 @@ it("keeps a theme's CSS for the next boot and fetches its background from the ma
   expect(calls.filter(call => call.startsWith("image"))).toEqual(["image b 0123456789abcdef"]);
   expect(JSON.parse(localStorage.getItem("commander.theme.css")!)).toEqual({ css, still: false });
 
-  // CSS past the hub's bound is a mis-shaped answer, not a theme.
   (waves.choice as { custom: SolvedTheme }).custom.css = "a".repeat(100_001);
   expect(parseThemeState(hubState(2, waves))).toBeUndefined();
 });

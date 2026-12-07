@@ -3,8 +3,6 @@
 //! [`capture`] serves the embedded `theme-specimen.html` from a throwaway
 //! loopback listener, photographs it with a headless browser at desktop and
 //! phone size in both schemes, and keeps the newest [`KEEP_PREVIEWS`] folders.
-//! A theme with its own CSS or image is photographed eight more times in each
-//! of two looks, for the rendered contrast check in [`super::render`].
 //! It blocks: a caller on an async runtime uses `spawn_blocking`.
 //!
 //! A machine with no usable browser gets [`CapturesUnavailable`] saying why and
@@ -32,11 +30,8 @@ use super::{PairCheck, PairKind, Scheme};
 pub const KEEP_PREVIEWS: usize = 20;
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
-/// Browsers running at once.
 const PARALLEL: usize = 4;
-/// Unreadable lines kept, worst first: enough to act on.
 const KEEP_UNREADABLE: usize = 12;
-/// The rendered check's verdict, beside the captures it was made with.
 const UNREADABLE: &str = "unreadable.json";
 /// How long the listener holds a `preview-settle` request. The browser's
 /// virtual clock waits for a pending request, so each one lets real frames pass.
@@ -94,7 +89,6 @@ pub struct Shots {
     pub unreadable: Vec<PairCheck>,
 }
 
-/// Where the hub keeps the background image `id`, given its previews folder.
 pub(super) fn image_path(previews_dir: &Path, id: &str) -> PathBuf {
     previews_dir.with_file_name("images").join(id)
 }
@@ -126,8 +120,6 @@ pub fn capture(previews_dir: &Path, choice: &ThemeChoice) -> Result<Shots, Captu
     run(&browser, crate::hub::commander_capture_asset, previews_dir, choice)
 }
 
-/// One browser's work: a capture to keep, or the pair of shots the rendered
-/// check measures for one viewport and scheme, with or without the theme's CSS.
 enum Job<'a> {
     Still(&'a Capture),
     Check { viewport: Viewport, scheme: Scheme, plain: bool },
@@ -221,8 +213,6 @@ fn run(browser: &Path, assets: Assets, previews_dir: &Path, choice: &ThemeChoice
     Ok(Shots { captures: planned, unreadable })
 }
 
-/// The ink and ground shots of one page, and the lines measured from them.
-/// Each shot lists where it found the text; only two that agree are one layout.
 fn check_shots(browser: &Path, page: &str, viewport: Viewport, stem: &Path) -> Result<Vec<Line>, CapturesUnavailable> {
     let (ink, ground) = (stem.with_extension("ink.png"), stem.with_extension("ground.png"));
     for _ in 0..2 {
@@ -236,8 +226,6 @@ fn check_shots(browser: &Path, page: &str, viewport: Viewport, stem: &Path) -> R
     Err(unavailable("the specimen page did not settle into one layout for the rendered contrast check", "preview again"))
 }
 
-/// The lines the theme's CSS or image leaves unreadable, worst first, each
-/// held against the same capture without them.
 fn unreadable(measured: Vec<(Viewport, Scheme, bool, Vec<Line>)>) -> Vec<PairCheck> {
     let floor_2dp = |ratio: f64| (ratio * 100.0).floor() / 100.0;
     let mut unreadable = Vec::new();
@@ -261,8 +249,6 @@ fn unreadable(measured: Vec<(Viewport, Scheme, bool, Vec<Line>)>) -> Vec<PairChe
     unreadable
 }
 
-/// One capture: a fresh browser process with a throwaway profile and no
-/// display. With `dom`, the page's final DOM is returned as well.
 fn shoot(browser: &Path, url: &str, (width, height): (u32, u32), out: &Path, dom: bool) -> Result<String, CapturesUnavailable> {
     let name = browser.display();
     let no_file = |error: std::io::Error| unavailable(format!("could not open a browser log: {error}"), "free up disk space");
@@ -426,12 +412,9 @@ fn playwright_headless_shell(root: &Path) -> Option<PathBuf> {
     })
 }
 
-/// What the listener answers with: the build's assets, and for a custom theme
-/// the theme itself as `preview-theme.json` and its image as `preview-background`.
 struct Served {
     assets: Assets,
     theme: Option<Vec<u8>>,
-    /// The image and its media type.
     background: Option<(Vec<u8>, String)>,
 }
 
@@ -573,9 +556,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(&logs).unwrap().count(), 4, "a folder that is already complete is not rendered again");
     }
 
-    /// A browser for the rendered check: a 4x4 page with one line of text,
-    /// black on white, except that the theme's own CSS turns the ink `themed`.
-    /// It lists that line as the specimen does and logs each run.
     fn checking_browser(dir: &Path, themed: [u8; 3]) -> PathBuf {
         let flat = |name: &str, rgb: [u8; 3]| {
             let mut encoder = png::Encoder::new(File::create(dir.join(name)).unwrap(), 4, 4);
@@ -599,10 +579,6 @@ mod tests {
         path
     }
 
-    /// A theme with its own CSS is photographed with and without it, and the
-    /// text is measured on both. CSS that leaves the ink as it was passes; CSS
-    /// that fades it is refused by name in every capture, and asking again
-    /// answers from the saved verdict without another browser run.
     #[test]
     fn css_that_fades_the_text_is_named_in_every_capture() {
         let custom = |name: &str| {
@@ -627,8 +603,6 @@ mod tests {
         assert_eq!(runs(faded.path()), 20);
     }
 
-    /// The loopback listener hands the browser the specimen and a custom
-    /// theme, and refuses any other path.
     #[test]
     fn listener_serves_only_the_assets_under_commander() {
         let server = SpecimenServer::start(Served { assets: stub_assets, theme: Some(b"{}".to_vec()), background: None }).unwrap();

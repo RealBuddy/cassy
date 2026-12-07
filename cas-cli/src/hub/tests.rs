@@ -7093,8 +7093,6 @@ async fn theme_write_is_read_back_and_announced() {
     assert_eq!(theme["owner"], "operator");
 }
 
-/// Commander fetches a theme's background image by the id in the theme; only
-/// an image the hub kept is served, and only as the still image it is.
 #[tokio::test]
 async fn theme_image_is_served_by_its_id() {
     let f = ops_fixture([Scope::MachineRead].into_iter().collect());
